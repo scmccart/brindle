@@ -95,7 +95,9 @@
 //! (an open output and [`CHILD_PLANS_LIMIT`] of plans); they, the
 //! [`MAX_CHILDREN`] records, the
 //! [`MAX_TASKS`] tasks, the goal and the plan files are
-//! [`CHILDREN_CHECKPOINT`].
+//! [`CHILDREN_CHECKPOINT`]. The starts of Brindle's own MCP server, their
+//! tokens and last calls (`agents-mcp-server`, decision 5) are
+//! [`TOOLS_STATE`], under 8 KiB.
 //! [`LARGEST_CHECKPOINT`] sums them.
 //!
 //! **Every other bound and its home**: `TEXT_CHUNK`, `ITEM_LIMIT`,
@@ -147,7 +149,7 @@ use super::reduce::{MAX_OPTION_ID, MAX_OPTION_NAME};
 use super::rpc::MAX_WAITING;
 use super::scan::MAX_METHOD;
 use crate::usage::{MAX_SPENT, MAX_TEXT as USAGE_TEXT};
-use super::reduce::MAX_OPEN_OUTPUTS;
+use super::reduce::{MAX_LAST_CALLS, MAX_OPEN_OUTPUTS, MAX_SERVER_NAME};
 use super::reduce::attach::EMBED_LIMIT;
 
 /// The most the log keeps, measured (`agents-sessions` decision 14, each
@@ -763,8 +765,9 @@ pub const CHILDREN_CHECKPOINT: usize = MAX_FULL_LOGS * (2 * CHILD_LOG_LIMIT + CH
 
 /// The most a whole checkpoint of a reachable session encodes to (I2):
 /// the log and the rest of the state, the plans, held and dismissed,
-/// within [`PLANS_LIMIT`] together (`agents-plans`, decision 12), and the
-/// subagents, tasks, goal and plan files ([`CHILDREN_CHECKPOINT`]).
+/// within [`PLANS_LIMIT`] together (`agents-plans`, decision 12), the
+/// subagents, tasks, goal and plan files ([`CHILDREN_CHECKPOINT`]), and the
+/// starts of Brindle's MCP server ([`TOOLS_STATE`]).
 pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + PLANS_LIMIT
     + MAX_LINE
@@ -776,7 +779,16 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + 2 * ANCHORS_LIMIT
     + CHILDREN_CHECKPOINT
     + LISTS_STATE
+    + TOOLS_STATE
     + STATE_PARTS) as u64;
+
+/// The most the state's `tools` encodes to (OpenSpec change
+/// `agents-mcp-server`, decision 5): two starts, each with its token's 32
+/// digits, its server's [`MAX_SERVER_NAME`] name escaped, two flags, and
+/// [`MAX_LAST_CALLS`] calls of a 20-digit number and [`MAX_SEND_FILES`]
+/// answers of at most 12 bytes with their quotes and comma.
+pub const TOOLS_STATE: usize =
+    2 * (32 + 2 * MAX_SERVER_NAME + 96 + MAX_LAST_CALLS * (MAX_SEND_FILES * 12 + 64)) + 64;
 
 // I1: one event fits either frame with its envelope, and the largest of
 // each row is within `MAX_EVENT`.
@@ -881,9 +893,11 @@ mod tests {
     use super::super::plain;
     use super::super::envelope::Id;
     use super::super::reduce::{
-        AgentSession, Command, CommandEvent, Input, OpenOutput, Terminal, greeted, step,
+        AgentSession, Command, CommandEvent, Input, LastCalls, Missing, OpenOutput, Starts, Terminal, Told, ToolStart,
+        Tools, greeted, step,
     };
     use super::*;
+    use brindle_remote_protocol::tools::{FileAnswer, ToolToken};
     use brindle_term_core::shell_integration::PathStyle;
     use brindle_transcript::LimitHit;
     use std::collections::BTreeMap;
@@ -1286,6 +1300,38 @@ mod tests {
             .collect();
         session.keys = (0..MAX_OPTIONS).map(|n| (id(n), OptionKey::Config { id: id(n) })).collect();
         session.modes = (0..MAX_OPTIONS).map(|n| (id(n), quotes(MAX_OPTION_ID))).collect();
+        session.tools = largest_tools();
+    }
+
+    /// Two starts of Brindle's MCP server with every field at its bound.
+    fn largest_tools() -> Tools {
+        let start = |n: u8| ToolStart {
+            token: ToolToken::new([n; 16]),
+            server: quotes(MAX_SERVER_NAME),
+            seen: false,
+            judged: false,
+            calls: LastCalls(
+                (0..MAX_LAST_CALLS as u64)
+                    .map(|n| Told { call: u64::MAX - n, files: vec![FileAnswer::NotFound; MAX_SEND_FILES] })
+                    .collect(),
+            ),
+        };
+        Tools::On(Starts { now: Some(start(1)), next: Some(start(2)), missing: Missing::Unsaid })
+    }
+
+    /// `agents-mcp-server`, decision 5: the largest `tools` a session keeps
+    /// is within its part of the sum, which isn't loose either.
+    #[test]
+    fn the_largest_tools_fit_their_part() {
+        let mut session = AgentSession::ready_for_test();
+        let encoded = |session: &AgentSession| checkpoint::encode(session).expect("it fits").bytes;
+        let without = encoded(&session).len();
+        session.tools = largest_tools();
+        let with = encoded(&session);
+        let back = checkpoint::decode(&with, Instant::now()).expect("it reads");
+        assert_eq!(back.tools(), session.tools());
+        let added = with.len() - without;
+        assert!(added <= TOOLS_STATE && added > TOOLS_STATE * 3 / 4, "{added} of {TOOLS_STATE}");
     }
 
     /// The sums design decision 4 states, pinned so a change to a bound
@@ -1306,9 +1352,11 @@ mod tests {
         // its login and total (`agents-billing-plan`, under 6 KiB more),
         // and one more request out (`agents-prompt-ghost-text-send-now`):
         // 68,160,997 with four subagent logs, and sixty short ones more
-        // (`agents-breadcrumb-menus`).
-        assert_eq!(LARGEST_CHECKPOINT, 85_003_237);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 15_660_059);
+        // (`agents-breadcrumb-menus`), and Brindle's MCP server's starts
+        // (`agents-mcp-server`).
+        assert_eq!(TOOLS_STATE, 5_440);
+        assert_eq!(LARGEST_CHECKPOINT, 85_003_237 + 5_440);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 15_654_619);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.

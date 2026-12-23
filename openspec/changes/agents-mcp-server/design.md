@@ -224,7 +224,7 @@ A worker looks at one call's files, on the places the file searches share, at mo
 
 **Rate:** 30 calls in 10 minutes for a session, a clear and a new start included. Beyond that the tool says to try later. The count is the core's memory only, so a core restart starts it again. A call that is only repeated for its answer doesn't count.
 
-**The checkpoint:** two starts of a token and 8 calls of 20 answers each add under 8 KiB to `LARGEST_CHECKPOINT`, which is 85,003,237 bytes since `agents-breadcrumb-menus`, of 100,663,296. An entry at its bounds is far under the largest entry the logs already allow for, so the logs' part doesn't change.
+**The checkpoint:** two starts of a token and 8 calls of 20 answers each add 5,440 bytes to `LARGEST_CHECKPOINT`, which was 85,003,237 since `agents-breadcrumb-menus` and is 85,008,677, of 100,663,296. An entry at its bounds is far under the largest entry the logs already allow for, so the logs' part doesn't change.
 
 ### 12. When the tool isn't there
 

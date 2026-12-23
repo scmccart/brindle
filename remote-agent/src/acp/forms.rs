@@ -1119,6 +1119,32 @@ pub enum PromptPart<'a> {
     },
 }
 
+/// The MCP server a session's start names (OpenSpec change
+/// `agents-mcp-server`, decision 3): one the agent starts itself, over
+/// stdio, as its child. Its environment holds the start's token, so `Debug`
+/// prints the variables' names alone.
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpServer {
+    pub name: String,
+    /// An absolute path on the agent's host.
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { name, command, args, env } = self;
+        let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("McpServer")
+            .field("name", name)
+            .field("command", command)
+            .field("args", args)
+            .field("env", &names)
+            .finish()
+    }
+}
+
 /// A line the reducer asks to be written to the agent, which the session's
 /// dialect encodes: one of the core's requests by its id (from `Rpc`), a
 /// notification, or an answer to one of the agent's requests.
@@ -1136,8 +1162,8 @@ pub enum Request<'a> {
     },
     /// Logs in with the login method `method` (`agents-login`).
     Authenticate { id: u64, method: &'a str },
-    /// A new conversation in `cwd` (already absolute), with no MCP servers,
-    /// and `directories` (absolute) as more roots of its file system scope
+    /// A new conversation in `cwd` (already absolute), with no MCP server
+    /// but Brindle's own, when `server` is it, and `directories` (absolute) as more roots of its file system scope
     /// when there are any: the session's attachments directory, for an
     /// agent that offers them (OpenSpec change `agents-prompt-context`,
     /// decision 6).
@@ -1148,10 +1174,11 @@ pub enum Request<'a> {
         cwd: &'a str,
         directories: &'a [String],
         suggestions: Suggestions,
+        server: Option<&'a McpServer>,
     },
-    /// Continues conversation `session` in `cwd` (its own directory), with
-    /// no MCP servers, as [`Continued`] says, and `directories` and
-    /// `suggestions` as [`Request::NewSession`] has them.
+    /// Continues conversation `session` in `cwd` (its own directory), as
+    /// [`Continued`] says, and `directories`, `suggestions` and `server` as
+    /// [`Request::NewSession`] has them.
     Continue {
         id: u64,
         how: Continued,
@@ -1159,6 +1186,7 @@ pub enum Request<'a> {
         cwd: &'a str,
         directories: &'a [String],
         suggestions: Suggestions,
+        server: Option<&'a McpServer>,
     },
     /// A prompt for conversation `session`: its parts in order, the user's
     /// text first (`agents-prompt-context`, decision 6).

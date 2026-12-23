@@ -703,7 +703,8 @@ impl Session {
                     .offering(spawn.terminals.then_some(&spawn.env))
                     .reading(&spawn.env)
                     .suggesting(spawn.suggestions)
-                    .billed(spawn.billing),
+                    .billed(spawn.billing)
+                    .with_tools(spawn.tools),
                 )),
                 0,
                 0,

@@ -538,6 +538,9 @@ impl Step<'_> {
     /// requests answered only when it runs on. The ids keep counting. The
     /// turn is each caller's to decide.
     fn close_process(&mut self, why: String, closing: Closing) {
+        // No start of it takes files any more (`agents-mcp-server`,
+        // decision 4).
+        self.s.tools.closed();
         // A rewind, fork, archive or rename out is answered with why
         // (`agents-air-session-management`).
         for req in self.s.rpc.forget_managed() {
@@ -671,7 +674,8 @@ impl Step<'_> {
         };
         let (conversation, log, origin) = match start {
             Start::New => {
-                let line = self.s.rpc.new_session(&self.s.cwd, &directories, self.s.suggestions);
+                let server = self.tool_server();
+                let line = self.s.rpc.new_session(&self.s.cwd, &directories, self.s.suggestions, server.as_ref());
                 self.agent(AgentState::starting_in(StartStage::Opening));
                 self.s.phase = Phase::Creating {
                     greeting,
@@ -689,7 +693,8 @@ impl Step<'_> {
                     .transcript
                     .conversation()
                     .map_or_else(|| self.s.cwd.clone(), |conversation| conversation.cwd.clone());
-                let line = self.s.rpc.new_session(&cwd, &directories, self.s.suggestions);
+                let server = self.tool_server();
+                let line = self.s.rpc.new_session(&cwd, &directories, self.s.suggestions, server.as_ref());
                 self.agent(AgentState::starting_in(StartStage::Opening));
                 self.s.phase = Phase::Creating {
                     greeting,
@@ -709,7 +714,14 @@ impl Step<'_> {
         let line = match choose(log, greeting.continuation) {
             Choice::Resume => {
                 self.agent(AgentState::starting_in(StartStage::Continuing));
-                let line = self.s.rpc.resume(&conversation.id, &conversation.cwd, &directories, self.s.suggestions);
+                let server = self.tool_server();
+                let line = self.s.rpc.resume(
+                    &conversation.id,
+                    &conversation.cwd,
+                    &directories,
+                    self.s.suggestions,
+                    server.as_ref(),
+                );
                 self.s.phase = Phase::Resuming {
                     greeting,
                     conversation: conversation.id,
@@ -723,7 +735,14 @@ impl Step<'_> {
                     self.notice(NoticeLevel::Info, NoticeWeight::Normal, REPLAY_SHOWN.to_owned());
                 }
                 self.agent(AgentState::starting_in(StartStage::Continuing));
-                let line = self.s.rpc.load(&conversation.id, &conversation.cwd, &directories, self.s.suggestions);
+                let server = self.tool_server();
+                let line = self.s.rpc.load(
+                    &conversation.id,
+                    &conversation.cwd,
+                    &directories,
+                    self.s.suggestions,
+                    server.as_ref(),
+                );
                 self.s.phase = Phase::Loading {
                     greeting,
                     conversation: conversation.id,
@@ -753,6 +772,7 @@ impl Step<'_> {
     /// after `initialize`, after a login that interrupted a list, or after
     /// the agent refused the conversation chosen, with its `message`.
     fn wait_for_choice(&mut self, greeting: Greeting, message: Option<String>) {
+        self.s.tools.not_opened();
         self.s.phase = Phase::Choosing { greeting };
         self.agent(AgentState::Choosing {
             message: message.map(bound),
@@ -1072,6 +1092,7 @@ impl Step<'_> {
         offered: Offered,
         opened: Opened,
     ) {
+        self.s.tools.opened();
         let restores = match opened {
             Opened::New => {
                 // The kept values are the new conversation's from here on.
@@ -1170,6 +1191,7 @@ impl Step<'_> {
             version: greeting.version,
             steering: greeting.steering,
         });
+        self.say_tools_missing();
         self.mark(Moment::Started);
         // A continued conversation shows its limits before its first
         // prompt (`agents-usage-codex`, decision 4).

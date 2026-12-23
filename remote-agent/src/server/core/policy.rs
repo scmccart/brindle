@@ -698,7 +698,8 @@ pub(super) fn agent_checkpoint_due(at: AgentCheckpoint, since: u64) -> bool {
             | Moment::Answered
             | Moment::Dismissed
             | Moment::Read
-            | Moment::Rewound,
+            | Moment::Rewound
+            | Moment::Tools,
         ))
         | AgentCheckpoint::StepDown
         | AgentCheckpoint::Detach => true,
@@ -3923,6 +3924,7 @@ mod tests {
             Moment::Dismissed,
             Moment::Read,
             Moment::Rewound,
+            Moment::Tools,
         ];
         for moment in moments {
             assert!(agent_checkpoint_due(AgentCheckpoint::Stepped(Some(moment)), 0), "{moment:?}");

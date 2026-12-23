@@ -180,6 +180,7 @@ impl Step<'_> {
         offered: Offered,
         clearing: Clearing,
     ) {
+        self.s.tools.opened();
         let cwd = self
             .s
             .transcript

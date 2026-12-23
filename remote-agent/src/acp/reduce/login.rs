@@ -55,6 +55,7 @@ impl Step<'_> {
     /// `-32000` to a start request (decision 17): the agent waits for a
     /// login, after which `then` goes on.
     pub(super) fn login_required(&mut self, error: &RpcError, greeting: Greeting, then: AfterLogin) {
+        self.s.tools.not_opened();
         self.needs_login(Login {
             greeting,
             message: bound(clean(&error.message)),

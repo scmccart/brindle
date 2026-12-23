@@ -85,6 +85,10 @@ mod screen;
 #[allow(dead_code)]
 mod sent;
 mod sessions;
+// So is what the core decides of a tool's connection, until task 4.3
+// accepts one.
+#[allow(dead_code)]
+mod tools;
 mod usage;
 
 use std::collections::{BTreeMap, HashMap};

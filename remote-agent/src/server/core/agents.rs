@@ -474,6 +474,21 @@ impl Agent {
         }
     }
 
+    /// This agent given Brindle's own MCP server, or not, as its profile
+    /// says (`SPAWN_AGENT`'s `tools`; OpenSpec change `agents-mcp-server`,
+    /// decision 7).
+    pub(super) fn with_tools(mut self, tools: bool) -> Self {
+        self.set_tools(tools);
+        self
+    }
+
+    /// Sets what [`Agent::with_tools`] sets, as a restart says.
+    pub(super) fn set_tools(&mut self, tools: bool) {
+        if let Some(acp) = self.running() {
+            acp.set_tools(tools);
+        }
+    }
+
     /// Sets what [`Agent::offering`] sets; logged when an environment too
     /// large to keep withholds them.
     pub(super) fn offer_terminals(&mut self, env: Option<&BTreeMap<String, String>>) {
@@ -735,7 +750,10 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
         | Input::Spent(_)
         | Input::Tick
         | Input::Files { .. }
-        | Input::Quota(_) => return false,
+        | Input::Quota(_)
+        | Input::ToolSeen { .. }
+        | Input::ToolSent(_)
+        | Input::ToolLooked { .. } => return false,
     };
     fault::holds(bytes, marker)
 }
@@ -1267,15 +1285,19 @@ impl<L: EventLoop> Core<L> {
         };
         let session_cwd = session.meta.cwd.clone();
         if let Some(agent) = session.agent() {
-            let (cwd, billing) = match &agent.acp {
-                Acp::Running(acp) => (acp.transcript().conversation().map(|c| c.cwd.clone()), acp.billing()),
-                Acp::Adopting { .. } => (None, client::BillingSetting::Auto),
+            let (cwd, billing, tools) = match &agent.acp {
+                Acp::Running(acp) => (
+                    acp.transcript().conversation().map(|c| c.cwd.clone()),
+                    acp.billing(),
+                    acp.tools().is_on(),
+                ),
+                Acp::Adopting { .. } => (None, client::BillingSetting::Auto, false),
             };
             agent.clear_restart = cwd
                 .or(session_cwd)
                 .filter(|_| !clear.command.is_empty())
                 .map(|cwd| LoginRestart {
-                    restart: clear.restart(billing, false),
+                    restart: clear.restart(billing, tools),
                     cwd,
                 });
         }
@@ -1657,6 +1679,9 @@ impl<L: EventLoop> Core<L> {
             managed,
             turn_began,
             turn_ended,
+            // No tool process connects yet, so none waits for it
+            // (`agents-mcp-server`, task 4.4 sends it after the checkpoint).
+            tool: _,
         } = output;
         // What the agent reported for the usage ledger (`agents-usage-ledger`).
         self.fold_usage(id, usage);
@@ -2186,6 +2211,7 @@ impl<L: EventLoop> Core<L> {
         let offer = restart.restart.terminals.then(|| restart.restart.env.clone());
         let suggestions = restart.restart.suggestions;
         let billing = restart.restart.billing;
+        let tools = restart.restart.tools;
         // Its own files are read from where its new environment says
         // (`agents-usage-codex`, decision 7).
         let env = restart.restart.env.clone();
@@ -2199,6 +2225,7 @@ impl<L: EventLoop> Core<L> {
             agent.offer_terminals(offer.as_ref());
             agent.set_suggestions(suggestions);
             agent.set_billing(billing);
+            agent.set_tools(tools);
         }
     }
 

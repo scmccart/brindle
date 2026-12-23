@@ -71,6 +71,7 @@ impl Step<'_> {
         // For the process's quota watch (`agents-quota-status`, decision
         // 4), before a waiting prompt starts the next turn.
         self.out.turn_ended = true;
+        self.judge_tools();
         // By any ending: Codex writes the turn's limits before its answer
         // (`agents-usage-codex`, decision 4 and capture C2).
         self.ask_read();
