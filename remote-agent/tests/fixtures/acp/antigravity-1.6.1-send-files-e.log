@@ -1,0 +1,10 @@
+c>a	{"method":"initialize"}
+a>c	{"answer":"initialize","session":null,"ms":181,"result":{"agentInfo":{"name":"Antigravity ACP Server","version":"1.6.1"},"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":["additionalDirectories","close","fork","list","load","resume"]}}
+c>a	{"method":"session/new","session":null,"server":"t1"}
+mcp	{"event":"start","server":"t1","console":false}
+mcp	{"event":"method","server":"t1","method":"server/discover"}
+mcp	{"event":"method","server":"t1","method":"initialize","version":"2025-11-25","client":"antigravity-client","clientVersion":"?"}
+mcp	{"event":"method","server":"t1","method":"notifications/initialized"}
+mcp	{"event":"method","server":"t1","method":"tools/list"}
+a>c	{"answer":"session/new","session":null,"ms":1614,"made":"s1"}
+mcp	{"event":"end","server":"t1"}

@@ -1066,7 +1066,8 @@ def fields(run):
     for line in run.log.lines:
         way, _, text = line.partition("\t")
         if way == "a>c" and '"tool_call' in text:
-            walk(json.loads(text)["params"]["update"], [])
+            # A permission request holds its call elsewhere.
+            walk(json.loads(text)["params"].get("update", {}), [])
     return ", ".join(sorted(found)) or "none"
 
 
@@ -1118,7 +1119,7 @@ def continued(run, agent, method, session, cwd):
         way, _, text = line.partition("\t")
         if way != "a>c" or '"tool_call' not in text:
             continue
-        update = json.loads(text)["params"]["update"]
+        update = json.loads(text)["params"].get("update", {})
         if update.get("toolCallId") == "other" or update.get("name") in OTHERS:
             continue
         parts.update(key for key in ("name", "_meta", "title", "rawInput", "status") if key in update)
@@ -1217,7 +1218,9 @@ def case_h(run):
     server = Server(run, cwd, "pictures")
     session = agent.open(cwd, server)
     agent.turn(session, "SUBAGENT")
-    agent.quiet(5)
+    # A background subagent outlives the turn: wait for its call, 3 minutes at most.
+    agent.pump(lambda: used(run, server) > 0, 180 * run.pace)
+    agent.quiet(10)
     own, all_calls = agent.of(session, TOOL), agent.of(None, TOOL)
     asked = [at == session for at, _, ours in agent.asked if ours]
     run.result("H: the call's conversation; the permission request's session", "%s; %s" % (
@@ -1499,7 +1502,9 @@ def fake_agent():
     def chart(session):
         update(session, sessionUpdate="tool_call", toolCallId="run-%d" % next(numbers), title="python " + leak, kind="execute",
                rawInput={"command": leak})
-        subprocess.run([sys.executable, "-I", "make_chart.py"], cwd=sessions[session]["cwd"], capture_output=True, check=False)
+        # No stdin of ours: on Windows a child given a pipe that is being read hangs as it starts.
+        subprocess.run([sys.executable, "-I", "make_chart.py"], cwd=sessions[session]["cwd"], capture_output=True, check=False,
+                       stdin=subprocess.DEVNULL)
 
     remote = {"on": False}
 
