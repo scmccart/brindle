@@ -10,6 +10,8 @@
 //! reorder anything. This module only chooses words, so the heading, a row's
 //! description, the plain text and the dump's lines say one thing.
 
+use std::collections::BTreeSet;
+
 use brindle_term_core::shell_integration::PathStyle;
 
 use crate::agent::transcript::{Entry, EntryId, SentFiles, SentState};
@@ -223,11 +225,13 @@ impl ChatModel {
     /// listed once, where it was sent last. None for an agent on a remote.
     pub fn sent_choices(&self, place: &Place) -> Vec<SentChoice> {
         let mut choices: Vec<SentChoice> = Vec::new();
+        // An agent may have sent any number, and this is on the UI thread.
+        let mut listed: BTreeSet<String> = BTreeSet::new();
         for (entry, held) in self.shown_entries().unwrap_or_default().iter().rev() {
             let Entry::Sent { files, .. } = held else { continue };
             for row in rows(files, place) {
                 let Some(at) = self.sent_at(self.shown_which(), *entry, &row) else { continue };
-                if !choices.iter().any(|own| own.at.path == at.path) {
+                if listed.insert(at.path.clone()) {
                     choices.push(SentChoice { name: row.name, at });
                 }
             }
