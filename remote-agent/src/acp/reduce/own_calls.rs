@@ -702,6 +702,35 @@ mod tests {
         }
     }
 
+    /// Claude's request need not name the tool. One that does names it as
+    /// the call did, or it is the person's.
+    #[test]
+    fn a_request_of_claudes_that_names_a_tool_names_this_one() {
+        let named = |name: Value, record: Value| {
+            let meta = json!({"claudeCode": {"toolName": name}, "jetbrains": {"air": {"version": 1, "mcp": record}}});
+            with(asking(CLAUDE), "/toolCall/_meta", meta)
+        };
+        let ours = json!(format!("mcp__{SERVER}__{TOOL}"));
+        let record = json!({"server": SERVER, "tool": TOOL});
+        for (name, record, allowed) in [
+            (ours.clone(), record.clone(), true),
+            (json!("Bash"), record.clone(), false),
+            (json!("mcp__other__send_files"), json!({"server": "other", "tool": TOOL}), false),
+            (json!([ours.clone()]), record.clone(), false),
+            (ours.clone(), json!({"server": SERVER, "tool": "other"}), false),
+            (ours, json!({"server": SERVER}), false),
+        ] {
+            let mut agent = working(CLAUDE);
+            agent.feed(&update(opening(CLAUDE, SERVER, TOOL)));
+            let out = agent.feed(&request(7, &named(name.clone(), record.clone())));
+            if allowed {
+                assert_eq!(written(&out), [chosen(7, "once")]);
+            } else {
+                assert_waits(&agent, &out, &format!("{name} {record}"));
+            }
+        }
+    }
+
     /// A parsed object shows the last of two equal keys, so the line is
     /// asked: in the request, and in the line that opened the call.
     #[test]

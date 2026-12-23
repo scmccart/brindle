@@ -11,7 +11,7 @@ use brindle_remote_protocol::serde_json::{Map, Number, Value};
 use brindle_transcript::{
     ChildEnd, CompactionFacts, CompactionStatus, ContextUsage, Continuation, Exit,
     Failure as FailureRecord, FieldKind, FormValue, GoalAction, ImageType, Location, LoginMethod, MessagePhase,
-    PermissionKind, Plan, SessionOption, SlashCommand, StopReason, TaskKind, TaskState, ToolHint,
+    PermissionKind, Plan, PlanItem, SessionOption, SlashCommand, StopReason, TaskKind, TaskState, ToolHint,
     ToolKind, ToolStatus,
 };
 
@@ -917,6 +917,13 @@ pub struct ToolDetail {
     pub parent: Option<String>,
     /// ExitPlanMode's `rawInput.planFilePath` (decision 11).
     pub plan_file: Option<String>,
+    /// Antigravity's `update_steps` (OpenSpec change
+    /// `agents-antigravity-steps`): the call's structured `name` is
+    /// `update_steps` and `rawInput.steps` is a list of items that each
+    /// have a non-empty string title and a status of `pending`,
+    /// `in_progress` or `done`. The whole list, as sent, not yet bounded or
+    /// cleaned; `None` for any other call, or one that differs in any way.
+    pub steps: Option<Vec<PlanItem>>,
     /// What it says of an MCP tool, in each agent's way of saying it
     /// (OpenSpec change `agents-mcp-server`, decision 8).
     pub mcp: McpWays,
@@ -981,6 +988,7 @@ impl Default for ToolDetail {
             backgrounded: false,
             parent: None,
             plan_file: None,
+            steps: None,
             mcp: McpWays::default(),
         }
     }
