@@ -10,7 +10,7 @@ use crate::acp::air::{AirRecord, Presentation};
 use crate::acp::envelope::Id;
 use crate::acp::forms::{OptionKind, Patch, Request, ToolChange, ToolDetail};
 use crate::acp::limits::{FIELD_LIMIT, MAX_PERMISSION_NAME, MAX_PERMISSION_OPTIONS};
-use crate::acp::rpc::{self, Ask};
+use crate::acp::rpc::{self, Ask, Cancelled};
 
 use super::lifecycle::Phase;
 use super::text::{bound, cut_at, sendable_id};
@@ -305,18 +305,37 @@ impl Step<'_> {
         }
     }
 
+    /// The requests an earlier core's cut left awaited (`cut`), found as the
+    /// session was adopted: their answers go out, after a checkpoint that no
+    /// longer awaits them, and a turn only they blocked goes on. The log has
+    /// nothing of them to change. A prompt waiting for the turn isn't sent
+    /// here, since its attachments are read again only after the adoption,
+    /// which asks for a tick.
+    pub(super) fn cut_unanswered(&mut self, cut: Vec<Cancelled>) {
+        for cancelled in cut {
+            self.out.stdin.extend(cancelled.answer);
+        }
+        self.unblock_turn();
+        self.mark(Moment::Answered);
+    }
+
     /// With nothing left waiting on a person, a blocked turn works again
     /// (or, with no prompt out, is idle, and a prompt waiting in the slot
     /// is sent: `agents-form-elicitation` decision 14).
     pub(super) fn unblock(&mut self) {
-        if self.s.rpc.waiting().is_empty() && *self.s.transcript.turn() == TurnState::Blocked {
-            if self.prompt_awaited() {
-                self.turn(TurnState::Working);
-            } else {
-                self.turn(TurnState::Idle);
-                self.send_waiting();
-            }
+        if self.unblock_turn() && !self.prompt_awaited() {
+            self.send_waiting();
         }
+    }
+
+    /// The turn half of [`Step::unblock`]; whether the turn was unblocked.
+    fn unblock_turn(&mut self) -> bool {
+        if !self.s.rpc.waiting().is_empty() || *self.s.transcript.turn() != TurnState::Blocked {
+            return false;
+        }
+        let state = if self.prompt_awaited() { TurnState::Working } else { TurnState::Idle };
+        self.turn(state);
+        true
     }
 
     pub(super) fn answer(&mut self, entry: EntryId, option: Option<String>) -> Result<(), Refused> {

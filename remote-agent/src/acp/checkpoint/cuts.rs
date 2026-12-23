@@ -5,6 +5,8 @@
 //! the reducer through random steps, cuts among them, and reads a
 //! checkpoint after every one.
 
+use std::collections::BTreeSet;
+
 use brindle_remote_protocol::client::Reply;
 use brindle_remote_protocol::serde_json::{Value, json};
 use brindle_transcript::{Entry, EntryId};
@@ -21,6 +23,10 @@ struct Run {
     agent: Agent,
     stored: Stored,
     asked: BTreeMap<String, usize>,
+    /// The requests of the processes that ended, which nothing may answer:
+    /// the next process never made them. How many were answered.
+    ended: BTreeSet<String>,
+    answered_late: usize,
     /// How many of the answers chose an option, and how many the person
     /// did.
     selected: usize,
@@ -49,6 +55,8 @@ impl Run {
             stored: Stored::whole(&agent.s),
             agent,
             asked: BTreeMap::new(),
+            ended: BTreeSet::new(),
+            answered_late: 0,
             selected: 0,
             chosen: 0,
             n: 0,
@@ -105,6 +113,7 @@ impl Run {
         let ends = matches!(input, Input::Exited { .. });
         let out = self.agent.step(input);
         for line in sent(&out.stdin) {
+            self.answered_late += usize::from(line["id"].as_str().is_some_and(|id| self.ended.contains(id)));
             let Some(answers) = line["id"].as_str().and_then(|id| self.asked.get_mut(id)) else {
                 continue;
             };
@@ -125,7 +134,7 @@ impl Run {
         }
         // No process is left to answer (`process R19`).
         if ends || matches!(self.agent.s.phase, Phase::Restarting { .. } | Phase::Refused) {
-            self.asked.clear();
+            self.ended.extend(std::mem::take(&mut self.asked).into_keys());
         }
         self.stored.saw(out)
     }
@@ -378,8 +387,8 @@ impl Run {
 
     /// What the session writes now reads back as it is, whole and, when
     /// `chained`, as the holder's chain of records; each request is either
-    /// open or answered once; and nothing was allowed that the person
-    /// didn't.
+    /// open or answered once, and never once its process ended; and nothing
+    /// was allowed that the person didn't.
     fn check(&mut self, chained: bool) -> Result<(), String> {
         let session = &self.agent.s;
         let same = |read: Result<AgentSession, Unreadable>, how: &str| {
@@ -412,6 +421,9 @@ impl Run {
             if *answers != want {
                 return Err(format!("{id} got {answers} answers, not {want}"));
             }
+        }
+        if self.answered_late > 0 {
+            return Err(format!("{} requests of a process that ended were answered", self.answered_late));
         }
         if self.selected != self.chosen {
             return Err(format!("{} requests were allowed, the person allowed {}", self.selected, self.chosen));

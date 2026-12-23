@@ -28,14 +28,15 @@ use crate::acp::reduce::{
     ReplayEnd, Restart, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
     kept_from_value, kept_to_value, tool_index,
 };
-use crate::acp::rpc::{Ask, Purpose, Rpc, Waiting};
+use crate::acp::rpc::{Ask, Cancelled, Purpose, Rpc, Waiting};
 use crate::acp::share::{EMPTY_ROOM, Slot};
 use crate::acp::limits::ANCHORS_LIMIT;
-use crate::acp::reduce::{Anchors, UsageFacts, anchor_bound, anchor_weight};
+use crate::acp::reduce::{Anchors, REWOUND, UsageFacts, anchor_bound, anchor_weight};
 use crate::acp::air::{AgentAir, GoalControl};
 use brindle_transcript::GoalAction;
 use crate::usage::{MAX_TEXT, Origin, RunId};
 
+use super::Restored;
 use super::format::{Limited, Unreadable};
 
 /// `events` with each run of `Appended`s to one entry merged into as few
@@ -883,7 +884,7 @@ fn rpc_value(rpc: &Rpc) -> Value {
 }
 
 /// The checkpoint's list of the waiting requests of kind `ask`.
-fn ask_name(ask: Ask) -> &'static str {
+pub(super) fn ask_name(ask: Ask) -> &'static str {
     match ask {
         Ask::Permission => "permissions",
         Ask::Question => "questions",
@@ -907,6 +908,34 @@ fn waiting_shown(entry: &Entry) -> Option<Ask> {
         | Entry::Failure(_)
         | Entry::Compaction { .. } => None,
     }
+}
+
+/// Whether the request awaited at `entry` is one a clear or a rewind took
+/// from `log` without answering it, as a core did before this one: it cut
+/// the entries and went on awaiting their requests. Only what such a core
+/// could have written counts.
+///
+/// - A clear: the entry is one it took. A trim answers what it takes, so
+///   after one no earlier request is left.
+/// - A rewind, by an agent that `rewinds` (a request awaited is the running
+///   process's, whose greeting said so): the entry is past the notice it
+///   left, or past a later clear or trim that took the notice. Its id may be
+///   another entry's by now, but not an open request's, which would be the
+///   one awaited there.
+fn cut_unanswered(log: &Transcript, rewinds: bool, entry: EntryId) -> bool {
+    let first = log.entries().next().map_or(log.next_id(), |(id, _)| id);
+    if entry < first {
+        return log.dropped() == 0 && log.cleared_through().is_some_and(|through| entry <= through);
+    }
+    if !rewinds || log.entry(entry).and_then(waiting_shown).is_some() {
+        return false;
+    }
+    let notice_may_be_gone = log.cleared_through().is_some() || log.dropped() > 0;
+    notice_may_be_gone
+        || log
+            .entries()
+            .take_while(|(id, _)| *id < entry)
+            .any(|(_, kept)| matches!(kept, Entry::Notice { text, .. } if text == REWOUND))
 }
 
 /// A state's bytes as its JSON object.
@@ -1131,14 +1160,16 @@ impl Folded {
 }
 
 /// The session the last record's `state` holds, with the log folded
-/// already and what the chain `folded` leaves.
+/// already and what the chain `folded` leaves, and the requests taken out of
+/// it because an earlier core cut their entries unanswered
+/// ([`cut_unanswered`]).
 pub(super) fn restore(
     state: &Map<String, Value>,
     transcript: Transcript,
     child_logs: BTreeMap<ThreadId, Transcript>,
     folded: Folded,
     now: Instant,
-) -> Result<AgentSession, Unreadable> {
+) -> Result<Restored, Unreadable> {
     let acp = number(state, "acp")?;
     let dialect = Dialect::from_version(acp)
         .map_err(|Unsupported { version }| Unreadable::Acp { version })?;
@@ -1388,6 +1419,9 @@ pub(super) fn restore(
             });
         }
     }
+    let unanswered: Vec<EntryId> =
+        rpc.waiting().keys().copied().filter(|entry| cut_unanswered(&transcript, air.rewind, *entry)).collect();
+    let cut: Vec<Cancelled> = unanswered.into_iter().filter_map(|entry| rpc.cancel_one(entry)).collect();
     for (entry, waiting) in rpc.waiting() {
         if transcript.entry(*entry).and_then(waiting_shown) != Some(waiting.ask) {
             return Err(Unreadable::Entry {
@@ -1437,7 +1471,7 @@ pub(super) fn restore(
     // The conversation's is the process's last (`agents-billing-plan`,
     // decision 9).
     let login = transcript.conversation().and_then(|conversation| conversation.details.login.clone());
-    Ok(AgentSession {
+    let session = AgentSession {
         transcript,
         rpc,
         process: Process {
@@ -1500,7 +1534,8 @@ pub(super) fn restore(
         quota: None,
         quota_offered: false,
         login,
-    })
+    };
+    Ok(Restored { session, cut })
 }
 
 /// The state's `slot` (OpenSpec change `agents-shared-process`, decision
