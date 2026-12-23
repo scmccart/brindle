@@ -34,6 +34,8 @@
 //!   header row bold with a line under it, a line between body rows, each
 //!   column aligned from its [`ColumnAlign`], cells wrapping.
 //!
+//! Brindle addition (G38): `Response::on_copy_table`, a header above each table's head, inside its frame, on the `sidebar` surface, holding at its end two ghost `Copy Markdown` and `Copy HTML` buttons that ask the owner and take no focus.
+//!
 //! **Texts.** Every paragraph, heading, table cell and code block's code is
 //! a [`SelectableText`] (OpenSpec change `agents-chat-selection`), numbered
 //! in the walk [`text_leaves`] gives. A selectable response
@@ -81,12 +83,13 @@ use gpui::{
     TextRun, UnderlineStyle, Window, canvas, div, point, prelude::FluentBuilder, px, rems,
 };
 
-use crate::components::code_block::{CodeBlock, OnCopy};
+use crate::components::Button;
+use crate::components::code_block::{CodeBlock, OnCopy, pointer_only};
 use crate::components::tooltip::Tooltip;
 use crate::icon::Icon;
-use crate::primitives::hit_targets::hit_targets_enabled;
+use crate::primitives::hit_targets::{HitTargetExt, hit_targets_enabled};
 use crate::primitives::selectable::{SelectableText, SelectionFrame, TextPress};
-use crate::style::{CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE, checkbox_style, popover_style};
+use crate::style::{ButtonSize, ButtonVariant, CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE, checkbox_style, popover_style};
 use crate::theme::{ActiveTheme, Tokens};
 
 /// One block of rich text.
@@ -810,12 +813,45 @@ type OnLink = Rc<dyn Fn(&InlineLink, Modifiers, &mut Window, &mut App) + 'static
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResponseTarget {
     CopyCode { block: usize, index: usize },
+    /// A table's copy button in one format: the `index`-th table of the
+    /// block, counting every table drawn in document order, nested ones and
+    /// the pieces of a split table included (a button shows on a whole
+    /// table or a first piece only).
+    CopyTable { block: usize, index: usize, format: TableFormat },
     /// Recorded as the box of the link's first character, so its centre
     /// lies over the link.
     Link { block: usize, index: usize },
     /// Recorded as the box of the citation's first character, as a link.
     Citation { block: usize, index: usize },
 }
+
+/// The form a table is copied in (Brindle addition G38).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TableFormat {
+    Markdown,
+    Html,
+}
+
+impl TableFormat {
+    /// The button's label: also its accessible name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Markdown => "Copy Markdown",
+            Self::Html => "Copy HTML",
+        }
+    }
+}
+
+/// What the owner is asked when a table's copy button is pressed: which
+/// table, as [`ResponseTarget::CopyTable`] numbers it, and in which form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TableCopy {
+    pub block: usize,
+    pub index: usize,
+    pub format: TableFormat,
+}
+
+type OnCopyTable = Rc<dyn Fn(TableCopy, &mut Window, &mut App) + 'static>;
 
 /// How the owner names a response's parts.
 type NameTarget = Rc<dyn Fn(ResponseTarget) -> SharedString + 'static>;
@@ -848,6 +884,7 @@ pub struct Response {
     link_modifiers: Modifiers,
     on_link: Option<OnLink>,
     on_copy_code: Option<OnCopy>,
+    on_copy_table: Option<OnCopyTable>,
     on_citation: Option<OnCitation>,
     on_citation_hover: Option<OnCitationHover>,
     open_citation: Option<CitationKey>,
@@ -870,6 +907,7 @@ impl Response {
             link_modifiers: Modifiers::none(),
             on_link: None,
             on_copy_code: None,
+            on_copy_table: None,
             on_citation: None,
             on_citation_hover: None,
             open_citation: None,
@@ -993,6 +1031,18 @@ impl Response {
         self.on_copy_code = Some(Rc::new(on_copy));
         self
     }
+
+    /// Draws a header above each table's head, inside its frame, with two
+    /// ghost buttons at its end, `Copy Markdown` and `Copy HTML` (Brindle
+    /// addition G38). A press calls this with the table and the form; the
+    /// component writes no clipboard. The buttons are pointer-only, as a
+    /// code block's copy button is, so the owner gives the keyboard its own
+    /// path. A split table's first piece has the header and its other
+    /// pieces none. Without this, no table has a header.
+    pub fn on_copy_table(mut self, on_copy: impl Fn(TableCopy, &mut Window, &mut App) + 'static) -> Self {
+        self.on_copy_table = Some(Rc::new(on_copy));
+        self
+    }
 }
 
 /// The walk over a response's blocks, with what every block needs.
@@ -1015,6 +1065,7 @@ struct Draw<'a> {
     open_link_tooltip: Option<LinkKey>,
     on_link: Option<OnLink>,
     on_copy: Option<OnCopy>,
+    on_copy_table: Option<OnCopyTable>,
     on_citation: Option<OnCitation>,
     on_citation_hover: Option<OnCitationHover>,
     open_citation: Option<CitationKey>,
@@ -1026,6 +1077,7 @@ struct Draw<'a> {
     /// links and citations came before, for [`ResponseTarget`]s.
     top: usize,
     codes: usize,
+    tables: usize,
     links: usize,
     cites: usize,
 }
@@ -1129,7 +1181,46 @@ impl Draw<'_> {
             .into_any_element()
     }
 
+    /// A table's header (Brindle addition G38): the two copy buttons at its
+    /// end, wrapping onto lines when the table is narrow, on the sidebar
+    /// surface as Streamdown's table wrapper has. The buttons take no focus,
+    /// and a press on them moves none.
+    fn table_header(&self, index: usize) -> Option<AnyElement> {
+        let on_copy = self.on_copy_table.clone()?;
+        let block = self.top;
+        let button = |format: TableFormat, selector: &'static str, key: &str| {
+            let on_copy = on_copy.clone();
+            let id = ElementId::Name(format!("response-table-{block}-{index}-{key}").into());
+            let name = self.name_target.as_ref().map(|name| name(ResponseTarget::CopyTable { block, index, format }));
+            let button = Button::new(id, format.label())
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .on_click(move |_, window, cx| on_copy(TableCopy { block, index, format }, window, cx))
+                .maybe_hit_target(name);
+            pointer_only(selector, button)
+        };
+        Some(
+            div()
+                .debug_selector(|| "response-table-header".into())
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .gap_1()
+                .p_1()
+                .w_full()
+                .bg(self.t.sidebar)
+                .child(button(TableFormat::Markdown, "response-table-copy-markdown", "markdown"))
+                .child(button(TableFormat::Html, "response-table-copy-html", "html"))
+                .into_any_element(),
+        )
+    }
+
     fn table(&mut self, table: &Table) -> AnyElement {
+        // Every table counts, headed or not: the owner's `index` is its
+        // place among the block's tables.
+        let index = self.tables;
+        self.tables += 1;
+        let header = table.piece().edges().head.then(|| self.table_header(index)).flatten();
         let width = table.width();
         let columns = u16::try_from(width).unwrap_or(u16::MAX);
         let piece = table.piece();
@@ -1163,6 +1254,8 @@ impl Draw<'_> {
         }
         let radius = self.t.radius_md();
         div()
+            .flex()
+            .flex_col()
             .w_full()
             .min_w_0()
             .border_l_1()
@@ -1171,6 +1264,7 @@ impl Draw<'_> {
             .when(edges.top, |d| d.border_t_1().rounded_t(radius))
             .when(edges.bottom, |d| d.border_b_1().rounded_b(radius))
             .overflow_hidden()
+            .children(header)
             .child(div().grid().grid_cols(columns).w_full().children(cells))
             .into_any_element()
     }
@@ -1413,6 +1507,7 @@ impl RenderOnce for Response {
             open_link_tooltip: self.open_link_tooltip,
             on_link: self.on_link,
             on_copy: self.on_copy_code,
+            on_copy_table: self.on_copy_table,
             on_citation: self.on_citation,
             on_citation_hover: self.on_citation_hover,
             open_citation: self.open_citation,
@@ -1421,6 +1516,7 @@ impl RenderOnce for Response {
             name_target: self.hit_targets.filter(|_| hit_targets_enabled(cx)),
             top: 0,
             codes: 0,
+            tables: 0,
             links: 0,
             cites: 0,
         };
@@ -1429,7 +1525,7 @@ impl RenderOnce for Response {
             .iter()
             .enumerate()
             .map(|(top, block)| {
-                (draw.top, draw.codes, draw.links, draw.cites) = (top, 0, 0, 0);
+                (draw.top, draw.codes, draw.tables, draw.links, draw.cites) = (top, 0, 0, 0, 0);
                 draw.block(block)
             })
             .collect();
@@ -2009,6 +2105,7 @@ mod tests {
                     .on_citation(move |citation, modifiers, _, _| cites.borrow_mut().push((citation.target.clone(), modifiers)))
                     .hit_targets(|target| match target {
                         ResponseTarget::CopyCode { block, index } => format!("copy-code:{block}.{index}").into(),
+                        ResponseTarget::CopyTable { block, index, format } => format!("copy-table:{block}.{index}.{format:?}").into(),
                         ResponseTarget::Link { block, index } => format!("link:{block}.{index}").into(),
                         ResponseTarget::Citation { block, index } => format!("citation:{block}.{index}").into(),
                     }),
@@ -2465,5 +2562,183 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(log.borrow().as_slice(), &[(SharedString::from("https://nextjs.org/docs/app"), Modifiers::control())]);
         assert!(cx.update(|window, cx| window.focused(cx).is_none()), "took focus");
+    }
+
+    // Table copy buttons (OpenSpec change `agents-table-copy`).
+
+    fn table(piece: Piece) -> RichBlock {
+        let cell = |text: &str| Inline::plain(text.to_string());
+        let rows = (0..3).map(|n| vec![cell(&format!("r{n}")), cell("x")]).collect();
+        RichBlock::Table(
+            Table::new(vec![ColumnAlign::Start, ColumnAlign::End], vec![cell("Name"), cell("Size")], rows).with_piece(piece),
+        )
+    }
+
+    /// A response of `blocks`, `width` wide, naming its table buttons
+    /// `table:B.K.Format`, with an owner for table copies or none, and a
+    /// focus handle it must leave focused.
+    struct Tabled {
+        blocks: Vec<Arc<RichBlock>>,
+        width: Pixels,
+        asked: Option<Rc<RefCell<Vec<TableCopy>>>>,
+        elsewhere: gpui::FocusHandle,
+    }
+
+    impl Render for Tabled {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::primitives::hit_targets::clear_hit_targets(window, cx);
+            let response = Response::new("response", self.blocks.iter().cloned()).hit_targets(|target| match target {
+                ResponseTarget::CopyTable { block, index, format } => format!("table:{block}.{index}.{format:?}").into(),
+                ResponseTarget::CopyCode { block, index } => format!("copy-code:{block}.{index}").into(),
+                ResponseTarget::Link { block, index } => format!("link:{block}.{index}").into(),
+                ResponseTarget::Citation { block, index } => format!("citation:{block}.{index}").into(),
+            });
+            let response = match self.asked.clone() {
+                Some(asked) => response.on_copy_table(move |copy, _, _| asked.borrow_mut().push(copy)),
+                None => response,
+            };
+            div()
+                .track_focus(&self.elsewhere)
+                .w(self.width)
+                .child(response)
+        }
+    }
+
+    type Asked = Rc<RefCell<Vec<TableCopy>>>;
+
+    fn open_tables(
+        blocks: Vec<RichBlock>,
+        width: Pixels,
+        owner: bool,
+    ) -> (Asked, gpui::FocusHandle, &'static mut VisualTestContext) {
+        let app: &'static mut TestAppContext = Box::leak(Box::new(test_support::app()));
+        app.update(crate::primitives::hit_targets::enable_hit_targets);
+        let asked: Asked = Rc::default();
+        let held = owner.then(|| asked.clone());
+        let blocks = blocks.into_iter().map(Arc::new).collect();
+        let (host, cx) = app.add_window_view(move |_, cx| Tabled { blocks, width, asked: held, elsewhere: cx.focus_handle() });
+        let elsewhere = cx.update(|_, cx| host.read(cx).elsewhere.clone());
+        cx.update(|window, cx| window.focus(&elsewhere, cx));
+        cx.run_until_parked();
+        (asked, elsewhere, cx)
+    }
+
+    fn named(cx: &mut VisualTestContext) -> Vec<(String, Bounds<Pixels>)> {
+        let records = cx.update(|window, cx| crate::primitives::hit_targets::hit_targets(window, cx));
+        let mut named: Vec<_> = records.iter().map(|r| (r.name.to_string(), r.bounds)).collect();
+        named.sort_by(|a, b| a.0.cmp(&b.0));
+        named
+    }
+
+    /// The spec's "Asked of the owner": with two tables, a press on the
+    /// second one's `Copy HTML` asks once, for the second, as HTML; one on
+    /// the first's `Copy Markdown` asks for the first; focus stays.
+    #[test]
+    fn a_press_on_a_tables_button_asks_the_owner_for_that_table_and_form() {
+        let quote = RichBlock::Quote(vec![RichBlock::Paragraph(Inline::plain("q")), table(Piece::Whole), table(Piece::Whole)]);
+        let (asked, elsewhere, cx) = open_tables(vec![table(Piece::Whole), quote], px(400.), true);
+        let names: Vec<String> = named(cx).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(
+            names,
+            ["table:0.0.Html", "table:0.0.Markdown", "table:1.0.Html", "table:1.0.Markdown", "table:1.1.Html", "table:1.1.Markdown"]
+        );
+        let at = |cx: &mut VisualTestContext, name: &str| named(cx).into_iter().find(|(n, _)| n == name).expect(name).1.center();
+        let second = at(cx, "table:1.1.Html");
+        cx.simulate_click(second, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(asked.borrow().as_slice(), &[TableCopy { block: 1, index: 1, format: TableFormat::Html }]);
+        let first = at(cx, "table:0.0.Markdown");
+        cx.simulate_click(first, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(asked.borrow()[1], TableCopy { block: 0, index: 0, format: TableFormat::Markdown });
+        assert_eq!(asked.borrow().len(), 2);
+        assert!(cx.update(|window, _| elsewhere.is_focused(window)), "a press moved focus");
+    }
+
+    /// The spec's "A table drawn in pieces": only the first has the
+    /// buttons, and every table is counted in its index.
+    #[test]
+    fn only_a_whole_table_or_a_first_piece_has_the_header() {
+        let blocks = vec![table(Piece::First), table(Piece::Middle), table(Piece::Last)];
+        let (_, _, cx) = open_tables(blocks, px(400.), true);
+        let names: Vec<String> = named(cx).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["table:0.0.Html", "table:0.0.Markdown"]);
+        let (_, _, cx) = open_tables(vec![table(Piece::Middle), table(Piece::Last)], px(400.), true);
+        assert!(named(cx).is_empty());
+        assert!(cx.debug_bounds("response-table-header").is_none());
+        // Within one block, a headless piece still takes its place in the
+        // count, so the owner's `index` is the table's place in the block.
+        let list = RichBlock::List {
+            kind: ListKind::Bullet,
+            items: vec![
+                ListItem { task: None, blocks: vec![table(Piece::Middle)] },
+                ListItem { task: None, blocks: vec![table(Piece::Whole)] },
+            ],
+        };
+        let (_, _, cx) = open_tables(vec![list], px(400.), true);
+        let names: Vec<String> = named(cx).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["table:0.1.Html", "table:0.1.Markdown"]);
+    }
+
+    /// The spec's "No owner": the tables are drawn as before, with no
+    /// header above the head.
+    #[test]
+    fn without_an_owner_a_table_has_no_header() {
+        let (_, _, with) = open_tables(vec![table(Piece::Whole)], px(400.), true);
+        let headed = with.debug_bounds("response-cell 0,0").expect("drawn");
+        let (_, _, without) = open_tables(vec![table(Piece::Whole)], px(400.), false);
+        assert!(without.debug_bounds("response-table-header").is_none());
+        assert!(named(without).is_empty());
+        let plain = without.debug_bounds("response-cell 0,0").expect("drawn");
+        let header = with.debug_bounds("response-table-header").expect("drawn");
+        // The header sits above the head inside the frame, and is all the
+        // difference.
+        assert_eq!(headed.top() - plain.top(), header.size.height);
+        assert_eq!(headed.size, plain.size);
+    }
+
+    /// The spec's "A narrow zone": at 160 px both buttons show whole,
+    /// wrapped one under the other, inside the table's frame; wide, they sit
+    /// side by side at the header's end.
+    #[test]
+    fn both_buttons_show_whole_in_a_narrow_table_and_sit_at_the_end_in_a_wide_one() {
+        let (_, _, cx) = open_tables(vec![table(Piece::Whole)], px(160.), true);
+        let (header, markdown, html) = (
+            cx.debug_bounds("response-table-header").expect("header"),
+            cx.debug_bounds("response-table-copy-markdown").expect("markdown"),
+            cx.debug_bounds("response-table-copy-html").expect("html"),
+        );
+        for button in [markdown, html] {
+            assert!(header.contains(&button.origin) && header.contains(&point(button.right() - px(1.), button.bottom() - px(1.))), "{button:?} not in {header:?}");
+        }
+        assert!(html.top() >= markdown.bottom(), "one under the other: {markdown:?} {html:?}");
+        // The label is whole: wider than its characters at the smallest
+        // size a character can be drawn, with the button's padding around it.
+        let labels = TableFormat::Markdown.label().len().max(TableFormat::Html.label().len()) as f32;
+        assert!(markdown.size.width > px(labels * 6.), "the label shows whole: {markdown:?}");
+        let (_, _, cx) = open_tables(vec![table(Piece::Whole)], px(600.), true);
+        let (header, markdown, html) = (
+            cx.debug_bounds("response-table-header").expect("header"),
+            cx.debug_bounds("response-table-copy-markdown").expect("markdown"),
+            cx.debug_bounds("response-table-copy-html").expect("html"),
+        );
+        assert!((markdown.top() - html.top()).abs() < px(0.5), "side by side: {markdown:?} {html:?}");
+        assert!(markdown.right() <= html.left());
+        assert!((header.right() - px(4.) - html.right()).abs() < px(1.), "at the end: {header:?} {html:?}");
+    }
+
+    /// The buttons take no keyboard focus and are named for assistive
+    /// technology by their visible words.
+    #[test]
+    fn the_buttons_are_named_for_what_they_copy_and_take_no_focus() {
+        use crate::components::button::button_semantics;
+        for format in [TableFormat::Markdown, TableFormat::Html] {
+            let label = SharedString::from(format.label());
+            assert_eq!(button_semantics(None, None, Some(&label)).name, Some(label));
+        }
+        let (_, elsewhere, cx) = open_tables(vec![table(Piece::Whole)], px(400.), true);
+        // No tab stop: tab goes nowhere, so focus stays where it was.
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, _| elsewhere.is_focused(window)), "tab moved focus onto a button");
     }
 }

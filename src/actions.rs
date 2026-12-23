@@ -205,6 +205,11 @@ actions!(
         /// Copies the last code block of the agent's latest message that
         /// has one.
         CopyLastCodeBlock,
+        /// Copies the last table of the agent's latest message that has
+        /// one as Markdown (OpenSpec change `agents-table-copy`).
+        CopyLastTableMarkdown,
+        /// The same, as plain HTML.
+        CopyLastTableHtml,
         /// Opens every thought when one is closed, else closes them all.
         ToggleAgentThoughts,
         /// Opens every step group when one is closed, else closes them all
@@ -342,6 +347,8 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("copy_queued_prompt", Some("Copy Queued Prompt"), || Box::new(CopyQueuedPrompt)),
     ("copy_last_agent_message", Some("Copy Last Agent Message"), || Box::new(CopyLastAgentMessage)),
     ("copy_last_code_block", Some("Copy Last Code Block"), || Box::new(CopyLastCodeBlock)),
+    ("copy_last_table_markdown", Some("Copy Last Table as Markdown"), || Box::new(CopyLastTableMarkdown)),
+    ("copy_last_table_html", Some("Copy Last Table as HTML"), || Box::new(CopyLastTableHtml)),
     ("toggle_agent_thoughts", Some("Toggle Agent Thoughts"), || Box::new(ToggleAgentThoughts)),
     ("toggle_agent_steps", Some("Toggle Agent Steps"), || Box::new(ToggleAgentSteps)),
     ("agent_previous_tool_call", Some("Previous Tool Call"), || Box::new(AgentPreviousToolCall)),
@@ -1168,6 +1175,25 @@ mod tests {
         assert!(ACTIONS.iter().all(|(name, _, _)| *name != "toggle_agent_tool_details"));
         let bindings = default_bindings();
         for action in [&AgentPreviousToolCall as &dyn Action, &AgentNextToolCall] {
+            assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
+        }
+    }
+
+    /// `agents-table-copy` 2.1: the two table commands are in the palette by
+    /// their labels, named in the config as `copy_last_table_*`, with no
+    /// default key (the keymap lists only what the user binds).
+    #[test]
+    fn the_last_table_commands_are_listed_with_no_key() {
+        let listed: Vec<(&str, Option<&str>)> =
+            ACTIONS.iter().filter(|(name, _, _)| name.starts_with("copy_last_table")).map(|(name, label, _)| (*name, *label)).collect();
+        assert_eq!(
+            listed,
+            [("copy_last_table_markdown", Some("Copy Last Table as Markdown")), ("copy_last_table_html", Some("Copy Last Table as HTML"))]
+        );
+        let labels: Vec<&str> = palette_commands().iter().map(|(label, _)| *label).collect();
+        assert!(labels.contains(&"Copy Last Table as Markdown") && labels.contains(&"Copy Last Table as HTML"));
+        let bindings = default_bindings();
+        for action in [&CopyLastTableMarkdown as &dyn Action, &CopyLastTableHtml] {
             assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
         }
     }

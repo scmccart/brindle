@@ -46,6 +46,30 @@ pub(crate) fn table_pieces() -> Vec<(&'static str, Arc<RichBlock>)> {
     ]
 }
 
+/// A small table, whole, for the copy buttons' header (OpenSpec change
+/// `agents-table-copy`).
+pub(crate) fn copy_table() -> Arc<RichBlock> {
+    let text = |s: &str| Inline::plain(s.to_string());
+    Arc::new(RichBlock::Table(Table::new(
+        vec![ColumnAlign::Start, ColumnAlign::End],
+        vec![text("Page"), text("Load")],
+        vec![vec![text("Home"), text("310 ms")], vec![text("Settings"), text("190 ms")]],
+    )))
+}
+
+/// `copy_table` as a response whose buttons log what they were asked and
+/// are named `{name}:{Format}` as hit targets.
+fn copy_table_response(name: &'static str, log: impl Fn(String, &mut App) + 'static) -> Response {
+    Response::new(name, [copy_table()])
+        .on_copy_table(move |copy, _, cx| log(format!("table:{}.{}.{:?}", copy.block, copy.index, copy.format), cx))
+        .hit_targets(move |target| match target {
+            brindle_ui::ResponseTarget::CopyTable { format, .. } => format!("{name}:{format:?}").into(),
+            brindle_ui::ResponseTarget::CopyCode { .. }
+            | brindle_ui::ResponseTarget::Link { .. }
+            | brindle_ui::ResponseTarget::Citation { .. } => SharedString::default(),
+        })
+}
+
 pub(crate) fn demo_response() -> Vec<Arc<RichBlock>> {
     let plain = RunStyle::default();
     let strong = RunStyle { strong: true, ..plain };
@@ -141,6 +165,7 @@ impl Gallery {
         };
         let weak = cx.weak_entity();
         let (on_link, on_copy, on_block_copy) = (log(&weak), log(&weak), log(&weak));
+        let (on_wide, on_narrow) = (log(&weak), log(&weak));
         // Selectable within one text, as an agent zone's first step: a press
         // anchors, a double click takes the word, a drag moves the head.
         self.response_frame.clear();
@@ -227,7 +252,15 @@ impl Gallery {
                             .child(recorded(block, "code-block", &self.records))
                             .child(div().flex().flex_col().children(table_pieces().into_iter().map(|(name, piece)| {
                                 recorded(Response::new(name, [piece]), name, &self.records)
-                            }))),
+                            })))
+                            // A whole table with its copy buttons, in this
+                            // column and in a 160px one.
+                            .child(recorded(copy_table_response("table-copy-wide", on_wide), "table-copy:wide", &self.records))
+                            .child(
+                                div()
+                                    .w(px(160.))
+                                    .child(recorded(copy_table_response("table-copy-narrow", on_narrow), "table-copy:narrow", &self.records)),
+                            ),
                     ),
             )
             .child(div().text_size(px(12.)).text_color(t.muted_foreground).child(format!(
@@ -285,6 +318,47 @@ pub(crate) async fn response_selects(c: &mut Checker) -> Check {
         matches!(selection, Some((1, 0, head)) if head > 0),
         "a drag over the first paragraph selected {selection:?}"
     );
+    Ok(())
+}
+
+/// OpenSpec change `agents-table-copy`: a table's two buttons sit in a
+/// header above its head, inside its frame, side by side at its end; in a
+/// 160px column both show whole, one under the other, inside the frame.
+pub(crate) async fn table_copy_header_places_its_buttons(c: &mut Checker) -> Check {
+    let wide = c.reveal("table-copy:wide").await?;
+    let (markdown, html) = (c.hit_target("table-copy-wide:Markdown")?, c.hit_target("table-copy-wide:Html")?);
+    ensure!(
+        wide.contains(&markdown.origin) && wide.contains(&html.origin),
+        "the buttons ({markdown:?}, {html:?}) aren't inside the frame {wide:?}"
+    );
+    ensure!((markdown.top() - html.top()).abs() <= HALF && markdown.right() <= html.left(), "side by side in a wide table: {markdown:?} {html:?}");
+    ensure!(html.top() < wide.top() + wide.size.height / 2., "the buttons aren't in a header above the rows: {html:?} in {wide:?}");
+    let narrow = c.reveal("table-copy:narrow").await?;
+    let (markdown, html) = (c.hit_target("table-copy-narrow:Markdown")?, c.hit_target("table-copy-narrow:Html")?);
+    for button in [markdown, html] {
+        ensure!(
+            narrow.contains(&button.origin) && narrow.contains(&point(button.right() - px(1.), button.bottom() - px(1.))),
+            "{button:?} isn't whole inside the narrow table {narrow:?}"
+        );
+    }
+    ensure!(html.top() >= markdown.bottom(), "wrapped, one under the other: {markdown:?} {html:?}");
+    Ok(())
+}
+
+/// A press on a table's button asks the owner for that table in that form
+/// and leaves focus where it was.
+pub(crate) async fn table_copy_press(c: &mut Checker) -> Check {
+    c.focus("behind").await?;
+    c.reveal("table-copy:wide").await?;
+    let (markdown, html) = (c.hit_target("table-copy-wide:Markdown")?, c.hit_target("table-copy-wide:Html")?);
+    c.press(center(html)).await?;
+    c.press(center(markdown)).await?;
+    let log = c.with(|gallery, _, _| gallery.response_log.clone())?;
+    ensure!(
+        log.ends_with(&["table:0.0.Html".to_string(), "table:0.0.Markdown".to_string()]),
+        "the buttons told the gallery {log:?}"
+    );
+    ensure!(c.focused_name("behind")?, "a press on a copy button moved focus");
     Ok(())
 }
 

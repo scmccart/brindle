@@ -2,42 +2,58 @@
 
 ## Context
 
-See proposal.md for why. What matters from the code and the specs:
+See proposal.md for why, and for why this is two changes. What matters from the code, the specs, and the captures:
 
 - `acp/v1/encode.rs` writes `"mcpServers":[]` in `session/new`, `session/load`, `session/resume`, and `session/fork`. All agents must take stdio servers (ACP schema 1.22.0).
 - Advertised beyond stdio, in the captured `initialize` answers: HTTP by Claude, Codex, Copilot, and the newest Antigravity; MCP over ACP by Claude and Codex only, and the schema marks it unstable.
-- A stdio server given in `session/new` has worked with Claude once: `scripts/capture-air.py`'s `mcp-skill` scenario. Its call carries `_meta.claudeCode.toolName: "mcp__capture__echo"`, `name`, and, with AIR, `_meta.jetbrains.air.mcp: { server, tool }`. No such capture exists for the other agents.
+- **One capture has a stdio server** given in `session/new`: `claude-agent-acp-0.115.1-air-mcp-skill.log`. Its call carries `name` and `_meta.claudeCode.toolName` (`mcp__capture__echo`), `_meta.jetbrains.air.mcp: { server, tool }`, and the title `capture: echo`. The input comes in a later `tool_call_update` that has no name. No such capture exists for the other agents.
+- **In that capture Claude called `ToolSearch` first.** Claude Code [defers MCP tools](https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search) by default: at the start it knows a tool's name and its server's `instructions`, not its description. A tool can ask to be loaded upfront with `_meta["anthropic/alwaysLoad"]`.
+- `acp/air.rs` already reads the AIR record into `ToolHint::Mcp { server, tool }`, for any agent.
 - The core listens on one socket or pipe, checks that a peer runs as its user before reading, and closes a connection that sends no `HELLO` within 5 s.
 - **Any process of the user can already connect to the core** and drive every session. The agent is such a process.
 - A fork is made in the source's process, then closed and loaded again for its own zone (`agents-shared-process`, decision 8).
+- `SendUserFile` is [documented](https://code.claude.com/docs/en/tools-reference) as needing the desktop app, Remote Control, or a cloud session. With Remote Control its files pass through Anthropic's servers.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- The same tool for every agent, local or remote, on Linux and Windows.
+- The same tool for every agent, local or remote, on Linux and Windows, and no other source of sent files.
 - A file always lands in the conversation whose agent sent it.
+- The agent and the person are told the truth: what is shown, and what isn't and why.
 - Nothing the tool does gives an agent access it didn't have.
 - A failure of the tool never fails the session.
 
 **Non-Goals:**
+- Reading any agent's own file-sending tool.
 - Protecting the server from the user's own processes. The socket's owner check is that boundary, and this change leaves it where it is.
+- Copying files, showing pictures, or bringing a remote's files over: `agents-sent-files`.
 
 ## Layers
 
 | Part | Kind | Where |
 | --- | --- | --- |
+| `Entry::Sent`, `SentFile`, its limits, `Event::SentLooked` | pure | `transcript/src/{event,sent}.rs` |
+| The tool protocol's messages | pure codec | `remote-protocol/src/tools.rs` |
 | MCP messages and what each gets as an answer | pure | `remote-agent/src/server/mcp/protocol.rs` |
 | Reading stdin, calling the core, writing stdout | shell | `remote-agent/src/server/mcp.rs` |
-| The tool protocol's messages | pure codec | `remote-protocol/src/tools.rs` |
-| Which server a session is given; whether a permission is its own tool's | pure reducer | `acp/reduce/tools_server.rs` |
-| Rate limits, repeated calls, which session a token names | pure | `server/core/tools.rs` |
-| The connection, and starting the copies | shell | `server/core/clients.rs`, and `agents-sent-files`' copy worker |
+| Which server a start names; whether a permission is its own tool's; which conversation a send goes to; a replayed send | pure reducer | `acp/reduce/tools_server.rs`, `acp/reduce/sent.rs` |
+| An agent's structured tool name and input | pure, v1's names only there | `acp/v1/decode.rs`, form in `acp/forms.rs` (`ports R14`) |
+| Which session a token names, repeated calls, the rate | pure | `server/core/tools.rs` |
+| Which path may be opened, what a found file becomes | pure | `server/core/sent.rs` |
+| The connection, and the worker that looks at files | shell | `server/core/clients.rs`, `server/core/sent_files.rs` |
+| Following a path's links | seam | `server/platform/{unix,windows}/files.rs` |
+| Rows, and what a press does | GPUI-free model | `src/agent/model/sent.rs` |
+| Showing a file in its folder | seam | `src/links.rs`, "opening links" |
 
-`server/mcp` is a role beside the core and the holder. It names neither, and uses `server/conn.rs` and `server/platform/` (`ports R5`, `R15`).
+`server/mcp` is a role beside the core and the holder. It names neither, and uses `server/conn.rs` and `server/platform/` (`ports R5`, `R15`). The new whole pure modules join `fcis`'s table and `PURE_MODULES`.
 
 ## Decisions
 
-### 1. Transport: stdio
+### 1. One source, for every agent
+
+Decided by the user on 2026-12-22. Reading Claude's `SendUserFile` was planned first and is dropped: it covers one agent, only while Remote Control is on, and it meant two ways into one feature, each with its own decoding, capture, and rules. A `SendUserFile` call stays an ordinary tool line.
+
+### 2. Transport: stdio
 
 | | stdio | HTTP on localhost | MCP over ACP |
 | --- | --- | --- | --- |
@@ -50,7 +66,7 @@ See proposal.md for why. What matters from the code and the specs:
 
 Stdio is the one that covers every agent. MCP over ACP is better for the agents that have it, and `protocol.rs` answers messages without knowing where they came from, so it can be added when it is stable.
 
-### 2. What the agent is told
+### 3. What the agent is told
 
 ```json
 { "name": "brindle-3f9c2a1b",
@@ -59,16 +75,23 @@ Stdio is the one that covers every agent. MCP over ACP is better for the agents 
            {"name": "BRINDLE_TOOLS_TOKEN", "value": "<32 hex digits>"} ] }
 ```
 
-- It goes in `session/new`, `session/load`, and `session/resume`, for each session on a shared process separately. A clear's `session/new` names the same one. `session/fork` stays empty, because the fork is loaded again with its own.
+- It goes in `session/new`, `session/load`, and `session/resume`, for each session on a shared process separately. `session/fork` stays empty, because the fork is loaded again with its own. A session that only lists conversations opens none, so it gets none.
 - **The command** is the core's own image, its path taken when the core starts. On Windows that is the per-build copy, so an install is never blocked. The core checks that the file exists each time, and leaves the server out with a log line when it doesn't.
 - **An old copy:** a session's agent runs under its holder, whose build's copy stays while the holder does. The one gap is an agent restarting the server from a copy pruned since. The tool then fails as any missing server does, until the agent is started again.
 - Whether a session gets the server isn't part of the shared process's key: it is a session's list, not the process's.
 
-### 3. The token names the session; it isn't a lock
+### 4. The token names a start; it isn't a lock
 
-The core makes 128 random bits for each session each time its agent starts, and keeps them in the session's state. It says which conversation a call belongs to. It stops a mix-up between sessions, and a tool process left over from an earlier run.
+The core makes 128 random bits for **each `session/new`, `session/load`, and `session/resume` it writes**, and keeps them in the session's state. They say which conversation a call belongs to. They stop a mix-up between sessions, and a tool process left over from an earlier start.
 
-It is not a defence against the user's own processes, since those can already use the core's socket. So it isn't treated as a password, but it isn't scattered either:
+```
+Tools = Off | NoProgram | Given { now: Start, next: Option<Start> }
+Start { token: ToolToken, seen: bool, calls: LastCalls }
+```
+
+**A clear** has two: `now`, and `next` for the `session/new` under way. The cut makes `next` the only one, and a clear that fails drops it. So an old conversation's agent, or a background task of it that still runs, can't put files into the new one. Agents without `session/close` keep the old MCP server running, which is how that would happen.
+
+The token is not a defence against the user's own processes, since those can already use the core's socket. So it isn't treated as a password, but it isn't scattered either:
 
 | Place | Who can see it |
 | --- | --- |
@@ -78,139 +101,229 @@ It is not a defence against the user's own processes, since those can already us
 | The session's checkpoint | in the holder's memory, never on disk |
 | Logs, dumps, the transcript, `sessions` output | never: `ToolToken`'s `Debug` prints `[token]`, and the ACP line isn't logged |
 
-It is never on a command line. A new agent start makes the old one useless, as does the session's end.
+It is never on a command line.
 
-### 4. The tool protocol
+### 5. The tool protocol
 
 The tool process speaks its own small protocol on the core's socket, version 1, negotiated as the others are (`process R4`):
 
 - `TOOL_HELLO { versions, token, build }` in place of `HELLO`, answered by `TOOL_WELCOME { version }` or `ERROR`.
-- `TOOL_SEND { req, call, files, caption }`, answered by `TOOL_SENT { req, files: [{ path, shown | why }] }` or `ERROR`.
+- `TOOL_SEND { call, files, caption }`, answered by `TOOL_SENT { files: [Shown | NotShown(why)] }`, in the order given, or `ERROR`.
 
 A tool connection isn't a client. It can send nothing else, sees no session, isn't counted when the core decides to exit, and doesn't change who has a session attached. At most 2 are open for a session.
 
-**It connects for each call.** The process keeps no connection, so a core restart or upgrade between calls needs nothing. It also connects once when it starts, to say it is there (decision 7). For a call it tries for up to 15 s, which covers an upgrade.
+**It connects for each call.** The process keeps no connection, so a core restart or upgrade between calls needs nothing. It also connects once when it starts, to say it is there (decision 8). For a call it tries for up to 15 s, which covers an upgrade.
 
-**A lost answer.** If the connection ends after `TOOL_SEND`, it sends the same `call` number once more. The core keeps the last 8 call numbers of a session with their entries, in the checkpoint, and answers a repeat with what happened the first time.
+**A lost answer.** `call` is a random 64-bit number, so a tool process that an agent restarted can't repeat an earlier one's. If the connection ends after `TOOL_SEND`, the process sends the same `call` once more. The core keeps a start's last 8 calls with their answers in the checkpoint, and answers a repeat with what happened the first time. The answers hold no paths, so 8 of them are under 2 KiB.
 
 **Versions meeting.** A tool process may be older or newer than the core. Each speaks every tool version up to its own, and an unreadable `TOOL_HELLO` is an `ERROR` that the tool reports as "Brindle can't show files right now".
 
-### 5. The MCP side
+### 6. The MCP side
 
 - One JSON object a line on stdin and stdout, at most 1 MiB a line. Logs go to stderr, with no paths or token.
 - It serves both kinds of client, as the MCP versioning page allows a server to: `initialize` for revisions up to `2025-11-25`, and `server/discover` with per-request metadata for `2026-07-28`. An unknown modern version gets `-32022` with the supported list.
 - It answers `ping`, `tools/list`, and `tools/call`. Any other request gets `-32601`; notifications are ignored; a broken line gets `-32700`; nothing panics (`railway R5`).
 - A call's failure is a result with `isError: true` that says what to change, so the model can correct itself.
 - It is written by hand over `serde_json`, which `brindle-remote-protocol` gives the helper. An MCP crate would bring an async runtime for four methods (`ports R3`).
-- It reads, calls, and answers on one thread, every wait bounded, and exits when stdin closes. It serves one peer and holds no state, so `process R8`'s readiness loop isn't used; R8 gets that written in.
+- It reads, calls, and answers on one thread, every wait bounded, and exits when stdin closes. So calls that an agent makes at once are taken in turn. Claude does make them at once for a tool marked read-only, and none of them is refused for it. It serves one peer and holds no state, so `process R8`'s readiness loop isn't used; R8 gets that written in.
 
-### 6. The tool
+### 7. The tool
 
-`send_files`, with `files` (1 to 20 paths) and `caption` (optional), annotated read-only and not open-world, since it changes nothing outside Brindle. The description to test in task 1:
+`send_files`, with `files` (1 to 20 paths) and `caption` (optional, cut at 4 KiB). It is annotated read-only and not open-world, since it changes nothing outside Brindle, and marked `anthropic/alwaysLoad`, so Claude knows it without a search first. Other agents ignore that key. The description to test in task 1:
 
-> Show files to the user in the Brindle window they are talking to you in. Images appear as pictures; other files appear as links that show the file in the user's file manager. Use it when a file is the result the user wants to see, such as a screenshot, a chart, or a report, not for files you only edited. If you also have a SendUserFile tool, use that one instead: it reaches the user's phone too, and Brindle shows its files as well. Paths are on the machine you are running on.
+> Show files to the user in the Brindle window they are talking to you in. Each file is listed in the conversation by its name. Use it when a file is the result the user wants to see, such as a screenshot, a chart, or a report, not for files you only edited. If you also have a SendUserFile tool, call both: SendUserFile reaches the user's phone, and this tool reaches the Brindle window, which doesn't show SendUserFile's files. Paths are on the machine you are running on.
 
-The result is `Shown: chart.png` or `Not shown: big.iso (over 50 MiB)`, one line a file. Never a copy's path or any contents.
+`agents-sent-files` changes its second sentence, once pictures are true.
 
-**Which conversation.** The entry goes to the conversation whose running call the core recognises as this tool (decision 7), a subagent's when exactly one has such a call, else the session's main one.
+The server's `instructions`, which Claude has from the start even when the tool is deferred:
 
-### 7. Recognising Brindle's own tool
+> The user is talking to you in Brindle. When you make a file they want to see, such as a screenshot, a chart, or a report, call send_files to show it in the conversation as well as naming its path.
+
+**With Remote Control on**, Claude is asked to call both tools, so files show on the phone and in the window. This is the default that was told to the user on 2026-12-22, who hasn't answered in words. The other way, telling Claude to choose one, leaves either the phone or the window without the file.
+
+**The answer** is one line a file: `Shown: chart.png` or `Not shown: old.png (not found, or not a readable file)`. Never a copy's path or any contents.
+
+### 8. Recognising Brindle's own tool
 
 A permission request names a tool call and has a title that the agent wrote. Titles are never read for this. A request is for Brindle's tool only when all of these hold:
 
-1. Its `toolCallId` is a call the session holds, on which the agent gave a **structured** tool name in a field that a fixture pins for that agent. For Claude that is `_meta.claudeCode.toolName`.
-2. That name is exactly `mcp__<server name>__send_files`.
-3. This session's own tool process has said it is there with the current token since this agent started.
+1. Its `toolCallId` is a call the session holds, on which the agent gave a **structured** server and tool name, in a field that a fixture pins for that agent. For Claude that is `_meta.claudeCode.toolName`, or the AIR record beside it. The decoder gives one form, `McpCall { server, tool }`, compared whole, before anything is cut.
+2. They are exactly the server name of this host and `send_files`.
+3. This start's own tool process has said it is there, with the current token (`seen`).
 4. The options hold exactly one of the kind `allow_once`. That one is chosen, never an `allow_always`.
 
-**The server's name** ends in 8 hex digits made once for each host and kept in the state directory, readable by the user alone. A repository's `.mcp.json` can't name a server the same without knowing it. It is the same for every session, so a resumed conversation finds the tool under the name it had.
+**The server's name** ends in 8 hex digits made once for each host and kept in the state directory, beside the usage ledger, readable by the user alone. A repository's `.mcp.json` can't name a server the same without knowing it. It is the same for every session, so a resumed conversation finds the tool under the name it had, and a rule the user writes for it keeps working.
 
-**If the name is known anyway**, and a server of that name replaces Brindle's, Brindle's own process never starts, and condition 3 fails. The person is asked.
+**If the name is known anyway**, and a server of that name replaces Brindle's (Claude Code connects to one server per name), Brindle's own process never starts, and condition 3 fails. The person is asked.
 
 An agent with no pinned field, or a request that fails any condition, gets the ordinary permission row. No agent is guessed at.
 
-The core decides before it tells anyone of the request, so an approved one never marks the zone blocked, notifies, or shows as a subagent's request in the main conversation (`agents-breadcrumb-menus`, `Event::Asked`). The approval is in the log as any answer, marked as Brindle's, so it can be seen on the call's line.
+The core decides before it tells anyone of the request, so an approved one never marks the zone blocked, notifies, or shows as a subagent's request in the main conversation (`agents-breadcrumb-menus`, `Event::Asked`). The request and its answer are in the log, marked as Brindle's by an optional field on the outcome, so it can be seen on the call's line.
 
-### 8. What sending a file can do
+### 9. The entry
 
-`agents-sent-files` decides what is copied: regular files only, links followed, no network or device paths, and limits. For this tool:
+```
+Entry::Sent { caption: Option<String>, files: SentFiles }
+SentFiles   = Looking { names } | Looked { files: Vec<SentFile> }
+SentFile    { name, path, state: SentState }
+SentState   = There { original: Original } | NotShown { why: NotShown }
+Original    { path: Option<String>, bytes, modified }
+NotShown    = Missing | NotAFile | Unreadable | Network | TooSlow
+```
 
-- **Any file the user can read may be sent** (the user's decision 2). It goes only to the user's own Brindle, and the agent gets no contents back.
-- **The gain for a confined agent** is one bit: whether a file its sandbox hides exists, from "not there" or "can't be read". So the tool gives one answer for both: "not found or not readable".
-- **The copies** are in the store the agent is never told of.
-- **A prompt injection** can at worst show the user an unwanted file. Nothing is opened, run, or sent on by showing it.
+`name` is the path's last component, cleaned as other names are, bidirectional overrides included. `path` is what the agent gave. `Original` is what the server saw on the handle it opened: the real path after links, the length, and the modification time in nanoseconds. A path that isn't Unicode is absent. The entry names no tool.
 
-**Rate:** 30 calls in 10 minutes and one at a time for a session. Beyond that the tool says to try later.
+**A live call** is looked at first, and the entry is added when that ends, once and complete. Until then the call's own line shows it running. The agent waits for the answer, so nothing of that conversation comes between the call and its files. When no file can be shown, no entry is added and the answer is a tool error: an agent that got a path wrong corrects itself without leaving a row behind.
 
-### 9. Remote hosts, and what restarts do
+**A replayed call** can't wait, since the rest of the replay follows at once. Its entry is added in place as `Looking`, and one `Event::SentLooked { id, files }` completes it, refused by the fold on another kind or a second time. A `Looking` entry in the log is the work still to do, so a core restart needs no other record.
 
-On a remote the relay's host runs all of it: the agent, the tool process, and the core. The files come over the connection Brindle has.
+An item on the tool call was the alternative. Tool calls sit in collapsed step groups, so the files would be hidden behind a closed line.
 
-- **Core restart or upgrade:** the token, the last calls, and whether the tool process has said it is there are in the checkpoint. Running tool processes are unaffected.
-- **Agent restart or continue:** a new token and a new tool process.
-- **Holder:** unchanged (`process R1`). The tool process is the agent's child, so it ends with it.
-- **Brindle closed:** sending works, and the entry waits in the log.
+**Which conversation.** The entry goes to the subagent whose log holds a running call that the core recognises as this tool, when exactly one does, else to the session's main conversation. An agent without structured names always sends to the main one.
 
-### 10. The setting
+### 10. Looking at a file
+
+A worker looks at one call's files, on the places the file searches share, at most two at once in the core so searches always have room, under `catch_unwind`, for at most 10 s a call. `process R8` gets the kind and its bounds. For each path:
+
+1. Resolve `~` as the agent's home and a relative path against the conversation's directory.
+2. Refuse a network or device path (`plan` in `server/core/sent.rs`): on Windows anything but a drive path. Opening `\\host\share` would send the user's credentials to that host.
+3. Follow links one at a time, at most 40, and check each target by the same rule **before** it is followed. Asking the system for the real path at once would already contact the host that a link names.
+4. Open it with `open_regular`, which refuses links, FIFOs, devices, and directories, and never waits. Take the length and the time from the handle. Nothing is read.
+
+**One answer for what can't be sent.** The person sees the exact reason on a replayed row. The agent is told one thing for missing, unreadable, and not a file: an agent whose sandbox hides a file would otherwise learn whether it exists. A network path that the agent wrote out has its own words, since that is judged by its text alone.
+
+### 11. What sending a file can do
+
+**Any file the user can read may be sent** (the user's answer of 2026-12-22). So:
+
+- **An agent acting on a prompt injection can send a file the user didn't expect**, a private key included, without a question. What happens is that a row names it in the user's own conversation, and a press shows it in the user's file manager. Nothing is opened, run, or sent on.
+- **Nothing leaves the user's machines through this tool.** The tool's answer holds no contents, so the model and its provider get nothing they didn't have. Entries go to the user's own Brindle, on this computer or over its own connection to a remote.
+- **It is no way around a file the agent can't read**, except for the one bit above, which the single answer closes.
+- **`SendUserFile` is another matter.** It is Claude Code's own, asks by Claude's own rules, and sends to Anthropic's servers. The description asks Claude to use it only where Claude already has it, and Brindle never approves it.
+
+**Rate:** 30 calls in 10 minutes for a session. Beyond that the tool says to try later.
+
+### 12. When the tool isn't there
+
+An agent may take no `mcpServers`, its user may have turned MCP off or denied the server, or the program may fail to start. The session goes on in every case; what the person and the agent see:
+
+| Case | The person | The agent |
+| --- | --- | --- |
+| `brindle_tools = false` | nothing | no tool |
+| No helper file, or no random bytes | a `detail` notice: `Brindle's file tool isn't available here`; a line in the core's log | no tool |
+| The agent never started the server | at the end of the start's first turn, one `detail` notice: `the agent didn't start Brindle's file tool, so it can't show files here` | what the agent says itself; Claude Code tells Claude which server failed, and with `agents-remote-control` its notice of that shows too |
+| The core can't be reached for 15 s | the call's line, failed | a tool error |
+| The start is over (a clear, a restart, a closed zone) | the call's line, failed | a tool error saying that Brindle no longer has this conversation |
+| An older terminal server on a remote | nothing: it doesn't know the field and names no server | no tool, until the remote's Brindle is updated |
+
+`detail` notices are hidden at the default transcript setting. A user who turned MCP off would otherwise be told of it in every conversation.
+
+**A profile whose command crosses into another system** (`wsl.exe codex-acp`, `docker exec …`, `ssh host …` as a local profile's command) runs the agent where Brindle's program isn't. The server can't start there, and the third row applies. A path from inside would mean another file here, so nothing is lost by it. A remote profile (SSH or a container) runs the whole server there, and has the tool. The README says so.
+
+### 13. Conversations that move
+
+| | What happens to sent files |
+| --- | --- |
+| Core restart, upgrade | The tokens, `seen`, and the last calls are in the checkpoint. Running tool processes are unaffected. A look that was running is asked for again by the tool process, or by its `Looking` entry. |
+| Brindle closed or crashed | Sending works, and the entry waits in the log. |
+| Agent restarted, conversation continued with its log | The entries stay. A new token and a new tool process. A muted replay adds nothing. |
+| Clear | The entries go with the rest. A new token; the old conversation's tool process is refused. |
+| Rewind | Entries after the message go. The ACP session is the same, so is the token. |
+| Fork, a conversation continued from the list, restore after a reboot | The log is new, and the agent replays the conversation. Each replayed call of Brindle's own tool that completed shows its files again, **as they are now**; one that went shows as missing. |
+| Session end | The token dies with it. |
+
+**A replayed call** is known by the same structured name as decision 8's first two conditions, and its input is read by the same decoder. No permission is involved, so a look-alike server's call could at most list a file, which any call can. An agent whose replay lacks the name or the input shows the tool's line alone. `resume` replays nothing, so nothing is shown again there, as for every other message.
+
+**The same file sent twice** makes two entries, each where it was sent. They are two things the agent said.
+
+**Holder:** unchanged (`process R1`). The tool process is the agent's child, so it ends with it.
+
+### 14. In the zone
+
+A sent-files entry ends a step group's run, as any entry that isn't a step does. It shows the caption, then one row a file: its name, its size, and for one that can't be shown, why.
+
+- **An agent on this machine:** a press, or choosing it from the keyboard, shows the file selected in its folder. If it has gone since, the row says so.
+- **An agent on a remote:** the row's description names the host and the path, `~` for the home directory (`agents-remote-home-paths`). It is no link, since its folder isn't on this computer.
+
+`src/links.rs` gets `show_in_folder`, which answers as `open` does:
+
+- **Linux** calls gpui's `App::reveal_path`: the desktop portal's `OpenDirectory`, with an activation token on Wayland. It selects the file where the desktop has a file manager that answers `org.freedesktop.FileManager1`, and opens the folder alone otherwise. Calling `FileManager1` directly would report failures, but without the token, which only gpui can get for the press, GNOME may leave the window behind Brindle's. Brindle checks that the file is there first. A desktop with no file manager is the one failure that reaches only the log, so the row's tooltip names the path.
+- **Windows** uses the Explorer call `links.rs` already has (`/select,`), which reports a failure to start, for the paths `plan` accepts today.
+- **`BRINDLE_FOLDER_OPENER`** names a program to run instead, with the file's path as its one argument. Tests record with it (gpui's test platform has `unimplemented!()` there). It isn't `BRINDLE_LINK_OPENER`: that is often a browser, which would open the file. `main` reads it once into `Settings`, as it does the other.
+
+### 15. The setting
 
 `brindle_tools = true` by default on an agent profile, an error on a terminal profile, as `share_process` is. `SPAWN_AGENT` and `AGENT_RESTART` carry `tools: bool`, left out when false (`process R5`; client protocol 4 is amended in place by the user's decision as its only consumer). It applies when an agent starts or a conversation is continued.
-
-## Failures
-
-| Failure | Where it shows |
-| --- | --- |
-| The agent can't start the server | whatever the agent reports; the session goes on |
-| No helper file, or no random bytes | a line in the core's log; the session starts without the tool |
-| The core can't be reached for 15 s | an `isError` result |
-| A bad token, or a session that ended | an `isError` result saying that Brindle no longer has this conversation |
-| A file that can't be shown | its line in the result, and its row in the entry |
 
 ## Design system
 
 | Part | Follows | Differences |
 | --- | --- | --- |
+| A sent file's row | Attachment, `sm`, https://ui.shadcn.com/docs/components, with `on_press` where it leads somewhere, and its error state | none |
+| The caption and count | the conversation's own muted text | none |
 | "Brindle tools" switch and its note | Switch, https://ui.shadcn.com/docs/components/switch, laid out as "Share agent process" | none |
 | "Allowed by Brindle" on the call's line | the tool line's existing description for a chosen option | new words only |
 
 No gap to approve.
 
-## What task 1 can change
+## What the live check can change
 
-The check runs real agents through the brindle-windows session, with a stand-in server that has decision 6's name and description, before the server is built.
+Task 1 runs real agents through the brindle-windows session, with the user's leave, against a stand-in server that has decision 7's name, description, and instructions. The request is ready to run in one sitting: `~/.cache/claude-tasks/brindle/feedback-1222/send-files-live-check.md`.
 
-| Result | What it changes |
-| --- | --- |
-| Claude, asked for a chart with Remote Control off, doesn't call the tool in most tries | Reword the description and try twice more. If it still doesn't, stop and take it to the user. |
-| With Remote Control on, Claude picks `send_files` over `SendUserFile` | Reword. If it goes on, give that session no Brindle server while `SendUserFile` is offered, which needs a way to see that. |
-| An agent doesn't start a stdio server | That agent gets none, and HTTP is looked at again for it. |
-| An agent's call has no structured tool name | That agent has no automatic approval. |
-| A project's server of the same name replaces Brindle's | Condition 3 holds as designed; the fixture becomes its test. |
-| A server given again on `session/load` starts twice, or restarts the agent's query | The list is kept the same across a load, or left out of it. |
-| A console window flashes on Windows | The role is started through a windowless launcher. |
-| The token is written to a file or a command line by an agent | Named in the security notes, and that agent's exposure is taken to the user. |
+| Question | If yes | If no |
+| --- | --- | --- |
+| Q1. Does Claude, asked to show a chart, call the tool unasked in most tries, with Remote Control off? | as designed | Reword the description and instructions and try twice more. If it still doesn't, **stop** and take it to the user: the tool would have no use. |
+| Q2. Do the other agents? | as designed | The tool stays for them, since it costs little. The README names those that rarely use it. |
+| Q3. Does each agent leave the tool alone after an ordinary edit? | as designed | Reword. |
+| Q4. With Remote Control on, does Claude call both tools? | as designed | Reword once. If it goes on choosing one, take what it chose to the user. |
+| Q5. Does each agent start a stdio server from `session/new`, and end it with itself? | as designed | It gets none, and HTTP is looked at again for it. |
+| Q6. Does the call carry a structured server and tool name, and the permission request an `allow_once`? | automatic approval for that agent | The person is asked, and a subagent's files go to the main conversation. |
+| Q7. Do two sessions on one process each get their own server and token? | as designed | The name gets a part for each session, for that agent alone; if that doesn't help either, that agent runs alone while the tool is on. |
+| Q8. Do `session/load` and `session/resume` start the server named in them, once? | as designed | The list is left out of that request for that agent, and its continued conversations have no tool. |
+| Q9. Does a replayed call carry the name and the input? | its sends show again | Only the tool's line shows after a reload, for that agent. |
+| Q10. Does a session start as usual when the server can't start? | as designed | That agent's start is tried once more with no server. |
+| Q11. Does a project's server of the same name replace Brindle's? | condition 3 holds, and the fixture becomes its test | Both run; the names in the call must then tell them apart, or that agent has no automatic approval. |
+| Q12. Does a console window show on Windows? | The role is started through a windowless launcher. | as designed |
+| Q13. Is the token in a file or on a command line after the run? | Named in the README, and that agent's exposure is taken to the user. | as designed |
+| Q14. Does a call that takes 45 s end in the client's own timeout? | The 15 s and 10 s bounds are checked against the time seen. | as designed |
+
+**What doesn't wait for it:** everything in task groups 2, 4, and 5, and in group 3 all but the tasks marked *after the check*. If Q1 ends in a stop, that work is lost, so building starts with the shared contracts and the entry, which `agents-sent-files` needs in any case.
 
 ## Risks / Trade-offs
 
-- [Two tools for the same thing on Claude] → The description, and task 1.
-- [A process for each session] → It is a small Rust binary that idles on a read. Task 5.3 measures its memory.
-- [Tool lists use context tokens in every session] → One tool with a short description, and the profile setting.
+- [Agents don't choose the tool] → The live check, first. Instructions as well as a description, and the tool loaded upfront for Claude.
+- [An injected agent lists files that the user didn't expect] → Decision 11: it reaches nobody but the user. The user accepted this for any readable file.
+- [A process for each session] → It is a small Rust binary that idles on a read. Task 6.3 measures its memory.
+- [About 200 context tokens in every session] → One tool, short texts, and the profile setting.
 - [The approval exception weakens a clear rule] → It is one tool, one call at a time, under four conditions, and `process R19` says so with its reason.
+- [A reload shows files as they are now] → The README says so. Keeping them as they were would need copies that outlast every session.
+- [A remote's files can only be read about, not reached, until the next change] → The rows say where the files are, and promise nothing more.
 
 ## Migration Plan
 
-Nothing to move. Turning `brindle_tools` off, or rolling back, leaves sent-files entries in place.
+Nothing to move. Turning `brindle_tools` off, or rolling back, leaves the entries of live sessions in place.
 
 ## Spec notes
 
-"Permission requests wait for the client's choice" is over the validator's length for a changed requirement. Its rules on options and on an agent that can no longer be answered move, word for word, into two requirements of their own. Only the exception for Brindle's own tool is new.
+Three changed requirements are over the validator's length, so parts of them move, word for word, into requirements of their own:
+
+- "Permission requests wait for the client's choice": its rules on options, and on an agent that can no longer be answered. Only the exception for Brindle's own tool is new.
+- "Continuing a conversation": its rule on the close policy. The scenarios stay where they are. Only "but Brindle's own" is new.
+- "Agent profile fields": what the command field says, and where the attachments directory is edited. Only the switch is new.
 
 ## Decisions by the user
 
-Answered on 2026-12-22, both as recommended:
+Answered on 2026-12-22:
 
-1. **Brindle approves its own `send_files` calls without asking**, one call at a time, and only when it is certain the tool is its own (decision 7). Otherwise most sends would stop and wait for a click just to show a picture.
-2. **An agent may send any file the user can read.** The file goes only to the user's own window, and screenshots and reports are often written outside the project.
+1. **One source.** "Why are we varying support for Claude with the files? I'd rather have the single mcp approach."
+2. **Brindle approves its own `send_files` calls without asking**, one call at a time, and only when it is certain the tool is its own (decision 8). Otherwise most sends would stop and wait for a click just to show a file.
+3. **An agent may send any file the user can read.** Screenshots and reports are often written outside the project.
+
+Told to the user, not answered in words:
+
+4. **With Remote Control on, Claude is asked to call both tools** (decision 7).
 
 Taken as recommended, without asking:
 
-3. **The tool is on by default** for every agent profile, with a switch to turn it off.
+5. **The tool is on by default** for every agent profile, with a switch to turn it off.
+6. **A tool that didn't start is a `detail` notice** (decision 12).
