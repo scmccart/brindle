@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{MAX_PATH, clean};
+use crate::{MAX_PATH, clean, draws_blank};
 
 /// The most files one entry lists; the tool refuses a call with more.
 pub const MAX_SENT_FILES: usize = 20;
@@ -209,35 +209,16 @@ fn shown(c: char) -> char {
 }
 
 /// Whether `c` can make one line of text read as another: a control
-/// character, a line or paragraph separator, or an invisible one that turns
-/// text (the bidirectional marks, embeddings, overrides and isolates) or
-/// hides in it, so that two names look the same (the soft hyphen, the
-/// grapheme joiner, the Hangul fillers, zero-width spaces, the word joiner
-/// and its neighbours, a byte order mark, tags, and the variation selectors
-/// past the emoji's). The joiners that Persian, Indic scripts and emoji need
-/// stay, and so do the emoji's variation selectors.
+/// character, a line or paragraph separator, or one that turns text or hides
+/// in it, so that two names look the same. It is [`draws_blank`], the one
+/// table of those, without what honest names have: the spaces, the joiners
+/// that Persian, Indic scripts and emoji need, and the emoji's variation
+/// selectors.
 fn misleads(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{ad}'
-                | '\u{34f}'
-                | '\u{61c}'
-                | '\u{115f}'
-                | '\u{1160}'
-                | '\u{180e}'
-                | '\u{200b}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}'
-                | '\u{e0100}'..='\u{e01ef}'
-        )
+    let separates = matches!(c, '\u{2028}' | '\u{2029}');
+    let space = c.is_whitespace() && !c.is_control() && !separates;
+    let joins = matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}');
+    draws_blank(c) && !space && !joins
 }
 
 /// `path`'s last component by either separator, whichever host it is on,
@@ -313,6 +294,8 @@ mod tests {
             ("/p/a\u{ad}\u{34f}.png", "a\u{fffd}\u{fffd}.png"),
             ("/p/a\u{115f}\u{1160}\u{3164}\u{ffa0}.png", "a\u{fffd}\u{fffd}\u{fffd}\u{fffd}.png"),
             ("/p/a\u{e0100}\u{e01ef}.png", "a\u{fffd}\u{fffd}.png"),
+            ("/p/a\u{2800}\u{17b4}\u{17b5}\u{180b}\u{180f}.png", "a\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}.png"),
+            ("/p/a\u{1d173}\u{1d17a}.png", "a\u{fffd}\u{fffd}.png"),
         ] {
             let sent = SentPath::new(path);
             assert_eq!(sent.name, name, "{path:?}");
@@ -320,7 +303,7 @@ mod tests {
             assert_eq!(path_refusal(path), Some(NotShown::Hidden), "{path:?}");
         }
         // What other scripts and emoji need stays, and is looked at.
-        for path in ["/p/نامه\u{200c}ها.pdf", "/p/👩\u{200d}💻.png", "/p/❤\u{fe0f}.png", "/p/한글.txt", "/p/שלום.txt", "/p/a b's \"c\".png"] {
+        for path in ["/p/نامه\u{200c}ها.pdf", "/p/👩\u{200d}💻.png", "/p/❤\u{fe0f}.png", "/p/한글.txt", "/p/שלום.txt", "/p/a b's \"c\".png", "/p/a\u{a0}b\u{202f}c\u{3000}d.png"] {
             assert_eq!(SentPath::new(path).path, path);
             assert!(plain_path(path), "{path:?}");
         }
