@@ -50,8 +50,11 @@ resvg = { version = "0.49", default-features = false }
 # which PowerShell's and the Babel JavaScript grammar need. Only parsing is
 # used, no themes. Licences: two-face MIT OR Apache-2.0, syntect MIT, onig and
 # onig_sys MIT, Oniguruma BSD-2-Clause, bincode MIT, and the grammars under
-# their own permissive ones (`packaging/grammar-notices.txt`). Only
-# `src/agent/highlight/engine.rs` names them (`tests/architecture.rs`).
+# their own licences (`packaging/grammar-notices.txt`; a few have none, design
+# decision 14). Only `src/agent/highlight/engine.rs` names them
+# (`tests/architecture.rs`). Updating `two-face`: check the new grammars for a
+# GPL licence first (SSH config's became GPL-3.0 upstream in May 2026; the
+# pinned set is from before), then regenerate the notices.
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-onig"] }
 # Oniguruma's own limits on a match's work (`engine.rs`, decision 5): the
 # crate is already locked through syntect, and no feature is turned on.

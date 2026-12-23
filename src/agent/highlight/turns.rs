@@ -92,11 +92,13 @@ impl<Id: Copy + PartialEq> Turns<Id> {
     }
 
     /// Who holds the turn.
+    #[cfg(test)]
     pub fn running(&self) -> Option<Id> {
         self.running
     }
 
     /// How many wait.
+    #[cfg(test)]
     pub fn waiting(&self) -> usize {
         self.shown.len() + self.hidden.len()
     }

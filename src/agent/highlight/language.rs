@@ -118,6 +118,7 @@ const NAMES: [Names; 34] = [
 
 impl Language {
     /// Every language.
+    #[cfg(test)]
     pub fn all() -> impl Iterator<Item = Language> {
         NAMES.iter().map(|names| names.language)
     }

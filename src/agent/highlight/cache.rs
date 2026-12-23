@@ -168,6 +168,7 @@ pub struct Job {
 
 impl Job {
     /// How many bytes of source it holds.
+    #[cfg(test)]
     pub fn bytes(&self) -> usize {
         self.items.iter().map(|item| item.work.text.len()).sum()
     }
@@ -405,6 +406,7 @@ impl HighlightCache {
     /// the job to start for it is returned, unless one is already out (then
     /// [`HighlightCache::apply`] returns it). A key not named here keeps
     /// what it has until [`HighlightCache::retain`] drops it.
+    #[cfg(test)]
     pub fn want(&mut self, wants: &[Want]) -> Option<Job> {
         self.note(wants);
         self.next_job()
@@ -663,6 +665,7 @@ impl HighlightCache {
     }
 
     /// How many keys it holds.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }

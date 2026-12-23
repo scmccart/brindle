@@ -113,6 +113,7 @@ fn indented_console_unknown_and_wordless_blocks_stay_plain_and_start_no_job() {
     f.settle();
     assert!(lights(&f.view, f.cx).iter().all(Option::is_none));
     assert_eq!(meter(f.cx).0.len(), 0, "no job was made for them");
+    assert!(!f.cx.update(|_, cx| cx.global::<Highlighter>().grammars_ready()), "nothing decoded the grammars");
 }
 
 /// Without the app's global (a window that does not highlight) nothing is
@@ -431,6 +432,60 @@ fn a_closing_fence_split_across_chunks_keeps_the_blocks_colours() {
     f.feed(&[Event::Appended { id: EntryId(2), text: "`".into() }]);
     assert!(has_keyword(&lights(&f.view, f.cx)[0]), "still coloured once the fence is closed");
     assert_eq!(meter(f.cx).0.len(), jobs, "no job for it");
+}
+
+/// The dump as `--wait-for` sees it, with the highlight lines.
+fn wait_text(f: &mut Fixture) -> String {
+    let text = f.zone.agent.read_with(f.cx, |agent, cx| {
+        agent.model().wait_text(&agent.offer(cx), &crate::links::plan_here, crate::agent::view::wall_now())
+    });
+    f.view.read_with(f.cx, |view, cx| view.annotate_dump(&text, cx))
+}
+
+/// The dump's `--- highlight` lines (task 4.5): after each code block's
+/// `--- block` line and each diff item, with the language and how far the
+/// highlight has got.
+#[test]
+fn the_dump_says_each_code_blocks_language_and_how_far_it_has_got() {
+    let mut f = fixture();
+    let reply = "Top:\n\n```rust\nfn a() {}\n```\n\nUnknown:\n\n```klingon\nx\n```\n\n- item\n\n  ```python\n  def b(): pass\n  ```\n";
+    f.zone.feed(&[ready(), added(1, user("go")), added(2, agent(reply)), ended(StopReason::EndTurn)]);
+    f.zone.feed(&[added(3, Entry::Thought { text: "```bash\necho hi\n```".into() })]);
+    f.zone.feed(&[added(4, edit("/p/main.rs", "let a = 1;", "let a = 2;"))]);
+    f.settle();
+    // The first click opens the steps group, the second the call's sheet.
+    open_tool_sheet(&mut f);
+    open_tool_sheet(&mut f);
+    f.settle();
+    let dump = wait_text(&mut f);
+    let lines: Vec<&str> = dump.lines().collect();
+    let at = |prefix: &str| lines.iter().position(|line| line.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}\n{dump}"));
+    let fence = at("--- block entry=2 part=1 kind=code:rust");
+    assert_eq!(lines[fence + 1], "--- highlight entry=2 part=1 language=rust state=done", "{dump}");
+    let unknown = at("--- block entry=2 part=3 kind=code:klingon");
+    assert_eq!(lines[unknown + 1], "--- highlight entry=2 part=3 language=none state=plain", "{dump}");
+    assert!(dump.contains("--- highlight entry=2 part=4 index=0 language=python state=done"), "{dump}");
+    assert!(dump.contains("--- highlight entry=3 part=0 language=bash state="), "{dump}");
+    let item = at("--- item entry=4 index=0 kind=diff");
+    assert_eq!(lines[item + 1], "--- highlight entry=4 item=0 language=rust state=done", "{dump}");
+}
+
+/// An open attachment's line, none for a closed one.
+#[test]
+fn the_dump_says_how_far_an_open_attachments_highlight_has_got() {
+    let mut f = fixture();
+    let text = "def a():\n    return 1\n";
+    let kept = Attachment::Text { id: AttachmentId(1), name: "main.py".into(), bytes: text.len() as u64 };
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false })]);
+    assert!(!wait_text(&mut f).contains("--- highlight"), "closed: none");
+    let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");
+    f.cx.simulate_click(row.center(), Modifiers::none());
+    f.settle();
+    let request = f.zone.last_request();
+    f.zone.sink.attachment(request, AttachmentChunk { id: 1, offset: 0, total: text.len() as u64, data: text.as_bytes().to_vec() });
+    f.settle();
+    let dump = wait_text(&mut f);
+    assert!(dump.contains("--- highlight entry=1 attachment=0 language=python state=done"), "{dump}");
 }
 
 /// The spec's "A long block": 3,000 lines of JSON, 2,000 highlighted, and

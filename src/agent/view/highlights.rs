@@ -39,7 +39,7 @@ use gpui::{App, EntityId, Global};
 use super::*;
 use crate::agent::highlight::cache::{CodeKey, Finished, HighlightCache, List, State, Want};
 use crate::agent::highlight::engine::Grammars;
-use crate::agent::highlight::language::language_for_path;
+use crate::agent::highlight::language::{Language, language_for_fence, language_for_path};
 use crate::agent::highlight::turns::{Asked, Turns};
 use crate::agent::model::{DiffSlot, CodeSlot, Splice, block_slots, diff_items, part_slots, touched_blocks};
 use crate::agent::transcript::AttachmentId;
@@ -107,6 +107,13 @@ impl Highlighter {
         {
             self.meter.out = self.meter.out.saturating_sub(1);
         }
+    }
+
+    /// A zone that is closing leaves the line for the turn (one that holds it
+    /// keeps it until its job ends, which cannot be stopped sooner).
+    pub fn leave(&mut self, zone: EntityId) {
+        self.turns.withdraw(zone);
+        self.wake.remove(&zone);
     }
 
     /// The turn goes on from `from`: the next zone in line that is still
@@ -324,13 +331,88 @@ impl AgentView {
         self.highlighting.cache.get(&CodeKey::Attachment { id }, shown_text(text))
     }
 
+    /// The dump of the shown conversation with its `--- highlight` lines
+    /// (`docs/reference/debug-hooks.md`): after each code block's `--- block`
+    /// line, each diff item's `--- item` line and the open attachment's
+    /// `--- attached` line, the language it is highlighted in (`none` for a
+    /// plain one) and how far it has got (`plain`, `pending`, `done`, `cut`).
+    pub fn annotate_dump(&self, dump: &str, cx: &App) -> String {
+        let model = self.agent.read(cx).model();
+        let which = model.shown_which();
+        let list = list_of(which);
+        let word = |slot: &Option<CodeSlot>| match slot {
+            Some(slot) => (slot.language.name(), state_word(self.highlighting.state(&slot.key, &slot.text))),
+            None => ("none", "plain".to_string()),
+        };
+        // What each drawn message part's code blocks are, and a thought's in
+        // order (the dump numbers a thought's blocks as parts of their own).
+        let mut parts: HashMap<(u64, usize), Vec<(&'static str, String)>> = HashMap::new();
+        let mut thoughts: HashMap<u64, std::collections::VecDeque<(&'static str, String)>> = HashMap::new();
+        for block in model.blocks_of(which) {
+            let slots = block_slots(list, block);
+            match &block.body {
+                BlockBody::AgentPart { .. } => parts.entry((block.entry.0, block.part)).or_default().extend(slots.iter().map(&word)),
+                BlockBody::Thought { .. } => thoughts.entry(block.entry.0).or_default().extend(slots.iter().map(&word)),
+                _ => {}
+            }
+        }
+        let open = model.open_attachment();
+        let mut out = String::with_capacity(dump.len());
+        for line in dump.split_inclusive('\n') {
+            out.push_str(line);
+            let entry = field(line, "entry=");
+            if line.starts_with("--- block ") {
+                let (Some(entry), Some(part)) = (entry, field(line, "part=")) else { continue };
+                // The words after `kind=code:` name a fence of a block of its own.
+                let fence = line.split_once(" kind=code:").map(|(_, rest)| rest.split(' ').next().unwrap_or_default());
+                let found = parts.remove(&(entry, usize::try_from(part).unwrap_or(usize::MAX))).unwrap_or_default();
+                let found = match (fence, found.as_slice()) {
+                    (Some(_), [one]) => vec![(None, one.clone())],
+                    (Some(word), []) => match thoughts.get_mut(&entry).and_then(std::collections::VecDeque::pop_front) {
+                        Some(one) => vec![(None, one)],
+                        None => vec![(None, (language_for_fence(word).map_or("none", Language::name), "plain".to_string()))],
+                    },
+                    _ => found.into_iter().enumerate().map(|(index, one)| (Some(index), one)).collect(),
+                };
+                for (index, (language, state)) in found {
+                    let index = index.map(|index| format!(" index={index}")).unwrap_or_default();
+                    out.push_str(&format!("--- highlight entry={entry} part={part}{index} language={language} state={state}\n"));
+                }
+            } else if line.starts_with("--- item ") && line.contains(" kind=diff ") {
+                let (Some(entry), Some(item)) = (entry, field(line, "index=")) else { continue };
+                let (entry, item) = (EntryId(entry), usize::try_from(item).unwrap_or(usize::MAX));
+                let diff = model.tool_change_of(which, entry, item).and_then(|change| DiffSlot::new(list, entry, item, change));
+                let (language, state) = match &diff {
+                    Some(diff) => {
+                        let states: Vec<State> = diff.slots().iter().map(|slot| self.highlighting.state(&slot.key, &slot.text)).collect();
+                        let cut = states.iter().find(|state| matches!(state, State::Cut(_)));
+                        let state = cut.or_else(|| states.iter().find(|state| **state == State::Pending)).or(states.first());
+                        (diff.language.name(), state.map_or("plain".to_string(), |state| state_word(*state)))
+                    }
+                    None => ("none", "plain".to_string()),
+                };
+                out.push_str(&format!("--- highlight entry={} item={item} language={language} state={state}\n", entry.0));
+            } else if line.starts_with("--- attached ")
+                && let (Some(entry), Some(index)) = (entry, field(line, "index="))
+                && let Some((open_entry, open_index, _, AttachedState::Text { .. })) = open
+                && (open_entry.0, open_index as u64) == (entry, index)
+                && let Some((_, _, slot)) = self.attachment_slot(cx)
+            {
+                let state = state_word(self.highlighting.state(&slot.key, &slot.text));
+                out.push_str(&format!("--- highlight entry={entry} attachment={index} language={} state={state}\n", slot.language.name()));
+            }
+        }
+        out
+    }
+
     /// How many texts the zone holds highlights for.
     #[cfg(test)]
     pub(crate) fn highlighting_len(&self) -> usize {
         self.highlighting.cache.len() + self.highlighting.diffs.len()
     }
 
-    /// The dump's view of the cache: how far each key has got.
+    /// How far a key's highlight has got (the dump's `state=`).
+    #[cfg(test)]
     pub(crate) fn highlight_state(&self, key: &CodeKey, text: &str) -> State {
         self.highlighting.state(key, text)
     }
@@ -557,6 +639,20 @@ impl AgentView {
         }
         self.ask_turn(cx);
     }
+}
+
+/// The dump's `state=` value: the word, and for a cut text why (`cut cut=time`).
+fn state_word(state: State) -> String {
+    match state {
+        State::Cut(cut) => format!("{} cut={}", state.name(), cut.name()),
+        State::Plain | State::Pending | State::Done => state.name().to_string(),
+    }
+}
+
+/// The number after `name` (`entry=`) in a dump line.
+fn field(line: &str, name: &str) -> Option<u64> {
+    let rest = line.split_once(name)?.1;
+    rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 /// An attachment's text as a code block shows it: without its last line

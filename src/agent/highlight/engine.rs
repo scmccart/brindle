@@ -145,6 +145,7 @@ impl Grammars {
     }
 
     /// Whether the set is decoded: the first job pays for it.
+    #[cfg(test)]
     pub fn is_ready(&self) -> bool {
         self.set.get().is_some()
     }
@@ -343,6 +344,7 @@ fn start_state(grammars: &Grammars, work: &Work) -> Result<Resume, Cut> {
 
 /// Tokenize `work`. Never panics, and always within the bounds: see the
 /// module's docs.
+#[cfg(test)]
 pub fn tokenize(grammars: &Grammars, work: &Work) -> Output {
     tokenize_while(grammars, work, &mut || true)
 }
@@ -1301,7 +1303,10 @@ to it by a test (`regenerate_grammar_notices`, in src/agent/highlight/engine.rs)
     }
 
     /// Rewrites `packaging/grammar-notices.txt` from the listing. Run it
-    /// after `two-face` moves.
+    /// after `two-face` moves, and only after checking the new grammars for a
+    /// GPL licence: the listing names only licences that ask for a notice,
+    /// and SSH config's grammar became GPL-3.0 upstream in May 2026 (the
+    /// pinned set is from before). Design decision 14.
     #[test]
     #[ignore = "rewrites packaging/grammar-notices.txt: cargo test -p brindle regenerate_grammar_notices -- --ignored"]
     fn regenerate_grammar_notices() {

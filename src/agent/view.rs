@@ -1153,7 +1153,15 @@ impl AgentView {
                 move |_, cx| Motion::want(id, false, cx)
             }),
             // Nor start a highlight job it will not draw.
-            cx.on_release(|this, _| this.highlighting.close()),
+            cx.on_release({
+                let id = cx.entity_id();
+                move |this, cx| {
+                    this.highlighting.close();
+                    if cx.has_global::<Highlighter>() {
+                        cx.global_mut::<Highlighter>().leave(id);
+                    }
+                }
+            }),
         ]);
         let mut this = Self {
             agent,
