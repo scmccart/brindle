@@ -576,6 +576,45 @@ fn enter_during_a_turn_queues_and_with_the_slot_taken_keeps_the_text() {
     assert_eq!(f.reason().as_ref().map(SharedString::as_ref), Some(crate::agent::model::ALREADY_QUEUED));
 }
 
+/// Issue #337: the core sends a prompt's `turn=working` before its answer,
+/// so a person who saw the turn start may type the next prompt, and press
+/// enter, before the last one is answered. That enter sends nothing, since
+/// one prompt goes at a time, but what was typed since, and a file attached
+/// since, stay in the input when the answer takes the sent prompt out of
+/// it, and the next enter queues them.
+#[test]
+fn what_is_typed_and_attached_before_a_prompts_answer_stays_when_the_answer_comes() {
+    use crate::agent::model::Draft;
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let attach = |f: &mut Fixture, name: &'static str| {
+        f.zone.agent.update(f.cx, |agent, cx| agent.attach_draft(Draft::link(name), name, cx));
+        f.settle();
+    };
+    attach(&mut f, "sent.rs");
+    f.cx.simulate_input("two");
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.calls().len(), 1, "sent");
+    f.feed(&[working()]);
+    f.cx.simulate_input("three");
+    attach(&mut f, "next.rs");
+    f.cx.simulate_keystrokes("enter");
+    assert!(f.calls().is_empty(), "the last prompt isn't answered yet");
+
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    assert_eq!(f.draft(), "three", "only the prompt taken left the input");
+    let attached: Vec<String> = f.view.read_with(f.cx, |view, cx| {
+        view.prompt.read(cx).attachments().iter().map(|item| item.name.to_string()).collect()
+    });
+    assert_eq!(attached, ["next.rs"]);
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.calls().len(), 1, "queued");
+    f.zone.sink.reply(2, Ok(()));
+    f.settle();
+    assert_eq!(f.draft(), "");
+}
+
 /// `agents-prompt-context` 6.1: the draft's items show in the prompt
 /// input's row; backspace at the very start removes the last one and
 /// leaves the text, while backspace after text deletes a character and

@@ -678,9 +678,14 @@ impl Outbox {
         }
     }
 
-    /// The prompt that carried the attachments was taken: they go.
-    pub(super) fn prompt_taken(&mut self) {
-        self.attached.clear();
+    /// The prompt that carried `sent` was taken: they go, and what was
+    /// attached since stays (issue #337).
+    pub(super) fn prompt_taken(&mut self, sent: &[Draft]) {
+        for draft in sent {
+            if let Some(at) = self.attached.iter().position(|attached| attached.draft == *draft) {
+                self.attached.remove(at);
+            }
+        }
     }
 
     /// The send in progress.
@@ -1102,7 +1107,7 @@ mod tests {
         assert_eq!(keys(&outbox), [3]);
         outbox.clear();
         outbox.push(Draft::link("d.rs"));
-        outbox.prompt_taken();
+        outbox.prompt_taken(&[Draft::link("d.rs")]);
         outbox.push(Draft::link("e.rs"));
         assert_eq!(keys(&outbox), [5]);
     }
@@ -1125,12 +1130,15 @@ mod tests {
     }
 
     #[test]
-    fn a_sent_prompt_takes_the_attachments() {
+    fn a_sent_prompt_takes_the_attachments_it_carried() {
         let mut outbox = Outbox::default();
+        let sent = [Draft::link("a.rs"), Draft::text("notes", "some text")];
+        outbox.push(sent[0].clone());
+        outbox.push(sent[1].clone());
+        // The same file attached again since is the next prompt's.
         outbox.push(Draft::link("a.rs"));
-        outbox.push(Draft::text("notes", "some text"));
-        outbox.prompt_taken();
-        assert!(outbox.attachments().is_empty());
+        outbox.prompt_taken(&sent);
+        assert_eq!(keys(&outbox), [3]);
         assert!(outbox.sending().is_none());
     }
 
@@ -1431,7 +1439,7 @@ mod tests {
         zone.model.uploading(3);
         let Replied::Send(SendStep::Prompt { .. }) = zone.model.replied(3, Ok(())) else { panic!("the prompt") };
         zone.model.sent(4, zone.model.sent_prompt("why?", false));
-        assert_eq!(zone.model.replied(4, Ok(())), Replied::ClearDraft);
+        assert_eq!(zone.model.replied(4, Ok(())), Replied::Taken("why?".into()));
         assert_eq!(zone.model.refusal(), None);
         assert!(zone.model.attachments().is_empty());
     }

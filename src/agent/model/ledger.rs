@@ -260,8 +260,9 @@ pub enum Tidy {
 /// What a reply does to the prompt input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Replied {
-    /// A prompt was accepted: the input empties.
-    ClearDraft,
+    /// A prompt was accepted: its text leaves the input, which keeps what
+    /// was typed since ([`typed_since`]).
+    Taken(String),
     /// The first prompt was refused, or a rewind removed a message the
     /// empty input takes back: it becomes the draft.
     SetDraft(String),
@@ -310,6 +311,14 @@ pub enum Replied {
     Nothing,
 }
 
+/// What `input` holds beside the prompt `sent` from it, once the server
+/// took that: what was typed after it while its answer was on its way
+/// (issue #337). An input changed some other way since is kept whole. The
+/// whitespace a command was typed after isn't sent, and goes with it.
+pub fn typed_since<'a>(input: &'a str, sent: &str) -> &'a str {
+    input.strip_prefix(sent).or_else(|| input.trim_start().strip_prefix(sent)).unwrap_or(input)
+}
+
 impl ChatModel {
     /// Whether the agent needs a login the zone can't run, so an early
     /// prompt held for it would never go ([`ChatModel::settle_early`]'s
@@ -331,8 +340,8 @@ impl ChatModel {
                 if first {
                     Replied::Nothing
                 } else {
-                    self.outbox.prompt_taken();
-                    Replied::ClearDraft
+                    self.outbox.prompt_taken(&sent.attachments);
+                    Replied::Taken(sent.text)
                 }
             }
             Taken::No => {
@@ -590,11 +599,11 @@ impl ChatModel {
             (sent, outcome) => (sent, outcome.map_err(|why| why.text().to_string())),
         };
         match outcome {
-            (Sent::Prompt(_), Ok(())) => {
+            (Sent::Prompt(sent), Ok(())) => {
                 self.handed_answered();
                 self.refusal = None;
-                self.outbox.prompt_taken();
-                Replied::ClearDraft
+                self.outbox.prompt_taken(&sent.attachments);
+                Replied::Taken(sent.text)
             }
             // From an older core, whose agent wasn't ready, or refused
             // because the agent asked for a login meanwhile: held again, to
@@ -880,7 +889,7 @@ mod tests {
         zone.model.set_link(Link::Up);
         let absorbed = zone.replay(&[ready(), added(1, user("hi")), added(2, agent("Hello!")), added(3, user("next"))]);
         assert_eq!(zone.model.refusal(), None);
-        assert_eq!(absorbed.replied, Some(Replied::ClearDraft));
+        assert_eq!(absorbed.replied, Some(Replied::Taken("next".into())));
         assert_eq!(zone.model.prompt_status(), PromptStatus::Ready, "settled");
     }
 
@@ -1054,7 +1063,7 @@ mod tests {
         zone.feed(&[added(1, user("hi")), turn(TurnState::Working)]);
         lose_prompt(&mut zone, "next", false);
         let absorbed = zone.replay(&[ready(), added(1, user("hi")), turn(TurnState::Working), queue(Slot::waiting("next"))]);
-        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::ClearDraft), None));
+        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::Taken("next".into())), None));
     }
 
     #[test]
@@ -1090,7 +1099,21 @@ mod tests {
         let mut zone = Zone::ready();
         lose_prompt(&mut zone, "ring \u{7} me", false);
         let absorbed = zone.replay(&[ready(), added(1, user(&crate::agent::transcript::clean("ring \u{7} me")))]);
-        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::ClearDraft), None));
+        let taken = Replied::Taken("ring \u{7} me".into());
+        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(taken), None), "as the input holds it");
+    }
+
+    #[test]
+    fn a_taken_prompt_leaves_the_input_what_was_typed_since() {
+        assert_eq!(typed_since("two", "two"), "");
+        assert_eq!(typed_since("two\nand three", "two"), "\nand three");
+        assert_eq!(typed_since("  /compact", "/compact"), "", "a command goes without the whitespace before it");
+        assert_eq!(typed_since("  /compact now", "/compact"), " now");
+        assert_eq!(typed_since("  two", "  two"), "");
+        // Emptied, or changed in the middle, meanwhile.
+        assert_eq!(typed_since("", "two"), "");
+        assert_eq!(typed_since("three", "two"), "three");
+        assert_eq!(typed_since("tw", "two"), "tw");
     }
 
     #[test]

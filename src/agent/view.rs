@@ -1840,6 +1840,15 @@ impl AgentView {
                 });
             }
             AgentUpdate::ClearDraft => self.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)),
+            AgentUpdate::PromptTaken(sent) => self.prompt.update(cx, |prompt, cx| {
+                let text = prompt.text(cx);
+                let left = model::typed_since(text, sent);
+                // An input changed some other way keeps its cursor too.
+                if left.len() < text.len() {
+                    let left = left.to_owned();
+                    prompt.set_text(&left, cx);
+                }
+            }),
             AgentUpdate::SetDraft(text) => self.prompt.update(cx, |prompt, cx| prompt.set_text(text, cx)),
             AgentUpdate::SetDraftAt(text, cursor) => {
                 self.prompt.update(cx, |prompt, cx| prompt.set_text_at(text, *cursor, cx));

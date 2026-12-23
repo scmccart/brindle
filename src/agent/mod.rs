@@ -439,8 +439,11 @@ pub enum AgentUpdate {
     /// starting over empty first when `epoch` is newer than the one it
     /// holds ([`model::ChatModel::subagent_epoch`]).
     SubagentSplices { epoch: u64, splices: Vec<Splice> },
-    /// A prompt was taken: the input empties.
+    /// A command of Brindle's own ran: the input empties.
     ClearDraft,
+    /// The server took this prompt: it leaves the input, which keeps what
+    /// was typed since ([`model::typed_since`]).
+    PromptTaken(String),
     /// Text the user didn't type goes into the input: a first prompt that
     /// wasn't sent (design.md decision 3). Never anything from the slot.
     SetDraft(String),
@@ -1934,7 +1937,7 @@ impl Agent {
 
     fn apply_replied(&mut self, replied: Replied, cx: &mut Context<Self>) {
         match replied {
-            Replied::ClearDraft => cx.emit(AgentUpdate::ClearDraft),
+            Replied::Taken(text) => cx.emit(AgentUpdate::PromptTaken(text)),
             Replied::SetDraft(text) => cx.emit(AgentUpdate::SetDraft(text)),
             // Held by the server through a login the zone can't run: out
             // of its queue and into the input, as `First::Unqueue` does.

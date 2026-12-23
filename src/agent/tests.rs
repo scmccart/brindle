@@ -438,7 +438,7 @@ fn prompts_go_through_the_model_and_their_answers_come_back() {
     assert_eq!(zone.take_calls(), [Call::Prompt("go".into())]);
     zone.sink.reply(1, Ok(()));
     settle(&cx);
-    assert_eq!(drained(&mut updates), [AgentUpdate::ClearDraft]);
+    assert_eq!(drained(&mut updates), [AgentUpdate::PromptTaken("go".into())]);
 
     zone.agent.update(&mut cx, |agent, cx| agent.prompt("again", false, cx));
     assert_eq!(zone.take_calls(), [Call::Prompt("again".into())]);
@@ -1253,7 +1253,7 @@ fn enter_before_the_session_runs_keeps_the_text_without_a_refusal() {
     assert_eq!(zone.take_calls(), [Call::Prompt("early".into())]);
     zone.sink.reply(1, Ok(()));
     settle(&cx);
-    assert!(drained(&mut updates).contains(&AgentUpdate::ClearDraft), "its answer empties the input");
+    assert!(drained(&mut updates).contains(&AgentUpdate::PromptTaken("early".into())), "its answer empties the input");
     zone.refuse.set(Some(NotSent::Starting));
     zone.agent.update(&mut cx, |agent, cx| agent.prompt("raced", false, cx));
     assert_eq!(zone.take_calls(), [Call::Prompt("raced".into())]);
@@ -1327,7 +1327,7 @@ fn emitted(zone: &Zone, cx: &mut gpui::TestAppContext) -> (std::rc::Rc<std::cell
             cx.subscribe(&zone.agent, move |_, event: &AgentUpdate, _| {
                 updates.borrow_mut().push(match event {
                     AgentUpdate::Splices(_) => "splices".to_string(),
-                    AgentUpdate::ClearDraft => "clear-draft".to_string(),
+                    AgentUpdate::PromptTaken(_) => "prompt-taken".to_string(),
                     other => format!("{other:?}"),
                 })
             }),
@@ -1354,7 +1354,7 @@ fn an_update_emits_its_statuses_in_order_and_its_splices_once_after_them() {
     zone.sink.reply(1, Ok(()));
     zone.feed(&[Event::Appended { id: EntryId(2), text: " there".into() }]);
     settle(&cx);
-    assert_eq!(log.borrow().as_slice(), ["status", "clear-draft", "splices"]);
+    assert_eq!(log.borrow().as_slice(), ["status", "prompt-taken", "splices"]);
     zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().message_text(EntryId(2)), Some("Hi there")));
 }
 
