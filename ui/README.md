@@ -806,7 +806,8 @@ rule, not a convenience.
     a ghost `IconSm` close button. Escape (`Dismiss` in the `UiSheet`
     context), the close button and a press on the overlay ask the owner
     through `.on_close`; the owner keeps Tab among the sheet's stops and
-    gives focus back on closing (`.focus`, `.close_focus`). `.side(SheetSide)`
+    gives focus back on closing (`.focus`, `.close_focus`); a press in the
+    panel that no control takes focuses the panel. `.side(SheetSide)`
     puts it at the left (border on its right) instead; the Sidebar's narrow
     window draws one through a crate-private constructor that has no
     header and no close button.

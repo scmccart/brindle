@@ -1691,6 +1691,11 @@ impl AgentView {
         }
     }
 
+    /// The open sheet's panel's handle: focus in the sheet is in it.
+    pub fn sheet_focus(&self) -> &FocusHandle {
+        &self.sheet_panel
+    }
+
     /// The background-work dropdown's handle, for the tests.
     #[cfg(test)]
     pub fn background_menu(&self) -> &Entity<DropdownMenu> {
