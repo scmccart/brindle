@@ -96,7 +96,7 @@ A block that costs two seconds more of a processor's time than ordinary code of 
 - **THEN** every block is highlighted to its end
 
 #### Scenario: A block made to be slow
-- **WHEN** a fenced `python` block's lines each take the highlighter thousands of times what ordinary lines do
+- **WHEN** a fenced `python` block's lines each cost the highlighter fifty times what ordinary code of their size does
 - **THEN** the block keeps the colours it has once it has cost two seconds too much, the rest is drawn plain, and its text is whole
 
 ### Requirement: A cut block stays cut
