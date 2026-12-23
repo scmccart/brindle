@@ -1958,6 +1958,7 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
     let input = taken.remove("rawInput");
     detail.plan_file = input.as_ref().and_then(air::plan_file);
     detail.command = input.as_ref().map_or(InputCommand::Absent, command);
+    detail.directory = input.as_ref().map_or(Patch::Keep, directory);
     detail.steps = update_steps(taken.remove("name").as_ref(), input.as_ref());
     detail.input = raw(input);
     detail.result = raw(taken.remove("rawOutput"));
@@ -2017,6 +2018,17 @@ fn command(input: &Value) -> InputCommand {
             cwd: fields.get("cwd").and_then(|cwd| text(cwd, MAX_PATH)),
         }),
         None => InputCommand::Unread,
+    }
+}
+
+/// The directory a `rawInput` names, a little past the reducer's bound as
+/// [`command`]'s texts are; `Clear` for a `cwd` that isn't a text with
+/// something in it.
+fn directory(input: &Value) -> Patch<String> {
+    match input.get("cwd") {
+        None | Some(Value::Null) => Patch::Keep,
+        Some(Value::String(cwd)) if !cwd.trim().is_empty() => Patch::Set(within(cwd, MAX_PATH + 4).to_owned()),
+        Some(_) => Patch::Clear,
     }
 }
 
@@ -6317,6 +6329,7 @@ pub(crate) mod tests {
             status: Patch::Set(ToolStatus::InProgress),
             detail: ToolDetail {
                 command: InputCommand::Absent,
+                directory: Patch::Keep,
                 content: Patch::Set(vec![
                     ToolItemForm::Content(Content::Text("plan".into())),
                     ToolItemForm::RawDiff {

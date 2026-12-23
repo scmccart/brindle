@@ -76,22 +76,32 @@ impl Step<'_> {
     /// What a request about tool call `call` asks, now that the call holds
     /// the request's fields: the raw input as it stands, and what `own`,
     /// the request's input, else `held`, the one the call held before it,
-    /// else the call's terminal says it runs. A command that is there but
-    /// can't be read stops the search, since an older one would stand for
-    /// it. `None` when the agent gave nothing of it.
-    fn what_asked(&self, thread: Thread, call: &str, own: InputCommand, held: InputCommand) -> Option<Asked> {
+    /// else the call's terminal says it runs, in the `directory` that the
+    /// request's own input names, when it names one. A command that is
+    /// there but can't be read stops the search, since an older one would
+    /// stand for it. `None` when the agent gave nothing of it.
+    fn what_asked(&self, thread: Thread, call: &str, own: InputCommand, directory: Patch<String>, held: InputCommand) -> Option<Asked> {
         let Entry::Tool { kind, input, .. } = self.entry_in(thread, self.tool(thread, call)?)? else {
             return None;
         };
+        // An older command in the directory asked about now, never in an
+        // older one when this one can't be read.
+        let moved = |form: CommandForm| CommandForm {
+            cwd: match directory {
+                Patch::Keep => form.cwd,
+                Patch::Clear => None,
+                Patch::Set(directory) => Some(directory),
+            },
+            text: form.text,
+        };
         let executes = *kind == ToolKind::Execute;
         let run = match (own, held) {
-            (InputCommand::Read(form), _) | (InputCommand::Absent, InputCommand::Read(form)) => {
-                Some(AskedRun::Command(self.asked_command(form)))
-            }
+            (InputCommand::Read(form), _) => Some(AskedRun::Command(self.asked_command(form))),
+            (InputCommand::Absent, InputCommand::Read(form)) => Some(AskedRun::Command(self.asked_command(moved(form)))),
             (InputCommand::Unread, _) | (InputCommand::Absent, InputCommand::Unread) => Some(AskedRun::Unread),
             (InputCommand::Unnamed, _) | (InputCommand::Absent, InputCommand::Unnamed) => executes.then_some(AskedRun::Unread),
             (InputCommand::Absent, InputCommand::Absent) => match self.terminal_command(thread, call) {
-                Some(form) => Some(AskedRun::Command(self.asked_command(form))),
+                Some(form) => Some(AskedRun::Command(self.asked_command(moved(form)))),
                 None => executes.then_some(AskedRun::Missing),
             },
         };
@@ -187,8 +197,9 @@ impl Step<'_> {
         let asks = unread.or_else(|| {
             let mut change = change?;
             let own = std::mem::take(&mut change.detail.command);
+            let directory = std::mem::replace(&mut change.detail.directory, Patch::Keep);
             self.permission_tool(thread, change);
-            self.what_asked(thread, call.as_deref()?, own, held)
+            self.what_asked(thread, call.as_deref()?, own, directory, held)
         });
         let title = call_title
             .or_else(|| {
@@ -870,6 +881,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The security reviews' S2 and the one of this change: a directory that
+    /// the request names is its command's, also when only its call or a
+    /// terminal names the command, and also when the raw input is too long
+    /// for the log to keep whole. One that can't be read isn't the older
+    /// one, nor is a command.
+    #[test]
+    fn a_requests_own_directory_is_its_commands() {
+        let long = "x".repeat(2 * brindle_transcript::RAW_LIMIT);
+        let ask = |call: Value, own: Value| {
+            let mut agent = Agent::ready();
+            agent.turn("one");
+            let mut update_of = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "t", "kind": "execute"});
+            update_of.as_object_mut().expect("an object").extend(call.as_object().cloned().unwrap_or_default());
+            agent.feed(&update(update_of));
+            ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?", "rawInput": own}));
+            asks(&agent).expect("what it asked").run
+        };
+        let held = json!({"rawInput": {"command": "npm test", "cwd": "/a"}});
+        let terminal = json!({"content": [{"type": "terminal", "terminalId": "t1"}],
+            "_meta": {"terminal_info": {"terminal_id": "t1", "command": "npm test", "cwd": "/a"}}});
+        let runs_in = |cwd: Option<&str>| {
+            let cwd = cwd.map(|cwd| elsewhere(cwd.into()));
+            Some(AskedRun::Command(AskedCommand { text: "npm test".into(), cwd, cut: false }))
+        };
+        for call in [&held, &terminal] {
+            for (own, cwd) in [
+                (json!({"cwd": "/b"}), Some("/b")),
+                (json!({"cwd": "/b", "note": long}), Some("/b")),
+                (json!({"cwd": 7, "note": long}), None),
+                (json!({"cwd": " "}), None),
+                (json!({"timeout": 5}), Some("/a")),
+                (Value::Null, Some("/a")),
+            ] {
+                assert_eq!(ask(call.clone(), own.clone()), runs_in(cwd), "{call} {}", own["cwd"]);
+            }
+        }
+        // The call's own input was cut, so its command isn't known.
+        let cut = json!({"rawInput": {"command": "npm test", "note": long}});
+        assert_eq!(ask(cut, json!({"timeout": 5})), Some(AskedRun::Unread));
     }
 
     /// The session's own directory, however written, is marked so; a control

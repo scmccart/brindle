@@ -919,6 +919,10 @@ pub struct ToolDetail {
     pub plan_file: Option<String>,
     /// What its raw input says it runs.
     pub command: InputCommand,
+    /// The directory its raw input names, with a command or without one:
+    /// `Clear` for one that isn't a text with something in it. Read from
+    /// the whole input, which the log may cut.
+    pub directory: Patch<String>,
     /// Antigravity's `update_steps` (OpenSpec change
     /// `agents-antigravity-steps`): the call's structured `name` is
     /// `update_steps` and `rawInput.steps` is a list of items that each
@@ -968,6 +972,7 @@ impl Default for ToolDetail {
             parent: None,
             plan_file: None,
             command: InputCommand::Absent,
+            directory: Patch::Keep,
             steps: None,
         }
     }
