@@ -99,6 +99,7 @@ use crate::actions::{
     PromptGhostAccept, PromptLineEnter, PromptLineIndent, PromptLineOutdent, PromptStop, PromptSubmit, PromptSuggestionDown, PromptSuggestionEnter, PromptSuggestionEscape, PromptSuggestionTab,
     PromptSuggestionUp,
 };
+use crate::components::input_group::textarea_text;
 use crate::components::menu::{MenuEntry, MenuEvent, MenuItem};
 use crate::components::{
     Badge, Button, ContextUsage, ContextValues, DropdownMenu, DropdownTrigger,HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
@@ -107,7 +108,7 @@ use crate::components::{
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
-use crate::text_area::{TextArea, TextAreaEvent};
+use crate::text_area::{PLACEHOLDER_OPACITY, TextArea, TextAreaEvent};
 use crate::theme::ActiveTheme;
 
 /// What the owner is doing with prompts, which the submit button shows.
@@ -818,17 +819,14 @@ impl PromptInput {
     /// It takes no pointer events, so a press on it is the text area's.
     fn ghost_overlay(&self, ghost: &Ghost, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = cx.ui_theme();
-        // The placeholder's colour: the text's at 45%.
-        let faded = t.foreground.opacity(0.45);
-        div()
+        // The placeholder's colour, where the text area's text is.
+        let faded = t.foreground.opacity(PLACEHOLDER_OPACITY);
+        textarea_text(div())
             .debug_selector(|| "prompt-ghost".into())
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .px_3()
-            .py_3()
-            .text_size(rems(0.875))
             .child(
                 div()
                     .flex()

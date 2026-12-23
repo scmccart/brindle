@@ -45,6 +45,10 @@ use crate::text_input::{
 /// another number.
 pub const DEFAULT_MAX_LINES: usize = 8;
 
+/// How faded the placeholder is against the text, and what a component
+/// draws in its place.
+pub(crate) const PLACEHOLDER_OPACITY: f32 = 0.45;
+
 pub enum TextAreaEvent {
     /// The text changed through the user (typing, paste, deletion, IME).
     Changed,
@@ -809,7 +813,7 @@ fn shown_text(area: &TextArea, window: &Window) -> (SharedString, Vec<TextRun>) 
         // A suggestion drawn over the empty area takes the placeholder's
         // place.
         let text = if area.ghost.is_some() { SharedString::default() } else { area.placeholder.clone() };
-        let faded = TextRun { len: text.len(), color: color.opacity(0.45), ..run };
+        let faded = TextRun { len: text.len(), color: color.opacity(PLACEHOLDER_OPACITY), ..run };
         return (text, vec![faded]);
     }
     let color = if area.read_only { color.opacity(0.5) } else { color };

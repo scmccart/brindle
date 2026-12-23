@@ -22,7 +22,7 @@
 //! the input node, named by its owner, and an addon's button is a button.
 
 use gpui::{
-    AnyElement, App, CursorStyle, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    AnyElement, App, CursorStyle, Div, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement,
     RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
@@ -147,6 +147,13 @@ impl RenderOnce for InputGroupAddon {
     }
 }
 
+/// Pads `element` and sizes its text as an input group's text area does
+/// (`px-3 py-3 text-sm`): what is drawn over an empty one (the prompt
+/// input's ghost text) sits where its text would.
+pub(super) fn textarea_text(element: Div) -> Div {
+    element.px_3().py_3().text_size(rems(0.875))
+}
+
 /// The text area of an input group, with no frame of its own.
 #[derive(IntoElement)]
 pub struct InputGroupTextarea {
@@ -164,16 +171,13 @@ impl RenderOnce for InputGroupTextarea {
         let t = cx.ui_theme();
         let handle = self.area.read(cx).focus_handle(cx);
         let area = self.area.clone();
-        div()
+        textarea_text(div())
             .debug_selector(|| "input-group-textarea".into())
             .flex()
             .items_start()
             .min_h(rems(4.))
             .w_full()
             .min_w_0()
-            .px_3()
-            .py_3()
-            .text_size(rems(0.875))
             .text_color(t.foreground)
             .cursor(CursorStyle::IBeam)
             // A press on the text is the area's (it stops there); one
