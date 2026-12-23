@@ -249,3 +249,45 @@ fn files_still_being_looked_at_show_their_names() {
     let tree = A11yTree::read(f.cx);
     assert_eq!(tree.find(Role::Group, "a.png").description.as_deref(), Some("looking\u{2026}"), "{}", tree.outline());
 }
+
+/// Task 5.5, "A permission Brindle answered": a request for Brindle's own
+/// `send_files` that Brindle allowed shows no request (no row, no buttons)
+/// and doesn't mark the zone as waiting; its call's line says `Allowed by
+/// Brindle` in place of an option's name. A request another server's tool
+/// makes is shown and waits.
+#[test]
+fn a_call_brindle_allowed_says_so_and_asks_nothing() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    use brindle_term_core::status::State;
+    let lines = |f: &mut Fixture| -> Vec<String> {
+        f.zone.agent.read_with(f.cx, |agent, _| {
+            agent
+                .model()
+                .blocks()
+                .iter()
+                .filter_map(|block| {
+                    let BlockBody::Tool { title, answer, .. } = &block.body else { return None };
+                    Some(format!("{title}|{}", answer.as_ref().map(ToString::to_string).unwrap_or_default()))
+                })
+                .collect()
+        })
+    };
+    let requests = |f: &mut Fixture| {
+        f.zone.agent.read_with(f.cx, |agent, _| {
+            agent.model().blocks().iter().filter(|block| matches!(block.body, BlockBody::Permission { .. })).count()
+        })
+    };
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), working()]);
+    f.feed(&[added(2, Entry::tool("call_1".into(), "brindle: send_files".into(), ToolKind::Other, ToolStatus::InProgress))]);
+    f.feed(&[added(3, permission())]);
+    f.feed(&[Event::Answered { id: EntryId(3), outcome: PermissionOutcome::AllowedByBrindle { option: "allow-once".into() } }]);
+    f.cx.run_until_parked();
+    assert_eq!(lines(&mut f), ["brindle: send_files|Allowed by Brindle"], "on the call's line");
+    assert_eq!(requests(&mut f), 0, "no request row");
+    assert!(f.cx.debug_bounds("confirmation-destructive").is_none(), "no alert");
+    let (pending, status) =
+        f.zone.agent.read_with(f.cx, |agent, _| (agent.model().pending_permissions(), agent.model().shown_status()));
+    assert!(pending.is_empty(), "no request waits: {pending:?}");
+    assert_eq!(status, Some(State::Working), "the zone isn't marked as waiting");
+}

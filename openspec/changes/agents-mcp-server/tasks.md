@@ -45,7 +45,7 @@ Tasks marked *after the check* wait for task 1.3. The others don't depend on its
 - [x] 5.2 Add the "Brindle tools" switch to the profile editor on shadcn's Switch; verify with view tests for its default, saving, and its absence for a terminal profile
 - [x] 5.3 Add `links::show_in_folder`: gpui's `reveal_path` on Linux, the existing Explorer call on Windows, and the program `BRINDLE_FOLDER_OPENER` names; verify with unit tests that the program gets the path as its one argument, a missing file is an error, a network path is refused, and `BRINDLE_LINK_OPENER` is never used
 - [x] 5.4 Add `src/agent/model/sent.rs` and draw the entry's rows on shadcn's Attachment: a press on a local agent's file, and a remote's host and path; verify with unit tests, and view tests in a GPUI test window that use a recording `BRINDLE_FOLDER_OPENER` program from `Settings`
-- [ ] 5.5 Show "Allowed by Brindle" on the call's line; verify with a view test that no row and no attention mark shows
+- [x] 5.5 Show "Allowed by Brindle" on the call's line; verify with a view test that no row and no attention mark shows
 - [ ] 5.6 Add sent files to the zone's dump and their rows to the pointer steps' names (`src/pointer_hook.rs`), and update `docs/reference/debug-hooks.md`; verify with the dump's unit tests
 
 ## 6. End to end, docs, and the last check
