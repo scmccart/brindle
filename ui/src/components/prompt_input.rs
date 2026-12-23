@@ -8,7 +8,7 @@
 //!
 //! Brindle addition (G33): `PromptInput::set_line_edit`, the owner's edit of the current line on enter, tab and shift-tab (a Markdown list in an agent zone's prompt), and ctrl-enter always submitting.
 //!
-//! Brindle addition (G38): `PromptInput::set_ghost`, the owner's predicted prompt as faded text in the empty input's place with a `Kbd` `Tab` after it; tab fills the input with it.
+//! Brindle addition (G39): `PromptInput::set_ghost`, the owner's predicted prompt as faded text in the empty input's place with a `Kbd` `Tab` after it; tab fills the input with it.
 //!
 //! `PromptInput`: AI Elements' prompt input, a [`Textarea`] with a submit
 //! button, a queue row above it and a reason line above the text, which
@@ -55,7 +55,7 @@
 //! (their own keys come first) and while the text is read-only, the key
 //! passes on unasked. With no callback the keys are as they were.
 //!
-//! Ghost text (G38, OpenSpec change `agents-prompt-ghost-text-send-now`):
+//! Ghost text (G39, OpenSpec change `agents-prompt-ghost-text-send-now`):
 //! the owner gives a prediction ([`PromptInput::set_ghost`]) and the input
 //! decides whether it shows ([`ghost_shown`]): while it has no text, no
 //! composition and no attachment, and can be typed in. It is drawn over the
@@ -677,7 +677,7 @@ pub struct PromptInput {
     hit_targets: Option<Rc<dyn Fn(PromptTarget) -> SharedString + 'static>>,
     /// The owner's edit of the current line (G33), when it takes any.
     line_edit: Option<LineEditFn>,
-    /// The owner's prediction (G38), shown while the input is empty.
+    /// The owner's prediction (G39), shown while the input is empty.
     ghost: Option<Ghost>,
 }
 
@@ -763,7 +763,7 @@ impl PromptInput {
         }
     }
 
-    /// The owner's predicted prompt, shown as ghost text (G38) while the
+    /// The owner's predicted prompt, shown as ghost text (G39) while the
     /// input holds no text, no composition and no attachment and can be
     /// typed in; `None`, or a prediction of nothing but white space, takes it
     /// away. The prediction stays until the owner changes it, so clearing
@@ -1671,7 +1671,7 @@ impl Render for PromptInput {
         if self.suggestions.is_some() {
             context.add("PromptSuggesting");
         }
-        // While the ghost text shows, tab is its fill (G38).
+        // While the ghost text shows, tab is its fill (G39).
         let ghost = self.ghost.clone().filter(|_| self.ghost_visible(cx));
         if ghost.is_some() {
             context.add("PromptGhost");

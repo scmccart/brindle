@@ -525,7 +525,7 @@ rule, not a convenience.
     goes the other way). An owner can take enter, tab and shift-tab on the
     text as one edit (`set_line_edit`, G33), ctrl-enter always submits,
     and the owner's predicted prompt shows as ghost text in the empty input
-    (`set_ghost`, G38; `ghost_visible`, with the pure `ghost_shown`,
+    (`set_ghost`, G39; `ghost_visible`, with the pure `ghost_shown`,
     `ghost_fill` and `ghost_line`), which tab fills in
     (an owner that shows the reason and its actions elsewhere, a chat's
     empty state, hides the reason line with `set_actions_shown(false)` and
@@ -1756,7 +1756,7 @@ forces it), an *approved gap* (naming the change and gap id), or a
   the app (`brindle-ui` reads no Markdown), which gives the prompt input a
   callback that answers one edit of the current line
   (`PromptInput::set_line_edit`).
-- **G38, ghost text in the prompt input** (`agents-prompt-ghost-text-send-now`,
+- **G39, ghost text in the prompt input** (`agents-prompt-ghost-text-send-now`,
   approved by the user 2026-12-22, from the mockup): the reference's Prompt
   Input is a plain `textarea` with a placeholder, and has no suggested text
   with an accept key. A prediction the owner gives
@@ -1989,7 +1989,7 @@ the additions listed for it.
   on enter, tab and shift-tab (`LineKey`, `LineEdit`), which the agent
   zone uses for Markdown lists, and ctrl-enter, which always submits
   (`agents-prompt-list-editing`).
-- `PromptInput::set_ghost` (G38): the owner's predicted prompt as faded
+- `PromptInput::set_ghost` (G39): the owner's predicted prompt as faded
   text in the empty input's place, on one line ending in an ellipsis when it
   doesn't fit, with a `Kbd` `Tab` after it; tab fills the input with it
   (`agents-prompt-ghost-text-send-now`).

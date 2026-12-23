@@ -79,7 +79,7 @@ The ghost has a key context of its own on the input (`PromptGhost`, as the `/` l
 
 ### 5. Attachments
 
-Both paths build the content blocks with `attach::parts`, as a prompt does, at send time, with its notice for a file no longer kept. The adapters read a steer's blocks as a prompt's. A steer whose line doesn't fit the process's room isn't written: the slot stays `Waiting` and a notice says so.
+Both paths build the content blocks with `attach::parts`, as a prompt does, at send time, with its notice for a file no longer kept. The adapters read a steer's blocks as a prompt's. A steer whose line doesn't fit the process's room isn't written: the slot stays `Waiting` and a notice says so, once while it is the log's last entry.
 
 ### 6. Restarts, crashes, and upgrades
 
@@ -126,7 +126,7 @@ A conversation the agent replays (`session/load` into a fresh log) says nothing 
 
 | Part | Follows | Difference |
 | --- | --- | --- |
-| Ghost text in the prompt input | AI Elements Prompt Input, `PromptInputTextarea`'s placeholder: https://ui.shadcn.com/docs/ai-elements/prompt-input | Approved gap (the user, mockup of 2026-12-22): an accept key on a placeholder has no counterpart. Listed in `ui/README.md` as a Brindle addition with the next free id. |
+| Ghost text in the prompt input | AI Elements Prompt Input, `PromptInputTextarea`'s placeholder: https://ui.shadcn.com/docs/ai-elements/prompt-input | Approved gap (the user, mockup of 2026-12-22): an accept key on a placeholder has no counterpart. Listed in `ui/README.md` as a Brindle addition, G39 (G38 went to `agents-table-copy`, which landed first; renumbered 2026-12-23 from the review's recommendation while the user was asleep). |
 | `Tab` hint | shadcn `Kbd`: https://ui.shadcn.com/docs/components/kbd | none |
 | `Send now` | AI Elements Queue, `QueueItemAction`: https://ui.shadcn.com/docs/ai-elements/queue; shadcn `Button`, outline, small | Approved in the mockup: a text button beside the icon button |
 | Its tooltip | shadcn `Tooltip`: https://ui.shadcn.com/docs/components/tooltip | none |
@@ -136,7 +136,7 @@ A conversation the agent replays (`session/load` into a fresh log) says nothing 
 - [`injected` means accepted, not read: Claude may take it only after the cycle] → the message is in the log from then on; the tooltip promises to give it, not that the agent acts at once.
 - [Stop then send throws away the turn's unfinished work] → question 2; the tooltip says it stops the turn.
 - [Copilot's errors are unread] → an error is a refusal, which puts the message back in the queue; an outcome Brindle doesn't know holds it, since the agent may have it.
-- [An older client attached to a session whose message a newer one is sending can't read the `sending` slot] → only a client that knows it asks for it, and the state lasts until the agent answers or the turn ends; the user is protocol 4's only consumer.
+- [An older Brindle or core meets a form it doesn't know: the `sending` slot or the `unconfirmed` hold] → a session has one attached client at a time, so an older client only meets one by attaching later, and its zone then says it can't show the session: with `sending` until the agent answers or the turn ends, with `unconfirmed` until a newer client sends the message again or discards it. An older core that adopts a checkpoint holding `sending`, `steer`, or `unconfirmed` can't read it, and shows the conversation as one that could not be restored. Both follow the standing rule on protocol 4, whose only consumer is the user. An older reader ignores a user entry's `steered`.
 - [Tab no longer leaves an empty input that shows ghost text] → shift-tab and a second Tab do.
 - **Accepted risk (2026-12-22): a prediction can hold invisible characters.** Ghost text drops control and bidirectional-reordering characters when drawn and filled, but other invisible Unicode (zero-width characters, for example) can stay in what Tab fills. The user accepted this: the prediction comes from the model and goes back to the model, so it is treated as safe, and the person can read what Tab filled before pressing enter.
 - **Accepted risk (2026-12-22): a prediction that is a slash command runs as one once accepted and sent.** Nothing is sent until the person fills it with Tab and presses enter, and the zone's commands (`/clear`, `/exit`, and the agent's own) take their usual path. The user accepted this for the same reason: the suggestion comes from the model and feeds back into it, and the person can inspect it before running it.

@@ -394,7 +394,7 @@ impl Gallery {
             let mut prompt = PromptInput::new(cx);
             prompt.set_placeholder("Ask anything…", cx);
             // The agent's predicted next prompt, as faded text with its key
-            // (G38).
+            // (G39).
             prompt.set_ghost(Some(GHOST_DEMO.into()), cx);
             prompt.set_context(
                 Some(ContextValues {
