@@ -790,6 +790,22 @@ fn send_now_on_a_queued_message_asks_the_core_once() {
     assert!(f.cx.debug_bounds("prompt-queue-remove").is_none());
 }
 
+/// Spec "A held row the agent may have": every reason but one reads `not
+/// sent`; a message the agent may have received doesn't, since that is the
+/// row the person sends it again from.
+#[test]
+fn a_held_row_says_not_sent_only_when_it_wasnt() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), working(), slot(Slot::held("next", HoldReason::Unconfirmed))]);
+    let label = |f: &mut Fixture| f.queued().map(|row| row.label().to_string());
+    assert_eq!(label(&mut f).as_deref(), Some("the agent may have received it"));
+    for reason in [HoldReason::Cancelled, HoldReason::Failed, HoldReason::AgentStopped, HoldReason::OutputLost, HoldReason::LoginRequired] {
+        f.feed(&[slot(Slot::held("next", reason.clone()))]);
+        let says = label(&mut f).expect("a row");
+        assert!(says.starts_with("not sent · "), "{reason:?}: {says}");
+    }
+}
+
 /// An older server that doesn't take the request has no button, and the
 /// action does nothing.
 #[test]

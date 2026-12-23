@@ -196,8 +196,18 @@ pub enum Queued {
     /// now`. A remove button, named by `remove` (its tooltip too), only
     /// while the owner says it can be taken back.
     Sending { text: SharedString, remove: Option<SharedString> },
-    /// Not sent, for `reason`: send-again and discard buttons.
-    Held { text: SharedString, reason: SharedString, resend: Resend },
+    /// Kept for the person, as `why` says: send-again and discard buttons.
+    Held { text: SharedString, why: HeldWhy, resend: Resend },
+}
+
+/// Why a queued text is kept for the person to send again or discard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeldWhy {
+    /// It wasn't sent, for this reason: the row reads `not sent · ` and it.
+    NotSent(SharedString),
+    /// The owner can't tell whether it was, and these words, the row's own,
+    /// say so (OpenSpec change `agents-prompt-ghost-text-send-now`).
+    Unsure(SharedString),
 }
 
 /// The row's label while its text is on its way to the agent.
@@ -220,13 +230,15 @@ impl Queued {
     }
 
     /// The row's label: `queued`, `queued · ` and what it waits for,
-    /// `Sending…`, or `not sent · ` and the reason (G6).
+    /// `Sending…`, `not sent · ` and the reason (G6), or the owner's words
+    /// for a text that may have been sent.
     pub fn label(&self) -> SharedString {
         match self {
             Queued::Waiting { until: None, .. } => "queued".into(),
             Queued::Waiting { until: Some(until), .. } => format!("queued · {until}").into(),
             Queued::Sending { .. } => SENDING.into(),
-            Queued::Held { reason, .. } => format!("not sent · {reason}").into(),
+            Queued::Held { why: HeldWhy::NotSent(reason), .. } => format!("not sent · {reason}").into(),
+            Queued::Held { why: HeldWhy::Unsure(words), .. } => words.clone(),
         }
     }
 }
@@ -1571,7 +1583,7 @@ impl PromptInput {
             }
         };
         // G6: a muted `xs` Item of its own above the frame, the text's first
-        // line as its title, `queued` or `not sent · reason` as its
+        // line as its title, its label (`queued`, `not sent · reason`) as its
         // description, the buttons as its actions.
         buttons.into_iter().fold(
             Item::new()
@@ -1783,9 +1795,11 @@ mod tests {
         assert_eq!(waiting.label(), "queued");
         let until = Queued::Waiting { text: "next".into(), until: Some("after the question is answered".into()), send_now: None };
         assert_eq!(until.label(), "queued · after the question is answered");
-        let held =
-            Queued::Held { text: "next".into(), reason: "the turn was stopped".into(), resend: Resend::Available };
-        assert_eq!((held.text().as_ref(), held.label().as_ref()), ("next", "not sent · the turn was stopped"));
+        let held = |why| Queued::Held { text: "next".into(), why, resend: Resend::Available };
+        let not_sent = held(HeldWhy::NotSent("the turn was stopped".into()));
+        assert_eq!((not_sent.text().as_ref(), not_sent.label().as_ref()), ("next", "not sent · the turn was stopped"));
+        // It may have been sent, so the row doesn't say it wasn't.
+        assert_eq!(held(HeldWhy::Unsure("the agent may have received it".into())).label(), "the agent may have received it");
     }
 
     struct Host {
@@ -2109,7 +2123,7 @@ mod tests {
     fn a_held_row_asks_to_resend_or_discard() {
         let (_, input, events, cx) = host();
         cx.simulate_input("draft");
-        let held = |resend| Queued::Held { text: "next".into(), reason: "the turn was stopped".into(), resend };
+        let held = |resend| Queued::Held { text: "next".into(), why: HeldWhy::NotSent("the turn was stopped".into()), resend };
         update(&input, cx, |input, cx| input.set_queued(Some(held(Resend::Available)), cx));
         click("prompt-queue-resend", cx);
         click("prompt-queue-discard", cx);
@@ -3250,7 +3264,7 @@ mod tests {
         // While a turn runs with a held text: stop, send again and discard.
         update(&input, cx, |input, cx| {
             input.set_status(PromptStatus::Streaming, cx);
-            let held = Queued::Held { text: "next".into(), reason: "stopped".into(), resend: Resend::Available };
+            let held = Queued::Held { text: "next".into(), why: HeldWhy::NotSent("stopped".into()), resend: Resend::Available };
             input.set_queued(Some(held), cx);
         });
         let names = names(cx);

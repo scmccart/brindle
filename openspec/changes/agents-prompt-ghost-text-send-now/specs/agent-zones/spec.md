@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Sending the queued message now
-While a queued message waits for a running turn and the zone's server can, its row SHALL show a `Send now` button before the remove button, and the `agent_send_now` action SHALL do the same. Its tooltip SHALL say whether the message goes to the agent mid-turn or the turn is stopped first. Until the agent has the message the row SHALL read `Sending…`. A refusal SHALL show on the notice line. It SHALL NOT show while the agent starts or for a held message.
+While a queued message waits for a running turn and the zone's server can, its row SHALL show a `Send now` button before the remove button, and the `agent_send_now` action SHALL do the same. Its tooltip SHALL say whether the message goes to the agent mid-turn or the turn is stopped first. Until the agent has the message the row SHALL read `Sending…`. A refusal SHALL show on the notice line. It SHALL NOT show while the agent starts or for a held message. The row of a message held because the agent may have it SHALL say so in place of `not sent` and a reason.
 
 #### Scenario: Into the running turn
 - **WHEN** Claude's turn runs, `Also update the changelog` is queued, and the user presses `Send now`
@@ -16,6 +16,10 @@ While a queued message waits for a running turn and the zone's server can, its r
 #### Scenario: While the agent starts
 - **WHEN** a message is queued while the agent starts
 - **THEN** its row shows no `Send now`
+
+#### Scenario: A message the agent may have
+- **WHEN** the agent exits before answering about `next`, which was given to its running turn
+- **THEN** the row shows `next` and `the agent may have received it`, without `not sent`, with send-again and discard buttons
 
 ### Requirement: Tab fills the prompt with the prediction
 Tab in the prompt input while the ghost text shows SHALL fill the input with the whole prediction, the cursor at its end, and send nothing, as one edit. Enter while the ghost text shows SHALL send nothing. Shift-tab SHALL move focus as elsewhere. Clearing the input before a prompt is sent SHALL bring the ghost text back.

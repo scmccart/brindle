@@ -2252,7 +2252,7 @@ impl Step<'_> {
         // An answer about a message given to the turn may be in the lost
         // bytes, and so may the end of a turn stopped for one (OpenSpec
         // change `agents-prompt-ghost-text-send-now`, decision 6).
-        self.steer_unanswered(HoldReason::OutputLost);
+        self.steer_unanswered(send_now::Unanswered::OutputLost);
         if self.stopping() {
             self.hold_unsent(HoldReason::OutputLost);
         }

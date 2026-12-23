@@ -318,12 +318,12 @@ mod tests {
     fn a_core_that_lost_the_answer_holds_it_saying_the_agent_may_have_it() {
         let (agent, _, _) = sending_now(Agent::steerable());
         let (new, output) = adopted(&agent, true);
-        assert_eq!(*new.s.transcript.slot(), Slot::held("next", HoldReason::OutputLost));
+        assert_eq!(*new.s.transcript.slot(), Slot::held("next", HoldReason::Unconfirmed));
         let written = sent(&output.stdin);
         assert!(written.iter().all(|line| line["method"] == "session/cancel"), "the message isn't sent: {written:?}");
         assert!(!new.s.rpc.steering());
         let said = entries(&new.s).into_iter().any(|entry| {
-            matches!(entry, Entry::Notice { text, .. } if text.ends_with("it may have received the message"))
+            matches!(entry, Entry::Notice { text, .. } if text.starts_with("the agent may have received the queued message"))
         });
         assert!(said);
     }

@@ -118,7 +118,8 @@ pub(crate) async fn prompt_stop_while_streaming(c: &mut Checker) -> Check {
 pub(crate) async fn prompt_queue_row(c: &mut Checker) -> Check {
     focus_prompt(c).await?;
     type_text(c, "draft").await?;
-    let held = Queued::Held { text: "next".into(), reason: "the turn was stopped".into(), resend: Resend::Available };
+    let why = brindle_ui::HeldWhy::NotSent("the turn was stopped".into());
+    let held = Queued::Held { text: "next".into(), why, resend: Resend::Available };
     c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_queued(Some(held), cx)))?;
     c.tick().await;
     let stops = c.with(|gallery, _, cx| gallery.prompt.read(cx).row_stops())?;

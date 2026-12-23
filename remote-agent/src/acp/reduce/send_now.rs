@@ -28,8 +28,32 @@ use super::failures::error_words;
 use super::lifecycle::Phase;
 use super::{Answer, Moment, Refused, Step, attach};
 
-/// What a notice says of a message the agent may hold.
-const MAY_HAVE_IT: &str = "it may have received the message";
+/// What a notice says first of a message the agent may hold, before why, so
+/// a narrow zone, which cuts a notice at its edge, still shows it.
+const MAY_HAVE_IT: &str = "the agent may have received the queued message";
+
+/// Why the agent's answer about the message given to its turn will never
+/// come (decision 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unanswered {
+    /// Its process is gone.
+    Stopped,
+    /// The terminal server no longer reads what it says.
+    HandlingFailed,
+    /// The answer may be in output a restart lost.
+    OutputLost,
+}
+
+impl Unanswered {
+    /// Why, as the notice says it after [`MAY_HAVE_IT`].
+    fn words(self) -> &'static str {
+        match self {
+            Self::Stopped => "it stopped before saying whether it took it",
+            Self::HandlingFailed => "the terminal server's ACP handling failed before it said whether it took it",
+            Self::OutputLost => "its answer was lost while the terminal server restarted",
+        }
+    }
+}
 
 /// The notice when the agent had no turn to take the message into, while
 /// Brindle sees one run (Codex compacting).
@@ -204,7 +228,7 @@ impl Step<'_> {
                 }
             },
             Err(cause) => {
-                let words = format!("the agent's answer about the queued message {cause}; {MAY_HAVE_IT}");
+                let words = format!("{MAY_HAVE_IT}: its answer about it {cause}");
                 self.notice(NoticeLevel::Warning, NoticeWeight::Normal, words);
                 self.slot_is(Slot::Held { text, reason: HoldReason::Unconfirmed, attachments });
             }
@@ -227,16 +251,16 @@ impl Step<'_> {
 
     /// The agent's answer about the message given to its turn will never
     /// come: its process is gone, its handling failed, or the answer may be
-    /// in lost output (decision 6). The message is held with `reason`, and
-    /// a notice says the agent may have it. Nothing without one out.
-    pub(super) fn steer_unanswered(&mut self, reason: HoldReason) {
+    /// in lost output (decision 6). The message is held as `Unconfirmed`,
+    /// whatever the cause, and a notice says the agent may have it, and
+    /// why. Nothing without one out.
+    pub(super) fn steer_unanswered(&mut self, why: Unanswered) {
         self.s.rpc.forget_steer();
         let Some((text, attachments)) = self.steering() else {
             return;
         };
-        let words = format!("the agent never said whether it took the queued message; {MAY_HAVE_IT}");
-        self.notice(NoticeLevel::Warning, NoticeWeight::Normal, words);
-        self.slot_is(Slot::Held { text, reason, attachments });
+        self.notice(NoticeLevel::Warning, NoticeWeight::Normal, format!("{MAY_HAVE_IT}: {}", why.words()));
+        self.slot_is(Slot::Held { text, reason: HoldReason::Unconfirmed, attachments });
     }
 
     /// `AGENT_UNQUEUE` of the message given to the running turn (decision
@@ -249,7 +273,7 @@ impl Step<'_> {
             return Err(Refused::WithTheAgent);
         }
         self.s.rpc.forget_steer();
-        let words = format!("the queued message was discarded before the agent said whether it took it; {MAY_HAVE_IT}");
+        let words = format!("{MAY_HAVE_IT}: it was discarded before the agent said whether it took it");
         self.notice(NoticeLevel::Warning, NoticeWeight::Normal, words);
         self.slot_is(Slot::Empty);
         Ok(())
@@ -433,7 +457,7 @@ mod tests {
         agent.sent.iter().filter(|line| line["params"]["prompt"][0]["text"] == "next").count()
     }
 
-    const UNANSWERED: &str = "the agent never said whether it took the queued message; it may have received the message";
+    const STOPPED: &str = "the agent may have received the queued message: it stopped before saying whether it took it";
 
     #[test]
     fn injected_makes_it_a_user_entry_of_the_running_turn() {
@@ -562,7 +586,7 @@ mod tests {
     /// it again but the person.
     #[test]
     fn an_answer_brindle_cant_read_holds_it_and_the_turns_end_sends_nothing() {
-        let unread = "the agent's answer about the queued message isn't one Brindle can read; it may have received the message";
+        let unread = "the agent may have received the queued message: its answer about it isn't one Brindle can read";
         for turn_over in [false, true] {
             for answer in [
                 json!({"outcome": "startedTurn"}),
@@ -599,7 +623,7 @@ mod tests {
         assert_eq!(*agent.slot(), held("next", HoldReason::Unconfirmed));
         assert_eq!(
             agent.notices(),
-            [format!("the agent's answer about the queued message {}; it may have received the message", long_cause(steer))]
+            [format!("the agent may have received the queued message: its answer about it {}", long_cause(steer))]
         );
     }
 
@@ -660,7 +684,7 @@ mod tests {
         assert_eq!(out.checkpoint, Some(Moment::QueueChanged));
         assert_eq!(
             agent.notices(),
-            ["the queued message was discarded before the agent said whether it took it; it may have received the message"]
+            ["the agent may have received the queued message: it was discarded before the agent said whether it took it"]
         );
         // The input is free, and a late answer changes nothing.
         let third = agent.turn("third");
@@ -765,10 +789,11 @@ mod tests {
 
     #[test]
     fn an_exit_a_loss_or_a_fault_mid_steer_holds_it_saying_the_agent_may_have_it() {
-        for (what, input) in [
-            ("exit", Input::Exited { code: Some(1), stderr: b"" }),
-            ("lost", Input::Lost { message: "its holder ended" }),
-            ("fault", Input::Fault { reason: "boom".into() }),
+        let fault = "the agent may have received the queued message: the terminal server's ACP handling failed before it said whether it took it";
+        for (what, input, says) in [
+            ("exit", Input::Exited { code: Some(1), stderr: b"" }, STOPPED),
+            ("lost", Input::Lost { message: "its holder ended" }, STOPPED),
+            ("fault", Input::Fault { reason: "boom".into() }, fault),
         ] {
             for turn_over in [false, true] {
                 let (mut agent, prompt, steer) = steering();
@@ -777,8 +802,8 @@ mod tests {
                 }
                 let out = agent.step(input.clone());
                 assert_eq!(shape(&out.events)[..2], ["added notice", "queue held"], "{what}");
-                assert_eq!(agent.notices(), [UNANSWERED], "{what}");
-                assert_eq!(*agent.slot(), held("next", HoldReason::AgentStopped), "{what}");
+                assert_eq!(agent.notices(), [says], "{what}");
+                assert_eq!(*agent.slot(), held("next", HoldReason::Unconfirmed), "{what}");
                 let out = agent.feed(&outcome(steer, "injected"));
                 assert!(out.events.is_empty(), "{what}");
             }
@@ -796,24 +821,27 @@ mod tests {
         let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
         agent.feed(&result(resume, json!({})));
         assert!(matches!(agent.agent_state(), AgentState::Ready { steering: false, .. }), "the new agent's own");
-        assert_eq!(*agent.slot(), held("next", HoldReason::AgentStopped));
+        assert_eq!(*agent.slot(), held("next", HoldReason::Unconfirmed));
         assert_eq!(times_sent(&agent), 1);
     }
 
     /// Spec "The answer lost".
     #[test]
-    fn lost_output_holds_a_steered_message_as_output_lost() {
+    fn lost_output_holds_a_steered_message_as_unconfirmed() {
         let (mut agent, _, _) = steering();
         let out = agent.step(Input::OutputLost);
         assert_eq!(shape(&out.events), ["added notice", "added notice", "queue held", "turn failed"]);
-        assert_eq!(agent.notices()[1], UNANSWERED);
-        assert_eq!(*agent.slot(), held("next", HoldReason::OutputLost));
+        assert_eq!(
+            agent.notices()[1],
+            "the agent may have received the queued message: its answer was lost while the terminal server restarted"
+        );
+        assert_eq!(*agent.slot(), held("next", HoldReason::Unconfirmed));
         assert!(!agent.s.rpc().steering());
         // With its turn over, too.
         let (mut agent, prompt, _) = steering();
         agent.end(prompt, "end_turn");
         agent.step(Input::OutputLost);
-        assert_eq!(*agent.slot(), held("next", HoldReason::OutputLost));
+        assert_eq!(*agent.slot(), held("next", HoldReason::Unconfirmed));
         assert_eq!(times_sent(&agent), 1);
     }
 
@@ -845,8 +873,8 @@ mod tests {
         // A restart for the login ends the process that had it.
         let (mut agent, _) = start();
         assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
-        assert_eq!(*agent.slot(), held("next", HoldReason::AgentStopped));
-        assert_eq!(agent.notices()[0], UNANSWERED);
+        assert_eq!(*agent.slot(), held("next", HoldReason::Unconfirmed));
+        assert_eq!(agent.notices()[0], STOPPED);
     }
 
     #[test]

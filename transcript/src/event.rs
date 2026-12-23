@@ -1635,11 +1635,11 @@ pub enum HoldReason {
     LoginRequired,
     /// The agent stopped being ready: ACP handling failed, or it exited.
     AgentStopped,
-    /// A restart lost the end of the turn it waited for, or the agent's
-    /// answer about it.
+    /// A restart lost the end of the turn it waited for.
     OutputLost,
     /// It was given to the agent for its running turn, and the agent's
-    /// answer couldn't be read, so the agent may have it (OpenSpec change
+    /// answer couldn't be read or never comes (the agent stopped, or a
+    /// restart lost it), so the agent may have it (OpenSpec change
     /// `agents-prompt-ghost-text-send-now`, decision 4, amending protocol 4
     /// in place).
     Unconfirmed,

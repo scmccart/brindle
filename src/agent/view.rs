@@ -36,7 +36,7 @@ use brindle_ui::{
     TraceLine, TraceStatus, TraceText, RadioGroup, RadioItem, radio_focused,
 };
 use brindle_ui::{
-    AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, LineEdit, LineKey, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
+    AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, HeldWhy, LineEdit, LineKey, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
     TextInputPaste, TableCopy, TableFormat,
 };
 
@@ -72,7 +72,7 @@ use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, Summary
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
-use crate::agent::transcript::{Attachment, EntryId, GoalAction, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
+use crate::agent::transcript::{Attachment, EntryId, GoalAction, HoldReason, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
 use crate::agent::{Agent, AgentAsk, AgentUpdate, AttachRefused};
 use crate::directory_palette::directory_label;
 use crate::server::homes::home_of;
@@ -640,9 +640,19 @@ pub fn queued_of(row: &QueueRow, until: Option<&'static str>, send_now: Option<S
                 Removal::Discard => Some(SharedString::from("Discard")),
             },
         }),
-        QueueRow::Held { text, attachments, why, resend, reason: _ } => Some(Queued::Held {
+        QueueRow::Held { text, attachments, why, resend, reason } => Some(Queued::Held {
             text: counted(text, *attachments),
-            reason: why.clone(),
+            why: match reason {
+                // The agent may have it, so the row doesn't say it wasn't
+                // sent.
+                HoldReason::Unconfirmed => HeldWhy::Unsure(why.clone()),
+                HoldReason::Cancelled
+                | HoldReason::Failed
+                | HoldReason::Stopped { .. }
+                | HoldReason::LoginRequired
+                | HoldReason::AgentStopped
+                | HoldReason::OutputLost => HeldWhy::NotSent(why.clone()),
+            },
             resend: match resend {
                 Resend::Available => UiResend::Available,
                 Resend::Unavailable(why) => UiResend::Unavailable(why.clone()),

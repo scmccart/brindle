@@ -549,7 +549,10 @@ impl Step<'_> {
         self.drop_list(why);
         // A message given to its turn is never answered about (OpenSpec
         // change `agents-prompt-ghost-text-send-now`, decision 6).
-        self.steer_unanswered(HoldReason::AgentStopped);
+        self.steer_unanswered(match closing {
+            Closing::Gone => super::send_now::Unanswered::Stopped,
+            Closing::LeftRunning => super::send_now::Unanswered::HandlingFailed,
+        });
         // Its commands end with it (`agents-client-terminals` decision 5).
         self.end_terminals(match closing {
             Closing::Gone => false,

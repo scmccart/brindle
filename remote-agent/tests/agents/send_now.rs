@@ -5,6 +5,9 @@
 use super::support::fake_agent::{STEERS, declaring, hash, png_bytes, prompt_summaries};
 use super::*;
 
+/// How the notice about a message the agent may have starts.
+const MAY_HAVE_IT: &str = "the agent may have received the queued message";
+
 /// The outcome of a steer, answered by the last request an `expect` matched.
 fn steered(outcome: &str) -> String {
     format!(r#"respond {{"outcome":"{outcome}"}}"#)
@@ -169,7 +172,7 @@ fn a_core_killed_mid_steer_settles_the_message_on_the_answer() {
             assert_eq!(*log.slot(), Slot::Empty);
         } else {
             assert_eq!(*log.slot(), held("next", HoldReason::Unconfirmed));
-            assert!(notices(&log).iter().any(|text| text.ends_with("it may have received the message")));
+            assert!(notices(&log).iter().any(|text| text.starts_with(MAY_HAVE_IT)));
         }
         assert_eq!(times_sent(&record, "next"), 1, "{outcome}");
     }
@@ -184,8 +187,8 @@ fn an_agent_that_exits_mid_steer_leaves_the_message_held() {
     let (id, _) = queued(&mut client, &mut dir, &script.write());
     client.send_now(id).unwrap();
     let log = client.transcript_until(id, "has the agent's exit", |log| matches!(log.agent(), AgentState::Exited { .. }));
-    assert_eq!(*log.slot(), held("next", HoldReason::AgentStopped));
-    assert!(notices(&log).iter().any(|text| text.ends_with("it may have received the message")), "{:?}", notices(&log));
+    assert_eq!(*log.slot(), held("next", HoldReason::Unconfirmed));
+    assert!(notices(&log).iter().any(|text| text.starts_with(MAY_HAVE_IT)), "{:?}", notices(&log));
     assert_eq!(times_sent(&record, "next"), 1);
 }
 

@@ -535,7 +535,9 @@ rule, not a convenience.
     `button_request`, `enter_submits`, `escape_stops` and `is_blank`. The
     queue row (`set_queued(Some(Queued::..))`) shows the text's first line
     as its title, then `queued` and a ghost `x` (remove) for
-    `Queued::Waiting`, or `not sent · REASON` with ghost `send` (send
+    `Queued::Waiting`, or `not sent · REASON` (`HeldWhy::NotSent`; the
+    owner's words alone for a text that may have been sent,
+    `HeldWhy::Unsure`) with ghost `send` (send
     again, disabled with its
     `Resend::Unavailable` reason as the tooltip) and `x` (discard) for
     `Queued::Held`. Its focus stops for the owner's scope: the text area

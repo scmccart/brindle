@@ -41,7 +41,7 @@ The server SHALL steer with `_session/steering`, holding the prompt's content bl
 - **THEN** the prompt is held as cancelled, and the agent receives nothing more
 
 ### Requirement: A steered prompt the agent may have
-When the server can't know whether the agent has a steered prompt, it SHALL NOT send it again on its own, and the log SHALL say the agent may have received it. On an answer it can't read, or an outcome it doesn't know, it SHALL hold the prompt, with that as the reason, whether or not a turn runs. While a steer is unanswered, a clear SHALL be refused.
+When the server can't know whether the agent has a steered prompt, it SHALL hold the prompt with that as the reason, whether or not a turn runs, and SHALL NOT send it again on its own: after an answer it can't read, an outcome it doesn't know, the agent's end, or output lost with the answer. The log SHALL say first that the agent may have received it, then why that isn't known. While a steer is unanswered, a clear SHALL be refused.
 
 #### Scenario: An unknown outcome
 - **WHEN** the agent answers the steer with an outcome Brindle doesn't know while the turn runs, and the turn then ends normally
@@ -49,7 +49,7 @@ When the server can't know whether the agent has a steered prompt, it SHALL NOT 
 
 #### Scenario: The agent exits mid-steer
 - **WHEN** the agent exits before answering a steer, and the conversation is then continued
-- **THEN** the prompt is held because the agent stopped, the log says the agent may have received it, and the new agent isn't sent it
+- **THEN** the prompt is held because the agent may have received it, the log says so and that the agent stopped, and the new agent isn't sent it
 
 ### Requirement: Sent after stopping the turn
 With an agent that doesn't advertise steering, sending a waiting prompt now SHALL cancel the running turn as a client's cancel does, pending permission requests answered `cancelled`, but keep the prompt to be sent, and once that turn ends in any way with the agent ready, SHALL send it as a new turn. Discarding it before then SHALL empty the slot and leave the turn stopping.
@@ -63,7 +63,7 @@ With an agent that doesn't advertise steering, sending a waiting prompt now SHAL
 - **THEN** the agent receives no second `session/cancel`, and receives the prompt once the turn ends
 
 ### Requirement: A prompt being sent survives a restart
-A prompt being sent SHALL survive detaches, core restarts, and upgrades, the agent's later answer or the turn's end then deciding it as without the restart. The server SHALL NOT send it a second time on its own: when the answer was lost with the agent's output, or the agent stops, the prompt SHALL be held with that reason. A client SHALL be able to discard a steered prompt once no turn runs, not before, and a later answer to it SHALL change nothing.
+A prompt being sent SHALL survive detaches, core restarts, and upgrades, the agent's later answer or the turn's end then deciding it as without the restart. The server SHALL NOT send it a second time on its own. When the agent stops, or its output was lost, a steered prompt SHALL be held as one the agent may have, and a prompt its turn is being stopped for SHALL be held with that reason. A client SHALL be able to discard a steered prompt once no turn runs, not before, and a later answer to it SHALL change nothing.
 
 #### Scenario: A restart mid-steer
 - **WHEN** the core restarts after writing the steer, and the agent then answers `injected`
@@ -71,7 +71,7 @@ A prompt being sent SHALL survive detaches, core restarts, and upgrades, the age
 
 #### Scenario: The answer lost
 - **WHEN** the core restarts after writing the steer and the agent's output meanwhile was lost
-- **THEN** the prompt is held because output was lost, the log says the agent may have received it, and the agent receives nothing more
+- **THEN** the prompt is held because the agent may have received it, the log says so and that the answer was lost, and the agent receives nothing more
 
 #### Scenario: Discarded while its turn runs
 - **WHEN** a client discards a steered prompt whose turn still runs
