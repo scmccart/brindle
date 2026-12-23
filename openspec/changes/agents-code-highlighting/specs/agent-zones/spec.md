@@ -92,8 +92,12 @@ A block SHALL be highlighted up to its 2,000th line and its first 256 KiB, and S
 A file change's lines SHALL be highlighted in the language its path names: its context and removed lines as the file before the change, its context and added lines as the file after it, each hunk on its own. Signs, line numbers and the added and removed backgrounds SHALL be drawn as they are without highlighting. A path naming no supported language SHALL be drawn plain.
 
 #### Scenario: A modified Rust file
-- **WHEN** an open tool call row holds a `modify` of `/p/main.rs` removing `let a = 1;` and adding `let a = 2;`
+- **WHEN** a tool call's sheet shows a `modify` of `/p/main.rs` removing `let a = 1;` and adding `let a = 2;`
 - **THEN** both lines show `let` in the keyword colour, the removed one with `−` on the destructive tint and the added one with `+` on the muted colour
+
+#### Scenario: In a permission request
+- **WHEN** a permission request shows the same `modify`
+- **THEN** its lines are highlighted as the sheet's are
 
 #### Scenario: An unknown file type
 - **WHEN** a tool call holds a file change of `/p/notes.xyz`
