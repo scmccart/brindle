@@ -1787,7 +1787,9 @@ forces it), an *approved gap* (naming the change and gap id), or a
   item, with `Breadcrumb::badge` (G26) after it; `Breadcrumb::one_line`
   makes the list one row, and `Breadcrumb::cap` sets a text item's greatest
   width, the owner having measured the room (`join_width` gives the space
-  between two items, `Button::trailing_icon_width` a button's width).
+  between two items, `Button::trailing_icon_width` a button's width);
+  `Breadcrumb::tooltip` puts shadcn's Tooltip over one page item, not over
+  the trail, so a menu button beside it has none.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`

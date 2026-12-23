@@ -68,7 +68,7 @@ use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
 use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
-    BackgroundChoice, DirFit, LineFit, LineWidths, LinePress, MAIN_CONVERSATION, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
+    BackgroundChoice, DirFit, LineFit, LineWidths, LinePress, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
     AskRow, WAITING_BADGE, ellipsize, fit_line, short_dir,
 };
 use crate::agent::tool::{self, DetailPart};
@@ -2374,11 +2374,13 @@ impl AgentView {
         if let Some(width) = cap {
             trail = trail.cap(conversation_at, px(width));
         }
+        // The directory's full path is the tooltip, over the directory alone.
+        if let (Some((_, full)), true) = (&dir, conversation_at > 0) {
+            trail = trail.tooltip(0, full.clone());
+        }
         if dock.conversation.waiting {
             trail = trail.badge(conversation_at, Badge::destructive(WAITING_BADGE));
         }
-        // The directory's full path is the tooltip, over the whole trail.
-        let tooltip = dir.as_ref().map_or_else(|| SharedString::from(MAIN_CONVERSATION), |(_, full)| full.clone());
         let measure = self.measure_line(&dock, git.as_ref(), dir.as_ref().map(|(label, _)| label.clone()), cx);
         let git_row = self.git_row(fit.as_ref(), window, cx);
         div()
@@ -2393,7 +2395,7 @@ impl AgentView {
             .min_h(gpui::rems(2.))
             .overflow_hidden()
             .child(measure)
-            .child(div().id("agent-trail-root").min_w_0().tooltip_for(tooltip, None).child(trail))
+            .child(div().min_w_0().child(trail))
             .children(git_row)
             .into_any_element()
     }

@@ -933,6 +933,8 @@ pub(crate) enum Which {
     Context,
     Dropdown,
     Long,
+    /// The breadcrumb page's menu item.
+    Crumb,
 }
 
 /// The open menu of `which`, if one is open.
@@ -941,6 +943,7 @@ pub(crate) fn open_menu(c: &mut Checker, which: Which) -> Result<Option<Entity<M
         Which::Context => gallery.context_menu.read(cx).menu().cloned(),
         Which::Dropdown => gallery.dropdown.read(cx).menu().cloned(),
         Which::Long => gallery.long_dropdown.read(cx).menu().cloned(),
+        Which::Crumb => gallery.crumb_menu.read(cx).menu().cloned(),
     })
 }
 

@@ -1,11 +1,13 @@
 //! An agent's background work (OpenSpec change
-//! `agents-air-background-work`): a subagent's conversation opened from
-//! its line and left again, a subagent's permission request marking the
-//! background-work menu and answered in its conversation, and a
-//! backgrounded tool call's task stopped from its sheet. Played by the
-//! fake ACP agent declaring AIR's async tasks and native subagents,
-//! through the real core. (The trail, the hidden input, each scroll
-//! position, the menu's rows and trigger, and the palette's actions are
+//! `agents-air-background-work`, and `agents-breadcrumb-menus` for the
+//! line's menus): a subagent's conversation opened from its line and left
+//! again, a subagent's permission request marking the conversation menu
+//! and answered in its conversation or, as its request in the main
+//! conversation, from there, and a backgrounded tool call's task stopped
+//! from its sheet. Played by the fake ACP agent declaring AIR's async
+//! tasks and native subagents, through the real core. (The line, the
+//! hidden input, each scroll position, the menus' rows and buttons, and
+//! the palette's actions are
 //! view and `Workspace` tests in `src/agent/view/tests/background.rs` and
 //! `src/workspace/window_tests/agents.rs`; the watches, the subagent's
 //! answer and the stop are the helper's, in
@@ -136,12 +138,12 @@ pub fn subagent_open(ctx: &Ctx) -> Result<Outcome> {
         .no_git_row()
         .first_prompt("go")
         .wait_for(&linked)
-        .wait_for("background trigger=\"1 subagent running\"")
+        .wait_for("line conversation=\"Main conversation\" menu")
         .click_element(&format!("tool:{CALL}"))
         .wait_for_dump("--- shown thread=1 name=\"Explore\"")
         .wait_for_dump("agent \"Found three files.\"")
         .wait_for_dump("--- focus agent stop=conversation")
-        .wait_for_dump("background-item 2 \"Explore\" description=\"running\" checked")
+        .wait_for_dump("menu-item conversation 2 \"Explore\" description=\"running\" checked")
         .action("agent_back_to_main")
         .dump_when("--- shown main")
         .dump_when("--- focus agent stop=prompt")
@@ -152,18 +154,17 @@ pub fn subagent_open(ctx: &Ctx) -> Result<Outcome> {
     ensure!(entries.first() == Some(&"user \"go\""), "the main conversation's entries again: {entries:?}");
     ensure!(!entries.iter().any(|entry| entry.contains("Found three files.")), "not the subagent's: {entries:?}");
     ensure!(
-        lines(&out, "background-item ").contains(&"1 \"Main conversation\" checked"),
+        lines(&out, "menu-item ").contains(&"conversation 0 \"Main conversation\" checked"),
         "the main row checked: {:?}",
         out.dump.agent
     );
     Ok(Outcome::Pass)
 }
 
-/// `agent-subagent-attention`: a subagent's permission request marks the
-/// background-work menu's trigger and the subagent's row, not the main
-/// conversation; the row opens the subagent's conversation, where the
-/// request is answered, and the agent gets the answer.
-pub fn subagent_attention(ctx: &Ctx) -> Result<Outcome> {
+/// An agent whose subagent `Runner` asks for permission to run a command
+/// (request `p1`, answered with `allow-once`), then says `Ran it.`; the
+/// turn is held so the subagent runs all through.
+fn asking(ctx: &Ctx, name: &str) -> Result<(std::path::PathBuf, String)> {
     let received = ctx.dir.join("received.jsonl");
     std::fs::remove_file(&received).ok();
     let profile = declaring(&received)
@@ -175,18 +176,42 @@ pub fn subagent_attention(ctx: &Ctx) -> Result<Outcome> {
         .step(r#"expect-response "p1""#)
         .step(said_on("c1", "Ran it."))
         .step(format!("wait-file {}", gate(ctx, "never").display()))
-        .profile(ctx, "attention")?;
+        .profile(ctx, name)?;
+    Ok((received, profile))
+}
+
+/// That the agent was sent exactly one answer to request `p1`, `allow-once`.
+fn answered_once(received: &Path) -> Result<()> {
+    let answers: Vec<Value> = std::fs::read_to_string(received)
+        .map_err(|e| format!("reading {}: {e}", received.display()))?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|message| message["id"] == "p1" && message.get("method").is_none())
+        .collect();
+    ensure!(
+        answers.len() == 1 && answers[0]["result"]["outcome"] == json!({"outcome": "selected", "optionId": "allow-once"}),
+        "the agent got the answer once: {answers:?}"
+    );
+    Ok(())
+}
+
+/// `agent-subagent-attention`: a subagent's permission request marks the
+/// conversation menu's row of the subagent, and the main conversation
+/// shows it as a request of its own; the menu's row opens the subagent's
+/// conversation, where the same request is answered, and the agent gets
+/// the answer.
+pub fn subagent_attention(ctx: &Ctx) -> Result<Outcome> {
+    let (received, profile) = asking(ctx, "attention")?;
     let out = Run::new(ctx, "attention")
         .config(&profile)
         .agent("Fake")
         .no_git_row()
         .first_prompt("go")
         .wait_for("child thread=1 parent=main name=\"Runner\" state=blocked")
-        .wait_for("background trigger=\"1 waiting for approval\"")
-        .wait_for("background-item 2 \"Runner\" description=\"waiting\" mark=\"Waiting for approval\"")
-        .click_element("background")
-        .wait_for_dump("hit background-item:2 ")
-        .click_element("background-item:2")
+        .wait_for("menu-item conversation 2 \"Runner\" description=\"waiting\" mark=\"Waiting for approval\"")
+        .click_element("breadcrumb-conversation")
+        .wait_for_dump("hit breadcrumb-conversation-item:2 ")
+        .click_element("breadcrumb-conversation-item:2")
         .wait_for_dump("--- shown thread=1 name=\"Runner\"")
         .wait_for_dump("outcome=pending")
         .click_element(&format!("permission:{ASKED}:allow-once"))
@@ -201,18 +226,37 @@ pub fn subagent_attention(ctx: &Ctx) -> Result<Outcome> {
         "answered in the subagent's conversation: {:?}",
         out.dump.agent
     );
-    let row = lines(&out, "background-item 2 ");
+    let row = lines(&out, "menu-item conversation 2 ");
     ensure!(row == ["\"Runner\" description=\"running\" checked"], "the row shown, no longer marked: {row:?}");
-    let answers: Vec<Value> = std::fs::read_to_string(&received)
-        .map_err(|e| format!("reading {}: {e}", received.display()))?
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|message| message["id"] == "p1" && message.get("method").is_none())
-        .collect();
-    ensure!(
-        answers.len() == 1 && answers[0]["result"]["outcome"] == json!({"outcome": "selected", "optionId": "allow-once"}),
-        "the agent got the answer: {answers:?}"
-    );
+    answered_once(&received)?;
+    Ok(Outcome::Pass)
+}
+
+/// `agent-subagent-ask-main`: a subagent's permission request is drawn at
+/// the end of the main conversation, titled with the subagent (the dump's
+/// `--- ask`), and the zone is blocked while the main turn runs; its
+/// button, pressed with the main conversation still shown, answers it
+/// with its thread, the agent gets the answer once, and the request, with
+/// its `--- ask` line, goes.
+pub fn subagent_ask_main(ctx: &Ctx) -> Result<Outcome> {
+    let (received, profile) = asking(ctx, "ask-main")?;
+    let ask = format!("ask:1:{ASKED}:allow-once");
+    let out = Run::new(ctx, "ask-main")
+        .config(&profile)
+        .agent("Fake")
+        .no_git_row()
+        .first_prompt("go")
+        .wait_for(&format!("ask thread=1 entry={ASKED} title=\"Runner asks"))
+        .wait_for_dump(&format!("hit 1/{ask} "))
+        .click_element(&ask)
+        .dump_when("child thread=1 parent=main name=\"Runner\" state=running")
+        .dump_when("--- shown main")
+        .dump_at(30.0)
+        .run()?;
+    waited(&out)?;
+    ensure!(lines(&out, "ask ").is_empty(), "the request went with its answer: {:?}", out.dump.agent);
+    ensure!(lines(&out, "shown ") == ["main"], "the main conversation stayed shown: {:?}", out.dump.agent);
+    answered_once(&received)?;
     Ok(Outcome::Pass)
 }
 
@@ -261,17 +305,17 @@ pub fn background_task_stop(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("go")
         .wait_for(&running)
         .wait_for("agent \"Pinging in the background.\"")
-        .wait_for("background trigger=\"1 task running\"")
+        .wait_for("line conversation=\"Main conversation\" tasks=\"1 task\"")
         // The working row leaves with the turn, which moves the line too.
         .wait_for(ENDED)
         .click_element(&format!("tool:{CALL}"))
         .wait_for_dump("status=in_progress open=yes")
         .wait_for_dump("hit 1/sheet:stop ")
         .click_element("sheet:close")
-        .click_element("background")
-        .wait_for_dump("hit background-item:1 ")
+        .click_element("breadcrumb-tasks")
+        .wait_for_dump("hit breadcrumb-tasks-item:1 ")
         // The task's row opens its call's sheet, Stop in its footer.
-        .click_element("background-item:1")
+        .click_element("breadcrumb-tasks-item:1")
         .wait_for_dump("status=in_progress open=yes")
         .wait_for_dump("hit 1/sheet:stop ")
         .click_element("sheet:stop")
@@ -285,7 +329,11 @@ pub fn background_task_stop(ctx: &Ctx) -> Result<Outcome> {
     waited(&out)?;
     let stops = sent(&received, "_session/async_task/stop")?;
     ensure!(stops == [json!({"sessionId": "s1", "asyncTaskId": "b1"})], "one stop of b1: {stops:?}");
-    ensure!(lines(&out, "background trigger=") == ["\"Background work\""], "nothing runs: {:?}", out.dump.agent);
+    ensure!(
+        lines(&out, "line ") == ["conversation=\"Main conversation\" tasks=\"Tasks\""],
+        "nothing runs: {:?}",
+        out.dump.agent
+    );
     ensure!(out.dump.focus_stop.as_deref() == Some("sheet:close"), "focus stays in the sheet: {:?}", out.dump.focus_stop);
     Ok(Outcome::Pass)
 }

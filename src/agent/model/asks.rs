@@ -292,6 +292,20 @@ mod tests {
     }
 
     /// A row that stays keeps its revision while its block is the same, and
+    /// A diff in the request's call is shown inside the request, as for a
+    /// request of the main conversation: the row's detail holds a diff part.
+    #[test]
+    fn a_diff_in_the_call_is_shown_inside_the_request() {
+        use crate::agent::model::harness::diff_item;
+        let mut call = tool_call("c1", ToolKind::Edit, "Edit src/a.rs");
+        if let Entry::Tool { content, .. } = &mut call {
+            content.push(diff_item("src/a.rs"));
+        }
+        let rows = ask_rows(&[child(1, "Plan")], &[ask(1, 4, Some(call))], &[]);
+        let BlockBody::Permission { detail, .. } = &rows[0].block.body else { panic!("{:?}", rows[0].block) };
+        assert!(detail.iter().any(|part| matches!(part.part, DetailPart::Diff { .. })), "{} parts", detail.len());
+    }
+
     /// takes the next when the call changed under it.
     #[test]
     fn a_changed_call_moves_the_revision_and_the_same_one_doesnt() {

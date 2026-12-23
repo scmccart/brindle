@@ -23,25 +23,25 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Land after `agents-promp
 
 ## 4. The zone's models
 
-- [ ] 4.1 Add `dock_line` and the conversation and tasks menus' rows in `model/children.rs` and `model/background.rs`, replacing `trail`, `background_menu`, and `background_trigger`. Verify: model tests for no subagents, nesting, tasks per owner, an unknown owner, ended tasks, and the agent's own turn.
-- [ ] 4.2 Add the line's `fit` steps to `model/git.rs`, in design decision 3's order. Verify: a test per step, and one that no width drops the two buttons.
-- [ ] 4.3 Hold the asks and give the main conversation their rows and titles; settle them. Verify: model tests with two subagents asking, and with a subagent's conversation shown.
-- [ ] 4.4 Count asks in `ChatModel::activity` and `blocked_body` in `model/attention.rs`, naming the subagent. Verify: model tests for the status and the notice, one after the main turn ended, and none from a replay.
-- [ ] 4.5 Give the trim marker's count for both the page and a live trim. (`LOG_DROPPED` went with `ChildLog` in group 2.) Verify: model tests with earlier entries still to fetch, and with none.
-- [ ] 4.6 Update the dump (`--- line`, `--- ask`, `--- menu`, the marker) and `docs/reference/debug-hooks.md`. Verify: dump tests.
+- [x] 4.1 Add `dock_line` and the conversation and tasks menus' rows in `model/children.rs` and `model/background.rs`, replacing `trail`, `background_menu`, and `background_trigger`. Verify: model tests for no subagents, nesting, tasks per owner, an unknown owner, ended tasks, and the agent's own turn.
+- [x] 4.2 Add the line's `fit` steps to `model/git.rs`, in design decision 3's order. Verify: a test per step, and one that no width drops the two buttons.
+- [x] 4.3 Hold the asks and give the main conversation their rows and titles; settle them. Verify: model tests with two subagents asking, and with a subagent's conversation shown.
+- [x] 4.4 Count asks in `ChatModel::activity` and `blocked_body` in `model/attention.rs`, naming the subagent. Verify: model tests for the status and the notice, one after the main turn ended, and none from a replay.
+- [x] 4.5 Give the trim marker's count for both the page and a live trim. (`LOG_DROPPED` went with `ChildLog` in group 2.) Verify: model tests with earlier entries still to fetch, and with none.
+- [x] 4.6 Update the dump (`--- line`, `--- ask`, `--- menu`, the marker) and `docs/reference/debug-hooks.md`. Verify: dump tests.
 
 ## 5. The view
 
-- [ ] 5.1 Add `BreadcrumbItem::Menu` to `brindle-ui`'s `Breadcrumb` (shadcn Breadcrumb, "Dropdown" example) with a focus handle and semantics, a gallery entry, and `ui/README.md`; the item takes G26's badge. Verify: component tests for press, enter, space, and the menu's return of focus, and for the badge in the button's name for assistive technology.
-- [ ] 5.2 Draw the one line, measured in prepaint, with the two buttons as stops before the git badges'. Verify: view tests for the stops with and without subagents, for the line staying one row at 320, 560, and 1200 px, for a conversation following its end as the git badges appear, and for the `waiting` badge: shown in a subagent's conversation while the main one or another subagent waits, gone once answered, and never shown with the main conversation on screen.
-- [ ] 5.3 Choose from the menus: a conversation shows; a task shows its owner and opens its sheet. Verify: view tests, one with a task of another subagent than the shown one.
-- [ ] 5.4 Draw the asks with `Confirmation` and answer them with their thread; draw the marker with `Marker`. Verify: view tests for a press, the keyboard, a diff shown inside the request, and a second answer refused.
+- [x] 5.1 Add `BreadcrumbItem::Menu` to `brindle-ui`'s `Breadcrumb` (shadcn Breadcrumb, "Dropdown" example) with a focus handle and semantics, a gallery entry, and `ui/README.md`; the item takes G26's badge. Verify: component tests for press, enter, space, and the menu's return of focus, and for the badge in the button's name for assistive technology.
+- [x] 5.2 Draw the one line, measured in prepaint, with the two buttons as stops before the git badges'. Verify: view tests for the stops with and without subagents, for the line staying one row at 320, 560, and 1200 px, for a conversation following its end as the git badges appear, and for the `waiting` badge: shown in a subagent's conversation while the main one or another subagent waits, gone once answered, and never shown with the main conversation on screen.
+- [x] 5.3 Choose from the menus: a conversation shows; a task shows its owner and opens its sheet. Verify: view tests, one with a task of another subagent than the shown one.
+- [x] 5.4 Draw the asks with `Confirmation` and answer them with their thread; draw the marker with `Marker`. Verify: view tests for a press, the keyboard, a diff shown inside the request, and a second answer refused.
 
 ## 6. End to end and docs
 
-- [ ] 6.1 Update `tests/e2e/cases/agent_background.rs` for the menus, and add a case in which the fake agent's subagent asks and is answered from the main conversation. Run under `scripts/with-xvfb`. Verify: the cases pass.
-- [ ] 6.2 Update `docs/code-map.md` and `docs/manual-checks/README.md` (the trail, the menu, and the waiting badge entries), with a check of the menus and a narrow split by pointer on Linux and Windows.
-- [ ] 6.3 Run `cargo test --workspace` and the clippy command from AGENTS.md. Verify: both pass.
+- [x] 6.1 Update `tests/e2e/cases/agent_background.rs` for the menus, and add a case in which the fake agent's subagent asks and is answered from the main conversation. Run under `scripts/with-xvfb`. Verify: the cases pass.
+- [x] 6.2 Update `docs/code-map.md` and `docs/manual-checks/README.md` (the trail, the menu, and the waiting badge entries), with a check of the menus and a narrow split by pointer on Linux and Windows.
+- [x] 6.3 Run `cargo test --workspace` and the clippy command from AGENTS.md. Verify: both pass.
 
 ## Workflow follow-up
 

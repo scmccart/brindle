@@ -24,7 +24,14 @@ fn child(thread: u32, call: Option<u64>, state: ChildState) -> Event {
     }
 }
 
-fn task(id: &str, call: Option<u64>, state: TaskState) -> BackgroundTask {
+/// A subagent named `name`, linked to no call.
+pub(super) fn child_named(thread: u32, name: &str, state: ChildState) -> Event {
+    Event::Child {
+        child: Child { thread: ThreadId(thread), parent: None, name: name.into(), task: "Look around".into(), call: None, state },
+    }
+}
+
+pub(super) fn task(id: &str, call: Option<u64>, state: TaskState) -> BackgroundTask {
     BackgroundTask {
         id: id.into(),
         thread: None,
@@ -634,4 +641,113 @@ fn a_trimmed_subagent_log_starts_with_a_marker() {
     f.settle();
     f.cx.run_until_parked();
     assert!(f.cx.debug_bounds("agent-trimmed").is_none(), "main has none");
+}
+
+/// Sixty-four subagents nested eight deep: the menu holds a row for each,
+/// opens from the button, and its indent stops at the deepest level.
+#[test]
+fn sixty_four_nested_subagents_fill_the_menu_and_open_it() {
+    let mut f = Fixture::new();
+    let mut events = vec![ready(), added(1, user("go"))];
+    for thread in 1..=64u32 {
+        let parent = if thread % 8 == 1 { None } else { Some(ThreadId(thread - 1)) };
+        events.push(Event::Child {
+            child: Child { thread: ThreadId(thread), parent, name: format!("agent {thread}"), task: String::new(), call: None, state: ChildState::Running },
+        });
+    }
+    f.feed(&events);
+    f.cx.run_until_parked();
+    let (rows, deepest) = f.view.read_with(f.cx, |view, cx| {
+        let entries = view.conversation_menu().read(cx).entries();
+        let items: Vec<_> = entries.iter().filter_map(|entry| entry.item()).collect();
+        (items.len(), items.iter().map(|item| item.indent).max())
+    });
+    assert_eq!(rows, 65, "Main and the sixty-four");
+    assert_eq!(deepest, Some(7));
+    let button = f.view.read_with(f.cx, |view, _| view.conversation_button().clone());
+    f.focus(&button);
+    f.cx.simulate_keystrokes("enter");
+    f.cx.run_until_parked();
+    assert!(f.view.read_with(f.cx, |view, cx| view.conversation_menu().read(cx).is_open()));
+}
+
+/// 5.3: a task of another subagent than the one shown, chosen from the
+/// tasks menu, shows its owner and opens its sheet, which names it.
+#[test]
+fn a_task_of_another_subagent_shows_its_owner_and_opens_its_sheet() {
+    let mut f = Fixture::new();
+    let mut owned = task("t9", None, TaskState::Running);
+    owned.thread = Some(ThreadId(2));
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running), child(2, None, ChildState::Running)]);
+    f.feed(&[Event::Task { task: owned }]);
+    f.cx.run_until_parked();
+    // A third conversation is shown: the task is another subagent's.
+    f.press("breadcrumb-conversation");
+    f.press("breadcrumb-conversation-item:2");
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+    let entries = f.view.read_with(f.cx, |view, cx| view.tasks_menu().read(cx).entries().to_vec());
+    assert_eq!(menu_words(&entries), ["[explorer 2]", "task t9"]);
+    f.calls();
+    f.press("breadcrumb-tasks");
+    f.press("breadcrumb-tasks-item:1");
+    f.cx.run_until_parked();
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(2)), "its owner is shown");
+    assert!(f.cx.debug_bounds("ui-sheet-footer").is_some(), "its sheet is open");
+    // Its lines: the owner, the kind, the state and the description.
+    let lines = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).item_count());
+    assert_eq!(lines, 4);
+}
+
+/// 5.4: an answer for a request the zone no longer holds (settled, or one
+/// it never held) is refused before it is sent; a second press ahead of the
+/// settle is the core's to refuse as already answered (its own tests), as
+/// for a request of the main conversation.
+#[test]
+fn an_answer_to_a_request_that_is_gone_is_refused() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running)]);
+    f.feed(&[ask_event(1, 3, "npm test")]);
+    f.cx.run_until_parked();
+    f.calls();
+    f.press("ask:1:3:allow-once");
+    assert_eq!(f.calls(), [Call::AnswerIn(1, 3, Some("allow-once".into()))]);
+    f.feed(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(3) }]);
+    let agent = f.zone.agent.clone();
+    for (thread, entry, option) in [(1, 3, "allow-once"), (2, 3, "allow-once"), (1, 4, "reject-once")] {
+        f.cx.update(|_, cx| agent.update(cx, |agent, cx| agent.answer_ask(ThreadId(thread), EntryId(entry), option, cx)));
+    }
+    assert_eq!(f.calls(), [], "nothing is sent for a request that isn't held");
+}
+
+/// 5.4: from the keyboard, enter on a request's focused button answers it,
+/// with its thread.
+#[test]
+fn enter_on_a_subagents_request_button_answers_it() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running)]);
+    f.feed(&[ask_event(1, 3, "npm test")]);
+    f.cx.run_until_parked();
+    let allow = f.view.read_with(f.cx, |view, _| view.ask_handle(ThreadId(1), EntryId(3), "allow-once").cloned()).expect("a button");
+    f.focus(&allow);
+    f.calls();
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(f.calls(), [Call::AnswerIn(1, 3, Some("allow-once".into()))]);
+}
+
+/// A request arriving takes no key meant for the prompt: with the prompt
+/// focused and a draft typed, focus stays there, and typing goes on.
+#[test]
+fn a_request_arriving_leaves_the_prompts_keys_alone() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running)]);
+    f.focus_prompt();
+    f.cx.simulate_input("he");
+    let prompt = f.prompt_handle();
+    f.feed(&[ask_event(1, 3, "npm test")]);
+    f.cx.run_until_parked();
+    assert_eq!(f.focused(), Some(prompt), "focus stays in the prompt");
+    f.cx.simulate_input("llo");
+    assert_eq!(f.draft(), "hello", "the keys went to the prompt");
+    assert!(f.calls().is_empty(), "nothing was answered");
 }

@@ -2843,6 +2843,33 @@ fn the_breadcrumb_above_the_prompt_says_where_the_session_works() {
     assert!(line.contains(&format!(" cwd={full:?}")), "{line}");
 }
 
+/// The directory's full path is a tooltip over the directory alone: resting
+/// the pointer on it shows the path, and on the conversation's menu button
+/// shows none.
+#[test]
+fn the_full_path_is_the_directorys_tooltip_alone() {
+    use crate::test_support::a11y::A11yTree;
+    use brindle_ui::a11y::Role;
+    let (mut f, dir) = in_home_dir(&["src", "api"]);
+    let full = dir.to_string_lossy().into_owned();
+    f.feed(&[ready(), added(1, user("go")), super::tests::background::child_named(1, "Explore", crate::agent::transcript::ChildState::Running)]);
+    f.cx.run_until_parked();
+    let away = gpui::point(px(1.), px(600.));
+    crate::test_support::a11y::activate(f.cx);
+    let rest_on = |f: &mut Fixture, selector: &'static str| {
+        let at = f.cx.debug_bounds(selector).expect("drawn").center();
+        f.cx.simulate_mouse_move(away, None, Modifiers::none());
+        f.cx.run_until_parked();
+        f.cx.simulate_mouse_move(at, None, Modifiers::none());
+        f.cx.executor().advance_clock(Duration::from_millis(800));
+        f.cx.run_until_parked();
+        f.cx.update(|window, _| window.refresh());
+        A11yTree::read(f.cx).try_find(Role::Tooltip, &full).is_some()
+    };
+    assert!(rest_on(&mut f, "breadcrumb-item-0"), "the directory shows its full path");
+    assert!(!rest_on(&mut f, "breadcrumb-item-1"), "the conversation's button shows none");
+}
+
 /// `agents-zone-breadcrumb`'s "Below a suggestion", as ghost text has it
 /// (`agents-prompt-ghost-text-send-now`): the predicted prompt is in the
 /// input, so no row of its own is above the breadcrumb's, and the row is

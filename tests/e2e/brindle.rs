@@ -404,12 +404,12 @@ impl<'a> Run<'a> {
     }
 
     /// Works in the case's directory, taken as outside any repository, so an
-    /// agent zone gets no git row. In the suite's own directory, a
-    /// repository, the row comes once the terminal server has read the git
-    /// state, up to seconds later (it spaces a directory's reads), and moves
-    /// the conversation up. A pointer step finds its element once and
-    /// presses that point, so it misses when the row comes in the middle of
-    /// it.
+    /// agent zone gets no git badges on its line. In the suite's own
+    /// directory, a repository, the badges come once the terminal server
+    /// has read the git state, up to seconds later (it spaces a directory's
+    /// reads); they sit on the line's own row and never move the
+    /// conversation, but they can change which parts of the line fit, and a
+    /// pointer step finds its element once and presses that point.
     pub fn no_git_row(self) -> Self {
         let dir = self.ctx.dir.to_string_lossy().into_owned();
         // Git looks for a repository in the directory itself, but no longer
@@ -1041,7 +1041,7 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 45] = [
+const AGENT_LINES: [&str; 46] = [
     "agent ",
     // The zone's git row (OpenSpec change `agents-git-status`).
     "git ",
@@ -1057,7 +1057,9 @@ const AGENT_LINES: [&str; 45] = [
     "task ",
     "goal ",
     "line ",
-    "menu ",
+    // Not `menu `: `--- menu items=` is an open popup menu's, below.
+    "menu conversation",
+    "menu tasks",
     "menu-item ",
     "ask ",
     "trimmed ",

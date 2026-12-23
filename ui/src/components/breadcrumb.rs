@@ -10,8 +10,8 @@
 //! The list draws the separators itself, one between each pair, which is
 //! what every shadcn example does by hand; its gap is `gap-1.5` at every
 //! width, since `sm:gap-2.5` is a viewport breakpoint and a zone isn't a
-//! viewport. It wraps as the reference's does. The owner composes a tooltip
-//! around the trail.
+//! viewport. It wraps as the reference's does. A tooltip goes over a page
+//! item with `Breadcrumb::tooltip` (G41), not over the trail.
 //!
 //! Brindle addition (G26): `Breadcrumb::badge`, a [`Badge`] after an
 //! item's text, inside its `BreadcrumbItem`, which shadcn's Breadcrumb has
@@ -35,7 +35,7 @@ use gpui::{
 
 use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::{Badge, DropdownMenu};
-use crate::components::accepts_click;
+use crate::components::{TooltipFor as _, accepts_click};
 use crate::icon::{Icon, IconElement};
 use crate::theme::{ActiveFont, ActiveTheme};
 
@@ -76,6 +76,8 @@ pub struct Breadcrumb {
     one_line: bool,
     /// A text item's greatest width (G41), by the item's place.
     caps: Vec<(usize, Pixels)>,
+    /// A tooltip over a text item (G41), by the item's place.
+    tooltips: Vec<(usize, SharedString)>,
 }
 
 /// The space the list puts between two items: the gap, the separator's
@@ -107,7 +109,22 @@ impl Breadcrumb {
     /// A trail of `items`; `id` gives it its node, so it is unique among
     /// its siblings.
     pub fn new(id: impl Into<ElementId>, items: impl IntoIterator<Item = BreadcrumbItem>) -> Self {
-        Self { id: id.into(), items: items.into_iter().collect(), badges: Vec::new(), one_line: false, caps: Vec::new() }
+        Self {
+            id: id.into(),
+            items: items.into_iter().collect(),
+            badges: Vec::new(),
+            one_line: false,
+            caps: Vec::new(),
+            tooltips: Vec::new(),
+        }
+    }
+
+    /// Brindle addition (G41): a tooltip reading `text` over the page item
+    /// at `item` alone, not over the trail (its menu buttons have their
+    /// own meaning). An agent zone gives its directory's full path.
+    pub fn tooltip(mut self, item: usize, text: impl Into<SharedString>) -> Self {
+        self.tooltips.push((item, text.into()));
+        self
     }
 
     /// Brindle addition (G41): the list as one row that never wraps; a
@@ -174,13 +191,18 @@ impl RenderOnce for Breadcrumb {
                 // layout per element, and wrapping `min-w-0` text measured
                 // at no width in some hosts keeps those lines, a letter a
                 // line in a right-sized box. Unwrapped text has one layout.
-                BreadcrumbItem::Page(text) => div()
-                    .min_w_0()
-                    .truncate()
-                    .when_some(cap, |d, width| d.max_w(width))
-                    .text_color(foreground)
-                    .child(text)
-                    .into_any_element(),
+                BreadcrumbItem::Page(text) => {
+                    let page = div()
+                        .min_w_0()
+                        .truncate()
+                        .when_some(cap, |d, width| d.max_w(width))
+                        .text_color(foreground)
+                        .child(text);
+                    match self.tooltips.iter().find(|(at, _)| *at == ix) {
+                        Some((_, tip)) => page.id(("breadcrumb-page", ix)).tooltip_for(tip.clone(), None).into_any_element(),
+                        None => page.into_any_element(),
+                    }
+                }
                 BreadcrumbItem::Menu(menu) => div().flex_none().child(menu).into_any_element(),
                 BreadcrumbItem::Link(text, on_press) => div()
                     .id(("breadcrumb-link", ix))

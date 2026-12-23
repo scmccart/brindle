@@ -533,3 +533,44 @@ fn a_pushed_state_changes_the_row_and_an_idle_zone_asks_nothing() {
     f.feed(&[ended(StopReason::EndTurn)]);
     assert!(asked(&f).is_empty(), "no ask from the zone");
 }
+
+/// `agents-breadcrumb-menus` 5.2 (design decisions 1 and 3): the dock's
+/// line stays one row at 320, 560, and 1200 px with a long path, a long
+/// branch, a long and a right-to-left subagent name, and tasks; its two
+/// buttons are drawn at every width, and the conversation button's end
+/// doesn't move when the git badges come.
+#[test]
+fn the_line_stays_one_row_at_any_width() {
+    use super::background::{child_named, task};
+    use crate::agent::transcript::{ChildState, TaskState};
+    let long = if cfg!(windows) { r"C:\w\a-rather-long-directory-name\another-quite-long-one\brindle\src" } else { "/w/a-rather-long-directory-name/another-quite-long-one/brindle/src" };
+    let mut f = in_dir(long);
+    activate(&mut f);
+    f.feed(&[ready(), added(1, user("go"))]);
+    f.feed(&[child_named(1, "a-subagent-with-a-remarkably-long-name-indeed", ChildState::Running), child_named(2, "בדיקה של שם ארוך מאוד", ChildState::Running)]);
+    f.feed(&[Event::Task { task: task("t1", None, TaskState::Running) }, Event::Task { task: task("t2", None, TaskState::Running) }]);
+    f.record_hits();
+    let row = |f: &mut Fixture, width: f32| {
+        f.cx.simulate_resize(gpui::size(px(width), px(480.)));
+        f.settle();
+        f.settle();
+        let line = bounds_of(f, "agent-trail");
+        assert!(line.size.height <= px(33.), "{width}px: the line is {:?} tall, not one row", line.size.height);
+        for name in ["breadcrumb-conversation", "breadcrumb-tasks"] {
+            assert!(f.hit(name).is_ok(), "{width}px: {name} isn't drawn: {:?}", f.hit_names());
+        }
+        line
+    };
+    let before: Vec<_> = [320., 560., 1200.].into_iter().map(|width| row(&mut f, width)).collect();
+    // A long branch, then the git badges arriving: still one row, and the
+    // line's top and height are what they were without them.
+    let mut state = repo(long, "", 7);
+    if let GitState::Repo(repo) = &mut state {
+        repo.head = Head::Branch { name: "feature/a-branch-with-a-name-that-is-far-too-long-to-keep".into() };
+    }
+    answer(&mut f, true, long, state);
+    for (width, without) in [320., 560., 1200.].into_iter().zip(before) {
+        let with = row(&mut f, width);
+        assert_eq!((with.origin.y, with.size.height), (without.origin.y, without.size.height), "{width}px: the line moved when git's badges came");
+    }
+}

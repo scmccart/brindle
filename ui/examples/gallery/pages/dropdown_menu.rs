@@ -45,10 +45,11 @@ impl Gallery {
 }
 
 /// The trigger bounds a dropdown places its menu against.
-fn dropdown_trigger(c: &mut Checker, which: Which) -> Result<Bounds<Pixels>, Failure> {
+pub(crate) fn dropdown_trigger(c: &mut Checker, which: Which) -> Result<Bounds<Pixels>, Failure> {
     c.with(move |gallery, _, cx| match which {
         Which::Long => gallery.long_dropdown.read(cx).trigger_bounds(),
-        _ => gallery.dropdown.read(cx).trigger_bounds(),
+        Which::Crumb => gallery.crumb_menu.read(cx).trigger_bounds(),
+        Which::Context | Which::Dropdown => gallery.dropdown.read(cx).trigger_bounds(),
     })?
     .ok_or_else(|| Failure::Fail(format!("the {which:?} dropdown's trigger painted no bounds")))
 }

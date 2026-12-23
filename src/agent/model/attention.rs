@@ -984,6 +984,16 @@ mod tests {
             })
             .collect();
         assert_eq!(titles, ["Plan asks: rm -r build", "Explore asks: npm test"]);
+        // The dump (task 4.6) says each, oldest first, as drawn.
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let asks: Vec<&str> = dump.lines().filter(|line| line.starts_with("--- ask ")).collect();
+        assert_eq!(
+            asks,
+            [
+                r#"--- ask thread=2 entry=3 title="Plan asks: rm -r build" options=["Allow"]"#,
+                r#"--- ask thread=1 entry=3 title="Explore asks: npm test" options=["Allow"]"#,
+            ]
+        );
         // Answering one, only a person's press (the entry point is the
         // button's own), is offered for the held option alone.
         assert!(zone.model.answer_ask(ThreadId(2), EntryId(3), "allow"));

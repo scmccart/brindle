@@ -164,8 +164,8 @@ pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
 pub use label::{Label, LabelStyle, label_style};
 pub use marker::{Marker, MarkerVariant};
 pub use menu::{
-    Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, MenuTargets, chosen, entry_keyed, menu_item_release,
-    menu_overlay, page_key, release_over, render_menu,
+    Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, MenuTargets, chosen, entry_keyed, indent_padding,
+    menu_item_release, menu_overlay, page_key, release_over, render_menu,
 };
 pub use message::{
     Bubble, BubbleEdges, BubblePart, BubbleStyle, BubbleVariant, From as MessageFrom, Message, bubble_style,
