@@ -347,7 +347,7 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
     **The queue of one:** each agent session has one prompt slot, `Transcript::slot()` (`Slot::{Empty, Waiting, Held}`), set by the reducer and sent as `Queue { slot }` (live, and in every replay while not empty), so it lives in the log, the checkpoint and the replay, never only in a client.
     An `AGENT_PROMPT` during a turn waits, and is sent only after the turn ends `Ended { EndTurn }`;
     any other ending, a cancel, `-32000`, the agent failing or exiting, or lost output holds it with its `HoldReason`.
-    `AGENT_RESEND` sends a held prompt (queued again while a turn runs, refused while the agent isn't ready) and `AGENT_UNQUEUE` discards a waiting or held one;
+    `AGENT_RESEND` sends a held prompt (queued again while a turn runs, `Sending { how: Stopping }` while the turn is `Cancelling`, so the stopped turn's end sends it and doesn't hold it again, refused while the agent isn't ready) and `AGENT_UNQUEUE` discards a waiting or held one;
     a prompt while the slot is taken and a turn runs is refused ("a prompt is already queued"), and with no turn running a new prompt is sent with a held one left as it is.
     The slot never changes the listed activity.
     A session's state is a `Life` (starting, running, hung up, exited with the exit kept for its owner, or an agent ended and kept for its conversation) and an `Ownership` (attached, lingering, awaiting its owner after an adoption, or detached, each with since when), with its owner an `Option<ClientToken>`.
