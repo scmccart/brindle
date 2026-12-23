@@ -13,7 +13,7 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Land after `agents-promp
 - [x] 2.2 Add `LogSize`, the short bounds, and the sums to `acp/limits.rs`. Verify: its asserts hold with the figures in design decision 6, and the largest-checkpoint test builds 4 full and 60 short logs.
 - [x] 2.3 Shorten instead of dropping in `room_for_a_log`, start a short log when four full ones run, cut in `trim_child`, keep the logs of subagents a rewind or another conversation leaves behind, and remove `drop_log`. Verify: reducer tests for a fifth subagent, a fifth while four run, a newest entry over the mark, a request trimmed away, a cut call's open output, a rewind, and a resumed subagent with a short log.
 - [x] 2.4 Checkpoint the size, and read an older dropped log as an empty short one. Verify: round-trip and old-checkpoint tests, and a property test that drives subagents, requests, and cuts, and reads a checkpoint back after every step.
-- [ ] 2.5 Let a segment carry a subagent log's trim, and add a performance case that checkpoints a session with 64 logs. Verify: a `policy` test of the form; `BRINDLE_PERF=1 cargo test --test perf` after a release build; record the figure in the PR.
+- [x] 2.5 Let a segment carry a subagent log's trim, and add a performance case that checkpoints a session with 64 logs. Verify: a `policy` test of the form; `BRINDLE_PERF=1 cargo test --test perf` after a release build; record the figure in the PR. (2026-12-23, one run under Xvfb on a machine at load 28: 2.28 s from the gate, 1 s of it the step interval, for 40 MiB from 64 subagents with 320 requests.)
 
 ## 3. Asks
 

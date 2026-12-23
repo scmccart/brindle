@@ -100,6 +100,24 @@ pub struct ToolHeavyResult {
     pub step_interval_ms: f64,
 }
 
+/// A turn whose subagents all stream at once (OpenSpec change
+/// `agents-breadcrumb-menus`, design decision 6), timed in milliseconds
+/// from the gate to Brindle's exit on a `--wait-for` of the turn's last
+/// message: what checkpointing every subagent's log costs the turn.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SubagentsResult {
+    pub subagents: u64,
+    /// The text they stream together.
+    pub text_bytes: u64,
+    /// The permission requests, each a checkpoint of its own.
+    pub requests: u64,
+    /// Gate to exit.
+    pub turn_ms: f64,
+    /// The step interval Brindle waits between seeing the last message and
+    /// quitting, part of `turn_ms`.
+    pub step_interval_ms: f64,
+}
+
 /// A long agent conversation attached again (OpenSpec change
 /// `agents-log-paging`, design.md decision 14), timed in milliseconds from
 /// Brindle's launch to its exit on a `--wait-for` of the conversation's
@@ -148,6 +166,9 @@ pub struct Summary {
     /// Absent from runs made before the tool-heavy case existed.
     #[serde(default)]
     pub tool_heavy: BTreeMap<String, ToolHeavyResult>,
+    /// Absent from runs made before the subagents case existed.
+    #[serde(default)]
+    pub subagents: BTreeMap<String, SubagentsResult>,
     /// Absent from runs made before the start case existed.
     #[serde(default)]
     pub start: BTreeMap<String, StartResult>,
@@ -369,6 +390,23 @@ pub fn render(summary: &Summary, baseline: Option<&Summary>) -> String {
         }
         out.push_str(&table(&rows));
     }
+    if !summary.subagents.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let mut rows = vec![["subagents (ms)", "gate to shown", "subagents", "text MiB", "requests"].map(String::from).to_vec()];
+        for (case, result) in &summary.subagents {
+            let base = baseline.and_then(|b| b.subagents.get(case));
+            rows.push(vec![
+                case.clone(),
+                cell(result.turn_ms, base.map(|b| b.turn_ms), false),
+                result.subagents.to_string(),
+                format!("{:.1}", result.text_bytes as f64 / (1024.0 * 1024.0)),
+                result.requests.to_string(),
+            ]);
+        }
+        out.push_str(&table(&rows));
+    }
     if !summary.start.is_empty() {
         if !out.is_empty() {
             out.push('\n');
@@ -428,6 +466,7 @@ pub fn self_test_render() -> Result {
             && again.stream == current.stream
             && again.attach == current.attach
             && again.tool_heavy == current.tool_heavy
+            && again.subagents == current.subagents
             && again.start == current.start,
         "round trip lost data"
     );
