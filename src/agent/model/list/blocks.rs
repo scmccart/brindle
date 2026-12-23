@@ -11,7 +11,7 @@ use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
 use crate::agent::table_copy;
-use crate::agent::asked::{self, Says};
+use crate::agent::asked::{self, Heading, Pending, Says};
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
@@ -752,13 +752,19 @@ impl ChatList {
             Entry::Tool { .. } => {
                 ToolDraw { state: Some(self.tool_state(id, entry)), place: self.place(id, entry), ..ToolDraw::default() }
             }
-            Entry::Permission { title, asks, .. } => {
+            Entry::Permission { title, description, asks, .. } => {
                 let place = self.place(id, entry);
                 let Some(pending) = self.facts.pending.get(&id) else {
                     return ToolDraw { place, ..ToolDraw::default() };
                 };
                 let shown = pending.tool.and_then(|tool| Some((tool, self.held(tool)?)));
-                let request = asked::request(title, asks.as_ref(), shown.map(|(_, entry)| entry));
+                let request = asked::request(Pending {
+                    heading: Heading::Title,
+                    title,
+                    description: description.as_deref(),
+                    asks: asks.as_ref(),
+                    call: shown.map(|(_, entry)| entry),
+                });
                 let detail = self.shown(shown.map_or(id, |(tool, _)| tool), request.parts);
                 let draw = ToolDraw {
                     detail,
@@ -2468,8 +2474,8 @@ mod tests {
     }
 
     /// OpenSpec change `agents-permission-command`: a request titled `Run
-    /// command?` for a call that holds a terminal shows its command first,
-    /// spelled out, then its directory, and reads both to a screen reader;
+    /// command?` for a call that holds a terminal shows its directory, then
+    /// its command, spelled out, last, and reads both to a screen reader;
     /// answered, it shows none of it. A first output of a call with no
     /// details takes the place of the words that say so.
     #[test]
@@ -2489,12 +2495,13 @@ mod tests {
         let text = "rm a\u{27e8}U+202E\u{27e9}b\nmake";
         assert_eq!(says, Says::Command { text: text.into(), cut: false });
         assert_eq!(directory.as_deref(), Some("/srv/app"));
-        assert_eq!(spoken.as_deref(), Some(format!("{text}\nIn /srv/app").as_str()));
+        assert_eq!(spoken.as_deref(), Some(format!("In /srv/app\n{text}").as_str()));
+        // After the call's output, last above the buttons.
+        assert!(matches!(&detail[1].part, DetailPart::Mark { text } if text == "In /srv/app"), "{detail:?}");
         assert!(
-            matches!(&detail[0].part, DetailPart::Title { code } if code.shown().as_ref() == text && code.label().is_some_and(|l| l == "command")),
+            matches!(&detail[2].part, DetailPart::Title { code } if code.shown().as_ref() == text && code.label().is_some_and(|l| l == "command")),
             "{detail:?}"
         );
-        assert!(matches!(&detail[1].part, DetailPart::Mark { text } if text == "In /srv/app"), "{detail:?}");
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains(" command=\"rm a\u{27e8}U+202E\u{27e9}b\\nmake\" cwd=\"/srv/app\" \"Write a file\"\n"), "{dump}");
         assert_drawn_afresh(&zone.model);

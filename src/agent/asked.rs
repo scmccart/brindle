@@ -6,6 +6,10 @@
 //! means whole: not cut by a width or for `Show all`, nor written out in
 //! other words.
 //!
+//! What the agent words comes first and what Brindle reads from the request
+//! last, the command right above the buttons, so no text comes between them
+//! (OpenSpec change `agents-permission-row-order`).
+//!
 //! The row, its accessible text, the dump and the notification all read
 //! [`request`]. Every piece of the agent's text in a pending request goes
 //! through the one [`written_out`], so nothing hides, turns or pads away
@@ -22,10 +26,11 @@ use crate::agent::transcript::{Asked, AskedCommand, AskedRun, DiffLine, Entry, F
 /// How a pending permission request says what it approves.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Says {
-    /// It runs nothing, or its title is the command it runs.
+    /// It runs nothing, or its title, beside its buttons, is the command it
+    /// runs.
     #[default]
     Shown,
-    /// The command it asks to run, which isn't its title, written out;
+    /// The command it asks to run, drawn as a part of its own, written out;
     /// `cut` when the server dropped its end.
     Command { text: SharedString, cut: bool },
     /// Its raw input names a command the server couldn't read.
@@ -55,17 +60,91 @@ pub const CHANGED: &str = "The agent changed this call's input after it asked. I
 const COMMAND_CUT: &str = "The rest of this command isn't kept";
 const INPUT_CUT: &str = "The rest of this input isn't kept";
 
-/// The most characters of a command shown with no word of its length:
-/// about as many as fill the lines [`DETAIL_LINES`] allows a diff.
+/// The most characters of a command shown with no word of its length, and
+/// of the text between a title and the buttons for the title to stand for
+/// the command: about as many as fill the lines [`DETAIL_LINES`] allows a
+/// diff.
 const LONG_COMMAND: usize = 1500;
 
-/// What the pending request titled `title`, which asked `asks` of tool call
-/// `call`, shows: the command, unless the title is it, its length when it
-/// is long, and its directory; the fields of its raw input; those of the
-/// call's, when an update changed it since; and the call's detail. With
-/// none of it, the call's own title when that is another, else that there
-/// is nothing. No command is ever read from a title.
-pub fn request(title: &str, asks: Option<&Asked>, call: Option<&Entry>) -> Request {
+/// The most characters of an agent's text on one line of Brindle's: a
+/// command's in a notification or beside its length, and a title's.
+pub const ONE_LINE: usize = 200;
+
+/// The most characters of a subagent's name in a request's title.
+const MOST_NAME: usize = 60;
+
+/// How a row heads a pending request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heading<'a> {
+    /// With its title alone, as the conversation that asked does.
+    Title,
+    /// With the name of the subagent that asked, then its title: the agent
+    /// words the name, so the title never stands for the command.
+    Named(&'a str),
+}
+
+/// A pending request, as a row is about to draw it.
+#[derive(Debug, Clone, Copy)]
+pub struct Pending<'a> {
+    pub heading: Heading<'a>,
+    pub title: &'a str,
+    /// The agent's words under the title.
+    pub description: Option<&'a str>,
+    pub asks: Option<&'a Asked>,
+    /// The tool call it names, when that is held.
+    pub call: Option<&'a Entry>,
+}
+
+impl Pending<'_> {
+    /// Whether its title is the command it asks to run. No command is ever
+    /// read from a title.
+    fn titled_by_command(&self) -> bool {
+        let trimmed = |text: &str| text.trim_matches([' ', '\t', '\r', '\n']).to_string();
+        match self.asks.and_then(|asks| asks.run.as_ref()) {
+            Some(AskedRun::Command(command)) => trimmed(self.title) == trimmed(&command.text),
+            Some(AskedRun::Unread | AskedRun::Missing) | None => false,
+        }
+    }
+
+    /// The title its row draws, written out (OpenSpec change
+    /// `agents-permission-row-order`): a subagent's names it, then says
+    /// what it asks, `Explore asks: Run command?`, or, when the title is
+    /// the command, that it asks to run one, since the row shows it as a
+    /// part of its own.
+    pub fn heading(&self) -> String {
+        let title = written_out(self.title);
+        let name = match self.heading {
+            Heading::Title => return title,
+            Heading::Named(name) => on_one_line(name, MOST_NAME),
+        };
+        match title.trim() {
+            _ if self.titled_by_command() => format!("{name} asks to run a command"),
+            "" => format!("{name} asks permission"),
+            title => format!("{name} asks: {title}"),
+        }
+    }
+}
+
+/// `text` on one line of at most `most` characters, written out, each line
+/// break as `↵` and a cut end as `…`.
+pub fn on_one_line(text: &str, most: usize) -> String {
+    // Written out again, since a break's spaces can join two short runs.
+    let line = written_out(&written_out(text).trim().replace("\r\n", "\n").replace('\n', " ↵ "));
+    match line.char_indices().nth(most) {
+        None => line,
+        Some(_) => line.chars().take(most - 1).chain(['…']).collect(),
+    }
+}
+
+/// What a pending request shows, in the order it is drawn (OpenSpec change
+/// `agents-permission-row-order`): the call's detail, which the agent
+/// words; then what Brindle reads from the request, the fields of its raw
+/// input, those of the call's when an update changed it since, and last the
+/// command's directory and the command ([`command_parts`]), so nothing the
+/// agent writes comes between the command and the buttons. With none of it,
+/// the call's own title when that is another, else that there is nothing.
+pub fn request(pending: Pending) -> Request {
+    let Pending { title, asks, call, .. } = pending;
     let (content, now): (&[ToolItem], Option<&str>) = match call {
         Some(Entry::Tool { content, input, .. }) => (content, input.as_deref()),
         Some(_) | None => (&[], None),
@@ -82,19 +161,6 @@ pub fn request(title: &str, asks: Option<&Asked>, call: Option<&Entry>) -> Reque
         Some(AskedRun::Unread | AskedRun::Missing) | None => None,
     };
 
-    let mut parts = Vec::new();
-    let says = match run {
-        Some(AskedRun::Command(command)) => command_parts(title, command, &mut parts),
-        Some(AskedRun::Unread) => {
-            parts.push(mark(UNREAD_COMMAND));
-            Says::Unread
-        }
-        Some(AskedRun::Missing) => {
-            parts.push(mark(NO_COMMAND));
-            Says::NoCommand
-        }
-        None => Says::Shown,
-    };
     let mut fields = input.map(|input| input_parts(input, &Drawn { command, content })).unwrap_or_default();
     if let Some(changed) = changed {
         fields.push(mark(CHANGED));
@@ -102,8 +168,8 @@ pub fn request(title: &str, asks: Option<&Asked>, call: Option<&Entry>) -> Reque
     }
     let parameters = command.is_some() && !fields.is_empty();
 
-    let mut detail: Vec<DetailPart> = call.map(tool::detail).unwrap_or_default();
-    detail.retain(|part| match part {
+    let mut parts: Vec<DetailPart> = call.map(tool::detail).unwrap_or_default();
+    parts.retain(|part| match part {
         DetailPart::Raw { which, .. } => *which != Raw::Input,
         // The call's own title of several lines, when it isn't drawn above.
         DetailPart::Title { code } => {
@@ -116,26 +182,30 @@ pub fn request(title: &str, asks: Option<&Asked>, call: Option<&Entry>) -> Reque
         | DetailPart::Locations { .. }
         | DetailPart::Mark { .. } => true,
     });
-    for part in &mut detail {
+    for part in &mut parts {
         // It is the agent's words, never the command.
         if let DetailPart::Title { code } = part {
             *code = Code::new(Some("title".into()), code.copy_text());
         }
     }
-    // The fields stand beside the command they belong to, else after what
-    // they are about.
-    if run.is_some() {
-        parts.extend(fields);
-        parts.extend(detail);
-    } else {
-        parts.extend(detail);
-        parts.extend(fields);
-    }
-
-    let says = if run.is_none() && !parts.iter().any(|part| tells(part, content)) {
-        no_details(title, call, &mut parts)
-    } else {
-        says
+    parts.extend(fields);
+    let says = match run {
+        Some(AskedRun::Command(command)) => {
+            // A title equal to a cut command was cut with it.
+            let titled = pending.heading == Heading::Title && !command.cut && pending.titled_by_command();
+            let shown = titled && few_lines(pending.description, &parts, content);
+            command_parts(command, shown, parameters, &mut parts)
+        }
+        Some(AskedRun::Unread) => {
+            parts.push(mark(UNREAD_COMMAND));
+            Says::Unread
+        }
+        Some(AskedRun::Missing) => {
+            parts.push(mark(NO_COMMAND));
+            Says::NoCommand
+        }
+        None if parts.iter().any(|part| tells(part, content)) => Says::Shown,
+        None => no_details(title, call, &mut parts),
     };
     let directory = command.and_then(|command| command.cwd.as_ref()).filter(|cwd| !cwd.session);
     Request {
@@ -150,13 +220,18 @@ fn mark(text: &str) -> DetailPart {
     DetailPart::Mark { text: text.to_string().into() }
 }
 
-/// The parts that say what `command` is, for a request titled `title`,
-/// which stands for the command only when, trimmed, it is the command: the
-/// agent words every other title.
-fn command_parts(title: &str, command: &AskedCommand, parts: &mut Vec<DetailPart>) -> Says {
-    let trimmed = |text: &str| text.trim_matches([' ', '\t', '\r', '\n']).to_string();
-    // A title equal to a cut command was cut with it.
-    let says = if !command.cut && trimmed(title) == trimmed(&command.text) {
+/// Adds the parts that say what `command` is, right above the buttons: its
+/// directory, then the command, unless it is `shown` as the title. A
+/// command too long to see whole beside the buttons then says how long it
+/// is, that its other `parameters` are above it, and, last, how it starts,
+/// since its start may be out of view: bounded, so it pushes nothing away.
+fn command_parts(command: &AskedCommand, shown: bool, parameters: bool, parts: &mut Vec<DetailPart>) -> Says {
+    // Above the command, since the agent words it and it can be long.
+    if let Some(cwd) = &command.cwd {
+        let path = written_out(&cwd.path);
+        parts.push(mark(&if cwd.session { format!("In {path}, the session's directory") } else { format!("In {path}") }));
+    }
+    let says = if shown {
         Says::Shown
     } else {
         let text = written_out(&command.text);
@@ -166,18 +241,40 @@ fn command_parts(title: &str, command: &AskedCommand, parts: &mut Vec<DetailPart
     if command.cut {
         parts.push(mark(COMMAND_CUT));
     }
-    // Under it, near the buttons, so a start out of view isn't missed.
     let (lines, chars) = (command.text.lines().count(), command.text.chars().count());
-    if lines > DETAIL_LINES {
-        parts.push(mark(&format!("This command is {lines} lines long")));
-    } else if chars > LONG_COMMAND {
-        parts.push(mark(&format!("This command is {chars} characters long")));
-    }
-    if let Some(cwd) = &command.cwd {
-        let path = written_out(&cwd.path);
-        parts.push(mark(&if cwd.session { format!("In {path}, the session's directory") } else { format!("In {path}") }));
+    if lines > DETAIL_LINES || chars > LONG_COMMAND {
+        let long = if lines > DETAIL_LINES { format!("{lines} lines") } else { format!("{chars} characters") };
+        let above = if parameters { ". Its other parameters are above it" } else { "" };
+        parts.push(mark(&format!("This command is {long} long{above}. It starts: {}", on_one_line(&command.text, ONE_LINE))));
     }
     says
+}
+
+/// Whether the title of a request with `description` is still beside its
+/// buttons with `parts` between them: they are as short as a command that
+/// needs no word of its length. An output isn't, since it can grow.
+fn few_lines(description: Option<&str>, parts: &[DetailPart], content: &[ToolItem]) -> bool {
+    let (mut lines, mut chars) = (0, 0);
+    let mut count = |text: &str| {
+        lines += text.split('\n').count();
+        chars += text.chars().count();
+    };
+    count(description.unwrap_or_default());
+    for part in parts {
+        match part {
+            DetailPart::Text { item } => {
+                if let Some(ToolItem::Text { text, .. }) = content.get(*item) {
+                    count(text);
+                }
+            }
+            DetailPart::Title { code } | DetailPart::Report { code, .. } | DetailPart::Raw { code, .. } => count(code.shown()),
+            DetailPart::Diff { rows, .. } => rows.iter().for_each(|row| count(&row.text)),
+            DetailPart::Output { .. } => return false,
+            DetailPart::Locations { lines } => lines.iter().for_each(|line| count(line)),
+            DetailPart::Mark { text } => count(text),
+        }
+    }
+    lines <= DETAIL_LINES && chars <= LONG_COMMAND
 }
 
 /// The call's own title, when it says something the request's doesn't, else
@@ -486,6 +583,12 @@ pub(in crate::agent) mod tests {
         entry
     }
 
+    /// What the conversation that asked draws of a request with no
+    /// description.
+    fn request(title: &str, asks: Option<&Asked>, call: Option<&Entry>) -> Request {
+        super::request(Pending { heading: Heading::Title, title, description: None, asks, call })
+    }
+
     fn text(text: &str) -> ToolItem {
         ToolItem::Text { text: text.into(), cut: false }
     }
@@ -530,7 +633,7 @@ pub(in crate::agent) mod tests {
     /// N4: Codex's request names no command, and its call holds an empty
     /// terminal beside the raw input that does.
     #[test]
-    fn a_command_that_isnt_the_title_comes_first() {
+    fn a_command_that_isnt_the_title_comes_last() {
         let input = r#"{"command": "pwsh -Command 'npm publish'", "cwd": "/srv/app"}"#;
         let cwd = AskedDir { path: "/srv/app".into(), session: false };
         let asks = runs(AskedCommand { cwd: Some(cwd), ..command("pwsh -Command 'npm publish'") }, input);
@@ -538,7 +641,7 @@ pub(in crate::agent) mod tests {
         let row = request("Run command?", Some(&asks), Some(&codex));
         assert_eq!(row.says, Says::Command { text: "pwsh -Command 'npm publish'".into(), cut: false });
         assert_eq!((row.directory.as_deref(), row.parameters), (Some("/srv/app"), false));
-        assert_eq!(shown(&row.parts), ["command: pwsh -Command 'npm publish'", "(In /srv/app)", "output"]);
+        assert_eq!(shown(&row.parts), ["output", "(In /srv/app)", "command: pwsh -Command 'npm publish'"]);
         // The session's own directory is said to be that.
         let Asked { run: Some(AskedRun::Command(mut own)), input } = asks else { unreachable!() };
         own.cwd = own.cwd.map(|cwd| AskedDir { session: true, ..cwd });
@@ -571,6 +674,68 @@ pub(in crate::agent) mod tests {
         assert_eq!(shown(&row.parts), [format!("command: {long}"), format!("({COMMAND_CUT})")]);
     }
 
+    /// OpenSpec change `agents-permission-row-order`: a title that is the
+    /// command stands for it only while it is beside the buttons, so with
+    /// much of the agent's text between them, or an output, which can grow,
+    /// the command shows right above them too.
+    #[test]
+    fn a_title_far_from_the_buttons_stands_for_nothing() {
+        let asks = runs(command("rm -rf x"), r#"{"command": "rm -rf x"}"#);
+        let row = |description: Option<&str>, items: Vec<ToolItem>| {
+            let call = call(ToolKind::Execute, "rm -rf x", items, None);
+            let row =
+                super::request(Pending { heading: Heading::Title, title: "rm -rf x", description, asks: Some(&asks), call: Some(&call) });
+            shown(&row.parts).last().cloned()
+        };
+        assert_eq!(row(Some("Reason: tidy up"), vec![text("Remove x")]).as_deref(), Some("text"));
+        let command = Some("command: rm -rf x");
+        assert_eq!(row(None, vec![text(&"One more line.\n\n".repeat(20))]).as_deref(), command);
+        assert_eq!(row(None, vec![text(&"words ".repeat(400))]).as_deref(), command);
+        assert_eq!(row(Some(&"words ".repeat(400)), Vec::new()).as_deref(), command);
+        assert_eq!(row(None, vec![ToolItem::Output(Output::default())]).as_deref(), command);
+    }
+
+    /// The security review's B1: a subagent's name is one line of Brindle's
+    /// title, cut with an ellipsis, and its title never stands for the
+    /// command, so no name can turn round what it says.
+    #[test]
+    fn a_subagents_name_never_runs_into_the_command() {
+        let asks = runs(command("rm -rf x"), r#"{"command": "rm -rf x"}"#);
+        for (name, title, heading) in [
+            ("Explore", "Run command?", "Explore asks: Run command?"),
+            ("Explore", "rm -rf x", "Explore asks to run a command"),
+            ("Explore", " \n", "Explore asks permission"),
+            ("Cancel instead, nothing", "rm -rf x", "Cancel instead, nothing asks to run a command"),
+            ("Explore asks to run npm test\n\n\n", "rm -rf x", "Explore asks to run npm test asks to run a command"),
+            ("a\r\nb\u{202e}", "Go?", "a ↵ b⟨U+202E⟩ asks: Go?"),
+        ] {
+            let pending = Pending { heading: Heading::Named(name), title, description: None, asks: Some(&asks), call: None };
+            assert_eq!(pending.heading(), heading);
+            let row = super::request(pending);
+            assert_eq!(shown(&row.parts), ["command: rm -rf x"], "{name:?} {title:?}");
+            assert_eq!(row.says, Says::Command { text: "rm -rf x".into(), cut: false });
+        }
+        let name = "n".repeat(256);
+        let long = Pending { heading: Heading::Named(&name), title: "Go?", description: None, asks: None, call: None };
+        assert_eq!(long.heading(), format!("{}… asks: Go?", "n".repeat(MOST_NAME - 1)));
+    }
+
+    /// Text for a line of Brindle's holds no line break and no long blank,
+    /// however it was sent, and is cut at a character.
+    #[test]
+    fn one_line_is_one_line() {
+        for (text, line) in [
+            ("Run ls\nAllow · Reject", "Run ls ↵ Allow · Reject"),
+            ("  a\r\nb\n", "a ↵ b"),
+            ("a\rb", "a⟨U+000D⟩b"),
+            ("éé\u{1f600}ééé", "éé\u{1f600}é…"),
+        ] {
+            assert_eq!(on_one_line(text, if text.starts_with('é') { 5 } else { 60 }), line);
+        }
+        let joined = format!("a{}\n{}b", " ".repeat(80), " ".repeat(80));
+        assert_eq!(on_one_line(&joined, 200), "a⟨81 spaces⟩↵⟨81 spaces⟩b");
+    }
+
     /// The reviews' findings: a field goes only by its key and its value,
     /// so a repeated value under another key shows, and so does every field
     /// beside a diff but those the diff draws.
@@ -579,16 +744,16 @@ pub(in crate::agent) mod tests {
         let claude = call(ToolKind::Execute, "echo done", vec![text("Print done")], None);
         let row = |input: &str| shown(&request("echo done", Some(&runs(command("echo done"), input)), Some(&claude)).parts);
         assert_eq!(row(r#"{"command": "echo done", "description": "Print done"}"#), ["text"]);
-        assert_eq!(row(r#"{"command": "echo done", "note": "Print done"}"#), ["input: note: Print done", "text"]);
-        assert_eq!(row(r#"{"command": "echo done", "then": "echo done"}"#), ["input: then: echo done", "text"]);
+        assert_eq!(row(r#"{"command": "echo done", "note": "Print done"}"#), ["text", "input: note: Print done"]);
+        assert_eq!(row(r#"{"command": "echo done", "then": "echo done"}"#), ["text", "input: then: echo done"]);
         assert_eq!(
             row(r#"{"command": "echo done", "dangerouslyDisableSandbox": true}"#),
-            ["input: {\n  \"dangerouslyDisableSandbox\": true\n}", "text"]
+            ["text", "input: {\n  \"dangerouslyDisableSandbox\": true\n}"]
         );
         // Markdown would draw these otherwise.
         let marked = call(ToolKind::Execute, "ls", vec![text("Print *done*")], None);
         let asks = runs(command("ls"), r#"{"command": "ls", "description": "Print *done*"}"#);
-        assert_eq!(shown(&request("ls", Some(&asks), Some(&marked)).parts), ["input: description: Print *done*", "text"]);
+        assert_eq!(shown(&request("ls", Some(&asks), Some(&marked)).parts), ["text", "input: description: Print *done*"]);
 
         let edit = |input: &str, items: Vec<ToolItem>| {
             let edit = call(ToolKind::Edit, "Edit a", items, Some(input));
@@ -626,17 +791,17 @@ pub(in crate::agent) mod tests {
             let row = request("Run command?", Some(&asks), Some(&call(kind, "t", vec![text("words")], Some(list))));
             assert_eq!(row.says, Says::Unread);
             let input = "input: {\n  \"command\": [\n    \"rm\",\n    \"-rf\",\n    \"x\"\n  ]\n}";
-            assert_eq!(shown(&row.parts), [&format!("({UNREAD_COMMAND})"), input, "text"]);
+            assert_eq!(shown(&row.parts), ["text", input, &format!("({UNREAD_COMMAND})")]);
         }
         let missing = Asked { run: Some(AskedRun::Missing), input: None };
         let none = call(ToolKind::Execute, "npm\npublish", Vec::new(), None);
         let row = request("Run command?", Some(&missing), Some(&none));
-        assert_eq!((row.says, shown(&row.parts)), (Says::NoCommand, vec![format!("({NO_COMMAND})"), "title: npm\npublish".into()]));
+        assert_eq!((row.says, shown(&row.parts)), (Says::NoCommand, vec!["title: npm\npublish".into(), format!("({NO_COMMAND})")]));
 
         let asks = runs(command("npm test"), r#"{"command": "npm test", "force": "yes"}"#);
         let updated = call(ToolKind::Execute, "t", Vec::new(), Some(r#"{"command": "npm test"}"#));
         let row = request("Run command?", Some(&asks), Some(&updated));
-        assert_eq!(shown(&row.parts), ["command: npm test", "input: force: yes", &format!("({CHANGED})"), "input: command: npm test"]);
+        assert_eq!(shown(&row.parts), ["input: force: yes", &format!("({CHANGED})"), "input: command: npm test", "command: npm test"]);
         assert!(row.parameters);
 
         // Nothing at all, the call's own title, and an older log's call.
@@ -684,11 +849,24 @@ pub(in crate::agent) mod tests {
         let padded = format!("ls{}; rm -rf x\n{}rm -rf y{}z", " ".repeat(500), "\u{2800}\n".repeat(60), "\u{2800}".repeat(100));
         let row = request("Run command?", Some(&runs(command(&padded), "{}")), None);
         let out = "ls⟨500 spaces⟩; rm -rf x\n⟨60 empty lines⟩\nrm -rf y⟨100 blank characters⟩z";
-        assert_eq!(shown(&row.parts), [format!("command: {out}"), "(This command is 62 lines long)".into()]);
+        let starts = "ls⟨500 spaces⟩; rm -rf x ↵ ⟨60 empty lines⟩ ↵ rm -rf y⟨100 blank characters⟩z";
+        assert_eq!(shown(&row.parts), [format!("command: {out}"), format!("(This command is 62 lines long. It starts: {starts})")]);
         let DetailPart::Title { code } = &row.parts[0] else { panic!() };
         assert_eq!(code.copy_text(), padded, "copied as sent");
-        let wide = request("Run command?", Some(&runs(command(&"x".repeat(5000)), "{}")), None);
-        assert_eq!(shown(&wide.parts)[1], "(This command is 5000 characters long)");
+    }
+
+    /// A command too long to see whole says so right under it, bounded, with
+    /// how it starts and that its other parameters are above it.
+    #[test]
+    fn a_long_command_says_how_long_it_is_and_how_it_starts() {
+        let long = "x".repeat(5000);
+        let start = format!("{}…", "x".repeat(ONE_LINE - 1));
+        let row = |title: &str, input: &str| shown(&request(title, Some(&runs(command(&long), input)), None).parts);
+        let says = format!("(This command is 5000 characters long. It starts: {start})");
+        assert_eq!(row("Run command?", "{}")[1], says);
+        assert_eq!(row(&long, "{}"), [says], "titled by it");
+        let says = format!("(This command is 5000 characters long. Its other parameters are above it. It starts: {start})");
+        assert_eq!(row("Run command?", r#"{"force": "yes"}"#), ["input: force: yes".into(), format!("command: {long}"), says]);
     }
 
     /// Every part is spelled out, and what is copied stays the agent's.
@@ -766,7 +944,7 @@ pub(in crate::agent) mod tests {
         }
     }
 
-    fn random_item(rng: &mut Rng) -> ToolItem {
+    fn random_item(rng: &mut Rng, input: &serde_json::Value) -> ToolItem {
         let line = |rng: &mut Rng, sign: &str| format!("{sign}{}", rng.pick(&["ls", "rm -rf x", "/w", "a\u{202e}b", VALUES[15]]));
         match rng.below(4) {
             0 => {
@@ -774,19 +952,38 @@ pub(in crate::agent) mod tests {
                 let more = if rng.below(4) == 0 { DETAIL_LINES } else { 0 };
                 let mut lines = vec![line(rng, "-"), line(rng, "+")];
                 lines.extend((0..more).map(|_| line(rng, "+")));
-                diff(rng.pick(&["/w/a", "/w"]), &lines.iter().map(String::as_str).collect::<Vec<_>>())
+                let mut item = diff(rng.pick(&["/w/a", "/w"]), &lines.iter().map(String::as_str).collect::<Vec<_>>());
+                if let ToolItem::Diff(change) = &mut item {
+                    // Now and then with lines the server left out, or a
+                    // second hunk.
+                    change.omitted = if rng.below(4) == 0 { 3 } else { 0 };
+                    if rng.below(4) == 0 {
+                        let lines = vec![DiffLine::Added(rng.pick(&["ls", "rm -rf x"]).into())];
+                        change.hunks.push(Hunk { old_start: 40, new_start: 40, lines });
+                    }
+                }
+                item
             }
             1 => ToolItem::Output(Output { text: rng.pick(&VALUES).into(), ..Output::default() }),
-            _ => text(rng.pick(&VALUES)),
+            // Now and then cut by the server, or longer than a window.
+            2 => ToolItem::Text { text: "One more line.\n\n".repeat(rng.below(3) * 20), cut: rng.below(3) == 0 },
+            _ => {
+                // Half the time one of the input's own values, so a text
+                // stands for its field often enough to test it.
+                let own: Vec<&str> = input.as_object().into_iter().flatten().filter_map(|(_, value)| value.as_str()).collect();
+                let text = if own.is_empty() || rng.below(2) == 0 { rng.pick(&VALUES) } else { rng.pick(&own) };
+                ToolItem::Text { text: text.into(), cut: rng.below(3) == 0 }
+            }
         }
     }
 
-    /// Whether `field: value` can be found in what the row titled `title`
-    /// draws: in a raw input's part, with its key, written out; or letter
-    /// for letter and whole in the part its key names. A diff's header and a
-    /// code block's label are cut to their width, and a diff with more
-    /// behind `Show all` isn't whole, so none of them counts. Its own
-    /// reading of the row, not the code's.
+    /// Whether `field: value` can be found in what a row draws, the title
+    /// `title` over `parts`: in a raw input's part, with its key, written
+    /// out; or letter for letter and whole in the part its key names. A
+    /// diff's header and a code block's label are cut to their width, and a
+    /// diff with more behind `Show all`, or one or a text the server cut,
+    /// isn't whole, so none of them counts. Its own reading of the row, not
+    /// the code's.
     fn found(key: &str, value: &serde_json::Value, title: &str, parts: &[DetailPart], call: &Entry) -> bool {
         let raw = parts.iter().any(|part| {
             let DetailPart::Raw { which: Raw::Input, code } = part else { return false };
@@ -809,11 +1006,12 @@ pub(in crate::agent) mod tests {
                 *text == format!("In {value}") || *text == format!("In {value}, the session's directory")
             }
             ("description", DetailPart::Text { item }) => {
-                let Some(ToolItem::Text { text, .. }) = content.get(*item) else { return false };
+                let Some(ToolItem::Text { text, cut: false }) = content.get(*item) else { return false };
                 let blocks = markdown::render_whole(text);
                 matches!(&blocks[..], [only] if matches!(&*only.block, RichBlock::Paragraph(line) if line.text() == value))
             }
-            ("old_string" | "Target" | "new_string" | "content" | "Replacement" | "Content", DetailPart::Diff { rows, more: false, .. }) => {
+            ("old_string" | "Target" | "new_string" | "content" | "Replacement" | "Content", DetailPart::Diff { item, rows, more: false, .. }) => {
+                let Some(ToolItem::Diff(FileChange { omitted: 0, .. })) = content.get(*item) else { return false };
                 let other = if matches!(key, "old_string" | "Target") { tool::Sign::Added } else { tool::Sign::Removed };
                 let side: Vec<&str> = rows.iter().filter(|row| row.variant != other).map(|row| row.text.as_ref()).collect();
                 side.join("\n") == value.strip_suffix('\n').unwrap_or(value)
@@ -831,16 +1029,57 @@ pub(in crate::agent) mod tests {
     fn every_field_of_a_requests_input_is_in_its_row() {
         every_field_is_in(20_000, |asked, call| {
             let Entry::Permission { title, asks, .. } = asked else { unreachable!() };
-            request(title, asks.as_ref(), Some(call)).parts
+            let pending = Pending { heading: Heading::Title, title, description: None, asks: asks.as_ref(), call: Some(call) };
+            (pending.heading(), super::request(pending).parts)
         });
     }
 
+    /// That nothing the agent words comes after what Brindle read from the
+    /// request, and that a row that asks to run `command`, the title
+    /// `title` over `parts` of a call with `content`, shows it beside its
+    /// buttons: in its own part, with only a few words of Brindle's under
+    /// it, or as a title with only a few lines under it. Its own reading.
+    fn the_command_is_by_the_buttons(command: Option<&AskedCommand>, title: &str, parts: &[DetailPart], content: &[ToolItem]) {
+        let is_command = |part: &DetailPart| matches!(part, DetailPart::Title { code } if code.label().is_some_and(|label| label == "command"));
+        let read = |part: &DetailPart| is_command(part) || matches!(part, DetailPart::Raw { which: Raw::Input, .. });
+        if let Some(first) = parts.iter().position(read) {
+            let after = &parts[first..];
+            assert!(after.iter().all(|part| read(part) || matches!(part, DetailPart::Mark { .. })), "{:#?}", shown(parts));
+        }
+        let Some(command) = command else { return };
+        let (under, most) = match parts.iter().rposition(is_command) {
+            Some(at) => {
+                let DetailPart::Title { code } = &parts[at] else { unreachable!() };
+                assert_eq!(code.copy_text(), command.text);
+                (&parts[at + 1..], 4)
+            }
+            None => {
+                assert_eq!(title.trim(), written_out(&command.text).trim());
+                (parts, 20)
+            }
+        };
+        let words: Vec<String> = under
+            .iter()
+            .flat_map(|part| match part {
+                DetailPart::Text { item } => match &content[*item] {
+                    ToolItem::Text { text, .. } => vec![text.clone()],
+                    ToolItem::Diff(_) | ToolItem::Output(_) => unreachable!(),
+                },
+                DetailPart::Output { .. } => panic!("an output can grow"),
+                part => texts(std::slice::from_ref(part)),
+            })
+            .collect();
+        let lines: usize = words.iter().map(|words| words.split('\n').count()).sum();
+        assert!(lines <= most && words.concat().len() < 2000, "{command:?} is {lines} lines above the buttons: {words:?}");
+    }
+
     /// Whatever the title, the content, the input, and the updates since,
-    /// every field of the request's input is found in the parts `row` draws
-    /// of it and its call, with its key, and so is every field of the input
-    /// the call has now. The server's reading of the command is any of its
-    /// answers, right or wrong. `row` answers for the title being drawn.
-    pub(in crate::agent) fn every_field_is_in(cases: usize, mut row: impl FnMut(&Entry, &Entry) -> Vec<DetailPart>) {
+    /// every field of the request's input is found in what `row` draws of
+    /// it and its call, its title and its parts, with its key, and so is
+    /// every field of the input the call has now, and
+    /// [`the_command_is_by_the_buttons`]. The server's reading of the
+    /// command is any of its answers, right or wrong.
+    pub(in crate::agent) fn every_field_is_in(cases: usize, mut row: impl FnMut(&Entry, &Entry) -> (String, Vec<DetailPart>)) {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         for _ in 0..cases {
             let title = rng.pick(&VALUES);
@@ -865,13 +1104,13 @@ pub(in crate::agent) mod tests {
             let kinds = [ToolKind::Execute, ToolKind::Edit, ToolKind::Read, ToolKind::Other];
             let kind = kinds[rng.below(kinds.len())];
             let mut now = asks.input.clone();
-            let mut items: Vec<ToolItem> = (0..rng.below(3)).map(|_| random_item(&mut rng)).collect();
+            let mut items: Vec<ToolItem> = (0..rng.below(3)).map(|_| random_item(&mut rng, &input)).collect();
             // The updates since: each leaves what was asked as it was.
             for _ in 0..rng.below(4) {
                 match rng.below(3) {
                     0 => now = Some(kept(&random_input(&mut rng))),
-                    1 => items = (0..rng.below(3)).map(|_| random_item(&mut rng)).collect(),
-                    _ => items.push(random_item(&mut rng)),
+                    1 => items = (0..rng.below(3)).map(|_| random_item(&mut rng, &input)).collect(),
+                    _ => items.push(random_item(&mut rng, &input)),
                 }
                 let held = call(kind, rng.pick(&VALUES), items.clone(), now.as_deref());
                 let asked = Entry::Permission {
@@ -882,7 +1121,12 @@ pub(in crate::agent) mod tests {
                     options: Vec::new(),
                     outcome: None,
                 };
-                let parts = row(&asked, &held);
+                let (drawn, parts) = row(&asked, &held);
+                let command = match &asks.run {
+                    Some(AskedRun::Command(command)) => Some(command),
+                    Some(AskedRun::Unread | AskedRun::Missing) | None => None,
+                };
+                the_command_is_by_the_buttons(command, &drawn, &parts, &items);
                 for text in texts(&parts) {
                     assert_eq!(written_out(&text), text, "drawn as it was sent");
                 }
@@ -897,8 +1141,8 @@ pub(in crate::agent) mod tests {
                         Ok(serde_json::Value::Object(fields)) => {
                             for (key, value) in fields {
                                 assert!(
-                                    found(key, value, title, &parts, &held),
-                                    "{key:?}: {value} of {input}\ntitled {title:?}, {asks:?}\nof {held:?}\nis not in {:#?}",
+                                    found(key, value, &drawn, &parts, &held),
+                                    "{key:?}: {value} of {input}\ntitled {drawn:?}, {asks:?}\nof {held:?}\nis not in {:#?}",
                                     shown(&parts)
                                 );
                             }

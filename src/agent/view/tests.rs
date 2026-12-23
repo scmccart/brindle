@@ -3118,6 +3118,53 @@ fn what_a_request_draws_wraps_in_a_narrow_zone() {
     }
 }
 
+/// OpenSpec change `agents-permission-row-order`: however long the agent's
+/// text and the command are, the command ends right above the buttons, both
+/// in view: in the conversation that asked, titled with other words or with
+/// the command, and in the main one for a subagent's request.
+#[test]
+fn a_requests_command_is_in_view_with_its_buttons() {
+    use crate::agent::transcript::{Ask, Asked, AskedCommand, AskedDir, AskedRun, ThreadId, ToolItem, ToolKind, ToolStatus};
+    // Four lines, so its height tells it from the command's block.
+    let forged = "```command\nnpm test\n\n\n#\n```";
+    let long = format!("{}{forged}", "One short paragraph of the agent's.\n\n".repeat(100));
+    let script = format!("rm -rf x\n{}", "# npm test\n".repeat(300));
+    for (title, text, command, in_main) in [
+        ("Run command?", long.as_str(), "rm -rf x", false),
+        ("rm -rf x", long.as_str(), "rm -rf x", false),
+        ("Run command?", long.as_str(), "rm -rf x", true),
+        ("rm -rf x", forged, "rm -rf x", true),
+        ("Run command?", long.as_str(), script.as_str(), false),
+    ] {
+        let mut call = Entry::tool("call_1".into(), "Terminal".into(), ToolKind::Execute, ToolStatus::Pending);
+        if let Entry::Tool { content, .. } = &mut call {
+            *content = vec![ToolItem::Text { text: text.into(), cut: false }];
+        }
+        let Entry::Permission { call: named, options, outcome, .. } = permission() else { unreachable!() };
+        let cwd = Some(AskedDir { path: format!("/srv/{}", "deep/".repeat(200)), session: false });
+        let run = Some(AskedRun::Command(AskedCommand { text: command.into(), cwd, cut: false }));
+        let input = Some(serde_json::json!({ "command": command, "note": "words ".repeat(2000) }).to_string());
+        let ask = Entry::Permission { call: named, title: title.into(), description: None, asks: Some(Asked { run, input }), options, outcome };
+        let mut f = Fixture::new();
+        f.cx.simulate_resize(gpui::size(px(700.), px(900.)));
+        f.feed(&[ready(), added(1, user("go"))]);
+        f.feed(&match in_main {
+            true => vec![Event::Asked(Box::new(Ask { thread: ThreadId(1), entry: EntryId(3), request: ask, call: Some(call) }))],
+            false => vec![working(), added(2, call), added(3, ask)],
+        });
+        f.settle();
+        let case = format!("{title:?}, a command of {} characters, in main: {in_main}", command.len());
+        let button = bounds_of(&mut f, "confirmation-button-0");
+        assert!(button.top() > px(0.) && button.bottom() <= px(900.), "{case}: the buttons at {button:?}");
+        // The last code block drawn is the command's.
+        let code = bounds_of(&mut f, "code-block-code");
+        let gap = button.top() - code.bottom();
+        assert!(gap > px(0.) && gap < px(120.), "{case}: the command ends at {:?}, the buttons start at {:?}", code.bottom(), button.top());
+        let whole = if command.contains('\n') { code.size.height > px(300. * 16.) } else { code.size.height < px(60.) };
+        assert!(whole, "{case}: the last block, at {code:?}, isn't the command's");
+    }
+}
+
 /// `agents-air-codex` 5.1: a commentary step is one trace line in its
 /// group, which a press opens in the zone's sheet, whole; it adds no
 /// keyboard stop.
@@ -4302,7 +4349,7 @@ mod a11y {
         f.feed(&[ready(), added(1, user("go")), added(2, ask)]);
         let tree = f.tree();
         let alert = tree.find(Role::Alert, "Run command?");
-        assert_eq!(spoken(&tree, alert), Some("npm publish\nIn /srv/app"), "{}", tree.outline());
+        assert_eq!(spoken(&tree, alert), Some("In /srv/app\nnpm publish"), "{}", tree.outline());
 
         // A subagent's, in the main conversation.
         let Entry::Permission { call, description, options, outcome, .. } = permission() else { unreachable!() };
@@ -4314,8 +4361,8 @@ mod a11y {
         let mut f = Fixture::new();
         f.feed(&[ready(), added(1, user("go")), Event::Asked(Box::new(Ask { thread: ThreadId(1), entry: EntryId(3), request, call: held }))]);
         let tree = f.tree();
-        let alert = tree.find(Role::Alert, "Subagent asks to run Run command?");
-        assert_eq!(spoken(&tree, alert), Some("npm publish\nIn /srv/app"), "{}", tree.outline());
+        let alert = tree.find(Role::Alert, "Subagent asks: Run command?");
+        assert_eq!(spoken(&tree, alert), Some("In /srv/app\nnpm publish"), "{}", tree.outline());
     }
 
     /// `Focus in the prompt`: the focused node is a multi-line input named

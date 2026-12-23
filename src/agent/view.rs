@@ -3485,8 +3485,8 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
 
 /// A subagent's pending request as the main conversation draws it
 /// (`agents-breadcrumb-menus`, decision 4): the same `Confirmation` as a
-/// main request, titled with the subagent's name (`Explore asks to run npm
-/// test`), its call's detail inside it, its buttons stops of the zone's.
+/// main request, titled with the subagent's name (`Explore asks: Run
+/// command?`), its call's detail inside it, its buttons stops of the zone's.
 /// Only a person's press on a button answers it, naming its thread; its
 /// `Show all` and copy buttons read the request, not an entry of main.
 fn ask_element(
