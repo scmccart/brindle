@@ -60,22 +60,32 @@ pub enum Side {
     New,
 }
 
+/// Which of a zone's two conversations an entry belongs to: an entry's
+/// number means its own in each (the main conversation's and the shown
+/// subagent's), so a key names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum List {
+    Main,
+    Subagent,
+}
+
 /// A code text a zone highlights, named so that it stays the same while the
 /// text grows and the list around it changes. A closed set (`types R2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CodeKey {
-    /// A fenced block at the top level of a message or thought: `start` is
-    /// the part's start in the message's source, which stays put while the
-    /// message grows after it.
-    Message { entry: EntryId, start: usize },
+    /// A fenced block at the top level of a message: `start` is the part's
+    /// start in the message's source, which stays put while the message
+    /// grows after it.
+    Message { list: List, entry: EntryId, start: usize },
     /// The `index`th code block, in document order, inside a list or quote
-    /// part.
-    Nested { entry: EntryId, start: usize, index: usize },
-    /// A fenced block in a tool call's text item.
-    ToolText { entry: EntryId, item: usize, start: usize, index: usize },
+    /// part, or a thought.
+    Nested { list: List, entry: EntryId, start: usize, index: usize },
+    /// A fenced block in a tool call's text item (its `start` is 0: the
+    /// item's rendered blocks carry none).
+    ToolText { list: List, entry: EntryId, item: usize, start: usize, index: usize },
     /// One side of one hunk of a tool call's diff item: its sheet and its
     /// permission request's cut copy share it, as they share its text.
-    Diff { entry: EntryId, item: usize, hunk: usize, side: Side },
+    Diff { list: List, entry: EntryId, item: usize, hunk: usize, side: Side },
     /// An opened text attachment.
     Attachment { id: AttachmentId },
 }
@@ -192,6 +202,9 @@ struct Entry {
     waiting_since: u64,
     /// Whether it is in the job that is running.
     running: bool,
+    /// Whether its code is in view or in a sheet ([`HighlightCache::show`]):
+    /// a job takes the shown keys before the others.
+    shown: bool,
     /// When it was last wanted or drawn: the order eviction takes keys in.
     used: Cell<u64>,
     /// The highlight last built for a shown text, so a draw that finds the
@@ -214,6 +227,7 @@ impl Entry {
             cut: None,
             waiting_since: used,
             running: false,
+            shown: false,
             used: Cell::new(used),
             built: RefCell::new(None),
         }
@@ -237,9 +251,10 @@ impl Entry {
     /// Forget what was tokenized: the text no longer starts with it.
     fn restart(&mut self, generation: u64, language: Language, waiting_since: u64) {
         let used = self.used.get();
-        let wanted = std::mem::take(&mut self.wanted);
+        let (wanted, shown) = (std::mem::take(&mut self.wanted), self.shown);
         *self = Self::new(generation, language, used);
         self.wanted = wanted;
+        self.shown = shown;
         self.waiting_since = waiting_since;
     }
 }
@@ -286,6 +301,16 @@ impl HighlightCache {
     /// [`HighlightCache::apply`] returns it). A key not named here keeps
     /// what it has until [`HighlightCache::retain`] drops it.
     pub fn want(&mut self, wants: &[Want]) -> Option<Job> {
+        self.note(wants);
+        self.next_job()
+    }
+
+    /// [`HighlightCache::want`] without starting a job: what the zone shows
+    /// is recorded, and the shell asks for a turn ([`HighlightCache::has_work`])
+    /// and takes the job with [`HighlightCache::job`] when it has it, so one
+    /// job runs at a time in the whole app and a job is made from the text
+    /// as it is then, never from text that moved on while it waited.
+    pub fn note(&mut self, wants: &[Want]) {
         for want in wants {
             let now = self.tick();
             let text = clip(want.text);
@@ -305,7 +330,33 @@ impl HighlightCache {
             }
         }
         self.evict();
+    }
+
+    /// Whether a job could be made now: no job is out, and some key has text
+    /// to tokenize.
+    pub fn has_work(&self) -> bool {
+        self.in_flight.is_none() && self.entries.values().any(|entry| !entry.settled() && !entry.running)
+    }
+
+    /// Whether a key that is shown has text to tokenize: the zone's work is
+    /// then what the person is looking at, and takes its turn before the
+    /// work of zones that show nothing of it.
+    pub fn shown_waiting(&self) -> bool {
+        self.entries.values().any(|entry| entry.shown && !entry.settled())
+    }
+
+    /// The job for what is waiting, unless one is out: the shown keys
+    /// first, then the key waiting longest, up to [`BUDGET`] bytes.
+    pub fn job(&mut self) -> Option<Job> {
         self.next_job()
+    }
+
+    /// Say which keys are in view (or in a sheet): a job takes their text
+    /// before the other keys'. Every other key is not shown.
+    pub fn show(&mut self, shown: &HashSet<CodeKey>) {
+        for (key, entry) in &mut self.entries {
+            entry.shown = shown.contains(key);
+        }
     }
 
     /// Take a job's results: each key's spans, tail and state, unless the
@@ -361,6 +412,17 @@ impl HighlightCache {
         }
         self.evict();
         Applied { changed, next: self.next_job() }
+    }
+
+    /// [`HighlightCache::apply`] for a shell that makes its next job at its
+    /// turn: what the cache would start next is not started (so it is made
+    /// from the text as it is then). Whether anything drawn changed.
+    pub fn settle(&mut self, finished: Finished) -> bool {
+        let applied = self.apply(finished);
+        if applied.next.is_some() {
+            self.abandon();
+        }
+        applied.changed
     }
 
     /// Forget a job that will never come back (its task was dropped), so the
@@ -443,12 +505,16 @@ impl HighlightCache {
         if self.in_flight.is_some() {
             return None;
         }
-        let mut waiting: Vec<(u64, CodeKey)> =
-            self.entries.iter().filter(|(_, entry)| !entry.settled() && !entry.running).map(|(key, entry)| (entry.waiting_since, *key)).collect();
-        waiting.sort_by_key(|(since, _)| *since);
+        let mut waiting: Vec<(bool, u64, CodeKey)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| !entry.settled() && !entry.running)
+            .map(|(key, entry)| (!entry.shown, entry.waiting_since, *key))
+            .collect();
+        waiting.sort_by_key(|(hidden, since, _)| (*hidden, *since));
         let mut items = Vec::new();
         let mut bytes = 0;
-        for (_, key) in waiting {
+        for (_, _, key) in waiting {
             let Some(entry) = self.entries.get_mut(&key) else { continue };
             let rest = entry.wanted.get(entry.done_to..).unwrap_or_default();
             let room = BUDGET.saturating_sub(bytes);
@@ -530,7 +596,7 @@ mod tests {
     use brindle_ui::CodeToken;
 
     fn key(n: u64) -> CodeKey {
-        CodeKey::Message { entry: EntryId(n), start: 0 }
+        CodeKey::Message { list: List::Main, entry: EntryId(n), start: 0 }
     }
 
     /// A job answered by a fake engine: each whole line's first byte is a
@@ -1005,8 +1071,91 @@ mod tests {
 
     #[test]
     fn the_keys_of_diff_sides_are_distinct() {
-        let side = |hunk, side| CodeKey::Diff { entry: EntryId(1), item: 0, hunk, side };
+        let side = |hunk, side| CodeKey::Diff { list: List::Main, entry: EntryId(1), item: 0, hunk, side };
         let keys = HashSet::from([side(0, Side::Old), side(0, Side::New), side(1, Side::Old), side(1, Side::New)]);
         assert_eq!(keys.len(), 4);
+    }
+
+    #[test]
+    fn the_same_entry_of_the_two_conversations_is_two_keys() {
+        let key = |list| CodeKey::Message { list, entry: EntryId(4), start: 0 };
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(List::Main), "aa\n"), want(key(List::Subagent), "zz\nyy\n")]).unwrap();
+        cache.apply(answer(job));
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.get(&key(List::Main), "aa\n").unwrap().spans().len(), 1);
+        assert_eq!(cache.get(&key(List::Subagent), "zz\nyy\n").unwrap().spans().len(), 2);
+    }
+
+    #[test]
+    fn noting_starts_no_job_and_the_job_is_made_from_the_text_as_it_is_then() {
+        let mut cache = HighlightCache::new();
+        assert!(!cache.has_work());
+        cache.note(&[want(key(1), "aa\n")]);
+        assert!(cache.has_work());
+        // The text moves on while the zone waits for its turn: one job, of the newest text.
+        cache.note(&[want(key(1), "aa\nbb\n")]);
+        let job = cache.job().expect("a job");
+        assert_eq!(job.items.len(), 1);
+        assert_eq!(job.items[0].work.text, "aa\nbb\n");
+        assert!(!cache.has_work(), "a job is out");
+        assert!(cache.job().is_none());
+        let applied = cache.apply(answer(job));
+        assert!(applied.changed && applied.next.is_none());
+        assert!(!cache.has_work());
+    }
+
+    #[test]
+    fn a_shown_key_is_taken_before_one_that_waited_longer() {
+        let mut cache = HighlightCache::new();
+        cache.note(&[want(key(1), "aa\n"), want(key(2), "bb\n"), want(key(3), "cc\n")]);
+        assert!(!cache.shown_waiting());
+        cache.show(&HashSet::from([key(3)]));
+        assert!(cache.shown_waiting());
+        // The budget takes one block's lines at a time: key 3 alone is in the first job
+        // when it fills the budget; here all three fit, in the order shown first, then oldest.
+        let job = cache.job().unwrap();
+        let order: Vec<CodeKey> = job.items.iter().map(|item| item.key).collect();
+        assert_eq!(order, [key(3), key(1), key(2)]);
+        // What is shown is kept through a key starting again.
+        cache.apply(answer(job));
+        cache.show(&HashSet::from([key(1)]));
+        cache.note(&[want(key(1), "zz\n")]);
+        assert!(cache.shown_waiting());
+        cache.show(&HashSet::new());
+        assert!(!cache.shown_waiting());
+    }
+
+    #[test]
+    fn settling_takes_the_result_and_starts_nothing_so_the_next_job_is_made_at_its_turn() {
+        let big = "x\n".repeat(BUDGET / 2 + 100);
+        let mut cache = HighlightCache::new();
+        cache.note(&[want(key(1), &big)]);
+        let first = cache.job().unwrap();
+        // The text moves on while the first job runs.
+        let longer = format!("{big}y\n");
+        cache.note(&[want(key(1), &longer)]);
+        assert!(!cache.has_work(), "a job is out");
+        assert!(cache.settle(answer(first)));
+        assert!(cache.has_work(), "no job was started for what is left");
+        let second = cache.job().unwrap();
+        assert!(second.items[0].work.base > 0);
+        assert!(second.items[0].work.text.len() <= BUDGET + 2, "from the text as it is now");
+        assert!(!cache.settle(Finished { job: 99, done: Vec::new() }), "a result of no job out changes nothing");
+    }
+
+    #[test]
+    fn a_job_taken_when_the_budget_is_full_leaves_the_rest_for_the_next_turn() {
+        let big = "x\n".repeat(BUDGET / 2 + 100);
+        let mut cache = HighlightCache::new();
+        cache.note(&[want(key(1), &big), want(key(2), "aa\n")]);
+        cache.show(&HashSet::from([key(2)]));
+        let first = cache.job().unwrap();
+        assert_eq!(first.items[0].key, key(2), "the shown key goes first");
+        assert!(first.items.len() == 2 && first.bytes() <= BUDGET + 2);
+        let applied = cache.apply(answer(first));
+        let second = applied.next.expect("the rest of the big text is another job");
+        assert_eq!(second.items.len(), 1);
+        assert!(second.items[0].work.base > 0);
     }
 }

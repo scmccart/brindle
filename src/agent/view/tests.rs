@@ -38,6 +38,11 @@ mod git;
 /// A table's copy buttons and the two palette commands (OpenSpec change
 /// `agents-table-copy`, tasks 2.1 and 4.1).
 mod tables;
+
+/// Code highlighting: the background job's turn and what blocks draw
+/// (OpenSpec change `agents-code-highlighting`, tasks 4.1 to 4.4).
+mod highlight;
+
 /// Lists in the prompt input: enter, ctrl-enter, tab and shift-tab
 /// (OpenSpec change `agents-prompt-list-editing`, tasks 3.1 and 3.2).
 mod list;

@@ -1548,6 +1548,8 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/highlight/scopes.rs",
     "src/agent/highlight/cache.rs",
     "src/agent/highlight/sides.rs",
+    "src/agent/highlight/turns.rs",
+    "src/agent/model/code.rs",
     "src/agent/tool.rs",
     "src/agent/model/mod.rs",
     "src/agent/model/phase.rs",

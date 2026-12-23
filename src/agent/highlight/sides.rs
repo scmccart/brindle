@@ -12,7 +12,9 @@
 //! Pure: values in, values out (`fcis R1`–`R3`). The text is another
 //! process's, so nothing here indexes without a check.
 
-use brindle_ui::CodeSpan;
+use std::collections::HashMap;
+
+use brindle_ui::{CodeHighlight, CodeSpan};
 
 use super::cache::Side;
 use crate::agent::transcript::{DiffLine, Hunk};
@@ -128,6 +130,34 @@ pub fn split_lines(text: &str, spans: &[CodeSpan]) -> Vec<Vec<CodeSpan>> {
         lines.push(line);
     }
     lines
+}
+
+/// One optional highlight for each of a change's drawn rows (`sides.rows`'
+/// order), over the row's own line: `highlight_of(hunk, side)` is the
+/// highlight of that side's whole text, if it has one, and each row takes the
+/// spans of its line. A row whose line has no span, or whose side has no
+/// highlight, is `None` and drawn plain.
+pub fn row_highlights(sides: &Sides, highlight_of: impl Fn(usize, Side) -> Option<CodeHighlight>) -> Vec<Option<CodeHighlight>> {
+    let mut per_side: HashMap<(usize, Side), Vec<Vec<CodeSpan>>> = HashMap::new();
+    for (at, hunk) in sides.hunks.iter().enumerate() {
+        for side in [Side::Old, Side::New] {
+            if let Some(highlight) = highlight_of(at, side) {
+                per_side.insert((at, side), split_lines(hunk.text(side), highlight.spans()));
+            }
+        }
+    }
+    sides
+        .rows
+        .iter()
+        .map(|row| {
+            let spans = per_side.get(&(row.hunk, row.side))?.get(row.line)?;
+            if spans.is_empty() {
+                return None;
+            }
+            let text = sides.hunks.get(row.hunk)?.text(row.side).split('\n').nth(row.line)?;
+            CodeHighlight::new(text.to_string(), spans.iter().cloned())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -301,6 +331,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn each_drawn_row_takes_the_highlight_of_its_own_line() {
+        let sides = diff_sides(&[hunk(&["-let a;", "+let b;", " x", "+y"])]);
+        // The new side's text is `let b;\nx\ny\n`: `let` and `y` are spans.
+        let new = CodeHighlight::new(sides.hunks[0].new.clone(), [(0..3, CodeToken::Keyword), (9..10, CodeToken::Constant)]).unwrap();
+        let rows = row_highlights(&sides, |hunk, side| (hunk == 0 && side == Side::New).then(|| new.clone()));
+        assert_eq!(rows.len(), 4);
+        // The removed row's side has none: plain.
+        assert_eq!(rows[0], None);
+        assert_eq!(rows[1].as_ref().map(|h| (h.text().as_str(), h.spans())), Some(("let b;", &[(0..3, CodeToken::Keyword)][..])));
+        // The context row's line has no span.
+        assert_eq!(rows[2], None);
+        assert_eq!(rows[3].as_ref().map(|h| (h.text().as_str(), h.spans())), Some(("y", &[(0..1, CodeToken::Constant)][..])));
+        assert!(row_highlights(&diff_sides(&[]), |_, _| None).is_empty());
     }
 
     #[test]

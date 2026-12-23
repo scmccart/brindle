@@ -45,6 +45,7 @@ mod background;
 mod change;
 mod children;
 mod choosing;
+mod code;
 mod dump;
 mod failure;
 mod git;
@@ -80,6 +81,7 @@ pub use attach::{
     UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
+pub use code::{CodeSlot, DiffSlot, block_slots, diff_items, part_slots, touched_blocks};
 #[cfg(test)]
 pub use attention::{PROMPT_PLACEHOLDER, QUESTION_PLACEHOLDER, QUEUED_UNTIL_ANSWERED};
 pub use sheet::{Direction, ZoneSheet, opened_line};

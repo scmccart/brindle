@@ -957,6 +957,9 @@ pub struct AgentView {
     git_card: HoverCardState,
     git_timer: Option<gpui::Task<()>>,
     git_kept: Rc<RefCell<Option<GitFit>>>,
+    /// What the zone's code is highlighted with, and the job in line for it
+    /// (`agents-code-highlighting`, `view/highlights.rs`).
+    highlighting: Highlighting,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1149,6 +1152,8 @@ impl AgentView {
                 let id = cx.entity_id();
                 move |_, cx| Motion::want(id, false, cx)
             }),
+            // Nor start a highlight job it will not draw.
+            cx.on_release(|this, _| this.highlighting.close()),
         ]);
         let mut this = Self {
             agent,
@@ -1210,6 +1215,7 @@ impl AgentView {
             git_card: HoverCardState::closed(Instant::now()),
             git_timer: None,
             git_kept: Rc::new(RefCell::new(None)),
+            highlighting: Highlighting::new(),
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -1413,6 +1419,7 @@ impl AgentView {
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
         };
         self.sheet_head = head;
+        let mut changed = true;
         if sheet != self.sheet_for {
             self.sheet_for = sheet;
             self.sheet_description = message_description(&items);
@@ -1428,6 +1435,13 @@ impl AgentView {
             self.sheet_description = message_description(&items);
             self.sheet_items = items;
             self.sheet_scroller.update(cx, |scroller, cx| scroller.splice(from..old, new - from, cx));
+        } else {
+            changed = false;
+        }
+        // What the sheet shows changed, or the open attachment's text did:
+        // its code is highlighted (`view/highlights.rs`).
+        if changed || self.attachment_changed(cx) {
+            self.highlight_sheet(cx);
         }
     }
 
@@ -1549,9 +1563,13 @@ impl AgentView {
                 | AttachedState::Gone(_)
                 | AttachedState::Undrawable => None,
             };
+            let lights = match (attachment, state) {
+                (Attachment::Text { id, .. }, AttachedState::Text { text, .. }) => self.attachment_lights(*id, text),
+                (Attachment::Text { .. } | Attachment::Image { .. } | Attachment::Link { .. }, _) => None,
+            };
             Sheet::new("agent-sheet", name.clone())
                 .description(description)
-                .children(attached_sheet_content(&name, state, picture, &code_font))
+                .children(attached_sheet_content(&name, state, picture, &code_font, lights))
         } else if let ZoneSheet::Tool { .. } = model.sheet() {
             // The head `sync_sheet` kept: the call's title, in the code
             // family for a command, and its summary or kind.
@@ -1831,11 +1849,14 @@ impl AgentView {
 
     fn on_update(&mut self, update: &AgentUpdate, cx: &mut Context<Self>) {
         match update {
-            AgentUpdate::Splices(splices) => self.scroller.update(cx, |scroller, cx| {
-                for splice in splices {
-                    scroller.splice(splice.range.clone(), splice.count, cx);
-                }
-            }),
+            AgentUpdate::Splices(splices) => {
+                self.scroller.update(cx, |scroller, cx| {
+                    for splice in splices {
+                        scroller.splice(splice.range.clone(), splice.count, cx);
+                    }
+                });
+                self.highlight_splices(Which::Main, splices, cx);
+            }
             AgentUpdate::SubagentSplices { epoch, splices } => {
                 // A list started over since: these splices are of one gone.
                 if *epoch < self.subagent_epoch {
@@ -1847,6 +1868,7 @@ impl AgentView {
                         scroller.splice(splice.range.clone(), splice.count, cx);
                     }
                 });
+                self.highlight_splices(Which::Subagent, splices, cx);
             }
             AgentUpdate::ClearDraft => self.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)),
             AgentUpdate::SetDraft(text) => self.prompt.update(cx, |prompt, cx| prompt.set_text(text, cx)),
@@ -1958,6 +1980,8 @@ impl AgentView {
         }
         self.subagent_epoch = epoch;
         self.subagent_scroller.update(cx, |scroller, cx| scroller.reset(0, cx));
+        // Its code is of a list that is gone.
+        self.forget_highlights(cx);
     }
 
     /// Builds the picture of `bytes` on a background task (`process R13`),
@@ -2152,6 +2176,8 @@ impl AgentView {
     /// the prompt, as a stop that left the model does (`sync`). Nothing is
     /// answered, and a question's values are kept.
     fn give_back(&mut self, in_view: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        // The code in view is highlighted first.
+        self.highlight_view(in_view.clone(), cx);
         let Some(focused) = window.focused(cx) else { return };
         let model = self.agent.read(cx).model();
         let block = match (self.permission_of(&focused), self.question_of(&focused, cx)) {
@@ -3150,6 +3176,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
             line,
         ),
         selecting,
+        this.block_lights(which, &block),
     ));
     let (top, bottom) = item_padding(&block);
     // An open step group's steps, each inset on its own (decision 5).
@@ -3410,16 +3437,30 @@ fn detail_element(
     id: ElementId,
     shown: &ShownPart,
     code_font: &SharedString,
+    lights: PartLights,
 ) -> gpui::AnyElement {
     let entry = shown.entry;
     match &shown.part {
-        DetailPart::Text { .. } => {
-            response(view.clone(), id, shown.text.iter().cloned(), code_font.clone()).into_any_element()
-        }
+        DetailPart::Text { .. } => response(view.clone(), id, shown.text.iter().cloned(), code_font.clone())
+            .when_some(
+                match lights {
+                    PartLights::Text(codes) => Some(codes),
+                    PartLights::Plain | PartLights::Diff(_) => None,
+                },
+                Response::code_highlights,
+            )
+            .into_any_element(),
         DetailPart::Diff { item, head, rows, more } => {
             let (copying, showing, item) = (view.clone(), view.clone(), *item);
             Diff::new(id, rows.iter().cloned())
                 .font(code_font.clone())
+                .when_some(
+                    match lights {
+                        PartLights::Diff(rows) => Some(rows),
+                        PartLights::Plain | PartLights::Text(_) => None,
+                    },
+                    Diff::highlights,
+                )
                 .header(head.op.clone(), head.path.clone(), head.from.clone())
                 .on_copy(move |_, cx| copy_tool_item(&copying, entry, item, cx))
                 .when(*more, |diff| diff.show_all(move |window, cx| show_all(&showing, entry, window, cx)))
@@ -3470,6 +3511,7 @@ fn block_element(
     (as_user, as_agent): (Speech, Speech),
     (focus, motion, open_citation, places, line): (UserFocus, LineMotion, Option<CitationKey>, Rc<[PartPlace]>, ToolLine),
     selecting: Selecting,
+    lights: highlights::BlockLights,
 ) -> gpui::AnyElement {
     let entry = block.entry;
     // The conversation the block is drawn in: an entry's number means its
@@ -3609,6 +3651,7 @@ fn block_element(
             let open = open_citation;
             let (hover, tables) = (view.clone(), view.clone());
             let content = response(view.clone(), id("response"), [rich.clone()], code_font)
+                .when_some(lights.codes, Response::code_highlights)
                 .on_copy_table(move |copy, _, cx| copy_table(&tables, which, entry, part, copy, cx))
                 .hit_targets(names(block.part))
                 .open_citation(open)
@@ -3622,6 +3665,7 @@ fn block_element(
             // A thought's blocks are its rendered parts, one to one.
             let tables = view.clone();
             let content = response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font)
+                .when_some(lights.codes, Response::code_highlights)
                 .on_copy_table(move |copy, _, cx| copy_table(&tables, which, entry, copy.block, copy, cx))
                 .hit_targets(names(0));
             let content = selecting.response(&view, content, (entry, part), (0, 0));
@@ -3715,9 +3759,10 @@ fn block_element(
             }
             // A pending request shows its call's detail inside its alert,
             // between the title and the buttons.
+            let mut lit = lights.parts.into_iter();
             let parts = detail.iter().enumerate().map(|(k, shown)| {
                 let id = ElementId::Name(format!("agent-permission-detail-{}-{k}", entry.0).into());
-                detail_element(&view, id, shown, &code_font)
+                detail_element(&view, id, shown, &code_font, lit.next().unwrap_or_default())
             });
             let parts: Vec<gpui::AnyElement> = parts.collect();
             confirmation
@@ -3968,9 +4013,11 @@ fn render_sheet_item(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> g
             // Keyed by its call, so one call's parts never share another's
             // state.
             let id = ElementId::Name(format!("agent-sheet-part-{}-{ix}", shown.entry.0).into());
+            let which = entity.read(cx).agent.read(cx).model().shown_which();
+            let lights = entity.read(cx).part_lights(which, &shown);
             div()
                 .debug_selector(|| "agent-sheet-part".into())
-                .child(detail_element(view, id, &shown, &code_font))
+                .child(detail_element(view, id, &shown, &code_font, lights))
                 .into_any_element()
         }
         None => div().into_any_element(),
@@ -4037,6 +4084,7 @@ fn attached_sheet_content(
     state: &AttachedState,
     picture: Option<Arc<gpui::Image>>,
     code_font: &SharedString,
+    lights: Option<brindle_ui::CodeHighlight>,
 ) -> Vec<gpui::AnyElement> {
     let words = |text: String| Marker::new(text).into_any_element();
     match state {
@@ -4046,6 +4094,7 @@ fn attached_sheet_content(
             let code = CodeBlock::new("agent-attached-code", Code::new(Some(name.to_string().into()), text.clone()))
                 .size(CodeBlockSize::Sm)
                 .font(code_font.clone())
+                .when_some(lights, CodeBlock::highlight)
                 .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
                 .into_any_element();
             let line = model::long_text_line(text.len() as u64, *total)
@@ -4320,6 +4369,10 @@ fn drag_listeners(view: WeakEntity<AgentView>) -> gpui::Canvas<()> {
 }
 
 mod question;
+
+mod highlights;
+pub use highlights::Highlighter;
+use highlights::{Highlighting, PartLights};
 
 #[cfg(test)]
 mod tests;

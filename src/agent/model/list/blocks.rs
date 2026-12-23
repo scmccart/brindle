@@ -13,8 +13,8 @@ use crate::agent::markdown::{self, Part};
 use crate::agent::table_copy;
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
-    Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
-    PermissionOption, PermissionOutcome, Severity, ToolKind, ToolStatus,
+    Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, FileChange, MessagePhase, NoticeLevel,
+    PermissionKind, PermissionOption, PermissionOutcome, Severity, ToolItem, ToolKind, ToolStatus,
 };
 
 use super::super::attach::AttachedState;
@@ -900,6 +900,26 @@ impl ChatList {
             | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_) => None,
+        }
+    }
+
+    /// Diff item `item` of tool entry `entry`, whole (a block draws all or
+    /// the first lines of it; the highlighter reads all).
+    pub(in crate::agent::model) fn tool_change(&self, entry: EntryId, item: usize) -> Option<&FileChange> {
+        match self.held(entry)? {
+            Entry::Tool { content, .. } => match content.get(item)? {
+                ToolItem::Diff(change) => Some(change),
+                ToolItem::Text { .. } | ToolItem::Output(_) => None,
+            },
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Permission { .. }
+            | Entry::Question { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         }
     }
 

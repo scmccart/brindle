@@ -631,6 +631,12 @@ impl ChatModel {
         self.list_of(which).blocks()
     }
 
+    /// Diff item `item` of tool entry `entry` in list `which`, whole: what
+    /// the highlighter tokenizes, whatever part of it a block draws.
+    pub fn tool_change_of(&self, which: Which, entry: EntryId, item: usize) -> Option<&crate::agent::transcript::FileChange> {
+        self.list_of(which).tool_change(entry, item)
+    }
+
     /// The items of list `which`: its blocks, then its working row.
     pub fn item_count_of(&self, which: Which) -> usize {
         match which {
