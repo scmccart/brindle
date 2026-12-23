@@ -55,6 +55,38 @@ pub(crate) async fn type_text(c: &mut Checker, text: &str) -> Result<(), Failure
     Ok(())
 }
 
+/// The spec's "Tab fills the prompt with the prediction", by its keys: the
+/// page's second prompt input shows its prediction as ghost text with its
+/// key hint, enter on it asks nothing, tab fills the input with the whole
+/// prediction and asks nothing, and a second tab moves focus on.
+pub(crate) async fn prompt_ghost_text_tab_fills(c: &mut Checker) -> Check {
+    let handle = c.with(|gallery, _, cx| gallery.full_prompt.focus_handle(cx))?;
+    c.focus_handle(&handle).await?;
+    let state = |c: &mut Checker| {
+        c.with(|gallery, _, cx| {
+            let prompt = gallery.full_prompt.read(cx);
+            (prompt.text(cx).to_string(), prompt.ghost_visible(cx), gallery.prompt_log.len())
+        })
+    };
+    let (text, shown, asked) = state(c)?;
+    ensure!(text.is_empty() && shown, "the second prompt input holds {text:?}, ghost text showing: {shown}");
+    c.key("enter").await?;
+    let (text, shown, after) = state(c)?;
+    ensure!(text.is_empty() && shown && after == asked, "enter on ghost text changed {text:?}, shown {shown}, or asked the owner");
+    c.key("tab").await?;
+    let (text, shown, after) = state(c)?;
+    ensure!(text == GHOST_DEMO && !shown, "tab left {text:?} with the ghost text shown: {shown}");
+    ensure!(after == asked, "tab asked the owner");
+    ensure!(c.focused(&handle)?, "tab moved focus off the filled input");
+    c.key("tab").await?;
+    ensure!(!c.focused(&handle)?, "a second tab left focus in the input");
+    // Back as it was: the input empty, the ghost text showing again.
+    c.with(|gallery, _, cx| gallery.full_prompt.update(cx, |prompt, cx| prompt.set_text("", cx)))?;
+    let (_, shown, _) = state(c)?;
+    ensure!(shown, "clearing the input didn't bring the ghost text back");
+    Ok(())
+}
+
 /// The spec's "Stop while streaming", by its keys: escape in the text
 /// area and enter on the stop button ask to stop; ready, escape asks
 /// nothing.
@@ -107,6 +139,26 @@ pub(crate) async fn prompt_queue_row(c: &mut Checker) -> Check {
     let (text, _, log) = prompt_state(c)?;
     ensure!(log == ["resend", "remove", "remove"], "the row's buttons asked {log:?}");
     ensure!(text == "draft", "the row changed the draft to {text:?}");
+    // With the owner's offer, Send now comes first, then remove; a message
+    // on its way (`Sending…`) has neither unless the owner allows removal.
+    let offered = Queued::Waiting { text: "next".into(), until: None, send_now: Some("Stop the turn, then send".into()) };
+    c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_queued(Some(offered), cx)))?;
+    c.tick().await;
+    let stops = c.with(|gallery, _, cx| gallery.prompt.read(cx).row_stops())?;
+    ensure!(stops.len() == 2, "a row with Send now has {} stops, not Send now and remove", stops.len());
+    c.focus_handle(&stops[0]).await?;
+    c.key("space").await?;
+    c.key("tab").await?;
+    ensure!(c.focused(&stops[1])?, "Tab from Send now didn't reach remove");
+    c.key("space").await?;
+    let (text, _, log) = prompt_state(c)?;
+    ensure!(log.ends_with(&["send-now".to_string(), "remove".to_string()]), "Send now and remove asked {log:?}");
+    ensure!(text == "draft", "the row changed the draft to {text:?}");
+    let sending = Queued::Sending { text: "next".into(), remove: None };
+    c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_queued(Some(sending), cx)))?;
+    c.tick().await;
+    let stops = c.with(|gallery, _, cx| gallery.prompt.read(cx).row_stops())?;
+    ensure!(stops.is_empty(), "a sending row with no removal has {} stops", stops.len());
     Ok(())
 }
 

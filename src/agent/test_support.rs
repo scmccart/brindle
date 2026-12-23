@@ -81,6 +81,8 @@ pub enum Call {
     FindFiles(String),
     Resend,
     Unqueue,
+    /// `AGENT_SEND_NOW` (OpenSpec change `agents-prompt-ghost-text-send-now`).
+    SendNow,
     Answer(u64, Option<String>),
     /// `AGENT_REPLY` to a question (OpenSpec change
     /// `agents-form-elicitation`).
@@ -149,6 +151,8 @@ pub struct FakeRequests {
     session: SessionId,
     /// Whether the fake core takes `AGENT_CLEAR`.
     pub clears: Rc<Cell<bool>>,
+    /// Whether the fake core takes `AGENT_SEND_NOW`.
+    pub send_nows: Rc<Cell<bool>>,
     /// Whether the fake core takes the four management requests.
     pub manages: Rc<Cell<bool>>,
     /// The home directory the fake core said.
@@ -202,6 +206,14 @@ impl Requests for FakeRequests {
 
     fn unqueue(&self) -> Result<RequestId, NotSent> {
         self.record(Call::Unqueue)
+    }
+
+    fn send_now(&self) -> Result<RequestId, NotSent> {
+        self.record(Call::SendNow)
+    }
+
+    fn offers_send_now(&self) -> bool {
+        self.send_nows.get()
     }
 
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
@@ -334,6 +346,9 @@ impl Requests for FakeRequests {
     }
 }
 
+/// What a fake core offers: `clear`, `send_now`, `manage`, and its home.
+type Offers = (Rc<Cell<bool>>, Rc<Cell<bool>>, Rc<Cell<bool>>, SaidHome);
+
 /// A [`Connect`] that records each start and gives fake requests for a
 /// new session ([`FakeRequests`], session 8, sharing the zone's calls and
 /// its `refuse`). The fake session runs at once: its sink is told so
@@ -341,7 +356,7 @@ impl Requests for FakeRequests {
 fn fake_connect(
     calls: Calls,
     refuse: Rc<Cell<Option<NotSent>>>,
-    (clears, manages, home): (Rc<Cell<bool>>, Rc<Cell<bool>>, SaidHome),
+    (clears, send_nows, manages, home): Offers,
     starts: Starts,
     sinks: Sinks,
 ) -> Connect {
@@ -363,6 +378,7 @@ fn fake_connect(
             refuse: refuse.clone(),
             session: 8,
             clears: clears.clone(),
+            send_nows: send_nows.clone(),
             manages: manages.clone(),
             home: home.clone(),
         };
@@ -395,6 +411,8 @@ pub struct Zone {
     pub refuse: Rc<Cell<Option<NotSent>>>,
     /// Whether the fake core takes `AGENT_CLEAR` (off until a test says).
     pub clears: Rc<Cell<bool>>,
+    /// Whether the fake core takes `AGENT_SEND_NOW` (off until a test says).
+    pub send_nows: Rc<Cell<bool>>,
     /// Whether the fake core takes the four management requests (off
     /// until a test says).
     pub manages: Rc<Cell<bool>>,
@@ -595,7 +613,8 @@ impl Zone {
         let shared = feed.shared.clone();
         let calls = Calls::default();
         let refuse = Rc::new(Cell::new(None));
-        let (clears, manages, home) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), SaidHome::default());
+        let (clears, send_nows, manages, home) =
+            (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), SaidHome::default());
         let next = Rc::new(Cell::new(1));
         let requests = FakeRequests {
             calls: calls.clone(),
@@ -603,14 +622,15 @@ impl Zone {
             refuse: refuse.clone(),
             session: 7,
             clears: clears.clone(),
+            send_nows: send_nows.clone(),
             manages: manages.clone(),
             home: home.clone(),
         };
         let (starts, sinks) = (Starts::default(), Sinks::default());
-        let offers = (clears.clone(), manages.clone(), home.clone());
+        let offers = (clears.clone(), send_nows.clone(), manages.clone(), home.clone());
         let connect = fake_connect(calls.clone(), refuse.clone(), offers, starts.clone(), sinks.clone());
         let agent = cx.new(|cx| agent(feed, requests, connect, cx));
-        Self { sink, agent, calls, refuse, clears, manages, home, shared, starts, sinks, next }
+        Self { sink, agent, calls, refuse, clears, send_nows, manages, home, shared, starts, sinks, next }
     }
 
     /// The id the zone's fake requests answered their last request with.

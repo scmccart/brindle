@@ -79,6 +79,11 @@ pub fn rename_route(conversation: Option<&Conversation>, agent: &[SlashCommand])
     }
 }
 
+/// What a prompt or `/clear` is refused with while a message given to the
+/// running turn waits for the agent's answer (OpenSpec change
+/// `agents-prompt-ghost-text-send-now`).
+pub const WITH_AGENT: &str = "the queued message is with the agent, which hasn't said whether it took it";
+
 /// Whether `/clear` is offered (decision 6): yes, or why not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClearOffer {
@@ -87,6 +92,10 @@ pub enum ClearOffer {
     NotOnServer,
     /// A clear is under way.
     UnderWay,
+    /// A message given to the running turn waits for the agent's answer,
+    /// which the core refuses a clear until (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`).
+    MessageWithAgent,
 }
 
 /// Which of the zone commands that may not be offered are offered now.
@@ -121,6 +130,7 @@ impl ZoneOffers {
                 ClearOffer::Offered => None,
                 ClearOffer::NotOnServer => Some(Unoffered::NoServerClear),
                 ClearOffer::UnderWay => Some(Unoffered::ClearUnderWay),
+                ClearOffer::MessageWithAgent => Some(Unoffered::MessageWithAgent),
             },
             ZoneCommand::Rename => self.rename.is_none().then_some(Unoffered::NoRename),
         }
@@ -132,6 +142,7 @@ impl ZoneOffers {
 pub enum Unoffered {
     NoServerClear,
     ClearUnderWay,
+    MessageWithAgent,
     NoRename,
 }
 
@@ -140,6 +151,7 @@ impl Unoffered {
         match self {
             Self::NoServerClear => "this server can't clear a conversation",
             Self::ClearUnderWay => "a clear is under way",
+            Self::MessageWithAgent => WITH_AGENT,
             Self::NoRename => "this agent can't rename its conversation",
         }
     }

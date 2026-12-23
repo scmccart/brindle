@@ -8,6 +8,8 @@
 //!
 //! Brindle addition (G33): `PromptInput::set_line_edit`, the owner's edit of the current line on enter, tab and shift-tab (a Markdown list in an agent zone's prompt), and ctrl-enter always submitting.
 //!
+//! Brindle addition (G38): `PromptInput::set_ghost`, the owner's predicted prompt as faded text in the empty input's place with a `Kbd` `Tab` after it; tab fills the input with it.
+//!
 //! `PromptInput`: AI Elements' prompt input, a [`Textarea`] with a submit
 //! button, a queue row above it and a reason line above the text, which
 //! may end with an owner's action button (OpenSpec change
@@ -53,6 +55,25 @@
 //! (their own keys come first) and while the text is read-only, the key
 //! passes on unasked. With no callback the keys are as they were.
 //!
+//! Ghost text (G38, OpenSpec change `agents-prompt-ghost-text-send-now`):
+//! the owner gives a prediction ([`PromptInput::set_ghost`]) and the input
+//! decides whether it shows ([`ghost_shown`]): while it has no text, no
+//! composition and no attachment, and can be typed in. It is drawn over the
+//! empty text area, in the placeholder's faded colour on one line that ends
+//! in an ellipsis when it doesn't fit, with a `Kbd` `Tab` after it, and the
+//! text area paints no placeholder meanwhile. It is never text: the area
+//! doesn't hold it, a copy or a submit never reads it, and its node says
+//! `Suggestion: …. Press Tab to use it` in the placeholder's place. While it
+//! shows the input's key context has `PromptGhost`, which binds tab alone to
+//! [`PromptGhostAccept`]: the input is filled with the whole prediction (line
+//! breaks kept, control characters not), the cursor at its end, as one edit.
+//! Shift-tab and enter are not taken (enter on a blank input asks nothing),
+//! so a second tab, now with text, leaves as it does elsewhere, and
+//! nothing traps the keyboard. The prediction stays the owner's, so clearing
+//! the text brings it back. Its line is built when it is set, from at most
+//! [`GHOST_LINE_CHARS`] characters, so a long prediction costs no more per
+//! frame than a short one.
+//!
 //! Focus stops, for the owner's [`FocusStops`](crate::FocusStops): the text
 //! area ([`Focusable`]), the reason line's action while it shows
 //! ([`PromptInput::action_stop`]), the queue row's enabled buttons
@@ -75,13 +96,13 @@ use gpui::{
 };
 
 use crate::actions::{
-    PromptLineEnter, PromptLineIndent, PromptLineOutdent, PromptStop, PromptSubmit, PromptSuggestionDown, PromptSuggestionEnter, PromptSuggestionEscape, PromptSuggestionTab,
+    PromptGhostAccept, PromptLineEnter, PromptLineIndent, PromptLineOutdent, PromptStop, PromptSubmit, PromptSuggestionDown, PromptSuggestionEnter, PromptSuggestionEscape, PromptSuggestionTab,
     PromptSuggestionUp,
 };
 use crate::components::menu::{MenuEntry, MenuEvent, MenuItem};
 use crate::components::{
     Badge, Button, ContextUsage, ContextValues, DropdownMenu, DropdownTrigger,HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
-    Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Tooltip, TooltipFor, one_line,
+    Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Kbd, Tooltip, TooltipFor, one_line,
 };
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
@@ -109,6 +130,8 @@ pub enum PromptStatus {
 pub enum PromptFocus {
     /// The text area.
     Text,
+    /// A waiting text's `Send now` button.
+    SendNow,
     /// A waiting text's remove button.
     Remove,
     /// A held text's send-again button.
@@ -135,6 +158,8 @@ pub enum PromptTarget {
     Stop,
     /// The footer item with this key ([`FooterItem::key`]).
     Option(SharedString),
+    /// A waiting text's `Send now` button.
+    SendNow,
     /// A waiting text's remove button.
     Remove,
     /// A held text's send-again button.
@@ -164,30 +189,43 @@ pub enum Resend {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Queued {
     /// Waiting to be sent, until `until` when the owner says what it waits
-    /// for: a remove button.
-    Waiting { text: SharedString, until: Option<SharedString> },
+    /// for: a remove button, and before it, while `send_now` holds the
+    /// tooltip, a `Send now` button (what it will do).
+    Waiting { text: SharedString, until: Option<SharedString>, send_now: Option<SharedString> },
+    /// On its way to the agent: the row reads `Sending…` and has no `Send
+    /// now`. A remove button, named by `remove` (its tooltip too), only
+    /// while the owner says it can be taken back.
+    Sending { text: SharedString, remove: Option<SharedString> },
     /// Not sent, for `reason`: send-again and discard buttons.
     Held { text: SharedString, reason: SharedString, resend: Resend },
 }
 
+/// The row's label while its text is on its way to the agent.
+pub const SENDING: &str = "Sending…";
+
+/// The queue row's button that gives the text to the agent now.
+pub const SEND_NOW: &str = "Send now";
+
 impl Queued {
-    /// A text waiting to be sent, for no reason the owner names.
+    /// A text waiting to be sent, for no reason the owner names, with no
+    /// `Send now`.
     pub fn waiting(text: impl Into<SharedString>) -> Self {
-        Queued::Waiting { text: text.into(), until: None }
+        Queued::Waiting { text: text.into(), until: None, send_now: None }
     }
 
     pub fn text(&self) -> &SharedString {
         match self {
-            Queued::Waiting { text, .. } | Queued::Held { text, .. } => text,
+            Queued::Waiting { text, .. } | Queued::Sending { text, .. } | Queued::Held { text, .. } => text,
         }
     }
 
-    /// The row's label: `queued`, `queued · ` and what it waits for, or
-    /// `not sent · ` and the reason (G6).
+    /// The row's label: `queued`, `queued · ` and what it waits for,
+    /// `Sending…`, or `not sent · ` and the reason (G6).
     pub fn label(&self) -> SharedString {
         match self {
             Queued::Waiting { until: None, .. } => "queued".into(),
             Queued::Waiting { until: Some(until), .. } => format!("queued · {until}").into(),
+            Queued::Sending { .. } => SENDING.into(),
             Queued::Held { reason, .. } => format!("not sent · {reason}").into(),
         }
     }
@@ -414,6 +452,8 @@ pub enum PromptInputEvent {
     Stop,
     /// Remove the queued text (a waiting one, or discard a held one).
     RemoveQueued,
+    /// Give the waiting text to the agent now.
+    SendNow,
     /// Send the held text again.
     ResendQueued,
     /// Do what the reason line's action with this key says.
@@ -471,6 +511,112 @@ pub fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("")
 }
 
+/// The most characters of a prediction its ghost line is built from: the
+/// line is cut by width anyway, and what shows is then the same for a
+/// short prediction and a very long one.
+pub const GHOST_LINE_CHARS: usize = 400;
+
+/// The key hint after the ghost text.
+pub const GHOST_KEY: &str = "Tab";
+
+/// Whether `c` reorders the text around it (an embedding, an override or an
+/// isolate): a suggestion written by another program is not given the power
+/// to show other words than it holds.
+fn reorders_text(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// What Tab writes for the prediction `text`: all of it, with line breaks
+/// kept (`\r\n` and `\r` as `\n`) and tabs, and without any other control
+/// character or text-reordering one.
+pub fn ghost_fill(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() || reorders_text(c) => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The one line the ghost text draws for the prediction `text`: each run of
+/// white space and control characters one space, the ends trimmed, text
+/// reordering characters left out, at most [`GHOST_LINE_CHARS`] characters.
+pub fn ghost_line(text: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0;
+    let mut gap = false;
+    for c in text.chars() {
+        if reorders_text(c) {
+            continue;
+        }
+        if c.is_whitespace() || c.is_control() {
+            gap = !out.is_empty();
+            continue;
+        }
+        let spaced = usize::from(gap);
+        if count + spaced >= GHOST_LINE_CHARS {
+            break;
+        }
+        if gap {
+            out.push(' ');
+            gap = false;
+        }
+        out.push(c);
+        count += spaced + 1;
+    }
+    out
+}
+
+/// What assistive technology hears for the ghost line `line`: a suggestion
+/// and its key.
+pub fn ghost_spoken(line: &str) -> String {
+    format!("Suggestion: {line}. Press {GHOST_KEY} to use it")
+}
+
+/// Whether the ghost text shows: the owner gave a prediction, the input
+/// holds no text, no input method is composing, no attachment is in it, and
+/// it can be typed in. Tab fills the input, and the prediction is drawn,
+/// exactly while this holds.
+pub fn ghost_shown(text: &str, composing: bool, attachments: usize, editable: bool, ghost: bool) -> bool {
+    ghost && text.is_empty() && !composing && attachments == 0 && editable
+}
+
+/// A prediction the owner gave, with what is made of it once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Ghost {
+    /// What the owner gave, to tell a new one from the same.
+    given: SharedString,
+    /// What Tab writes ([`ghost_fill`]).
+    fill: SharedString,
+    /// What is drawn ([`ghost_line`]).
+    line: SharedString,
+    /// What the node says ([`ghost_spoken`]).
+    spoken: SharedString,
+}
+
+impl Ghost {
+    /// The ghost for `given`, none while it holds nothing but white space.
+    fn new(given: SharedString) -> Option<Self> {
+        let fill = ghost_fill(&given);
+        if fill.trim().is_empty() {
+            return None;
+        }
+        let line = ghost_line(&given);
+        let spoken = ghost_spoken(&line);
+        Some(Self { given, fill: fill.into(), line: line.into(), spoken: spoken.into() })
+    }
+}
+
 /// How long the spinner takes for a turn.
 const SPIN: Duration = Duration::from_millis(1000);
 
@@ -503,6 +649,7 @@ pub struct PromptInput {
     /// The action buttons' handles by key (`types R3`): a button keeps its
     /// handle, and its focus, while the others change.
     action_handles: Vec<(SharedString, FocusHandle)>,
+    send_now_handle: FocusHandle,
     remove_handle: FocusHandle,
     resend_handle: FocusHandle,
     discard_handle: FocusHandle,
@@ -517,6 +664,8 @@ pub struct PromptInput {
     hit_targets: Option<Rc<dyn Fn(PromptTarget) -> SharedString + 'static>>,
     /// The owner's edit of the current line (G33), when it takes any.
     line_edit: Option<LineEditFn>,
+    /// The owner's prediction (G38), shown while the input is empty.
+    ghost: Option<Ghost>,
 }
 
 impl EventEmitter<PromptInputEvent> for PromptInput {}
@@ -586,6 +735,7 @@ impl PromptInput {
             held_color: None,
             stop_handle: cx.focus_handle(),
             action_handles: Vec::new(),
+            send_now_handle: cx.focus_handle(),
             remove_handle: cx.focus_handle(),
             resend_handle: cx.focus_handle(),
             discard_handle: cx.focus_handle(),
@@ -596,7 +746,96 @@ impl PromptInput {
             footer_menus: Vec::new(),
             hit_targets: None,
             line_edit: None,
+            ghost: None,
         }
+    }
+
+    /// The owner's predicted prompt, shown as ghost text (G38) while the
+    /// input holds no text, no composition and no attachment and can be
+    /// typed in; `None`, or a prediction of nothing but white space, takes it
+    /// away. The prediction stays until the owner changes it, so clearing
+    /// the text brings it back. It is never part of the text.
+    pub fn set_ghost(&mut self, ghost: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.ghost.as_ref().map(|g| &g.given) == ghost.as_ref() {
+            return;
+        }
+        self.ghost = ghost.and_then(Ghost::new);
+        self.sync_ghost(cx);
+        cx.notify();
+    }
+
+    /// The prediction as the owner gave it, shown or not.
+    pub fn ghost(&self) -> Option<&SharedString> {
+        self.ghost.as_ref().map(|ghost| &ghost.given)
+    }
+
+    /// Whether the ghost text shows now ([`ghost_shown`]).
+    pub fn ghost_visible(&self, cx: &App) -> bool {
+        let area = self.area.read(cx);
+        // The owner's list takes tab before ghost text could; it needs text,
+        // so the two never meet, but the list wins if they ever would.
+        self.suggestions.is_none()
+            && ghost_shown(area.text(), area.composing(), self.attachments.len(), !area.read_only(), self.ghost.is_some())
+    }
+
+    /// Tells the text area about the prediction while nothing but its own
+    /// text and composition can hide it: its placeholder gives way and its
+    /// node speaks the suggestion.
+    fn sync_ghost(&mut self, cx: &mut Context<Self>) {
+        let spoken = self
+            .ghost
+            .as_ref()
+            .filter(|_| self.attachments.is_empty() && self.status != PromptStatus::Disabled)
+            .map(|ghost| ghost.spoken.clone());
+        self.area.update(cx, |area, cx| area.set_ghost(spoken, cx));
+    }
+
+    /// Tab while the ghost text shows: the whole prediction becomes the
+    /// text, as one edit, the cursor at its end. The key goes on to the
+    /// focus scope if nothing shows (it is bound only while something does).
+    fn on_ghost_accept(&mut self, _: &PromptGhostAccept, _: &mut Window, cx: &mut Context<Self>) {
+        let fill = match &self.ghost {
+            Some(ghost) if self.ghost_visible(cx) => ghost.fill.clone(),
+            Some(_) | None => return cx.propagate(),
+        };
+        self.area.update(cx, |area, cx| area.replace(0..0, &fill, fill.len(), cx));
+    }
+
+    /// The ghost text, drawn over the empty text area where the placeholder
+    /// would be: faded, on one line that ends in an ellipsis, then the key.
+    /// It takes no pointer events, so a press on it is the text area's.
+    fn ghost_overlay(&self, ghost: &Ghost, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.ui_theme();
+        // The placeholder's colour: the text's at 45%.
+        let faded = t.foreground.opacity(0.45);
+        div()
+            .debug_selector(|| "prompt-ghost".into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .px_3()
+            .py_3()
+            .text_size(rems(0.875))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .h(window.line_height())
+                    .child(
+                        div()
+                            .debug_selector(|| "prompt-ghost-text".into())
+                            .flex_initial()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(faded)
+                            .child(ghost.line.clone()),
+                    )
+                    .child(div().debug_selector(|| "prompt-ghost-key".into()).flex_none().child(Kbd::new(GHOST_KEY))),
+            )
     }
 
     /// Lets the owner take enter, tab and shift-tab in the text (G33): the
@@ -679,6 +918,7 @@ impl PromptInput {
             self.status = status;
             let read_only = status == PromptStatus::Disabled;
             self.area.update(cx, |area, cx| area.set_read_only(read_only, cx));
+            self.sync_ghost(cx);
             cx.notify();
         }
     }
@@ -702,6 +942,7 @@ impl PromptInput {
     pub fn set_attachments(&mut self, attachments: Vec<AttachmentItem>, cx: &mut Context<Self>) {
         if self.attachments != attachments {
             self.attachments = attachments;
+            self.sync_ghost(cx);
             cx.notify();
         }
     }
@@ -940,12 +1181,19 @@ impl PromptInput {
         cx.notify();
     }
 
-    /// The queue row's enabled buttons, in order: remove for a waiting
-    /// text; send again (when available) and discard for a held one.
+    /// The queue row's enabled buttons, in order: `Send now` (while it
+    /// shows) and remove for a waiting text; remove, while it can be taken
+    /// back, for one being sent; send again (when available) and discard for
+    /// a held one.
     pub fn row_stops(&self) -> Vec<FocusHandle> {
         match &self.queued {
             None => Vec::new(),
-            Some(Queued::Waiting { .. }) => vec![self.remove_handle.clone()],
+            Some(Queued::Waiting { send_now: Some(_), .. }) => {
+                vec![self.send_now_handle.clone(), self.remove_handle.clone()]
+            }
+            Some(Queued::Waiting { send_now: None, .. }) => vec![self.remove_handle.clone()],
+            Some(Queued::Sending { remove: Some(_), .. }) => vec![self.remove_handle.clone()],
+            Some(Queued::Sending { remove: None, .. }) => Vec::new(),
             Some(Queued::Held { resend: Resend::Available, .. }) => {
                 vec![self.resend_handle.clone(), self.discard_handle.clone()]
             }
@@ -963,6 +1211,7 @@ impl PromptInput {
     pub fn focused(&self, window: &Window, cx: &App) -> Option<PromptFocus> {
         let stops = [
             (self.area.read(cx).focus_handle(cx), PromptFocus::Text),
+            (self.send_now_handle.clone(), PromptFocus::SendNow),
             (self.remove_handle.clone(), PromptFocus::Remove),
             (self.resend_handle.clone(), PromptFocus::SendAgain),
             (self.discard_handle.clone(), PromptFocus::Discard),
@@ -1245,16 +1494,45 @@ impl PromptInput {
             Button::icon_only(id, icon, name).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs)
         };
         let emit = |event: PromptInputEvent| cx.listener(move |_, _, _, cx| cx.emit(event.clone()));
-        let buttons: Vec<gpui::AnyElement> = match queued {
-            Queued::Waiting { .. } => vec![self.named(
+        // The remove button, named `name` (its tooltip too).
+        let remove_button = |name: SharedString| {
+            self.named(
                 PromptTarget::Remove,
                 div().debug_selector(|| "prompt-queue-remove".into()).child(
-                    row_button("prompt-queue-remove", Icon::X, "Remove queued prompt")
+                    Button::icon_only("prompt-queue-remove", Icon::X, name.clone())
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::IconXs)
                         .focus(&self.remove_handle)
-                        .tooltip_for("Remove queued prompt", None)
+                        .tooltip_for(name, None)
                         .on_click(emit(PromptInputEvent::RemoveQueued)),
                 ),
-            )],
+            )
+        };
+        let buttons: Vec<gpui::AnyElement> = match queued {
+            // An outline `xs` text button, as tall as the row's icon buttons
+            // (AI Elements' `QueueItemAction`, with a label), before the
+            // remove button; its tooltip says what it will do.
+            Queued::Waiting { send_now, .. } => send_now
+                .iter()
+                .map(|tooltip| {
+                    self.named(
+                        PromptTarget::SendNow,
+                        div().debug_selector(|| "prompt-queue-send-now".into()).child(
+                            // Named by its label first, then what it does, so
+                            // assistive technology says what the tooltip says.
+                            Button::new("prompt-queue-send-now", SEND_NOW)
+                                .name(format!("{SEND_NOW}. {tooltip}"))
+                                .variant(ButtonVariant::Outline)
+                                .size(ButtonSize::Xs)
+                                .focus(&self.send_now_handle)
+                                .tooltip_for(tooltip.clone(), None)
+                                .on_click(emit(PromptInputEvent::SendNow)),
+                        ),
+                    )
+                })
+                .chain([remove_button("Remove queued prompt".into())])
+                .collect(),
+            Queued::Sending { remove, .. } => remove.iter().cloned().map(remove_button).collect(),
             Queued::Held { resend, .. } => {
                 let resend_button = row_button("prompt-queue-resend", Icon::Send, "Send again");
                 let resend = match resend {
@@ -1383,6 +1661,11 @@ impl Render for PromptInput {
         if self.suggestions.is_some() {
             context.add("PromptSuggesting");
         }
+        // While the ghost text shows, tab is its fill (G38).
+        let ghost = self.ghost.clone().filter(|_| self.ghost_visible(cx));
+        if ghost.is_some() {
+            context.add("PromptGhost");
+        }
         // G2: the reason and its actions open the bottom addon, keeping
         // their stops right after the text area.
         // It takes a line of its own in a narrow zone, the tools wrapping
@@ -1417,7 +1700,10 @@ impl Render for PromptInput {
             .on_action(cx.listener(|this, _: &PromptSuggestionEnter, _, cx| this.suggestion_key(SuggestionKey::Enter, cx)))
             .on_action(cx.listener(|this, _: &PromptSuggestionTab, _, cx| this.suggestion_key(SuggestionKey::Tab, cx)))
             .on_action(cx.listener(|this, _: &PromptSuggestionEscape, _, cx| this.suggestion_key(SuggestionKey::Escape, cx)))
-            .child(InputGroupTextarea::new(&self.area));
+            .on_action(cx.listener(Self::on_ghost_accept))
+            .relative()
+            .child(InputGroupTextarea::new(&self.area))
+            .children(ghost.map(|ghost| self.ghost_overlay(&ghost, window, cx)));
         let area = self.named(PromptTarget::Text, area);
         div()
             .flex()
@@ -1495,7 +1781,7 @@ mod tests {
         assert_eq!(first_line(""), "");
         let waiting = Queued::waiting("next");
         assert_eq!(waiting.label(), "queued");
-        let until = Queued::Waiting { text: "next".into(), until: Some("after the question is answered".into()) };
+        let until = Queued::Waiting { text: "next".into(), until: Some("after the question is answered".into()), send_now: None };
         assert_eq!(until.label(), "queued · after the question is answered");
         let held =
             Queued::Held { text: "next".into(), reason: "the turn was stopped".into(), resend: Resend::Available };
@@ -1672,6 +1958,86 @@ mod tests {
         update(&input, cx, |input, cx| input.set_queued(None, cx));
         assert_eq!(bounds("prompt-area", cx).map(|b| b.top()), Some(px(11.)), "inside the frame's border");
         assert!(input.read_with(cx, |input, _| input.row_stops()).is_empty());
+    }
+
+    fn send_now_row(tooltip: &'static str) -> Queued {
+        Queued::Waiting { text: "Also update the changelog".into(), until: None, send_now: Some(tooltip.into()) }
+    }
+
+    /// `agents-prompt-ghost-text-send-now`'s queue row: `Send now` sits
+    /// before the remove button on the row, asks the owner by pointer and by
+    /// key, touches no text, and is the first of the row's stops; the remove
+    /// button after it still asks to remove. With no `send_now` the row is
+    /// as before.
+    #[test]
+    fn send_now_comes_before_remove_and_asks_the_owner() {
+        let (_, input, events, cx) = host();
+        cx.simulate_input("draft");
+        update(&input, cx, |input, cx| input.set_queued(Some(Queued::waiting("next")), cx));
+        assert!(bounds("prompt-queue-send-now", cx).is_none(), "no capability, no button");
+        assert_eq!(input.read_with(cx, |input, _| input.row_stops()).len(), 1);
+        update(&input, cx, |input, cx| input.set_queued(Some(send_now_row("Give it to the agent now")), cx));
+        let (row, now, remove) = (
+            bounds("prompt-queue-row", cx).expect("the row shows"),
+            bounds("prompt-queue-send-now", cx).expect("the button shows"),
+            bounds("prompt-queue-remove", cx).expect("the remove button shows"),
+        );
+        assert!(now.right() <= remove.left(), "before the remove button: {now:?} {remove:?}");
+        assert!(row.contains(&now.origin) && now.right() <= row.right() && remove.right() <= row.right(), "{row:?}");
+        assert_eq!(now.size.height, remove.size.height, "as tall as the row's icon button");
+        click("prompt-queue-send-now", cx);
+        click("prompt-queue-remove", cx);
+        assert_eq!(take(&events), [PromptInputEvent::SendNow, PromptInputEvent::RemoveQueued]);
+        let stops = input.read_with(cx, |input, _| input.row_stops());
+        assert_eq!(stops.len(), 2, "send now, then remove");
+        for stop in &stops {
+            cx.update(|window, cx| stop.focus(window, cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("space");
+        }
+        assert_eq!(take(&events), [PromptInputEvent::SendNow, PromptInputEvent::RemoveQueued]);
+        cx.update(|window, cx| stops[0].focus(window, cx));
+        assert_eq!(cx.update(|window, cx| input.read(cx).focused(window, cx)), Some(PromptFocus::SendNow));
+        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "draft", "the draft is untouched");
+    }
+
+    /// The row while its text is on its way to the agent: `Sending…` in
+    /// place of `queued`, no `Send now`, a remove button only while the
+    /// owner says it can be taken back, named as the owner says.
+    #[test]
+    fn a_sending_row_reads_sending_and_offers_no_send_now() {
+        let (_, input, events, cx) = host();
+        update(&input, cx, |input, cx| input.set_queued(Some(send_now_row("Stop the turn, then send")), cx));
+        assert!(bounds("prompt-queue-send-now", cx).is_some());
+        let sending = |remove: Option<&'static str>| Queued::Sending { text: "next".into(), remove: remove.map(Into::into) };
+        assert_eq!(sending(None).label(), "Sending…");
+        update(&input, cx, |input, cx| input.set_queued(Some(sending(None)), cx));
+        assert!(input.read_with(cx, |input, _| input.row_stops()).is_empty(), "nothing to press");
+        update(&input, cx, |input, cx| input.set_queued(Some(sending(Some("Discard"))), cx));
+        assert_eq!(input.read_with(cx, |input, _| input.row_stops()).len(), 1);
+        click("prompt-queue-remove", cx);
+        assert_eq!(take(&events), [PromptInputEvent::RemoveQueued]);
+        assert_eq!(input.read_with(cx, |input, _| input.queued().map(|q| q.label())), Some("Sending…".into()));
+    }
+
+    /// In a 240px input a long text is cut and the row's buttons stay whole
+    /// inside the row, `Send now` and remove side by side.
+    #[test]
+    fn a_narrow_row_keeps_both_buttons_whole() {
+        let (host, cx) = sized(240.);
+        let input = host.read_with(cx, |host, _| host.input.clone());
+        update(&input, cx, |input, cx| input.set_status(PromptStatus::Ready, cx));
+        let long = "An instruction long enough that it can never fit the width of a narrow row, however it wraps".into();
+        let queued = Queued::Waiting { text: long, until: None, send_now: Some("Stop the turn, then send".into()) };
+        update(&input, cx, |input, cx| input.set_queued(Some(queued), cx));
+        let (row, now, remove) = (
+            bounds("prompt-queue-row", cx).expect("drawn"),
+            bounds("prompt-queue-send-now", cx).expect("drawn"),
+            bounds("prompt-queue-remove", cx).expect("drawn"),
+        );
+        assert!(row.right() <= px(240.), "{row:?}");
+        assert!(now.right() <= remove.left() && remove.right() <= row.right(), "{now:?} {remove:?} in {row:?}");
+        assert!(now.size.width >= px("Send now".len() as f32 * 0.6 * 12.), "the label whole: {now:?}");
     }
 
     fn item(key: &str, name: &str, detail: Option<&str>) -> AttachmentItem {
@@ -2231,6 +2597,287 @@ mod tests {
         assert_eq!(host.read_with(cx, |host, _| host.moves.clone()), ["next", "previous"]);
     }
 
+    const PREDICTION: &str = "Run the tests and commit";
+
+    /// A host whose input has the prediction as ghost text.
+    fn ghosted() -> (Entity<Host>, Entity<PromptInput>, Events, &'static mut VisualTestContext) {
+        let (host, input, events, cx) = host();
+        update(&input, cx, |input, cx| input.set_ghost(Some(PREDICTION.into()), cx));
+        (host, input, events, cx)
+    }
+
+    fn shown(input: &Entity<PromptInput>, cx: &mut VisualTestContext) -> bool {
+        input.read_with(cx, |input, cx| input.ghost_visible(cx))
+    }
+
+    #[test]
+    fn the_ghost_pure_rules() {
+        // Shown exactly while it exists and nothing else holds the input.
+        assert!(ghost_shown("", false, 0, true, true));
+        assert!(!ghost_shown("", false, 0, true, false), "no prediction");
+        assert!(!ghost_shown("d", false, 0, true, true), "text");
+        assert!(!ghost_shown(" ", false, 0, true, true), "even blank text");
+        assert!(!ghost_shown("", true, 0, true, true), "composing");
+        assert!(!ghost_shown("", false, 1, true, true), "an attachment");
+        assert!(!ghost_shown("", false, 0, false, true), "read-only");
+        // The fill keeps line breaks and tabs, drops every other control
+        // character and the characters that reorder text.
+        assert_eq!(ghost_fill("a\r\nb\rc\nd\te"), "a\nb\nc\nd\te");
+        assert_eq!(ghost_fill("a\u{1b}[31mb\u{0}c\u{7f}d"), "a[31mbcd", "escape, NUL and DEL");
+        assert_eq!(ghost_fill("a\u{202e}b\u{2066}c"), "abc", "an override and an isolate");
+        assert_eq!(ghost_fill("שלום עולם"), "שלום עולם", "right to left text is kept");
+        // The line is one line: runs of white space and controls become one
+        // space, the ends are trimmed.
+        assert_eq!(ghost_line("  Fix it\n\nthen\r\n\t run the tests \n"), "Fix it then run the tests");
+        assert_eq!(ghost_line("a\u{1b}b"), "a b");
+        assert_eq!(ghost_line("a\u{202e}b"), "ab");
+        assert_eq!(ghost_line("\n \t"), "");
+        // A very long one is cut, by characters, never in the middle of one.
+        let long = "é".repeat(GHOST_LINE_CHARS * 3);
+        assert_eq!(ghost_line(&long).chars().count(), GHOST_LINE_CHARS);
+        let spaced = "ab ".repeat(GHOST_LINE_CHARS);
+        assert!(ghost_line(&spaced).chars().count() <= GHOST_LINE_CHARS);
+        assert!(!ghost_line(&spaced).ends_with(' '));
+        assert_eq!(ghost_spoken("Run it"), "Suggestion: Run it. Press Tab to use it");
+        assert!(Ghost::new(" \n\t ".into()).is_none(), "blank");
+        assert!(Ghost::new("\u{1b}\u{7}".into()).is_none(), "nothing but controls");
+    }
+
+    /// The ghost text shows over the empty input with its key, the text
+    /// area holds nothing of it and paints no placeholder, and its node
+    /// speaks the suggestion and the key.
+    #[test]
+    fn the_ghost_shows_over_the_empty_input_and_is_no_text() {
+        let (_, input, _, cx) = host();
+        update(&input, cx, |input, cx| input.set_placeholder("Send a message", cx));
+        assert!(bounds("prompt-ghost", cx).is_none(), "no prediction, no ghost");
+        update(&input, cx, |input, cx| input.set_ghost(Some(PREDICTION.into()), cx));
+        assert!(shown(&input, cx));
+        let area = bounds("input-group-textarea", cx).expect("drawn");
+        let text = bounds("prompt-ghost-text", cx).expect("the ghost's text is drawn");
+        let key = bounds("prompt-ghost-key", cx).expect("the key hint is drawn");
+        assert!(text.right() <= key.left(), "the key follows the text: {text:?} {key:?}");
+        assert!(area.contains(&text.origin) && key.right() <= area.right(), "inside the input: {area:?} {text:?} {key:?}");
+        assert_eq!(text.origin.x, area.left() + px(12.), "where the text starts");
+        input.read_with(cx, |input, cx| {
+            assert_eq!(input.text(cx), "", "never the input's text");
+            assert_eq!(input.ghost().map(|g| g.as_ref()), Some(PREDICTION));
+            let area = input.area().read(cx);
+            assert_eq!(area.ghost().map(|g| g.as_ref()), Some("Suggestion: Run the tests and commit. Press Tab to use it"));
+            assert_eq!(area.placeholder().as_ref(), "Send a message", "the placeholder is kept for later");
+        });
+        // Taken away, the placeholder is the area's again.
+        update(&input, cx, |input, cx| input.set_ghost(None, cx));
+        assert!(!shown(&input, cx) && bounds("prompt-ghost", cx).is_none());
+        assert_eq!(input.read_with(cx, |input, cx| input.area().read(cx).ghost().cloned()), None);
+        // Nothing of it is selected, copied or sent.
+        update(&input, cx, |input, cx| input.set_ghost(Some(PREDICTION.into()), cx));
+        cx.simulate_keystrokes("ctrl-a ctrl-c");
+        assert!(cx.read_from_clipboard().is_none(), "nothing copied");
+    }
+
+    /// Tab fills the input with the whole prediction as one edit, the
+    /// cursor at its end, and asks the owner nothing and moves no focus; a
+    /// second tab, with text now, leaves as it does elsewhere.
+    #[test]
+    fn tab_fills_the_input_and_a_second_tab_leaves() {
+        let (host, input, events, cx) = ghosted();
+        let changes = Rc::new(RefCell::new(0));
+        let counted = changes.clone();
+        let area = input.read_with(cx, |input, _| input.area().clone());
+        let _count = cx.update(|_, cx| cx.subscribe(&area, move |_, _: &TextAreaEvent, _| *counted.borrow_mut() += 1));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text_and_selection(&input, cx), (PREDICTION.to_string(), PREDICTION.len()..PREDICTION.len()));
+        assert_eq!(*changes.borrow(), 1, "one edit");
+        assert!(host.read_with(cx, |host, _| host.moves.is_empty()), "focus stays");
+        assert!(take(&events).is_empty(), "nothing is asked of the owner, nothing sent");
+        assert!(!shown(&input, cx) && bounds("prompt-ghost", cx).is_none(), "gone once it is text");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(host.read_with(cx, |host, _| host.moves.clone()), ["next"], "the second tab leaves");
+        assert_eq!(text_and_selection(&input, cx).0, PREDICTION);
+        // Then enter sends what is there.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(take(&events), [PromptInputEvent::Submit(PREDICTION.into())]);
+    }
+
+    /// Filled, typed on, sent: the prompt is the prediction and what was
+    /// typed after it, and the input holds nothing else.
+    #[test]
+    fn a_filled_prediction_can_be_edited_before_it_is_sent() {
+        let (_, _, events, cx) = ghosted();
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input(" twice");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(take(&events), [PromptInputEvent::Submit("Run the tests and commit twice".into())]);
+    }
+
+    /// Shift-tab is never taken, with or without ghost text, so the
+    /// keyboard can always leave backwards; enter asks nothing and sends
+    /// nothing, and the ghost text stays.
+    #[test]
+    fn shift_tab_and_enter_leave_the_ghost_text_alone() {
+        let (host, input, events, cx) = ghosted();
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(host.read_with(cx, |host, _| host.moves.clone()), ["previous"]);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("ctrl-enter");
+        assert!(take(&events).is_empty(), "nothing is sent");
+        assert_eq!(text_and_selection(&input, cx).0, "");
+        assert!(shown(&input, cx), "still showing");
+        assert_eq!(host.read_with(cx, |host, _| host.moves.len()), 1);
+    }
+
+    /// Typing replaces it, clearing the input brings it back, and a new
+    /// prediction that arrives while text is there waits for the text to go.
+    #[test]
+    fn typing_replaces_it_and_clearing_brings_it_back() {
+        let (_, input, _, cx) = ghosted();
+        cx.simulate_input("d");
+        assert!(!shown(&input, cx) && bounds("prompt-ghost", cx).is_none());
+        assert_eq!(text_and_selection(&input, cx).0, "d");
+        // A new prediction arrives as the person types: nothing changes.
+        update(&input, cx, |input, cx| input.set_ghost(Some("Commit".into()), cx));
+        assert_eq!(text_and_selection(&input, cx).0, "d");
+        assert!(!shown(&input, cx));
+        cx.simulate_keystrokes("backspace");
+        assert!(shown(&input, cx), "the input is empty again");
+        assert_eq!(input.read_with(cx, |input, _| input.ghost().map(|g| g.to_string())), Some("Commit".into()));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text_and_selection(&input, cx).0, "Commit", "the new one fills");
+        // Cleared by the owner, as a sent prompt is.
+        update(&input, cx, |input, cx| input.set_text("", cx));
+        assert!(shown(&input, cx));
+        // A prediction that arrives while it shows replaces the line.
+        update(&input, cx, |input, cx| input.set_ghost(Some("Push".into()), cx));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text_and_selection(&input, cx).0, "Push");
+    }
+
+    /// A paste puts text in, so the ghost text goes; an attachment hides it
+    /// too, and tab leaves while it is hidden.
+    #[test]
+    fn a_paste_or_an_attachment_hides_it() {
+        let (host, input, _, cx) = ghosted();
+        update(&input, cx, |input, cx| input.area().update(cx, |area, cx| area.insert("pasted", cx)));
+        assert!(!shown(&input, cx));
+        update(&input, cx, |input, cx| input.set_text("", cx));
+        assert!(shown(&input, cx));
+        let item = AttachmentItem { key: "a".into(), icon: Icon::FileText, name: "out.txt".into(), detail: None, picture: None };
+        update(&input, cx, |input, cx| input.set_attachments(vec![item], cx));
+        assert!(!shown(&input, cx) && bounds("prompt-ghost", cx).is_none());
+        assert_eq!(input.read_with(cx, |input, cx| input.area().read(cx).ghost().cloned()), None, "nor spoken");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text_and_selection(&input, cx).0, "", "tab fills nothing");
+        assert_eq!(host.read_with(cx, |host, _| host.moves.clone()), ["next"]);
+        update(&input, cx, |input, cx| input.set_attachments(Vec::new(), cx));
+        assert!(shown(&input, cx), "back once the attachment is gone");
+    }
+
+    /// An input method composing on the empty input hides the ghost text,
+    /// and tab is not the fill then.
+    #[test]
+    fn a_composition_starting_on_it_hides_it() {
+        let (host, input, _, cx) = ghosted();
+        let area = input.read_with(cx, |input, _| input.area().clone());
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| area.replace_and_mark_text_in_range(None, "e", None, window, cx));
+        });
+        cx.run_until_parked();
+        assert!(!shown(&input, cx) && bounds("prompt-ghost", cx).is_none());
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text_and_selection(&input, cx).0, "e", "the composition is all there is");
+        assert_eq!(host.read_with(cx, |host, _| host.moves.clone()), ["next"]);
+    }
+
+    /// The `/` and `@` lists need text, so they never meet ghost text; if
+    /// they were shown anyway, tab would be theirs.
+    #[test]
+    fn a_list_wins_tab_over_the_ghost_text() {
+        let (_, input, events, cx) = ghosted();
+        update(&input, cx, |input, cx| input.set_suggestions(Some(suggestions(0)), cx));
+        assert!(!shown(&input, cx));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(take(&events), [PromptInputEvent::SuggestionKey(SuggestionKey::Tab)]);
+        assert_eq!(text_and_selection(&input, cx).0, "");
+    }
+
+    /// A disabled input shows no ghost text and tab leaves it.
+    #[test]
+    fn a_disabled_input_shows_no_ghost_text() {
+        let (host, input, _, cx) = ghosted();
+        update(&input, cx, |input, cx| input.set_status(PromptStatus::Disabled, cx));
+        assert!(!shown(&input, cx) && bounds("prompt-ghost", cx).is_none());
+        cx.simulate_keystrokes("tab");
+        assert_eq!(host.read_with(cx, |host, _| host.moves.clone()), ["next"]);
+        assert_eq!(text_and_selection(&input, cx).0, "");
+        update(&input, cx, |input, cx| input.set_status(PromptStatus::Ready, cx));
+        assert!(shown(&input, cx));
+    }
+
+    /// A prediction of many lines, with control characters, or of nothing
+    /// but white space: one drawn line, and the whole text on tab, without
+    /// the controls.
+    #[test]
+    fn a_many_lined_prediction_draws_one_line_and_fills_whole() {
+        let (_, input, _, cx) = host();
+        update(&input, cx, |input, cx| input.set_ghost(Some("one\n\ntwo\u{1b}[0m\r\nthree\u{202e}".into()), cx));
+        let one = bounds("prompt-ghost-text", cx).expect("drawn");
+        update(&input, cx, |input, cx| input.set_ghost(Some("x".into()), cx));
+        let short = bounds("prompt-ghost-text", cx).expect("drawn");
+        assert_eq!(one.size.height, short.size.height, "one line");
+        update(&input, cx, |input, cx| input.set_ghost(Some("one\n\ntwo\u{1b}[0m\r\nthree\u{202e}".into()), cx));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text_and_selection(&input, cx).0, "one\n\ntwo[0m\nthree");
+        update(&input, cx, |input, cx| input.set_text("", cx));
+        update(&input, cx, |input, cx| input.set_ghost(Some(" \n\t ".into()), cx));
+        assert!(!shown(&input, cx), "blank is no prediction");
+        assert_eq!(input.read_with(cx, |input, _| input.ghost().cloned()), None);
+    }
+
+    /// A very long prediction draws a line cut at the same length as any
+    /// other long one, and fills whole.
+    #[test]
+    fn a_very_long_prediction_is_cut_for_drawing_and_whole_for_the_fill() {
+        let (_, input, _, cx) = host();
+        let long = "word ".repeat(10_000);
+        update(&input, cx, |input, cx| input.set_ghost(Some(long.clone().into()), cx));
+        let line = input.read_with(cx, |input, _| input.ghost.as_ref().map(|g| g.line.chars().count()));
+        assert_eq!(line, Some(GHOST_LINE_CHARS - 1), "cut, never ending in a space");
+        let text = bounds("prompt-ghost-text", cx).expect("drawn");
+        let area = bounds("input-group-textarea", cx).expect("drawn");
+        assert!(text.right() <= area.right(), "{text:?} inside {area:?}");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text_and_selection(&input, cx).0, long, "the whole prediction");
+    }
+
+    /// In a narrow input the line gives way to its key: the key is whole
+    /// and inside the input, and the line is cut before it. A larger font
+    /// keeps both inside too.
+    #[test]
+    fn a_narrow_input_cuts_the_line_and_keeps_the_key() {
+        for (width, size) in [(240., 0.875), (200., 1.5)] {
+            let mut app = test_support::app();
+            let (host, cx) = app.add_window_view(move |_, cx| {
+                let input = cx.new(|cx| {
+                    let mut input = PromptInput::new(cx);
+                    input.set_ghost(Some("Run the tests, then commit the change and push the branch to the remote".into()), cx);
+                    input
+                });
+                WidthHost { width, input }
+            });
+            let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
+            cx.update(|window, _| window.set_rem_size(px(16. * size / 0.875)));
+            cx.run_until_parked();
+            let _ = host;
+            let area = bounds("input-group-textarea", cx).expect("drawn");
+            let text = bounds("prompt-ghost-text", cx).expect("drawn");
+            let key = bounds("prompt-ghost-key", cx).expect("drawn");
+            assert!(key.right() <= area.right() && key.left() >= text.right(), "{width}: {text:?} {key:?} in {area:?}");
+            assert!(key.size.width >= px(16.), "the key is whole: {key:?}");
+            assert!(text.size.width > px(0.) && text.size.width < px(width), "{width}: the line is cut to fit: {text:?}");
+        }
+    }
+
     /// Ctrl-enter asks the owner to submit, whatever the owner's edit does
     /// with enter, and while suggestions show; while an input method
     /// composes it asks nothing.
@@ -2496,6 +3143,7 @@ mod tests {
             PromptTarget::Submit => "submit".into(),
             PromptTarget::Stop => "stop".into(),
             PromptTarget::Option(key) => format!("option:{key}").into(),
+            PromptTarget::SendNow => "queued:send-now".into(),
             PromptTarget::Remove => "queued:remove".into(),
             PromptTarget::SendAgain => "queued:send-again".into(),
             PromptTarget::Discard => "queued:discard".into(),

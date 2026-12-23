@@ -169,6 +169,11 @@ impl Gallery {
                 stops.extend(prompt.action_stop());
                 stops.extend(prompt.row_stops());
                 stops.extend(prompt.stop_button());
+                // The page's second prompt input, with its ghost text, comes
+                // after the first's stops.
+                if page == Page::PromptInput {
+                    stops.push(self.full_prompt.focus_handle(cx));
+                }
                 stops
             }
             Page::Confirmation => {

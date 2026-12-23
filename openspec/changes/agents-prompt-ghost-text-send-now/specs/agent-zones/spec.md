@@ -18,7 +18,7 @@ While a queued message waits for a running turn and the zone's server can, its r
 - **THEN** its row shows no `Send now`
 
 ### Requirement: Tab fills the prompt with the prediction
-Tab in the prompt input while the ghost text shows SHALL fill the input with the whole prediction, the cursor at its end, and send nothing; one undo SHALL empty it again. Enter while the ghost text shows SHALL send nothing. Shift-tab SHALL move focus as elsewhere. Clearing the input before a prompt is sent SHALL bring the ghost text back.
+Tab in the prompt input while the ghost text shows SHALL fill the input with the whole prediction, the cursor at its end, and send nothing, as one edit. Enter while the ghost text shows SHALL send nothing. Shift-tab SHALL move focus as elsewhere. Clearing the input before a prompt is sent SHALL bring the ghost text back.
 
 #### Scenario: Fill, then send
 - **WHEN** the ghost text reads `Run the tests` and the user presses tab, types ` twice`, and presses enter

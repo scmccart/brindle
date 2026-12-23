@@ -72,6 +72,7 @@ impl ChatModel {
         let clear = match (self.clears, self.clear) {
             (false, _) => ClearOffer::NotOnServer,
             (true, ClearProgress::Pending | ClearProgress::Asked | ClearProgress::Accepted) => ClearOffer::UnderWay,
+            (true, ClearProgress::None) if self.with_agent() => ClearOffer::MessageWithAgent,
             (true, ClearProgress::None) => ClearOffer::Offered,
         };
         ZoneOffers {

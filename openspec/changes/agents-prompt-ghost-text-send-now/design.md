@@ -37,7 +37,7 @@ The prediction stays the session's until a prompt is sent, so clearing the fille
 
 1. An input method composing: the composition keeps the key.
 2. A `/` or `@` list showing: it completes. A list needs text, so it is never up with ghost text.
-3. Ghost text showing: Tab fills the input with the whole prediction, line breaks included, the cursor at its end. One undo empties it.
+3. Ghost text showing: Tab fills the input with the whole prediction, line breaks included, the cursor at its end, as one edit. (The plan said "one undo empties it", but the text area has no undo at all, so there is no step to make; select-all and delete empty it, and the ghost text then returns. Adding undo to the text area is a change of its own.)
 4. A list item: it nests.
 5. Otherwise focus moves on.
 

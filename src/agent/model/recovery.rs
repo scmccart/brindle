@@ -341,7 +341,10 @@ mod tests {
         ]);
         let unavailable = |model: &ChatModel| match model.queue() {
             QueueRow::Held { resend: Resend::Unavailable(why), .. } => Some(why.to_string()),
-            QueueRow::Held { resend: Resend::Available, .. } | QueueRow::Waiting { .. } | QueueRow::None => None,
+            QueueRow::Held { resend: Resend::Available, .. }
+            | QueueRow::Waiting { .. }
+            | QueueRow::Sending { .. }
+            | QueueRow::None => None,
         };
         assert_eq!(unavailable(&zone.model).as_deref(), Some("the agent has exited"));
         assert!(!zone.model.resend());

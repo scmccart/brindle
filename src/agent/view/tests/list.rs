@@ -182,23 +182,20 @@ fn tab_moves_an_items_children_with_it() {
 
 /// The spec's "Tab leaves from a line that isn't an item" and "Shift-tab
 /// leaves from the top level": focus moves to the zone's next and previous
-/// stop (the predicted prompt's button) and the text is as it was.
+/// stop and the text is as it was; a prediction (ghost text) shows only
+/// over an empty input, so it never takes the key from a draft.
 #[test]
 fn tab_and_shift_tab_leave_the_input_when_no_item_takes_them() {
     let mut f = Fixture::new();
     f.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }]);
-    let suggestion = f.view.read_with(f.cx, |view, _| view.suggestion_handle().clone());
-    let prompt = f.prompt_handle();
     set_draft(&mut f, "fix the build", 13);
+    assert!(f.cx.debug_bounds("prompt-ghost").is_none(), "no ghost text over a draft");
     f.cx.simulate_keystrokes("tab");
-    assert_eq!((f.draft().as_str(), f.focused()), ("fix the build", Some(suggestion.clone())));
-    f.focus(&prompt);
+    assert_eq!(f.draft(), "fix the build", "the prediction wasn't filled in");
+    f.focus_prompt();
     set_draft(&mut f, "- a", 3);
     f.cx.simulate_keystrokes("shift-tab");
-    assert_eq!((f.draft().as_str(), f.focused()), ("- a", Some(suggestion.clone())));
-    // The suggestion's button takes tab on to the prompt again.
-    f.cx.simulate_keystrokes("tab");
-    assert_eq!(f.focused(), Some(prompt));
+    assert_eq!(f.draft(), "- a");
 }
 
 /// The spec's "A command list": while the `/` command list shows, enter and

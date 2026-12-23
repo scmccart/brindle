@@ -137,6 +137,9 @@ actions!(
         AgentCancel,
         /// Removes the queued prompt, or discards a held one.
         AgentUnqueue,
+        /// Gives the queued prompt to the agent now: into the turn it runs,
+        /// or after the turn is stopped.
+        AgentSendNow,
         /// Sends the held prompt again.
         AgentResend,
         /// Continues the conversation of an agent that exited or was lost,
@@ -317,6 +320,7 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("agent_submit", Some("Send Prompt"), || Box::new(AgentSubmit)),
     ("agent_cancel", Some("Stop Agent Turn"), || Box::new(AgentCancel)),
     ("agent_unqueue", Some("Remove Queued Prompt"), || Box::new(AgentUnqueue)),
+    ("agent_send_now", Some("Send Queued Prompt Now"), || Box::new(AgentSendNow)),
     ("agent_resend", Some("Send Held Prompt Again"), || Box::new(AgentResend)),
     // Restarts a stopped agent on its conversation; listed only then
     // (`PaletteFacts::agent_continue`), as its old name, "Continue This

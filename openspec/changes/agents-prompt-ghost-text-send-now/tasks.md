@@ -23,15 +23,15 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Agents never run a real 
 
 ## 3. The prompt input (`brindle-ui`)
 
-- [ ] 3.1 Add ghost text to `PromptInput` (AI Elements Prompt Input's placeholder, shadcn `Kbd`): `ghost_shown`, the `PromptGhost` key context, fill with one undo step, its semantics naming the text and the key, the `Brindle addition` line, `ui/README.md`, and a gallery entry. Verify: GPUI window tests for Tab, shift-tab, enter, typing, composing, an attachment, and a multi-line and an over-long prediction.
-- [ ] 3.2 Add a text action before the queue row's remove button (AI Elements Queue) and the `Sending…` state. Verify: component tests for its press, stop, and order.
+- [x] 3.1 Add ghost text to `PromptInput` (AI Elements Prompt Input's placeholder, shadcn `Kbd`): `ghost_shown`, the `PromptGhost` key context, fill as one edit (the text area has no undo), its semantics naming the text and the key, the `Brindle addition` line, `ui/README.md`, and a gallery entry. Verify: GPUI window tests for Tab, shift-tab, enter, typing, composing, an attachment, and a multi-line and an over-long prediction.
+- [x] 3.2 Add a text action before the queue row's remove button (AI Elements Queue) and the `Sending…` state. Verify: component tests for its press, stop, and order.
 
 ## 4. The zone
 
-- [ ] 4.1 Pass the prediction to the input as ghost text; remove the suggestion row, its focus handle, its hit target, and `suggestion_label` if unused. Verify: view tests for fill, edit, and send; for the setting off; and that nothing shows during a turn or in a subagent's conversation.
-- [ ] 4.2 Add the `Sending` arm to `queue_row` and the rule for when `Send now` shows and its tooltip. Verify: model tests over each state, disconnected and an old server included.
-- [ ] 4.3 Add the `agent_send_now` action to `src/actions.rs`, the palette, and the README's list; wire the button and the action to the client. Verify: view and action tests; a refusal shows on the notice line.
-- [ ] 4.4 Dump the sending slot and update `docs/reference/debug-hooks.md`. Verify: dump tests.
+- [x] 4.1 Pass the prediction to the input as ghost text; remove the suggestion row, its focus handle, its hit target, and `suggestion_label` if unused. Verify: view tests for fill, edit, and send; for the setting off; and that nothing shows during a turn or in a subagent's conversation.
+- [x] 4.2 Add the `Sending` arm to `queue_row` and the rule for when `Send now` shows and its tooltip. Verify: model tests over each state, disconnected and an old server included.
+- [x] 4.3 Add the `agent_send_now` action to `src/actions.rs`, the palette, and the README's list; wire the button and the action to the client. Verify: view and action tests; a refusal shows on the notice line.
+- [x] 4.4 Dump the sending slot and update `docs/reference/debug-hooks.md`. Verify: dump tests.
 
 ## 5. End to end and docs
 

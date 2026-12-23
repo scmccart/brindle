@@ -649,6 +649,9 @@ struct Negotiated {
     /// `WELCOME.clear`: the core takes `AGENT_CLEAR` (OpenSpec change
     /// `agents-clear-rename`).
     clear: bool,
+    /// `WELCOME.send_now`: the core takes `AGENT_SEND_NOW` (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`).
+    send_now: bool,
     /// `WELCOME.usage`: the core keeps a usage ledger and takes `USAGE`
     /// (OpenSpec change `agents-usage-ledger`).
     usage: bool,
@@ -680,6 +683,7 @@ impl Negotiated {
             find_files: welcome.find_files,
             find_dirs: welcome.find_dirs,
             clear: welcome.clear,
+            send_now: welcome.send_now,
             usage: welcome.usage,
             manage: welcome.manage,
             background: welcome.background,
@@ -712,6 +716,7 @@ impl Negotiated {
             find_files: false,
             find_dirs: false,
             clear: false,
+            send_now: false,
             usage: false,
             manage: false,
             background: false,
@@ -3762,6 +3767,36 @@ impl Running {
         self.agent_request(|req| ToCore::AgentUnqueue(AgentRequest { req, session }))
     }
 
+    /// Gives the waiting prompt to the agent now (`AGENT_SEND_NOW`, OpenSpec
+    /// change `agents-prompt-ghost-text-send-now`): `OK` once the core took
+    /// it, then the slot's change as transcript events. Only on a link whose
+    /// `WELCOME` offered it ([`NotSent::NotOffered`] otherwise), and never
+    /// held for the next link ([`NotSent::LinkDown`], [`Carry::Never`]): the
+    /// message may have gone, so whether to send it now is asked again.
+    pub fn send_now(&self) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        match state.link {
+            LinkPhase::Up(Negotiated { send_now: true, .. }) => {}
+            LinkPhase::Up(Negotiated { send_now: false, .. }) => return Err(NotSent::NotOffered),
+            LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
+        }
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
+        self.conn.send(ToCore::AgentSendNow(AgentRequest { req, session }));
+        Ok(req)
+    }
+
+    /// Whether the session's core takes `AGENT_SEND_NOW`, as the link that
+    /// is up, or was last, said.
+    pub fn offers_send_now(&self) -> bool {
+        match self.conn.state.lock().link {
+            LinkPhase::Up(Negotiated { send_now, .. }) | LinkPhase::Down(Negotiated { send_now, .. }) => send_now,
+            LinkPhase::NeverUp => false,
+        }
+    }
+
     /// Runs the session's ended agent again to continue its conversation
     /// (`AGENT_RESTART`): `OK` once the core queued it, then the outcome
     /// as transcript events.
@@ -5433,6 +5468,46 @@ mod tests {
 
         connection.state.lock().link = LinkPhase::Down(Negotiated { manage: true, ..Negotiated::on(4) });
         assert_eq!(running.fork(None), Err(NotSent::LinkDown), "never held for the next link");
+    }
+
+    /// `agents-prompt-ghost-text-send-now` 4.3: `AGENT_SEND_NOW` goes only on
+    /// a link whose `WELCOME` offered `send_now`, is answered by its `OK` or
+    /// `ERROR`, and is never held for the next link: the message may have
+    /// gone, so whether to send it now is asked again.
+    #[test]
+    fn send_now_goes_only_where_offered_and_is_never_held_for_the_next_link() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], |message, out| match message {
+            ToCore::AgentSendNow(request) if request.req % 2 == 0 => out.send(ToClient::Error(client::ErrorMessage {
+                req: Some(request.req),
+                session: Some(request.session),
+                message: "session 11: the agent isn't ready".into(),
+            })),
+            ToCore::AgentSendNow(request) => out.send(ToClient::Ok(client::Request { req: request.req })),
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        // The fake core's WELCOME offers none.
+        assert!(!running.offers_send_now());
+        assert_eq!(running.send_now(), Err(NotSent::NotOffered));
+        assert!(connection.state.lock().requests.is_empty(), "nothing waits");
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { send_now: true, ..Negotiated::on(4) });
+        assert!(running.offers_send_now());
+        let req = running.send_now().expect("offered");
+        let ToCore::AgentSendNow(sent) = far.next() else { panic!("not AGENT_SEND_NOW") };
+        assert_eq!((sent.req, sent.session), (req, running.id()));
+        let seen_now = seen(&tab);
+        assert!(seen_now.starts_with(&format!("reply {req} ")), "{seen_now}");
+        assert!(connection.state.lock().requests.is_empty(), "answered");
+
+        connection.state.lock().link = LinkPhase::Down(Negotiated { send_now: true, ..Negotiated::on(4) });
+        assert!(running.offers_send_now(), "as the link last said");
+        assert_eq!(running.send_now(), Err(NotSent::LinkDown), "never held for the next link");
+        assert!(connection.state.lock().requests.is_empty());
     }
 
     /// `agents-directory-picker` 4.1: a lookup goes only on a link whose

@@ -93,6 +93,8 @@ const LAYOUT_NARROW: f32 = 240.;
 
 /// The narrow prompt input's reason, an agent zone's while it connects.
 const LAYOUT_REASON: &str = "connecting to the terminal server";
+/// The prediction the page's second prompt input shows as ghost text.
+const GHOST_DEMO: &str = "Run the tests and commit";
 
 /// An 8×8 PNG, a red and green gradient on blue: the image attachment's
 /// picture in the prompt input's row.
@@ -391,6 +393,9 @@ impl Gallery {
         let full_prompt = cx.new(|cx| {
             let mut prompt = PromptInput::new(cx);
             prompt.set_placeholder("Ask anything…", cx);
+            // The agent's predicted next prompt, as faded text with its key
+            // (G38).
+            prompt.set_ghost(Some(GHOST_DEMO.into()), cx);
             prompt.set_context(
                 Some(ContextValues {
                     trigger: "85% context".into(),
@@ -491,6 +496,7 @@ impl Gallery {
                     PromptInputEvent::Stop => "stop".to_string(),
                     PromptInputEvent::RemoveQueued => "remove".to_string(),
                     PromptInputEvent::ResendQueued => "resend".to_string(),
+                    PromptInputEvent::SendNow => "send-now".to_string(),
                     PromptInputEvent::Action(_) => "action".to_string(),
                     PromptInputEvent::FooterChoice { item, choice } => format!("footer-choice:{item}={choice}"),
                     PromptInputEvent::SuggestionKey(key) => format!("suggestion-key:{key:?}"),

@@ -453,6 +453,18 @@ impl Session {
         self.running(Running::unqueue)
     }
 
+    /// Gives the waiting prompt to the agent now (`AGENT_SEND_NOW`), as
+    /// [`Session::prompt`]; sent only to a core whose `WELCOME` offered it.
+    pub fn send_now(&self) -> Result<RequestId, NotSent> {
+        self.running(Running::send_now)
+    }
+
+    /// Whether the session's core takes `AGENT_SEND_NOW`; false until it
+    /// runs.
+    pub fn offers_send_now(&self) -> bool {
+        self.running(|running| Ok(running.offers_send_now())).unwrap_or(false)
+    }
+
     /// Runs the session's ended agent again to continue its conversation
     /// (`AGENT_RESTART`), as [`Session::prompt`].
     pub fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {

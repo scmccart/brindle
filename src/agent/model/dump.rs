@@ -12,7 +12,8 @@ use crate::agent::transcript::{AgentTurn, FieldKind, QuestionOutcome};
 use brindle_term_core::status::State;
 use crate::links::Plan;
 
-use super::{ChatModel, Shown, ZoneSheet};
+use super::{ChatModel, Removal, SendNowHow, Shown, ZoneSheet};
+use crate::agent::transcript::SendingHow;
 use super::list::ChatList;
 use crate::agent::transcript::{ChildEnd, ChildLog, ChildState};
 use super::attach::{AttachedState, Draft};
@@ -665,6 +666,29 @@ impl ChatModel {
             QueueRow::None => {}
             QueueRow::Waiting { text, attachments } => {
                 out.push_str(&format!("--- queued waiting{} {:?}\n", counted(*attachments), text.as_ref()));
+                // What Send now would do, on a line of its own while its
+                // button shows.
+                match self.send_now_offer() {
+                    Some(SendNowHow::Steer) => out.push_str("--- send-now how=steer\n"),
+                    Some(SendNowHow::Stop) => out.push_str("--- send-now how=stop\n"),
+                    None => {}
+                }
+            }
+            QueueRow::Sending { text, attachments, how, removal } => {
+                let how = match how {
+                    SendingHow::Steering => "steering",
+                    SendingHow::Stopping => "stopping",
+                };
+                let remove = match removal {
+                    Removal::No => "no",
+                    Removal::Remove => "remove",
+                    Removal::Discard => "discard",
+                };
+                out.push_str(&format!(
+                    "--- queued sending how={how} remove={remove}{} {:?}\n",
+                    counted(*attachments),
+                    text.as_ref()
+                ));
             }
             QueueRow::Held { text, attachments, reason, resend, .. } => {
                 let resend = match resend {
