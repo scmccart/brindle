@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Sending the queued message now
-While a queued message waits for a running turn and the zone's server can, its row SHALL show a `Send now` button before the remove button, and the `agent_send_now` action SHALL do the same. Its tooltip SHALL say whether the message goes to the agent mid-turn or the turn is stopped first. Until the agent has the message the row SHALL read `Sending…`. A refusal SHALL show on the notice line; a link lost before the answer SHALL NOT be shown as one. The button SHALL NOT show while the agent starts or for a held message. The row of a message held because the agent may have it SHALL say so in place of `not sent` and a reason.
+While a queued message waits for a running turn and the zone's server can, its row SHALL show a `Send now` button before the remove button, and the `agent_send_now` action SHALL do the same. Its tooltip SHALL say whether the message goes to the agent mid-turn or the turn is stopped first. Until the agent has the message the row SHALL read `Sending…`. The button SHALL NOT show while the agent starts or for a held message.
 
 #### Scenario: Into the running turn
 - **WHEN** Claude's turn runs, `Also update the changelog` is queued, and the user presses `Send now`
@@ -16,6 +16,9 @@ While a queued message waits for a running turn and the zone's server can, its r
 #### Scenario: While the agent starts
 - **WHEN** a message is queued while the agent starts
 - **THEN** its row shows no `Send now`
+
+### Requirement: What the person is told about a message sent now
+A refusal to send the queued message now SHALL show on the notice line, saying why, a server that can't included; a link lost before the answer SHALL NOT be shown as a refusal. The row of a message held because the agent may have it SHALL say so, in place of `not sent` and a reason.
 
 #### Scenario: A server that can't
 - **WHEN** a message waits behind a turn on a terminal server that can't send it now, and the user runs `agent_send_now`
@@ -30,7 +33,7 @@ While a queued message waits for a running turn and the zone's server can, its r
 - **THEN** the row shows `next` and `the agent may have received it`, without `not sent`, with send-again and discard buttons
 
 ### Requirement: Tab fills the prompt with the prediction
-Tab in the prompt input while the ghost text shows SHALL fill the input with the whole prediction, the cursor at its end, and send nothing, as one edit. Enter while the ghost text shows SHALL send nothing. Shift-tab SHALL move focus as elsewhere. Clearing the input before a prompt is sent SHALL bring the ghost text back.
+Tab in the prompt input while the ghost text shows SHALL fill the input with the whole prediction, its line breaks kept and its control and bidirectional-reordering characters left out, the cursor at its end, and send nothing, as one edit. Enter while the ghost text shows SHALL send nothing. Shift-tab SHALL move focus as elsewhere. Clearing the input before a prompt is sent SHALL bring the ghost text back.
 
 #### Scenario: Fill, then send
 - **WHEN** the ghost text reads `Run the tests` and the user presses tab, types ` twice`, and presses enter
@@ -136,6 +139,28 @@ Tab on a list item of the prompt input SHALL nest it under the item above it at 
 #### Scenario: Tab leaves from a line that isn't an item
 - **WHEN** the input holds `fix the build` and the user presses tab
 - **THEN** focus moves to the zone's next keyboard stop
+
+### Requirement: When /clear is available
+`/clear` SHALL be listed and carried out only while the prompt input takes text, the zone's terminal server can clear a conversation, no clear is under way, and no message is with the running turn's agent waiting for its answer. Otherwise a typed `/clear` SHALL be refused with the reason beside the prompt input, the text kept, and SHALL NOT be sent to the agent.
+
+#### Scenario: A server that can't clear
+- **WHEN** the zone's terminal server is a build that can't clear a conversation, and the user types `/clear` and presses enter
+- **THEN** the agent receives nothing, the text stays, and the prompt input says the server can't clear a conversation
+
+#### Scenario: Twice
+- **WHEN** the user sends `/clear` and sends it again before the new conversation is ready
+- **THEN** the second is refused with the reason that a clear is under way
+
+#### Scenario: A message with the agent
+- **WHEN** `next` was given to the running turn, the agent hasn't answered about it, and the user types `/clear` and presses enter
+- **THEN** the text stays, the prompt input says the queued message is with the agent, and the conversation goes on
+
+### Requirement: A failure record's actions are keyboard stops
+The action buttons of a failure record SHALL be on the zone's keyboard path, after the buttons of pending permission rows and before the stop button, in the agent's order.
+
+#### Scenario: To a failure's actions
+- **WHEN** the newest failure record offers `Retry`, no turn runs, nothing is queued, no permission waits, no predicted prompt shows, and focus is on the prompt input
+- **THEN** tab puts focus on `Retry`
 
 ### Requirement: A failure record's actions
 While no turn runs and the agent is ready, the conversation's newest failure record SHALL show a button per action it offers, in the agent's order: `Retry` asks the server to send the failed turn's prompt again, not a message given to that turn while it ran, and `New conversation` does what the zone's New conversation button does. A login action, an older record and any record while a turn runs SHALL show no button. A refused retry SHALL show its reason on the notice line.
