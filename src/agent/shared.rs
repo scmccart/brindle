@@ -506,7 +506,7 @@ mod tests {
             call: Some("call_2".into()),
             title: "Run cargo test?".into(),
             description: None,
-            command: None,
+            asks: None,
             options: vec![PermissionOption { id: "allow-once".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce }],
             outcome: None,
         }

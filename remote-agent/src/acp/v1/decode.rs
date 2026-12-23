@@ -1984,7 +1984,7 @@ fn command(input: &Value) -> InputCommand {
     let fields = match input {
         Value::Null => return InputCommand::Absent,
         Value::Object(fields) => fields,
-        Value::String(_) | Value::Array(_) | Value::Bool(_) | Value::Number(_) => return InputCommand::Unread,
+        Value::String(_) | Value::Array(_) | Value::Bool(_) | Value::Number(_) => return InputCommand::Unnamed,
     };
     let like = |key: &str| {
         let key = key.to_lowercase().replace(['_', '-'], "");
@@ -2012,9 +2012,9 @@ fn command(input: &Value) -> InputCommand {
 }
 
 /// [`command`] of a raw input kept as text ([`raw`] made it from the
-/// `rawInput`). One that was cut no longer reads, so it says nothing sure.
+/// `rawInput`). One that was a string, or was cut, no longer reads.
 pub fn command_in(input: &str) -> InputCommand {
-    serde_json::from_str(input).map_or(InputCommand::Unread, |input| command(&input))
+    serde_json::from_str(input).map_or(InputCommand::Unnamed, |input| command(&input))
 }
 
 /// One content item, through the crate's `ToolCallContent`; an item of a
@@ -6311,8 +6311,10 @@ pub(crate) mod tests {
     /// and a raw input kept as text reads as it did.
     #[test]
     fn a_command_is_a_string_field_of_the_raw_input() {
+        for unnamed in [json!("rm -rf /"), json!(["ls"])] {
+            assert_eq!(command(&unnamed), InputCommand::Unnamed, "{unnamed}");
+        }
         for unread in [
-            json!("rm -rf /"),
             json!({"command": ["bash", "-lc", "ls"]}),
             json!({"command": "  "}),
             json!({"command": 7}),
@@ -6322,7 +6324,6 @@ pub(crate) mod tests {
             json!({"commands": ["ls", "rm"]}),
             json!({"command": "ls", "CommandLine": "rm"}),
             json!({"command": "ls", "Command": "rm"}),
-            json!(["ls"]),
         ] {
             assert_eq!(command(&unread), InputCommand::Unread, "{unread}");
         }
@@ -6333,7 +6334,7 @@ pub(crate) mod tests {
         let form = CommandForm { text: "ls".into(), cwd: Some("/w".into()) };
         assert_eq!(command(&whole), InputCommand::Read(form.clone()));
         assert_eq!(command_in(&pretty_capped(&whole, RAW_CAP).text()), InputCommand::Read(form.clone()));
-        assert_eq!(command_in("{\n  \"command\": \"ls…"), InputCommand::Unread, "one that was cut");
+        assert_eq!(command_in("{\n  \"command\": \"ls…"), InputCommand::Unnamed, "one that was cut");
         assert_eq!(command(&json!({"command": "ls", "cwd": 1})), InputCommand::Read(CommandForm { cwd: None, ..form.clone() }));
         // Copilot's list of the programs beside the command.
         assert_eq!(

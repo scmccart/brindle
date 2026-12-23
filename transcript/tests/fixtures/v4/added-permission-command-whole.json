@@ -1,1 +1,0 @@
-{"entry":{"call":"call_1","command":{"cut":true,"cwd":{"path":"/home/u/src","session":true},"text":"make all\nmake install"},"options":[{"id":"allow-once","kind":"allow_once","name":"Allow"}],"title":"Run command?","type":"permission"},"event":"added","id":5}

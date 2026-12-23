@@ -928,9 +928,11 @@ pub enum InputCommand {
     /// No raw input, or one that names nothing like a command.
     #[default]
     Absent,
+    /// It holds something with no field to name it (a string, a list, or
+    /// one cut in the log): a command, when the call runs one.
+    Unnamed,
     /// It names a command in a form Brindle doesn't read as one text (an
-    /// argument list, an unknown field, two fields): no older command may
-    /// stand for it.
+    /// argument list, an unknown field, two fields).
     Unread,
     Read(CommandForm),
 }

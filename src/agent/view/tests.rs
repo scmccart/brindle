@@ -233,7 +233,7 @@ fn permission() -> Entry {
         call: Some("call_1".into()),
         title: "Run cargo test?".into(),
         description: None,
-        command: None,
+        asks: None,
         options: vec![
             option("reject-once", "Reject", PermissionKind::RejectOnce),
             option("allow-once", "Allow once", PermissionKind::AllowOnce),
@@ -437,7 +437,7 @@ fn permission_allow_first() -> Entry {
         call: Some("call_1".into()),
         title: "Run cargo test?".into(),
         description: None,
-        command: None,
+        asks: None,
         options: vec![
             option("allow-once", "Allow once", PermissionKind::AllowOnce),
             option("reject-once", "Reject", PermissionKind::RejectOnce),
@@ -4111,11 +4111,12 @@ mod a11y {
     /// holds the command and its directory as text.
     #[test]
     fn a_pending_permission_reads_its_command() {
-        use crate::agent::transcript::{AskedCommand, AskedDir};
+        use crate::agent::transcript::{Asked, AskedCommand, AskedDir, AskedRun};
         let Entry::Permission { call, description, options, outcome, .. } = permission() else { unreachable!() };
         let cwd = AskedDir { path: "/srv/app".into(), session: false };
         let command = AskedCommand { text: "npm publish".into(), cwd: Some(cwd), cut: false };
-        let ask = Entry::Permission { call, title: "Run command?".into(), description, command: Some(command), options, outcome };
+        let asks = Some(Asked { run: Some(AskedRun::Command(command)), input: None });
+        let ask = Entry::Permission { call, title: "Run command?".into(), description, asks, options, outcome };
         let mut f = Fixture::new();
         f.feed(&[ready(), added(1, user("go")), added(2, ask)]);
         let tree = f.tree();

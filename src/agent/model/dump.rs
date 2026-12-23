@@ -1,7 +1,8 @@
 //! The zone's dump lines (`--dump-screen-after`).
 
 use crate::agent::login::MethodOffer;
-use crate::agent::tool::{self, Says};
+use crate::agent::asked::Says;
+use crate::agent::tool;
 use crate::agent::transcript::{
     AgentState, Attachment, CompactionStatus, CompactionTrigger, Conversation, DiffLine, Entry, EntryId, Exit, FailureCategory, FileOp,
     ItemStatus, ModeKind, NoticeLevel, NoticeWeight, OptionCategory, OptionControl, PermissionOutcome, PlanBody, Priority, SessionDetails,
@@ -1162,7 +1163,7 @@ impl ChatModel {
                     content.len()
                 )
             }
-            Entry::Permission { call, title, options, outcome, description, command: _ } => {
+            Entry::Permission { call, title, options, outcome, description, asks: _ } => {
                 let call = call.as_ref().map(|call| format!(" call={call:?}")).unwrap_or_default();
                 // The agent's order, not the row's (the spec's "Debug hooks
                 // in an agent zone").
@@ -2376,7 +2377,7 @@ mod tests {
             took_ms: Some(5_300),
         };
         let Entry::Permission { call, title, options, outcome, .. } = permission("npm test") else { unreachable!() };
-        let asked = Entry::Permission { call, title, description: Some("Reason: verify".into()), command: None, options, outcome };
+        let asked = Entry::Permission { call, title, description: Some("Reason: verify".into()), asks: None, options, outcome };
         let commands = vec![
             SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None, prefix: false },
             SlashCommand {

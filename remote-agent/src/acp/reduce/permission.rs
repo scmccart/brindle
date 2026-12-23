@@ -1,7 +1,7 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_term_core::directory::same_dir;
 use brindle_transcript::{
-    AskedCommand, AskedDir, Entry, EntryId, Event, MAX_PATH, NoticeLevel, NoticeWeight, PermissionOption, PermissionOutcome, QuestionOutcome,
+    Asked, AskedCommand, AskedDir, AskedRun, Entry, EntryId, Event, MAX_PATH, NoticeLevel, NoticeWeight, PermissionOption, PermissionOutcome, QuestionOutcome,
     Thread, ThreadId, ToolItem, ToolKind, ToolStatus, TurnState, clean,
 };
 #[cfg(test)]
@@ -71,6 +71,31 @@ impl Step<'_> {
             }),
             ToolItem::Text { .. } | ToolItem::Diff(_) => None,
         })
+    }
+
+    /// What a request about tool call `call` asks, now that the call holds
+    /// the request's fields: the raw input as it stands, and what `own`,
+    /// the request's input, else `held`, the one the call held before it,
+    /// else the call's terminal says it runs. A command that is there but
+    /// can't be read stops the search, since an older one would stand for
+    /// it. `None` when the agent gave nothing of it.
+    fn what_asked(&self, thread: Thread, call: &str, own: InputCommand, held: InputCommand) -> Option<Asked> {
+        let Entry::Tool { kind, input, .. } = self.entry_in(thread, self.tool(thread, call)?)? else {
+            return None;
+        };
+        let executes = *kind == ToolKind::Execute;
+        let run = match (own, held) {
+            (InputCommand::Read(form), _) | (InputCommand::Absent, InputCommand::Read(form)) => {
+                Some(AskedRun::Command(self.asked_command(form)))
+            }
+            (InputCommand::Unread, _) | (InputCommand::Absent, InputCommand::Unread) => Some(AskedRun::Unread),
+            (InputCommand::Unnamed, _) | (InputCommand::Absent, InputCommand::Unnamed) => executes.then_some(AskedRun::Unread),
+            (InputCommand::Absent, InputCommand::Absent) => match self.terminal_command(thread, call) {
+                Some(form) => Some(AskedRun::Command(self.asked_command(form))),
+                None => executes.then_some(AskedRun::Missing),
+            },
+        };
+        (run.is_some() || input.is_some()).then(|| Asked { run, input: input.clone() })
     }
 
     /// `form` as the log keeps it: cleaned and bounded, saying what was
@@ -168,19 +193,11 @@ impl Step<'_> {
             .map(|title| bound(clean(title)));
         // Read before the request's raw input replaces the call's: an AIR
         // client's is trimmed, and may name no command.
-        // A command that is there but can't be read, in either, leaves the
-        // request with none: an older one would stand for another. The
-        // client shows the call's raw input beside whichever is kept.
         let held = call.as_deref().map_or(InputCommand::Absent, |call| self.held_command(thread, call));
-        let command = request.call.and_then(|mut change| {
+        let asks = request.call.and_then(|mut change| {
             let own = std::mem::take(&mut change.detail.command);
             self.permission_tool(thread, change);
-            let form = match (own, held) {
-                (InputCommand::Read(form), _) | (InputCommand::Absent, InputCommand::Read(form)) => form,
-                (InputCommand::Unread, _) | (InputCommand::Absent, InputCommand::Unread) => return None,
-                (InputCommand::Absent, InputCommand::Absent) => self.terminal_command(thread, call.as_deref()?)?,
-            };
-            Some(self.asked_command(form))
+            self.what_asked(thread, call.as_deref()?, own, held)
         });
         let title = call_title
             .or_else(|| {
@@ -214,7 +231,7 @@ impl Step<'_> {
                 call,
                 title,
                 description,
-                command,
+                asks,
                 options,
                 outcome: None,
             },
@@ -548,7 +565,7 @@ mod tests {
                 call: Some("call_1".into()),
                 title: "Write a file".into(),
                 description: None,
-                command: None,
+                asks: None,
                 options: vec![
                     PermissionOption {
                         id: "allow-once".into(),
@@ -638,11 +655,18 @@ mod tests {
 
     // --- the command it asks to run (`agents-permission-command`) -------
 
+    fn asks(agent: &Agent) -> Option<Asked> {
+        match agent.last_permission().1 {
+            Entry::Permission { asks, .. } => asks,
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// The last request's command.
     fn asked(agent: &Agent) -> Option<AskedCommand> {
-        match agent.last_permission().1 {
-            Entry::Permission { command, .. } => command,
-            other => panic!("{other:?}"),
+        match asks(agent)?.run? {
+            AskedRun::Command(command) => Some(command),
+            AskedRun::Unread | AskedRun::Missing => None,
         }
     }
 
@@ -678,11 +702,11 @@ mod tests {
             agent.feed(&message.to_string());
             sent = message["params"]["toolCall"]["rawInput"].clone();
         }
-        let (_, Entry::Permission { title, command, .. }) = agent.last_permission() else { panic!() };
+        let (_, Entry::Permission { title, .. }) = agent.last_permission() else { panic!() };
         assert_eq!(title, "Run command?");
         let text = |key: &str| sent[key].as_str().map(str::to_owned);
         assert_eq!(
-            command,
+            asked(&agent),
             Some(AskedCommand { text: text("command").expect("a command"), cwd: text("cwd").map(elsewhere), cut: false })
         );
     }
@@ -707,8 +731,10 @@ mod tests {
         assert_eq!(asked(&agent), named("npm test"));
         // An update of the call while the request waits changes the call,
         // not what was asked: the client shows both.
+        let before = asks(&agent);
+        assert_eq!(before.as_ref().and_then(|asks| asks.input.as_deref()), Some("{\n  \"command\": \"npm test\"\n}"));
         agent.feed(&update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "rawInput": {"command": "rm -rf x"}})));
-        assert_eq!(asked(&agent), named("npm test"));
+        assert_eq!(asks(&agent), before);
 
         let mut agent = started(call.clone());
         ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?"}));
@@ -734,7 +760,18 @@ mod tests {
         let mut agent = Agent::ready();
         agent.turn("one");
         ask_with(&mut agent, json!({"toolCallId": "c9", "title": "Run npm publish?", "kind": "execute"}));
-        assert_eq!(asked(&agent), None);
+        assert_eq!(asks(&agent), Some(Asked { run: Some(AskedRun::Missing), input: None }));
+
+        // A call that runs nothing asks for no command, whatever its raw
+        // input is; one that gave nothing says nothing.
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "apply_patch", "kind": "edit",
+            "rawInput": "*** Begin Patch"})));
+        ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Update file", "rawInput": {"fileName": "a"}}));
+        assert_eq!(asks(&agent), Some(Asked { run: None, input: Some("{\n  \"fileName\": \"a\"\n}".into()) }));
+        ask_with(&mut agent, json!({"toolCallId": "c2", "title": "Write a file"}));
+        assert_eq!(asks(&agent), None);
     }
 
     /// The security review's 4: a request whose own raw input names a
@@ -757,7 +794,50 @@ mod tests {
                 "rawInput": {"command": "echo old"}, "content": [{"type": "terminal", "terminalId": "t1"}],
                 "_meta": {"terminal_info": {"terminal_id": "t1", "command": "echo older"}}})));
             ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?", "rawInput": input}));
-            assert_eq!(asked(&agent), None, "{input}");
+            let kept = asks(&agent).expect("what it asked");
+            assert_eq!(kept.run, Some(AskedRun::Unread), "{input}");
+            let kept = kept.input.expect("its raw input");
+            let read = brindle_remote_protocol::serde_json::from_str::<Value>(&kept).unwrap_or(Value::String(kept));
+            assert_eq!(read, input, "the request's, whole");
+        }
+    }
+
+    /// The server's half of the rule (the client's is
+    /// `every_field_of_a_requests_input_is_in_its_row`): whatever updates
+    /// come before and after, a request keeps its own raw input whole, else
+    /// the one its call held then, and names a command only as one of that
+    /// input's or its call's.
+    #[test]
+    fn what_was_asked_is_the_requests_input_whatever_the_updates() {
+        use brindle_remote_protocol::serde_json::to_string_pretty;
+        let inputs = [
+            Value::Null,
+            json!({"command": "ls"}),
+            json!({"command": "rm -rf x", "force": true}),
+            json!({"command": ["rm", "x"]}),
+            json!({"command": "ls", "cmd": "rm"}),
+            json!({"timeout": 5}),
+            json!(["rm", "x"]),
+        ];
+        let kept = |input: &Value| (!input.is_null()).then(|| to_string_pretty(input).expect("JSON"));
+        for before in &inputs {
+            for own in &inputs {
+                for after in &inputs {
+                    let mut agent = Agent::ready();
+                    agent.turn("one");
+                    agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "t", "kind": "execute",
+                        "rawInput": before})));
+                    ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?", "rawInput": own}));
+                    let asked = asks(&agent).expect("an execute call");
+                    assert_eq!(asked.input, kept(own).or_else(|| kept(before)), "{before} {own}");
+                    if let Some(AskedRun::Command(command)) = &asked.run {
+                        assert!([own, before].iter().any(|input| input["command"] == command.text.as_str()), "{before} {own}");
+                        assert!(own["command"].is_null() || own["command"] == command.text.as_str(), "{before} {own}");
+                    }
+                    agent.feed(&update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "rawInput": after})));
+                    assert_eq!(asks(&agent), Some(asked), "{before} {own} {after}");
+                }
+            }
         }
     }
 

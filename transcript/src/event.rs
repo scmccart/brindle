@@ -276,9 +276,34 @@ impl MessagePhase {
     }
 }
 
-/// The command a permission request asks to run, from a structured field
-/// of the request or its tool call, never from prose (OpenSpec change
+/// What a permission request asked, as it was when it was asked: updates
+/// of its tool call never change it (OpenSpec change
 /// `agents-permission-command`, decision 1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    /// What it asks to run; left out when it runs nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<AskedRun>,
+    /// Its raw input, else its call's, as a tool entry keeps one; left out
+    /// when neither had any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+}
+
+/// What a permission request asks to run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum AskedRun {
+    Command(AskedCommand),
+    /// Its raw input names a command in a form that can't be read as one
+    /// text.
+    Unread,
+    /// It runs a command and names none.
+    Missing,
+}
+
+/// The command a permission request asks to run, from a structured field
+/// of the request or its tool call, never from prose.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedCommand {
     pub text: String,
@@ -295,8 +320,7 @@ pub struct AskedCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedDir {
     pub path: String,
-    /// It is the session's own directory, which a client needn't name;
-    /// left out when it isn't.
+    /// It is the session's own directory; left out when it isn't.
     #[serde(default, skip_serializing_if = "is_false")]
     pub session: bool,
 }
@@ -383,8 +407,9 @@ pub enum Entry {
     /// tool call it asks about, when the agent named one. `description` is
     /// what the agent said of the request beside its title (AIR's
     /// permission presentation; `agents-air-extensions`, decision 6), left
-    /// out when unset. `command` is what it asks to run (OpenSpec change
-    /// `agents-permission-command`), left out when the agent gave none.
+    /// out when unset. `asks` is what it asked in structured fields
+    /// (OpenSpec change `agents-permission-command`), left out when the
+    /// agent gave none.
     Permission {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<String>,
@@ -392,7 +417,7 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        command: Option<AskedCommand>,
+        asks: Option<Asked>,
         #[serde(default)]
         options: Vec<PermissionOption>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

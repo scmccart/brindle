@@ -5,7 +5,7 @@
 use gpui::SharedString;
 
 use crate::agent::close::AgentBusy;
-use crate::agent::tool::{self, Says};
+use crate::agent::asked::{self, Says};
 use crate::agent::transcript::{
     Activity, AgentState, AgentTurn, BackgroundTask, Entry, EntryId, TaskKind, TaskState, ToolKind, TurnState, status_of,
 };
@@ -119,9 +119,9 @@ const NOTICE_COMMAND: usize = 200;
 /// `agents-permission-command`): the request's `title`, then the command it
 /// doesn't hold, on one line with its breaks as `↵`, and the directory that
 /// isn't the session's. Nothing in it hides or reorders the rest
-/// ([`tool::spell_out`]).
-fn asked_line(title: &str, request: &tool::Request) -> String {
-    let mut line = tool::written_out(title);
+/// ([`asked::spell_out`]).
+fn asked_line(title: &str, request: &asked::Request) -> String {
+    let mut line = asked::written_out(title);
     match &request.says {
         Says::Command { text, cut } => {
             let text = text.trim().replace("\r\n", "\n").replace('\n', " ↵ ");
@@ -421,9 +421,9 @@ impl ChatModel {
         let latest = self.list.facts().pending.iter().next_back().and_then(|(id, pending)| match self.held(*id) {
             // The request shows its description (`agents-air-extensions`);
             // the notification keeps the title.
-            Some(Entry::Permission { call, title, command, options, outcome: None, description: _ }) => {
+            Some(Entry::Permission { call, title, asks, options, outcome: None, description: _ }) => {
                 let tool = pending.tool.and_then(|tool| self.held(tool));
-                Some((call, asked_line(title, &tool::request(title, command.as_ref(), tool)), options.as_slice()))
+                Some((call, asked_line(title, &asked::request(title, asks.as_ref(), tool)), options.as_slice()))
             }
             Some(
                 Entry::Permission { outcome: Some(_), .. }
@@ -481,7 +481,7 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::transcript::{AskedCommand, AskedDir, Event, PermissionKind, PermissionOutcome, StopReason, ToolStatus};
+    use crate::agent::transcript::{Asked, AskedCommand, AskedDir, AskedRun, Event, PermissionKind, PermissionOutcome, StopReason, ToolStatus};
 
     use super::super::harness::*;
     use super::super::*;
@@ -614,7 +614,7 @@ mod tests {
             call: None,
             title: "Run cargo test?".into(),
             description: None,
-            command: None,
+            asks: None,
             options: vec![
                 option("allow-always", "Always allow", PermissionKind::AllowAlways),
                 option("allow-once", "Allow once", PermissionKind::AllowOnce),
@@ -876,7 +876,7 @@ mod tests {
                     call: Some(call.into()),
                     title: title.into(),
                     description: None,
-                    command: None,
+                    asks: None,
                     options: vec![
                         option("allow-once", "Allow once", PermissionKind::AllowOnce),
                         option("reject-once", "Reject", PermissionKind::RejectOnce),
@@ -911,8 +911,8 @@ mod tests {
                 unreachable!()
             };
             let cwd = cwd.map(|path| AskedDir { path: path.to_string(), session: false });
-            let command = Some(AskedCommand { text, cwd, cut: false });
-            let entry = Entry::Permission { call, title, description, command, options, outcome };
+            let asks = Some(Asked { run: Some(AskedRun::Command(AskedCommand { text, cwd, cut: false })), input: None });
+            let entry = Entry::Permission { call, title, description, asks, options, outcome };
             let mut zone = Zone::ready();
             zone.feed(&[added(1, user("hi")), turn(TurnState::Working), tool("call_2", ToolKind::Execute)]);
             let absorbed = zone.feed(&[turn(TurnState::Blocked), Event::Added { id, entry }]);
@@ -929,8 +929,12 @@ mod tests {
                 *own = Some(input.into());
             }
             let mut ask = asking(3, "call_2", "cargo test");
-            if let Event::Added { entry: Entry::Permission { command: own, .. }, .. } = &mut ask {
-                *own = command.map(|text| AskedCommand { text: text.into(), cwd: None, cut: false });
+            if let Event::Added { entry: Entry::Permission { asks, .. }, .. } = &mut ask {
+                let run = match command {
+                    Some(text) => AskedRun::Command(AskedCommand { text: text.into(), cwd: None, cut: false }),
+                    None => AskedRun::Unread,
+                };
+                *asks = Some(Asked { run: Some(run), input: Some(input.into()) });
             }
             let mut zone = Zone::ready();
             zone.feed(&[added(1, user("hi")), turn(TurnState::Working), call]);

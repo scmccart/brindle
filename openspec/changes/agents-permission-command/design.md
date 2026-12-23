@@ -27,41 +27,49 @@ No capture has a request for a fetch or an MCP tool.
 
 ## Decisions
 
-### 1. The command is the request's, decoded at the boundary
+### 1. What was asked is the server's word
 
-`acp/v1/decode.rs` reads a raw input object's command: `command` (Codex, Claude, Copilot) or `CommandLine` (Antigravity), a string that isn't blank, and its `cwd`. What it finds is a closed `forms::InputCommand` that any version's decoder can make, so the reducer names no field: `Read`, `Absent`, or `Unread` for a command that is there in any other form (a list of arguments, `cmd` or `argv`, two such fields, a raw input that is no object). An argument list isn't joined, since that would invent quoting.
+`Entry::Permission` gains an optional `asks: Asked { run, input }`, a snapshot that later updates of the call never change:
 
-`Entry::Permission` gains an optional `command: AskedCommand { text, cwd, cut }`:
+- `input`: the request's own raw input, else the one its call held then, bounded as a tool entry's is.
+- `run`: a closed `AskedRun`. `Command(AskedCommand { text, cwd, cut })`, `Unread` when the raw input names a command that can't be read as one text, or `Missing` when the call runs a command and the agent gave none. The client never works either out from the call's kind or content. `cwd` is `AskedDir { path, session }`, `session` when it is the session's directory (`same_dir`).
 
-- `text`, cleaned and cut at `FIELD_LIMIT`; `cut` says so.
-- `cwd: AskedDir { path, session }`, `session` when it is the session's directory (`same_dir`), which a client doesn't name.
+`acp/v1/decode.rs` reads the command: `command` (Codex, Claude, Copilot) or `CommandLine` (Antigravity), a string that isn't blank, and its `cwd`. It answers with a closed `forms::InputCommand`, so the reducer names no field: `Read`, `Absent`, `Unread` for a command in any other form (a list of arguments, `cmd` or `argv`, two such fields), or `Unnamed` for a raw input with no fields, which is a command only when its call runs one. An argument list isn't joined, since that would invent quoting.
 
-It is taken from the request's own `toolCall`, else from the raw input the call's entry held before the request, else from the command of the call's terminal. An AIR client gets trimmed requests, so the second matters. An `Unread` in the request or the call stops the search: an older command would stand for a new one.
+The command is the request's own, else the one its call's raw input held before the request's replaced it (an AIR client is sent trimmed requests), else its call's terminal's. An unreadable one stops the search: an older command would stand for a new one.
 
 The field is optional and left out when unset, so every existing transcript encodes byte for byte as before (process R5). Protocol 4 and the checkpoint are amended in place: a restarted core reads the field back with the log, and an older checkpoint reads as having none.
 
-### 2. One pure function decides what a pending request shows
+### 2. One rule decides what a pending request shows
 
-`tool::request(title, command, call) -> Request { says, directory, parameters, parts }` in `src/agent/tool.rs`. `says` is closed: `Shown`, `Command { text, cut }`, `Unread`, `NoCommand`, or `NoDetails`. The row's parts, the accessible text, the dump, and the notification all read it. A subagent's request is an `Entry::Permission` of its own log, drawn through the same function.
+`asked::request(title, asks, call)` in `src/agent/asked.rs`, a pure module: **the row shows the command and every field of the request's own raw input. A field is left out only when its key and its value are both already drawn, exactly, in a part Brindle made. If in doubt, it shows.** Two reviews of cleverer rules each found ways past them, so what stands for a field is this closed list, by key and by exact value:
 
-1. With a command: the command first, whole, unless the title stands for it; how long it is, past 16 lines or 1,500 characters; its directory; the raw input's other fields; then the call's detail.
-2. With no command: the call's detail and its raw input. An `execute` call with a raw input says that Brindle can't tell which command it runs. When nothing says what is approved, the call's own title when it isn't the request's, and then the words `The agent didn't give the command` or `There are no details beyond this title`.
+| Key | Drawn by |
+| --- | --- |
+| `command`, `CommandLine` | the command's part, or the title when, trimmed, it is the command |
+| `cwd` | the directory's line |
+| `description` | the call's text, when Markdown draws it letter for letter |
+| `file_path`, `path`, `Path` | a diff's header |
+| `old_string`, `Target` | a diff's old side, when the whole diff is drawn |
+| `new_string`, `content`, `Replacement`, `Content` | a diff's new side, when the whole diff is drawn |
 
-A call's content hides its raw input in the call's own sheet, but not here. A field whose text the row already shows, such as Claude's `description`, is left out, one field for each text, so no other parameter goes with it. A file change is the exception: its diff stands for the raw input, which would repeat it. Fields are `key: value` lines, a value of several lines indented under its key so it can't pass for another field, or JSON when a value isn't a string.
+No title but the command itself stands for it: the agent words every other one (`Cancel instead of running rm -rf x`), and a template with backticks is ambiguous for a command that holds one.
 
-The command is the one asked about. The rest is the call as it is now, so an update while the request waits shows its new input beside the command.
+The rest shows as `key: value` lines, a value of several lines indented under its key so it can't pass for another field, or as JSON when a value isn't a string. An input that changed while the request waits shows whole under a line that says so. `says` is closed: `Shown`, `Command`, `Unread`, `NoCommand`, or `NoDetails`. The row, the accessible text, the dump, and the notification read the same result, and a subagent's request goes through the same function.
 
-A title stands for the command only when it is the command, or exactly `Run COMMAND?` with or without backticks. The agent words every other title (`Cancel instead of running rm -rf x`), and a command shown twice is the lesser harm.
+The rule is guarded by a property test over random titles, contents, raw inputs, and updates (`every_field_of_a_requests_input_is_in_its_row`), with its own reading of the row, and by the server's half (`what_was_asked_is_the_requests_input_whatever_the_updates`).
 
 ### 3. Nothing hides or pads what runs
 
-`tool::spell_out` writes invisible, direction-turning, and control characters as `⟨U+202E⟩` in everything a pending request draws: its title, reason, option names, and every part, with the call's sheet that `Show all` opens and the parts a growing output redraws. A Markdown text that holds one is drawn as plain text. The server already turns C0 and C1 controls into U+FFFD. Line breaks and tabs stay. In a title, command, directory, or raw input, `tool::written_out` also writes a run of more than 80 spaces or 3 empty lines as its length.
+`brindle_transcript::draws_blank` is the one predicate for a character that draws blank, draws nothing, or turns the text round it: Unicode's `White_Space`, `Default_Ignorable_Code_Point`, `Bidi_Control`, `Cc`, and `Cf`, with the braille blank U+2800. A test checks it over every code point against the `regex` crate's Unicode tables.
+
+`asked::spell_out` writes each as its code point (`⟨U+202E⟩`), but an ordinary space, tab, and line break, in everything a pending request draws: its title, reason, option names, and every part, with the call's sheet that `Show all` opens and the parts a growing output redraws. A Markdown text that holds one is drawn as plain text. The server already turns C0 and C1 controls into U+FFFD in a command. In a title, command, directory, or raw input, `asked::written_out` also writes a run of more than 80 blank characters or 3 blank lines as its length.
 
 A copy button gives the text as sent (`brindle_ui::Code::drawn_as`). The notification is one line, so it writes a line break as `↵`.
 
 ### Layers
 
-Pure: the decoder, `tool::request`, `tool::spell_out`, and the notification's text (fcis R1). Shell: none new. No failure is new (railway): a raw input that doesn't read is one with no command.
+Pure: the decoder, `src/agent/asked.rs`, `draws_blank`, and the notification's text (fcis R1). Shell: none new. No failure is new (railway): a raw input that doesn't read is one with no command.
 
 ### Design system
 
@@ -74,6 +82,8 @@ Pure: the decoder, `tool::request`, `tool::spell_out`, and the notification's te
 ## Risks / Trade-offs
 
 - **A shell-wrapped command shows beside a title that names the inner one** (Codex 2.12 on Windows). It is what runs, so it shows.
+- **A log entry keeps the raw input twice**, up to 16 KiB more for each request.
 - **A very long command pushes the buttons down.** Cutting it would hide what runs. The conversation scrolls, and Tab reveals the buttons.
-- **A file change's flags aren't shown** (Claude's `replace_all`): its diff is what is approved.
+- **Rows get longer.** A file change's flags show under its diff, and a file of more than 16 lines shows its first lines as a diff and its whole content as the raw input, when the agent sends that. Nothing is hidden for looks.
+- **An emoji's joiners and a no-break space are written out** while a request waits.
 - **A right-to-left title with legitimate direction marks shows them written out**, while the request waits.

@@ -4887,7 +4887,7 @@ mod tests {
             // Whether the conversation forks came later, with
             // `agents-air-session-management` (decision 5), whether the
             // agent takes steering with `agents-prompt-ghost-text-send-now`
-            // (decision 8), and a permission request's command with
+            // (decision 8), and what a permission request asked with
             // `agents-permission-command`: the snapshots predate them.
             let now: Vec<Value> = replay_before(log)
                 .events
@@ -4903,7 +4903,7 @@ mod tests {
                     if let Some(entry) = value.get_mut("entry").and_then(Value::as_object_mut)
                         && entry["type"] == "permission"
                     {
-                        entry.remove("command");
+                        entry.remove("asks");
                     }
                     value
                 })

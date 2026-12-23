@@ -12,7 +12,8 @@ use brindle_ui::{Inline, RichBlock};
 
 use crate::agent::markdown;
 use crate::agent::shared::{Changes, Dirty};
-use crate::agent::tool::{self, DetailPart, Says};
+use crate::agent::asked::{self, Says};
+use crate::agent::tool::{self, DetailPart};
 use crate::agent::transcript::{Entry, EntryId, Exit, ToolItem, Transcript};
 
 use super::blocks::{Block, BlockBody, ShownPart, Splice, render_entry, tail_splice};
@@ -754,8 +755,8 @@ impl ChatList {
         Some(
             tool::output_parts(item, output, Some(tool::DETAIL_LINES))
                 .into_iter()
-                // As the whole request draws them (`tool::request`).
-                .map(tool::spelled)
+                // As the whole request draws them (`asked::request`).
+                .map(asked::spelled)
                 .map(|part| ShownPart { entry: id, part, text: Arc::from([]) })
                 .collect(),
         )
@@ -815,7 +816,7 @@ impl ChatList {
         }
         let block = &mut self.blocks[at];
         if let BlockBody::Permission { detail, spoken, .. } = &mut block.body {
-            *spoken = tool::spoken(fresh.iter().map(|shown| &shown.part)).map(Into::into);
+            *spoken = asked::spoken(fresh.iter().map(|shown| &shown.part)).map(Into::into);
             *detail = fresh.into();
         }
         Some(Splice { range: at..at + 1, count: 1 })
@@ -899,7 +900,7 @@ mod tests {
     fn asked_tool(zone: &mut Zone, output: &str) {
         running_tool(zone, output);
         let Entry::Permission { title, options, outcome, .. } = permission("Run it") else { unreachable!() };
-        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, description: None, command: None, options, outcome })]);
+        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, description: None, asks: None, options, outcome })]);
         assert!(hidden(&zone.model, 2), "the request stands in its place");
     }
 
@@ -1260,7 +1261,7 @@ mod tests {
                 4 => {
                     let Entry::Permission { title, options, outcome, .. } = permission("May I?") else { unreachable!() };
                     pending.push(id);
-                    Some(added(id, Entry::Permission { call: Some(format!("c{}", next(3))), title, description: None, command: None, options, outcome }))
+                    Some(added(id, Entry::Permission { call: Some(format!("c{}", next(3))), title, description: None, asks: None, options, outcome }))
                 }
                 5 => {
                     let held: Vec<u64> = pending.iter().copied().filter(|p| *p >= first).collect();

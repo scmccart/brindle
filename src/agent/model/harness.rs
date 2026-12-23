@@ -161,7 +161,7 @@ pub(super) fn permission(title: &str) -> Entry {
         call: Some("call_2".into()),
         title: title.into(),
         description: None,
-        command: None,
+        asks: None,
         options: vec![
             option("reject-once", "Reject", PermissionKind::RejectOnce),
             option("allow-once", "Allow once", PermissionKind::AllowOnce),

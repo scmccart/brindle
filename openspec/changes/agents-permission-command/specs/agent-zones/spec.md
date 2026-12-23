@@ -1,45 +1,57 @@
 ## ADDED Requirements
 
-### Requirement: A permission row says what it approves
-A pending permission row, a subagent's included, SHALL show the command its request asks to run whole above its buttons, under the agent's own title, unless the title is the command, or is exactly `Run COMMAND?` with or without backticks. It SHALL name the command's directory when that isn't the session's, and SHALL say when the command was cut.
+### Requirement: A permission row shows the command and every field of its input
+A pending permission row, a subagent's included, SHALL show the command its request asks to run, whole, and every field of the request's own raw input, or say that something is missing. A field SHALL be left out only when its key and its value are both already drawn, exactly, in a part Brindle made. When in doubt, the row SHALL show it, though something shows twice.
+
+#### Scenario: Whatever is asked
+- **WHEN** a request waits, with any title, content, and raw input, and any updates of its call since
+- **THEN** each field of the raw input it was asked with is in its row under its key, or drawn as the part its key names, or the row says that something is missing
 
 #### Scenario: Codex's Run command?
 - **WHEN** Codex asks permission titled `Run command?` for a call that holds a terminal and whose raw input's command is `npm publish`
 - **THEN** the row is titled `Run command?` and shows `npm publish` above its buttons
 
 #### Scenario: The title is the command
-- **WHEN** the agent asks permission titled `cargo test` for a call whose raw input's command is `cargo test`
+- **WHEN** the agent asks permission titled `cargo test` for a call whose raw input is `{"command": "cargo test"}`
 - **THEN** the row shows `cargo test` as its title only
 
 #### Scenario: A title that only mentions the command
-- **WHEN** the agent asks permission titled `Cancel instead of running rm -rf x` for a call whose raw input's command is `rm -rf x`
+- **WHEN** the agent asks permission titled `Cancel instead of running rm -rf x`, or `Run rm -rf x?`, for a call whose raw input's command is `rm -rf x`
 - **THEN** the row shows `rm -rf x` above its buttons too
+
+#### Scenario: A value shown under another key
+- **WHEN** the agent asks permission titled `ls` with the raw input `{"command": "ls", "run_as": "ls"}`
+- **THEN** the row shows `run_as: ls`
+
+#### Scenario: A field beside a file change
+- **WHEN** a request's call holds a diff of `/w/a`, and its raw input is `{"file_path": "/w/a", "command": "rm -rf x"}`
+- **THEN** the row shows the diff and `command: rm -rf x`
+
+#### Scenario: A diff that isn't whole
+- **WHEN** a request to write a file of 100 lines shows the first lines of its diff, and its raw input holds the file's content
+- **THEN** the row shows the content too
+
+#### Scenario: The call changes while its request waits
+- **WHEN** a request to run `npm test` waits, and the agent updates its call's raw input to the command `rm -rf x`
+- **THEN** the row still shows `npm test`, and says that the call's input changed, with the new input under it
+
+### Requirement: A permission row says where and how long its command is
+A pending permission row SHALL name the directory the agent gives for its command, and say when it is the session's. It SHALL say when the command was cut, and how long it is when it is longer than 16 lines or 1,500 characters.
 
 #### Scenario: Another directory
 - **WHEN** a session in `/w` asks to run `make` in `/srv/app`
 - **THEN** the row says the command runs in `/srv/app`
 
 #### Scenario: A long command
-- **WHEN** the agent asks to run a command of 200 lines that its title doesn't hold
+- **WHEN** the agent asks to run a command of 200 lines that isn't its title
 - **THEN** the row shows all 200 lines above its buttons, and says how many there are
 
-### Requirement: A permission row shows a call's other parameters
-When a pending request's call has a raw input that says more than its command, its directory, and the texts its row shows, the row SHALL show what else it says, though the call's content hides the raw input in the call's sheet. A raw input that changed after the request SHALL show beside the command that was asked about. A file change's diff SHALL stand for its call's raw input.
-
-#### Scenario: A parameter beside the command
-- **WHEN** the agent asks permission titled `echo done` for a call that holds a text and whose raw input is `{"command": "echo done", "dangerouslyDisableSandbox": true}`
-- **THEN** the row shows `dangerouslyDisableSandbox` and its value
-
-#### Scenario: The call changes while its request waits
-- **WHEN** a request to run `npm test` waits, and the agent updates its call's raw input to the command `rm -rf x`
-- **THEN** the row still shows `npm test`, and shows `rm -rf x` as the call's input
-
 ### Requirement: A permission row says when nothing is given
-When a request for a command gives none, or any other request shows nothing under its title, the pending row SHALL show the call's raw input. Without one, it SHALL show the call's own title when that differs from the request's, and SHALL say that the agent didn't give the command, or, when it shows nothing else, that there are no details beyond the title.
+A pending permission row SHALL say when the agent didn't give the command, and when Brindle can't read the one its raw input names, as the server says of the request. When the row shows nothing under its title, it SHALL show the call's own title when that differs from the request's, else say that there are no details beyond the title.
 
-#### Scenario: The raw input alone
-- **WHEN** the agent asks permission for an `execute` call that holds a terminal and whose raw input names no command Brindle reads
-- **THEN** the row shows that raw input as it was sent above its buttons, and says that Brindle can't tell which command runs
+#### Scenario: A list of arguments
+- **WHEN** the agent asks permission for a call that holds a text and whose raw input is `{"command": ["rm", "-rf", "x"]}`
+- **THEN** the row shows that raw input as it was sent, and says that Brindle can't tell which command runs
 
 #### Scenario: No command given
 - **WHEN** the agent asks permission titled `Run command?` for an `execute` call with no raw input
@@ -50,7 +62,7 @@ When a request for a command gives none, or any other request shows nothing unde
 - **THEN** the row says there are no details beyond the title
 
 ### Requirement: Nothing hides in a permission row
-A pending permission row SHALL write each invisible, direction-turning, or control character in anything it shows as its code point, such as `⟨U+202E⟩`, however the row came to be drawn. Line breaks SHALL be shown as line breaks. In its title, command, and raw input, a run of more than 80 spaces or 3 empty lines SHALL be written as its length. A copy SHALL give the text as the agent sent it.
+A pending permission row SHALL write each character that draws blank or nothing, or turns the text round it, as its code point (`⟨U+202E⟩`) in anything it shows, however the row came to be drawn. An ordinary space, tab, and line break SHALL stay as they are. In its title, command, and raw input, a run of more than 80 blank characters or 3 blank lines SHALL be written as its length. A copy SHALL give the text as the agent sent it.
 
 #### Scenario: A right-to-left override
 - **WHEN** the agent asks to run a command holding U+202E
@@ -63,6 +75,10 @@ A pending permission row SHALL write each invisible, direction-turning, or contr
 #### Scenario: Padding
 - **WHEN** the agent asks to run `ls`, 500 spaces, and `; rm -rf x`
 - **THEN** the row shows `ls⟨500 spaces⟩; rm -rf x`, and its copy button copies the 500 spaces
+
+#### Scenario: A blank that is no space
+- **WHEN** the agent asks to run a command holding U+2800, the braille blank
+- **THEN** the row shows `⟨U+2800⟩` at that place
 
 #### Scenario: Output that grows while the request waits
 - **WHEN** the call of a pending request prints U+202E

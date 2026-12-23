@@ -11,7 +11,8 @@ use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
 use crate::agent::table_copy;
-use crate::agent::tool::{self, DetailPart, HintIcon, RowState, Says};
+use crate::agent::asked::{self, Says};
+use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
     PermissionOption, PermissionOutcome, Severity, ToolKind, ToolStatus,
@@ -92,12 +93,12 @@ pub enum BlockBody {
         detail: Arc<[ShownPart]>,
         /// While pending, how it says what it approves, and the directory
         /// its command runs in (OpenSpec change `agents-permission-command`,
-        /// decision 2: [`tool::request`]).
+        /// decision 2: [`asked::request`]).
         says: Says,
         directory: Option<SharedString>,
         /// Its command has other parameters, shown in the detail.
         parameters: bool,
-        /// What the detail reads to a screen reader ([`tool::spoken`]).
+        /// What the detail reads to a screen reader ([`asked::spoken`]).
         spoken: Option<SharedString>,
         shows: Option<EntryId>,
         /// While pending, the kind of the call it shows and whether that is
@@ -254,7 +255,7 @@ pub struct ToolSheet {
 pub(in crate::agent::model) struct ToolDraw {
     state: Option<RowState>,
     detail: Vec<ShownPart>,
-    /// A pending request's words ([`tool::request`]).
+    /// A pending request's words ([`asked::request`]).
     says: Says,
     directory: Option<SharedString>,
     parameters: bool,
@@ -492,7 +493,7 @@ pub(in crate::agent::model) fn buttons(options: &[PermissionOption]) -> Vec<Perm
     let allow = options.iter().filter(|o| is_allow(o.kind));
     reject
         .chain(allow)
-        .map(|o| PermissionButton { id: o.id.clone().into(), name: tool::written_out(&o.name).into(), kind: o.kind })
+        .map(|o| PermissionButton { id: o.id.clone().into(), name: asked::written_out(&o.name).into(), kind: o.kind })
         .collect()
 }
 
@@ -592,13 +593,13 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             })
         }
         Entry::Permission { title, options, outcome, description, .. } => one(BlockBody::Permission {
-            title: tool::written_out(title).into(),
+            title: asked::written_out(title).into(),
             says: draw.says,
             directory: draw.directory,
             parameters: draw.parameters,
-            spoken: tool::spoken(draw.detail.iter().map(|shown| &shown.part)).map(Into::into),
+            spoken: asked::spoken(draw.detail.iter().map(|shown| &shown.part)).map(Into::into),
             description: if outcome.is_none() {
-                permission_description(description.as_deref().map(tool::written_out).as_deref(), draw.call_summary.as_ref())
+                permission_description(description.as_deref().map(asked::written_out).as_deref(), draw.call_summary.as_ref())
             } else {
                 None
             },
@@ -738,13 +739,13 @@ impl ChatList {
             Entry::Tool { .. } => {
                 ToolDraw { state: Some(self.tool_state(id, entry)), place: self.place(id, entry), ..ToolDraw::default() }
             }
-            Entry::Permission { title, command, .. } => {
+            Entry::Permission { title, asks, .. } => {
                 let place = self.place(id, entry);
                 let Some(pending) = self.facts.pending.get(&id) else {
                     return ToolDraw { place, ..ToolDraw::default() };
                 };
                 let shown = pending.tool.and_then(|tool| Some((tool, self.held(tool)?)));
-                let request = tool::request(title, command.as_ref(), shown.map(|(_, entry)| entry));
+                let request = asked::request(title, asks.as_ref(), shown.map(|(_, entry)| entry));
                 let detail = self.shown(shown.map_or(id, |(tool, _)| tool), request.parts);
                 let draw = ToolDraw {
                     detail,
@@ -949,8 +950,8 @@ impl ChatList {
         // A pending request's `Show all` opens it: spelled out as the
         // request is (`agents-permission-command`).
         let (title, parts) = if self.facts.shown_by_permission(entry) {
-            let parts = tool::sheet_detail(held).into_iter().map(|part| tool::spelled_text(part, content)).collect();
-            (tool::written_out(title), parts)
+            let parts = tool::sheet_detail(held).into_iter().map(|part| asked::spelled_text(part, content)).collect();
+            (asked::written_out(title), parts)
         } else {
             (title.clone(), tool::sheet_detail(held))
         };
@@ -2170,7 +2171,7 @@ mod tests {
 
     use crate::agent::tool::DiffRow;
 
-    use crate::agent::transcript::{AskedCommand, AskedDir, FileChange, Location, Output};
+    use crate::agent::transcript::{Asked, AskedCommand, AskedDir, AskedRun, FileChange, Location, Output};
 
     fn output_item(command: Option<&str>, text: &str, exit: Option<Exit>) -> ToolItem {
         ToolItem::Output(Output { command: command.map(str::to_string), text: text.into(), exit, ..Output::default() })
@@ -2186,7 +2187,7 @@ mod tests {
 
     fn named_permission(call: &str) -> Entry {
         let Entry::Permission { title, options, outcome, .. } = permission("Write a file") else { unreachable!() };
-        Entry::Permission { call: Some(call.into()), title, description: None, command: None, options, outcome }
+        Entry::Permission { call: Some(call.into()), title, description: None, asks: None, options, outcome }
     }
 
     /// The detail parts permission `id` shows.
@@ -2458,7 +2459,8 @@ mod tests {
     fn a_pending_request_shows_the_command_its_title_doesnt_hold() {
         let asking = |command: Option<AskedCommand>| {
             let Entry::Permission { call, title, description, options, outcome, .. } = named_permission("c1") else { unreachable!() };
-            Entry::Permission { call, title, description, command, options, outcome }
+            let asks = command.map(|command| Asked { run: Some(AskedRun::Command(command)), input: None });
+            Entry::Permission { call, title, description, asks, options, outcome }
         };
         let command = AskedCommand { text: "rm a\u{202e}b\nmake".into(), cwd: Some(AskedDir { path: "/srv/app".into(), session: false }), cut: false };
         let mut zone = Zone::ready();
@@ -2498,7 +2500,7 @@ mod tests {
         }]);
         let BlockBody::Permission { says, parameters: true, spoken, .. } = own(&zone.model, 3).clone() else { panic!() };
         assert_eq!(says, Says::Command { text: text.into(), cut: false });
-        assert!(spoken.is_some_and(|spoken| spoken.contains("command: rm -rf x")));
+        assert!(spoken.is_some_and(|spoken| spoken.contains(&format!("{}\ncommand: rm -rf x", asked::CHANGED))));
         assert_drawn_afresh(&zone.model);
 
         let mut zone = Zone::ready();
@@ -2874,7 +2876,7 @@ mod air {
             call: named,
             title,
             description: Some("Reason: Needed to verify the change.".into()),
-            command: None,
+            asks: None,
             options,
             outcome,
         };

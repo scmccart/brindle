@@ -360,13 +360,21 @@ fn entry(rng: &mut XorShift) -> Entry {
                 .then(|| CALLS[rng.below(CALLS.len())].to_string()),
             title: text(rng),
             description: rng.chance(3).then(|| short_text(rng)),
-            command: rng.chance(3).then(|| AskedCommand {
-                text: text(rng),
-                cwd: rng.chance(2).then(|| AskedDir {
-                    path: short_text(rng),
-                    session: rng.chance(2),
-                }),
-                cut: rng.chance(4),
+            asks: rng.chance(3).then(|| Asked {
+                run: match rng.below(4) {
+                    0 => None,
+                    1 => Some(AskedRun::Unread),
+                    2 => Some(AskedRun::Missing),
+                    _ => Some(AskedRun::Command(AskedCommand {
+                        text: text(rng),
+                        cwd: rng.chance(2).then(|| AskedDir {
+                            path: short_text(rng),
+                            session: rng.chance(2),
+                        }),
+                        cut: rng.chance(4),
+                    })),
+                },
+                input: rng.chance(2).then(|| text(rng)),
             }),
             options: (0..rng.below(4))
                 .map(|_| PermissionOption {
