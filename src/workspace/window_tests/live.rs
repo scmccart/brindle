@@ -654,8 +654,9 @@ fn a_tab_opened_once_the_helper_is_beside_brindle_runs_in_the_server() {
 /// `windows-title-child` (Windows): under the console's default title, the
 /// program's path, the title tick names the tab after the newest process
 /// under its program: `PING`, as `PING.EXE` is named on disk, while ping
-/// runs, then `pwsh` once it has exited. Ping runs until Ctrl+C, after the
-/// tab is named for it, so a slow look can't miss it. Elevated PowerShell (as on CI)
+/// runs, then `pwsh` once it has exited. Ping runs until the test ends it,
+/// after the tab is named for it, so a slow look can't miss it. It is ended
+/// by its pid: a typed Ctrl+C left it running on CI's elevated runner. Elevated PowerShell (as on CI)
 /// sets a title of its own, so the default is set first. (The case's rename
 /// half, a manual title kept over a later OSC 2 one and cleared back to it,
 /// is `fed.rs`'s `a_renamed_tab_keeps_its_title_until_cleared`.)
@@ -667,7 +668,10 @@ fn a_tab_under_the_consoles_default_title_is_named_after_its_newest_program() {
     s.until_shown(&tab, "PS ");
     s.w.send("[Console]::Title = (Get-Process -Id $PID).Path; ping -t 127.0.0.1\r");
     s.until_titled("PING");
-    s.w.send("\x03");
+    let root = tab.read_with(s.w.cx, |t, _| t.detection_root()).expect("the tab's program");
+    let tree = crate::terminal::process::tree_under(root);
+    let ping = tree.lines().find(|line| line.contains("PING.EXE")).and_then(|line| line.split(' ').next()?.parse().ok());
+    s.core.kill(ping.unwrap_or_else(|| panic!("no PING.EXE under {root}:\n{tree}")));
     s.until_titled("pwsh");
     s.stop();
 }
