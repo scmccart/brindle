@@ -39,8 +39,9 @@ pub struct ChangeCopy {
     /// `suggestion_changed` (OpenSpec change `agents-air-extensions`,
     /// decision 8).
     suggestion: Option<Option<String>>,
-    /// The subagents, tasks and goal, when `reset` or `background_changed`
-    /// (OpenSpec change `agents-air-background-work`).
+    /// The subagents, tasks and goal, when `reset`, `background_changed`
+    /// (OpenSpec change `agents-air-background-work`), or `asks_changed`,
+    /// with the subagents' requests when one of the first and the last.
     background: Option<super::children::BackgroundCopy>,
 }
 

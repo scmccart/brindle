@@ -83,6 +83,12 @@ pub struct Changes {
     /// goal whole with [`Transcript::children`], [`Transcript::tasks`] and
     /// [`Transcript::goal`].
     pub background_changed: bool,
+    /// An `Asked` or `AskSettled` event came (OpenSpec change
+    /// `agents-breadcrumb-menus`, decision 4): read the subagents' requests
+    /// whole with [`Transcript::asks`]. Apart from `background_changed`,
+    /// since a request holds a tool call's whole detail and a task's change
+    /// has nothing to do with it.
+    pub asks_changed: bool,
     /// A replay started: the transcript was rebuilt from nothing, and the
     /// zone starts over from it.
     pub reset: bool,
@@ -452,17 +458,14 @@ impl Fold {
             // Only in a replay, after its reset: the zone reads the window
             // from the transcript on every absorb.
             Event::Window { .. } => {}
-            // The background work (`agents-air-background-work`), and the
-            // subagents' requests (`agents-breadcrumb-menus`, decision 4):
-            // session state the zone reads from the transcript whole.
-            Event::Child { .. }
-            | Event::Asked(_)
-            | Event::AskSettled { .. }
-            | Event::Task { .. }
-            | Event::TaskRemoved { .. }
-            | Event::Goal { .. } => {
+            // The background work (`agents-air-background-work`): session
+            // state the zone reads from the transcript whole.
+            Event::Child { .. } | Event::Task { .. } | Event::TaskRemoved { .. } | Event::Goal { .. } => {
                 changes.background_changed = true;
             }
+            // The subagents' requests (`agents-breadcrumb-menus`, decision
+            // 4), read whole too.
+            Event::Asked(_) | Event::AskSettled { .. } => changes.asks_changed = true,
         }
         Ok(())
     }
@@ -1100,5 +1103,7 @@ mod tests {
             shared.apply(&values(&[event])).unwrap();
             assert_eq!(shared.take_changes(), Changes { background_changed: true, ..Changes::default() });
         }
+        shared.apply(&values(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(4) }])).unwrap();
+        assert_eq!(shared.take_changes(), Changes { asks_changed: true, ..Changes::default() }, "a request's, that alone");
     }
 }

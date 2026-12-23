@@ -21,7 +21,7 @@ use crate::agent::transcript::{
     Window,
 };
 
-use super::asks::{AskRow, ask_rows};
+use super::asks::{AskRow, ask_rows, asker};
 use super::attention::WorkingRow;
 use super::list::change::{Copied, Due};
 use super::list::{ChatList, Context};
@@ -166,18 +166,21 @@ pub struct BackgroundCopy {
     pub tasks: Vec<BackgroundTask>,
     pub goal: Option<Goal>,
     /// The subagents' pending requests, oldest first: at most the core's 16
-    /// (`MAX_WAITING`), each within one event's size.
-    pub asks: Vec<Ask>,
+    /// (`MAX_WAITING`), each within one event's size. `None` when none came,
+    /// changed or was settled, so a task's or a subagent's change copies
+    /// none.
+    pub asks: Option<Vec<Ask>>,
 }
 
 impl BackgroundCopy {
-    /// The copy of `transcript`'s.
-    pub fn of(transcript: &Transcript) -> Self {
+    /// The copy of `transcript`'s, with its requests when `asks` says they
+    /// may have moved.
+    pub fn of(transcript: &Transcript, asks: bool) -> Self {
         Self {
             children: transcript.children().to_vec(),
             tasks: transcript.tasks().to_vec(),
             goal: transcript.goal().cloned(),
-            asks: transcript.asks().to_vec(),
+            asks: asks.then(|| transcript.asks().to_vec()),
         }
     }
 }
@@ -320,8 +323,14 @@ impl Threads {
         self.children = children;
         self.tasks = tasks;
         self.goal = goal;
-        self.rows = ask_rows(&self.children, &asks, &self.rows);
-        self.asks = asks;
+        // The rows follow the requests and their subagents' names alone: up
+        // to 16 wait, each with a call's whole detail to render.
+        let renamed = self.rows.iter().any(|row| asker(&self.children, row.thread) != row.name);
+        if asks.is_some() || renamed {
+            let asks = asks.unwrap_or_else(|| self.asks.clone());
+            self.rows = ask_rows(&self.children, &asks, (&self.asks, std::mem::take(&mut self.rows)));
+            self.asks = asks;
+        }
         let back = shown_went(&self.children, self.shown);
         if back {
             self.go_main();
@@ -520,7 +529,8 @@ impl ChatModel {
     /// lock: [`ChatModel::copy_changes`]) when `changes` says they may have
     /// moved.
     pub(super) fn copy_background(transcript: &Transcript, changes: &Changes) -> Option<BackgroundCopy> {
-        (changes.reset || changes.background_changed).then(|| BackgroundCopy::of(transcript))
+        (changes.reset || changes.background_changed || changes.asks_changed)
+            .then(|| BackgroundCopy::of(transcript, changes.reset || changes.asks_changed))
     }
 
     /// Applies a copy of the background, outside the lock: `true` when the
@@ -847,6 +857,16 @@ impl ChatModel {
     /// oldest first.
     pub fn ask_rows(&self) -> &[AskRow] {
         self.threads.ask_rows()
+    }
+
+    /// The main list's item subagent `thread`'s request `entry` is drawn as:
+    /// one of those after the list's blocks. `None` once it is settled.
+    pub fn ask_item(&self, thread: ThreadId, entry: EntryId) -> Option<usize> {
+        let at = self.tail_now().iter().position(|item| match item {
+            TailItem::Ask { thread: own, entry: id, .. } => (*own, *id) == (thread, entry),
+            TailItem::Working | TailItem::Step(..) => false,
+        })?;
+        Some(self.blocks_of(Which::Main).len() + at)
     }
 
     /// The tasks Stop Background Task… lists: each the agent can stop now,
@@ -1237,6 +1257,75 @@ mod tests {
         zone.model.open_task("workflow");
         zone.feed(&[Event::TaskRemoved { id: "workflow".into() }]);
         assert_eq!(zone.model.sheet(), ZoneSheet::Closed, "its task went");
+    }
+
+    fn asked(thread: u32, entry: u64, title: &str) -> crate::agent::transcript::Event {
+        crate::agent::transcript::Event::Asked(Box::new(Ask {
+            thread: ThreadId(thread),
+            entry: EntryId(entry),
+            request: Entry::Permission { call: None, title: title.into(), options: Vec::new(), outcome: None, description: None },
+            call: None,
+        }))
+    }
+
+    /// Each waiting request's item is its place after the main list's
+    /// blocks, oldest first, and moves up as an older one settles; a settled
+    /// one, or another subagent's entry of the same number, has none.
+    #[test]
+    fn a_waiting_requests_item_follows_the_lists_blocks() {
+        use super::super::harness::{Zone, added, user};
+        use crate::agent::transcript::Event;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), Event::Child { child: child(1, None, "a") }, Event::Child { child: child(2, None, "b") }]);
+        zone.feed(&[asked(2, 4, "first"), asked(1, 4, "second")]);
+        let blocks = zone.model.blocks_of(Which::Main).len();
+        let item = |zone: &Zone, thread| zone.model.ask_item(ThreadId(thread), EntryId(4));
+        assert_eq!((item(&zone, 2), item(&zone, 1), item(&zone, 3)), (Some(blocks), Some(blocks + 1), None));
+        zone.feed(&[Event::AskSettled { thread: ThreadId(2), entry: EntryId(4) }]);
+        assert_eq!((item(&zone, 2), item(&zone, 1)), (None, Some(blocks)));
+    }
+
+    /// A task's, a goal's, or a subagent's change renders none of the
+    /// requests that wait, sixteen or not; a request settled renders none of
+    /// the others, and a new one itself alone.
+    #[test]
+    fn a_background_event_renders_no_waiting_request_again() {
+        use super::super::asks::rendered;
+        use super::super::harness::Zone;
+        use crate::agent::transcript::{Event, TaskKind, TaskState};
+        let mut zone = Zone::ready();
+        zone.feed(&(1..=17).map(|thread| Event::Child { child: child(thread, None, "a") }).collect::<Vec<_>>());
+        zone.feed(&(1..=16).map(|thread| asked(thread, 4, "npm test")).collect::<Vec<_>>());
+        let rows = zone.model.ask_rows().to_vec();
+        assert_eq!(rows.len(), 16);
+        let task = |summary: &str| BackgroundTask {
+            id: "ping".into(),
+            thread: None,
+            name: "ping".into(),
+            kind: TaskKind::Shell,
+            description: None,
+            summary: Some(summary.into()),
+            output: None,
+            call: None,
+            state: TaskState::Running,
+            stoppable: true,
+        };
+        let steps = [
+            Event::Task { task: task("one") },
+            Event::Task { task: task("two") },
+            Event::Child { child: blocked(child(3, None, "a")) },
+            Event::Goal { goal: None },
+            Event::TaskRemoved { id: "ping".into() },
+        ];
+        for event in steps {
+            zone.feed(std::slice::from_ref(&event));
+            assert_eq!(rendered(&rows, zone.model.ask_rows()), 0, "{event:?}");
+            assert_eq!(zone.model.ask_rows(), rows, "{event:?}");
+        }
+        zone.feed(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(4) }]);
+        assert_eq!((zone.model.ask_rows().len(), rendered(&rows, zone.model.ask_rows())), (15, 0));
+        zone.feed(&[asked(17, 4, "ls")]);
+        assert_eq!((zone.model.ask_rows().len(), rendered(&rows, zone.model.ask_rows())), (16, 1));
     }
 
     /// Only `Blocked` waits.

@@ -735,6 +735,128 @@ fn enter_on_a_subagents_request_button_answers_it() {
     assert_eq!(f.calls(), [Call::AnswerIn(1, 3, Some("allow-once".into()))]);
 }
 
+/// Asks `titles[n]` of subagents 1, 2, …, all with entry 3, in a window of
+/// `size`, after a conversation of `lines` messages.
+fn asking(size: (f32, f32), lines: u64, titles: &[&str]) -> Fixture {
+    let mut f = Fixture::new();
+    f.cx.simulate_resize(gpui::size(px(size.0), px(size.1)));
+    let mut events = vec![ready(), added(1, user("go"))];
+    events.extend((0..lines).map(|n| added(n + 2, agent("a line of text"))));
+    let threads = 1..=titles.len() as u32;
+    events.extend(threads.clone().map(|thread| child(thread, None, ChildState::Running)));
+    events.extend(threads.zip(titles).map(|(thread, title)| ask_event(thread, 3, title)));
+    f.feed(&events);
+    f.cx.run_until_parked();
+    f.calls();
+    f
+}
+
+fn ask_button(f: &mut Fixture, thread: u32, option: &str) -> FocusHandle {
+    f.view.read_with(f.cx, |view, _| view.ask_handle(ThreadId(thread), EntryId(3), option).cloned()).expect("a button")
+}
+
+/// Where the last frame drew subagent `thread`'s request, if it did, and the
+/// conversation's view.
+fn ask_drawn(f: &mut Fixture, thread: u32) -> (Option<gpui::Bounds<Pixels>>, gpui::Bounds<Pixels>) {
+    let item = f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().ask_item(ThreadId(thread), EntryId(3))).expect("it waits");
+    drawn(f, item)
+}
+
+/// Click `count` of a run of clicks at `at`, where the pointer is already.
+fn click(f: &mut Fixture, at: gpui::Point<Pixels>, count: usize) {
+    let (button, modifiers) = (gpui::MouseButton::Left, Modifiers::none());
+    f.cx.simulate_event(gpui::MouseDownEvent { button, position: at, modifiers, click_count: count, first_mouse: false });
+    f.cx.simulate_event(gpui::MouseUpEvent { button, position: at, modifiers, click_count: count });
+    f.settle();
+}
+
+/// A double click on one request answers that one alone, though the settled
+/// one leaves the list between the two clicks and another subagent's comes
+/// under the pointer; with a short conversation and a long one, whichever is
+/// pressed, and with no settle between.
+#[test]
+fn a_double_click_on_one_request_never_answers_another() {
+    let mut slid = 0;
+    for lines in [0, 40] {
+        for thread in [1, 2] {
+            for settles in [false, true] {
+                let mut f = asking((800., 600.), lines, &["npm test", "rm -r build"]);
+                let at = f.hit_or_panic(&format!("ask:{thread}:3:allow-once"));
+                f.cx.simulate_mouse_move(at, None, Modifiers::none());
+                click(&mut f, at, 1);
+                if settles {
+                    f.feed(&[Event::AskSettled { thread: ThreadId(thread), entry: EntryId(3) }]);
+                    f.cx.run_until_parked();
+                    let other = f.hit_or_panic(&format!("ask:{}:3:allow-once", 3 - thread));
+                    slid += u32::from((other.y - at.y).abs() < px(8.));
+                }
+                click(&mut f, at, 2);
+                assert_eq!(
+                    f.calls(),
+                    [Call::AnswerIn(thread, 3, Some("allow-once".into()))],
+                    "lines={lines} thread={thread} settles={settles}"
+                );
+            }
+        }
+    }
+    assert!(slid > 0, "another request's button came under the pointer");
+}
+
+/// Tab onto any of the subagents' requests brings it into view whole, first
+/// to last, more than fit, and enter answers the one the person sees; one
+/// already in view moves nothing.
+#[test]
+fn tab_to_a_subagents_request_brings_it_whole_into_view() {
+    let titles: Vec<String> = (1..=9).map(|n| format!("cmd {n}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let mut f = asking((800., 400.), 0, &titles);
+    assert_eq!(ask_drawn(&mut f, 1).0, None, "more than the view shows");
+    f.focus_prompt();
+    for thread in 1..=9 {
+        for option in ["reject-once", "allow-once"] {
+            let before = ask_drawn(&mut f, thread).0;
+            f.cx.simulate_keystrokes("tab");
+            f.settle();
+            f.cx.run_until_parked();
+            let button = ask_button(&mut f, thread, option);
+            assert_eq!(f.focused(), Some(button), "{thread} {option}");
+            let (bounds, viewport) = ask_drawn(&mut f, thread);
+            let bounds = bounds.unwrap_or_else(|| panic!("request {thread} isn't drawn"));
+            assert!(
+                bounds.top() >= viewport.top() - px(0.5) && bounds.bottom() <= viewport.bottom() + px(0.5),
+                "request {thread}, {bounds:?}, whole in {viewport:?}"
+            );
+            if option == "allow-once" {
+                assert_eq!(before, Some(bounds), "in view already: nothing moves");
+            }
+            f.calls();
+            f.cx.simulate_keystrokes("enter");
+            f.settle();
+            assert_eq!(f.calls(), [Call::AnswerIn(thread, 3, Some(option.into()))]);
+        }
+    }
+}
+
+/// A focused request scrolled out of view gives focus to the prompt, as one
+/// of the main conversation's does: nothing is answered, it still waits, and
+/// what is typed next is the prompt's.
+#[test]
+fn scrolling_a_focused_subagents_request_out_of_view_gives_focus_to_the_prompt() {
+    let mut f = asking((800., 400.), 40, &["npm test"]);
+    let reject = ask_button(&mut f, 1, "reject-once");
+    f.cx.simulate_keystrokes("tab");
+    f.settle();
+    assert_eq!(f.focused(), Some(reject), "on the request");
+    page_up(&mut f);
+    page_up(&mut f);
+    assert_eq!(ask_drawn(&mut f, 1).0, None, "out of view");
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt));
+    f.cx.simulate_input("typed");
+    assert_eq!(f.draft(), "typed");
+    assert!(f.calls().is_empty(), "nothing answered");
+}
+
 /// A request arriving takes no key meant for the prompt: with the prompt
 /// focused and a draft typed, focus stays there, and typing goes on.
 #[test]

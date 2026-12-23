@@ -67,57 +67,76 @@ pub fn ask_title(name: &str, title: &str, kind: Option<ToolKind>) -> String {
     }
 }
 
+/// The name a request of subagent `thread` goes by: `Subagent` for one the
+/// session no longer holds.
+pub fn asker(children: &[Child], thread: ThreadId) -> &str {
+    children.iter().find(|child| child.thread == thread).map_or("Subagent", |child| child.name.as_str())
+}
+
 /// The rows for `asks`, oldest first, the subagents named from `children`
-/// (a subagent the session no longer holds is `Subagent`); `before`, the
-/// rows drawn before, give each one that stays its revision, one more when
-/// its block changed.
-pub fn ask_rows(children: &[Child], asks: &[Ask], before: &[AskRow]) -> Vec<AskRow> {
+/// ([`asker`]). `before` is what was asked before, with the rows drawn for
+/// it: a request that is as it was, of a subagent named as it was, keeps its
+/// row, so only a new or changed one is rendered (up to 16 wait, each with
+/// a call's whole detail); a changed one takes the next revision when its
+/// block changed.
+pub fn ask_rows(children: &[Child], asks: &[Ask], before: (&[Ask], Vec<AskRow>)) -> Vec<AskRow> {
+    let (asked, mut rows) = before;
     asks.iter()
         .filter_map(|ask| {
-            let Entry::Permission { title, options, outcome: None, description, .. } = &ask.request else { return None };
-            let name = children.iter().find(|child| child.thread == ask.thread).map_or("Subagent", |child| child.name.as_str());
-            let call = ask.call.as_ref();
-            let kind = match call {
-                Some(Entry::Tool { kind, .. }) => Some(*kind),
-                Some(_) | None => None,
-            };
-            let review = call.is_some_and(|call| tool::review(call).is_some());
-            let summary = call.and_then(|call| tool::review(call).as_ref().map(tool::review_words).or_else(|| tool::summary(call)));
-            let mut detail: Vec<ShownPart> = call.map(|call| shown(ask.entry, call)).unwrap_or_default();
-            // A request that names a call whose entry isn't held says so,
-            // rather than show nothing.
-            if call.is_none() && request_names_call(&ask.request) {
-                detail.push(ShownPart {
-                    entry: ask.entry,
-                    part: DetailPart::Mark { text: SharedString::from(CALL_GONE) },
-                    text: Arc::from([]),
-                });
+            let name = asker(children, ask.thread);
+            let old = rows.iter().position(|row| (row.thread, row.entry) == (ask.thread, ask.entry)).map(|at| rows.swap_remove(at));
+            match old {
+                Some(old) if old.name == name && asked.contains(ask) => Some(old),
+                old => ask_row(name, ask, old.as_ref()),
             }
-            let copies = call.map(copies).unwrap_or_default();
-            let block = Block {
-                entry: ask.entry,
-                part: 0,
-                start: 0,
-                last: true,
-                body: BlockBody::Permission {
-                    title: ask_title(name, title, kind).into(),
-                    description: permission_description(description.as_deref(), summary.as_ref()),
-                    options: buttons(options),
-                    outcome: None,
-                    detail: detail.into(),
-                    shows: None,
-                    call: kind.map(|kind| (kind, review)),
-                },
-                inset: Inset::None,
-            };
-            let rev = match before.iter().find(|row| row.thread == ask.thread && row.entry == ask.entry) {
-                Some(old) if old.block == block => old.rev,
-                Some(old) => old.rev.wrapping_add(1),
-                None => 0,
-            };
-            Some(AskRow { thread: ask.thread, entry: ask.entry, name: name.to_string(), block, copies, rev })
         })
         .collect()
+}
+
+/// The row of `ask`, of the subagent called `name`, with `old` the row it
+/// had; `None` for a request that is answered.
+fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
+    let Entry::Permission { title, options, outcome: None, description, .. } = &ask.request else { return None };
+    let call = ask.call.as_ref();
+    let kind = match call {
+        Some(Entry::Tool { kind, .. }) => Some(*kind),
+        Some(_) | None => None,
+    };
+    let review = call.is_some_and(|call| tool::review(call).is_some());
+    let summary = call.and_then(|call| tool::review(call).as_ref().map(tool::review_words).or_else(|| tool::summary(call)));
+    let mut detail: Vec<ShownPart> = call.map(|call| shown(ask.entry, call)).unwrap_or_default();
+    // A request that names a call whose entry isn't held says so, rather
+    // than show nothing.
+    if call.is_none() && request_names_call(&ask.request) {
+        detail.push(ShownPart {
+            entry: ask.entry,
+            part: DetailPart::Mark { text: SharedString::from(CALL_GONE) },
+            text: Arc::from([]),
+        });
+    }
+    let copies = call.map(copies).unwrap_or_default();
+    let block = Block {
+        entry: ask.entry,
+        part: 0,
+        start: 0,
+        last: true,
+        body: BlockBody::Permission {
+            title: ask_title(name, title, kind).into(),
+            description: permission_description(description.as_deref(), summary.as_ref()),
+            options: buttons(options),
+            outcome: None,
+            detail: detail.into(),
+            shows: None,
+            call: kind.map(|kind| (kind, review)),
+        },
+        inset: Inset::None,
+    };
+    let rev = match old {
+        Some(old) if old.block == block => old.rev,
+        Some(old) => old.rev.wrapping_add(1),
+        None => 0,
+    };
+    Some(AskRow { thread: ask.thread, entry: ask.entry, name: name.to_string(), block, copies, rev })
 }
 
 /// Whether the request names a tool call.
@@ -262,7 +281,7 @@ mod tests {
     fn two_subagents_asking_are_two_rows_in_order() {
         let children = [child(1, "Explore"), child(2, "Plan")];
         let call = tool_call("c1", ToolKind::Execute, "npm test");
-        let rows = ask_rows(&children, &[ask(2, 4, None), ask(1, 4, Some(call))], &[]);
+        let rows = ask_rows(&children, &[ask(2, 4, None), ask(1, 4, Some(call))], (&[], Vec::new()));
         assert_eq!(rows.iter().map(|row| (row.thread.0, row.entry.0)).collect::<Vec<_>>(), [(2, 4), (1, 4)]);
         assert_eq!(permission(&rows[0]).0, "Plan asks: npm test", "no call held: the request's title alone");
         assert_eq!(permission(&rows[1]).0, "Explore asks to run npm test");
@@ -273,7 +292,7 @@ mod tests {
     /// detail, rather than show nothing.
     #[test]
     fn a_call_that_is_gone_is_said() {
-        let rows = ask_rows(&[child(1, "Explore")], &[ask(1, 4, None)], &[]);
+        let rows = ask_rows(&[child(1, "Explore")], &[ask(1, 4, None)], (&[], Vec::new()));
         let BlockBody::Permission { detail, .. } = &rows[0].block.body else { panic!() };
         assert!(matches!(detail.as_ref(), [ShownPart { part: DetailPart::Mark { text }, .. }] if text.as_ref() == CALL_GONE), "{detail:?}");
     }
@@ -282,16 +301,15 @@ mod tests {
     /// draw as what they are.
     #[test]
     fn an_unheld_subagent_is_named_subagent_and_an_answered_request_has_no_row() {
-        let rows = ask_rows(&[], &[ask(9, 4, None)], &[]);
+        let rows = ask_rows(&[], &[ask(9, 4, None)], (&[], Vec::new()));
         assert!(permission(&rows[0]).0.starts_with("Subagent asks"));
         let mut answered = ask(9, 4, None);
         if let Entry::Permission { outcome, .. } = &mut answered.request {
             *outcome = Some(crate::agent::transcript::PermissionOutcome::Cancelled);
         }
-        assert!(ask_rows(&[], &[answered], &[]).is_empty());
+        assert!(ask_rows(&[], &[answered], (&[], Vec::new())).is_empty());
     }
 
-    /// A row that stays keeps its revision while its block is the same, and
     /// A diff in the request's call is shown inside the request, as for a
     /// request of the main conversation: the row's detail holds a diff part.
     #[test]
@@ -301,21 +319,63 @@ mod tests {
         if let Entry::Tool { content, .. } = &mut call {
             content.push(diff_item("src/a.rs"));
         }
-        let rows = ask_rows(&[child(1, "Plan")], &[ask(1, 4, Some(call))], &[]);
+        let rows = ask_rows(&[child(1, "Plan")], &[ask(1, 4, Some(call))], (&[], Vec::new()));
         let BlockBody::Permission { detail, .. } = &rows[0].block.body else { panic!("{:?}", rows[0].block) };
         assert!(detail.iter().any(|part| matches!(part.part, DetailPart::Diff { .. })), "{} parts", detail.len());
     }
 
+    /// A row that stays keeps its revision while its block is the same, and
     /// takes the next when the call changed under it.
     #[test]
     fn a_changed_call_moves_the_revision_and_the_same_one_doesnt() {
         let children = [child(1, "Explore")];
-        let first = ask_rows(&children, &[ask(1, 4, Some(tool_call("c1", ToolKind::Execute, "npm test")))], &[]);
+        let asked = [ask(1, 4, Some(tool_call("c1", ToolKind::Execute, "npm test")))];
+        let first = ask_rows(&children, &asked, (&[], Vec::new()));
         assert_eq!(first[0].rev, 0);
-        let same = ask_rows(&children, &[ask(1, 4, Some(tool_call("c1", ToolKind::Execute, "npm test")))], &first);
+        let same = ask_rows(&children, &asked, (&asked, first.clone()));
         assert_eq!(same[0].rev, 0);
-        let changed = ask_rows(&children, &[ask(1, 4, Some(tool_call("c1", ToolKind::Edit, "npm test")))], &first);
+        let changed = ask_rows(&children, &[ask(1, 4, Some(tool_call("c1", ToolKind::Edit, "npm test")))], (&asked, first));
         assert_eq!(changed[0].rev, 1);
         assert_eq!(changed[0].key(), (ThreadId(1), EntryId(4), 1));
     }
+
+    /// Only what changed is rendered: a request that comes, or whose call
+    /// changed, is built, a renamed subagent's is, and the others keep the
+    /// rows they had, in the order asked.
+    #[test]
+    fn only_a_new_or_changed_request_is_rendered() {
+        let children: Vec<Child> = (1..=4).map(|thread| child(thread, "Explore")).collect();
+        let text = |words: &str| {
+            let mut call = tool_call("c1", ToolKind::Execute, "npm test");
+            if let Entry::Tool { content, .. } = &mut call {
+                content.push(ToolItem::Text { text: words.into(), cut: false });
+            }
+            Some(call)
+        };
+        let first = [ask(1, 4, text("one")), ask(2, 4, text("two"))];
+        let rows = ask_rows(&children, &first, (&[], Vec::new()));
+        assert_eq!(rendered(&[], &rows), 2);
+        let next = [first[0].clone(), ask(2, 4, text("two, changed")), ask(3, 4, text("three"))];
+        let now = ask_rows(&children, &next, (&first, rows.clone()));
+        assert_eq!(rendered(&rows, &now), 2, "the changed one and the new one");
+        assert_eq!(now.iter().map(AskRow::key).collect::<Vec<_>>(), [1, 2, 3].map(|n| (ThreadId(n), EntryId(4), u32::from(n == 2))));
+        let after = ask_rows(&children, &next[1..], (&next, now.clone()));
+        assert_eq!(rendered(&now, &after), 0, "one settled, the others as they were");
+        let mut renamed = children.clone();
+        renamed[2].name = "Plan".into();
+        let named = ask_rows(&renamed, &next, (&next, now.clone()));
+        assert_eq!(rendered(&now, &named), 1);
+        assert!(permission(&named[2]).0.starts_with("Plan asks"), "{:?}", permission(&named[2]));
+    }
+}
+
+/// How many of `now`'s rows were rendered since `before` was drawn: a row
+/// kept as it was shares its rendered detail with the one before.
+#[cfg(test)]
+pub(super) fn rendered(before: &[AskRow], now: &[AskRow]) -> usize {
+    let detail = |row: &AskRow| match &row.block.body {
+        BlockBody::Permission { detail, .. } => detail.clone(),
+        other => panic!("{other:?}"),
+    };
+    now.iter().filter(|row| !before.iter().any(|old| Arc::ptr_eq(&detail(old), &detail(row)))).count()
 }

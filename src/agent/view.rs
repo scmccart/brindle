@@ -2250,20 +2250,29 @@ impl AgentView {
     /// is taller than the view); any other stop is in the prompt area,
     /// always shown.
     fn reveal_permission(&mut self, handle: &FocusHandle, cx: &mut Context<Self>) {
-        // A subagent's request sits at the main conversation's end.
-        if self.asks.iter().any(|(_, own)| own == handle) {
-            self.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx));
-            return;
+        if let Some(Some(item)) = self.request_item(handle, cx) {
+            self.shown_scroller(cx).clone().update(cx, |scroller, cx| scroller.reveal(item, cx));
         }
+    }
+
+    /// Where the conversation shown draws the request whose button or
+    /// control `handle` is: `Some(None)` for a request that is gone, `None`
+    /// for a handle that is no request's.
+    fn request_item(&self, handle: &FocusHandle, cx: &App) -> Option<Option<usize>> {
         let model = self.agent.read(cx).model();
-        let block = match (self.permission_of(handle), self.question_of(handle, cx)) {
-            (Some(entry), _) => model.permission_block(entry),
-            (None, Some(entry)) => model.question_block(entry),
-            (None, None) => return,
-        };
-        if let Some(block) = block {
-            self.shown_scroller(cx).clone().update(cx, |scroller, cx| scroller.reveal(block, cx));
+        if let Some(entry) = self.permission_of(handle) {
+            return Some(model.permission_block(entry));
         }
+        if let Some((thread, entry)) = self.ask_of(handle) {
+            return Some(model.ask_item(thread, entry));
+        }
+        self.question_of(handle, cx).map(|entry| model.question_block(entry))
+    }
+
+    /// The subagent's pending request whose button `handle` is, if it is
+    /// one the main conversation draws.
+    fn ask_of(&self, handle: &FocusHandle) -> Option<(ThreadId, EntryId)> {
+        self.asks.iter().find(|(_, own)| own == handle).map(|((thread, entry, _), _)| (*thread, *entry))
     }
 
     /// A frame changed the items in view to `in_view`: a focused permission
@@ -2272,13 +2281,8 @@ impl AgentView {
     /// answered, and a question's values are kept.
     fn give_back(&mut self, in_view: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(focused) = window.focused(cx) else { return };
-        let model = self.agent.read(cx).model();
-        let block = match (self.permission_of(&focused), self.question_of(&focused, cx)) {
-            (Some(entry), _) => model.permission_block(entry),
-            (None, Some(entry)) => model.question_block(entry),
-            (None, None) => return,
-        };
-        if gives_back(block, &in_view) {
+        let Some(item) = self.request_item(&focused, cx) else { return };
+        if gives_back(item, &in_view) {
             let home = self.home_focus(cx);
             window.focus(&home, cx);
         }
