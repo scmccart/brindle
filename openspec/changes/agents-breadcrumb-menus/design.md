@@ -47,7 +47,7 @@ The core derives both from the subagents' logs, so nothing new is checkpointed a
 
 The client keeps the asks by `(thread, entry)` and draws them after the last entry of the main conversation, oldest first, with the same `Confirmation` as the main log's requests, titled `Explore asks to run npm test`. Their buttons join the zone's stops after the main requests'. A settled ask goes; its outcome is in the subagent's log. Only a person's press answers (`process R19`).
 
-While a subagent's conversation shows, only its own requests show in it. Others are told by the zone's status, its notification, and `Waiting for approval` on their conversation's menu row (question 3).
+While a subagent's conversation shows, only its own requests show in it. Others are told by a `waiting` badge on the conversation button, by `Waiting for approval` on their conversation's menu row, and by the zone's status and its notification (question 3). The badge is `DockLine`'s `Conversation {label, menu, waiting}`: a pure answer to whether any pending request isn't shown in the conversation on screen. With the main conversation shown it never is, since every request shows there.
 
 A pending ask makes the zone `blocked` and notifies, titled as the main conversation's requests are and with the subagent named in the body. `Transcript::activity` reads a blocked child as `blocked` too, while the agent is ready, so the session list agrees. This is new: today only the main conversation's requests do either.
 
@@ -104,6 +104,7 @@ Entries in a log are numbered from 1 without gaps, so when no earlier entry is l
 | Part | Follows | Difference |
 | --- | --- | --- |
 | The line | shadcn `Breadcrumb`: https://ui.shadcn.com/docs/components/breadcrumb | Approved gap G23 (a dock row above the input), widened by the mockup to hold the git badges after the crumbs |
+| The `waiting` badge on the conversation button | shadcn `Badge`: https://ui.shadcn.com/docs/components/badge | Approved gap G26 (a badge on a breadcrumb item), now on the menu item; kept by the user on 2026-12-22 |
 | Conversation and tasks items | shadcn `Breadcrumb`, "Dropdown" example: a `DropdownMenuTrigger` with a chevron inside `BreadcrumbItem` | none: a `BreadcrumbItem::Menu` in `brindle-ui` |
 | Their menus | shadcn `DropdownMenu` with `DropdownMenuLabel` and checkbox items: https://ui.shadcn.com/docs/components/dropdown-menu | Nested rows are indented, as today's menu does |
 | A subagent's request | AI Elements Confirmation: https://ui.shadcn.com/docs/ai-elements/confirmation | none |
@@ -132,4 +133,4 @@ None beyond decision 9.
    - b. Yes, as links before it, as today.
 3. **You are reading one subagent and another conversation asks for permission. What tells you?**
    - a. The notification and the zone's `blocked` status, and `Waiting for approval` in the conversation menu; no badge on the line. *Recommended:* it keeps to the mockup.
-   - b. Also a badge on the conversation button, only while a request waits somewhere you aren't looking.
+   - b. Also a badge on the conversation button, only while a request waits somewhere you aren't looking. **Chosen by the user on 2026-12-22,** in place of (a): with `when = "unfocused"`, the default, no notification comes for the tab being looked at.

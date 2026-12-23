@@ -32,8 +32,8 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Land after `agents-promp
 
 ## 5. The view
 
-- [ ] 5.1 Add `BreadcrumbItem::Menu` to `brindle-ui`'s `Breadcrumb` (shadcn Breadcrumb, "Dropdown" example) with a focus handle and semantics, a gallery entry, and `ui/README.md`; remove G26's badge if unused. Verify: component tests for press, enter, space, and the menu's return of focus.
-- [ ] 5.2 Draw the one line, measured in prepaint, with the two buttons as stops before the git badges'. Verify: view tests for the stops with and without subagents, for the line staying one row at 320, 560, and 1200 px, and for a conversation following its end as the git badges appear.
+- [ ] 5.1 Add `BreadcrumbItem::Menu` to `brindle-ui`'s `Breadcrumb` (shadcn Breadcrumb, "Dropdown" example) with a focus handle and semantics, a gallery entry, and `ui/README.md`; the item takes G26's badge. Verify: component tests for press, enter, space, and the menu's return of focus, and for the badge in the button's name for assistive technology.
+- [ ] 5.2 Draw the one line, measured in prepaint, with the two buttons as stops before the git badges'. Verify: view tests for the stops with and without subagents, for the line staying one row at 320, 560, and 1200 px, for a conversation following its end as the git badges appear, and for the `waiting` badge: shown in a subagent's conversation while the main one or another subagent waits, gone once answered, and never shown with the main conversation on screen.
 - [ ] 5.3 Choose from the menus: a conversation shows; a task shows its owner and opens its sheet. Verify: view tests, one with a task of another subagent than the shown one.
 - [ ] 5.4 Draw the asks with `Confirmation` and answer them with their thread; draw the marker with `Marker`. Verify: view tests for a press, the keyboard, a diff shown inside the request, and a second answer refused.
 

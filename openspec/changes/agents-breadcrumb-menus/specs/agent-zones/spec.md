@@ -14,7 +14,7 @@ An agent zone SHALL show, on one line directly above the prompt input, or as the
 - **THEN** the line reads `~/src/api`, `Explore`, `2 tasks`, and `main`, and is the dock's last row
 
 ### Requirement: The conversation menu
-The breadcrumb's conversation item SHALL always show, reading `Main conversation` or the shown subagent's name. While the session holds a subagent it SHALL be a button opening a menu of `Main conversation` and, under `Subagents`, each subagent below its parent, indented by depth, with its state, `Waiting for approval` for a conversation that isn't shown and holds a pending permission request, and the shown one checked. Choosing one SHALL show it. The item SHALL carry no badge.
+The breadcrumb's conversation item SHALL always show, reading `Main conversation` or the shown subagent's name. While the session holds a subagent it SHALL be a button opening a menu of `Main conversation` and, under `Subagents`, each subagent below its parent, indented by depth, with its state, `Waiting for approval` for a conversation that isn't shown and holds a pending permission request, and the shown one checked. Choosing one SHALL show it. The button SHALL carry a `waiting` badge while a permission request is pending that the shown conversation doesn't show, and none otherwise.
 
 #### Scenario: No subagents
 - **WHEN** the session has never had a subagent
@@ -30,7 +30,7 @@ The breadcrumb's conversation item SHALL always show, reading `Main conversation
 
 #### Scenario: Main waits while a subagent is shown
 - **WHEN** subagent `Explore` is shown and the main conversation asks permission
-- **THEN** the menu's `Main conversation` row says `Waiting for approval`, and the line shows no badge
+- **THEN** the menu's `Main conversation` row says `Waiting for approval`, and the conversation button shows a `waiting` badge until the request is answered
 
 ### Requirement: The tasks menu
 While the session holds a background task other than the agent's own turn, the breadcrumb SHALL end in a button reading how many run or are paused (`1 task`, `2 tasks`), or `Tasks` when none does. Its menu SHALL list the tasks with their states under a heading per owning conversation, the main one first. Choosing a task SHALL show the conversation that owns it and open the task's sheet, which SHALL name that conversation.
@@ -270,7 +270,7 @@ The git row SHALL be absent for a directory that isn't in a repository, for a ho
 **Migration**: Each half of the old menu is a button on the dock's line.
 
 ### Requirement: Attention crosses conversations
-**Reason**: A subagent's request shows in the main conversation, and the breadcrumb carries no badge; see "A subagent's request in the main conversation" and "The conversation menu".
+**Reason**: A subagent's request shows in the main conversation, and the breadcrumb's badge moves to the conversation button; see "A subagent's request in the main conversation" and "The conversation menu".
 **Migration**: None.
 
 ### Requirement: The git row's place
