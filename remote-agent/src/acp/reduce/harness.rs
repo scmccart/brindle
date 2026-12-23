@@ -1,5 +1,5 @@
 use brindle_remote_protocol::serde_json::{self, json};
-use brindle_transcript::{Activity, AgentTurn, Continuation, LoginKind, SendingHow, StopReason, ToolItem};
+use brindle_transcript::{Activity, AgentTurn, ChildState, Continuation, LoginKind, SendingHow, StopReason, ToolItem};
 
 use super::list::Page;
 use super::*;
@@ -33,12 +33,23 @@ pub(super) struct Agent {
     pub(super) greeting: Option<Greeter>,
 }
 
+/// The first subagent whose record reads blocked with no request of its own
+/// waiting, or the other way round: an ended one with a request waiting is
+/// one.
+pub(in crate::acp) fn blocked_apart(s: &AgentSession) -> Option<(brindle_transcript::ThreadId, ChildState)> {
+    let apart = |child: &&brindle_transcript::Child| {
+        (child.state == ChildState::Blocked) != s.rpc.child_waiting(child.thread).next().is_some()
+    };
+    s.transcript.children().iter().find(apart).map(|child| (child.thread, child.state.clone()))
+}
+
 /// What holds of every subagent's log after a step (OpenSpec change
 /// `agents-breadcrumb-menus`, decision 5): it is within its size's limit,
 /// at most four are full, the requests it shows pending are the ones
-/// awaited, and nothing the session keeps points at an entry or an item a
-/// trim or a cut took.
+/// awaited, its record reads blocked exactly while one waits, and nothing
+/// the session keeps points at an entry or an item a trim or a cut took.
 pub(in crate::acp) fn check_children(s: &AgentSession) {
+    assert_eq!(blocked_apart(s), None, "a subagent's record and its waiting requests differ");
     for Announced { thread, log, .. } in s.children.all() {
         assert_eq!(
             log.book.tools,

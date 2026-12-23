@@ -152,8 +152,8 @@ An agent zone SHALL group each run of two or more consecutive steps of one turn 
 - **THEN** the conversation shows a group `Took 2 steps` holding both start lines, then the answer
 
 ### Requirement: A subagent no call is linked to
-A subagent no call is linked to SHALL have its start line in its parent's conversation, at the place the agent announced it, and SHALL also be reached from the background-work menu and Next Subagent.
+A subagent no call is linked to SHALL have its start line in its parent's conversation, at the place the agent announced it, and SHALL also be reached from the conversation menu and Next Subagent.
 
 #### Scenario: A subagent no call is linked to
 - **WHEN** subagent `Explore` runs and no call in the main conversation is linked to it
-- **THEN** the main conversation shows `Explore`'s start line, and the background-work menu lists it
+- **THEN** the main conversation shows `Explore`'s start line, and the conversation menu lists it

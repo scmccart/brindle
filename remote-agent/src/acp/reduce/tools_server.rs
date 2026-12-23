@@ -295,6 +295,7 @@ impl AgentSession {
             | Input::Quota(_)
             | Input::Login(_)
             | Input::Spent(_)
+            | Input::CutUnanswered(_)
             | Input::ToolSeen { .. }
             | Input::ToolSent(_)
             | Input::ToolLooked { .. } => false,

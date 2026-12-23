@@ -1851,6 +1851,12 @@ impl TestClient {
         }
     }
 
+    /// How many `GIT`s came while the test waited for something else, and
+    /// are kept for [`TestClient::git_reply`].
+    pub fn kept_git_answers(&self) -> usize {
+        self.backlog.iter().filter(|message| matches!(message, ToClient::Git(_))).count()
+    }
+
     /// `GIT_STATUS` for `dir` and its answer's state.
     pub fn git_status(&mut self, dir: &str) -> Result<client::GitState, client::ErrorMessage> {
         let req = self.send_git_status(dir);

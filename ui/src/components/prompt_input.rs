@@ -891,6 +891,30 @@ impl PromptInput {
         cx.notify();
     }
 
+    /// The owner sent the draft: [`PromptInput::take_handed`] takes it out
+    /// once it is accepted.
+    pub fn hand_over(&mut self, cx: &mut Context<Self>) {
+        self.area.update(cx, |area, _| area.hand_over());
+    }
+
+    /// Takes the draft last handed over out, and leaves what was typed
+    /// since as the person has it ([`TextArea::take_handed`]).
+    pub fn take_handed(&mut self, cx: &mut Context<Self>) {
+        self.area.update(cx, |area, cx| area.take_handed(cx));
+        cx.notify();
+    }
+
+    /// Puts a prompt that wasn't sent back: before the draft on a line of
+    /// its own, or as the draft when there is none.
+    pub fn put_back(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.text(cx).is_empty() {
+            return self.set_text(text, cx);
+        }
+        let line = format!("{text}\n");
+        self.area.update(cx, |area, cx| area.put_before(&line, cx));
+        cx.notify();
+    }
+
     /// Replaces the draft with the cursor at byte `cursor` (an owner's
     /// suggestion written in).
     pub fn set_text_at(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {

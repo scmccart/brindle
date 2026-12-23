@@ -41,9 +41,19 @@ impl Gallery {
                         ])
                         .badge(0, Badge::destructive("waiting")),
                     )
+                    // A menu item (G41) in a trail that stays one row:
+                    // the conversation's button, as a zone's line draws it.
+                    .child(
+                        Breadcrumb::new("trail-menu", [
+                            BreadcrumbItem::link("~/src/api", |_, _| {}),
+                            BreadcrumbItem::Menu(self.crumb_menu.clone()),
+                        ])
+                        .one_line(),
+                    )
                     .on_children_prepainted(move |bounds, _, _| {
                         let mut records = records.borrow_mut();
-                        let names = ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep", "breadcrumb:waiting"];
+                        let names =
+                            ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep", "breadcrumb:waiting", "breadcrumb:menu"];
                         for (name, bounds) in names.into_iter().zip(bounds) {
                             records.insert(name.to_string(), bounds);
                         }
@@ -83,5 +93,115 @@ pub(crate) async fn text_paints_inside_its_box(c: &mut Checker) -> Check {
             ensure!(inked > 0, "{name} {bounds:?}: no ink 28-50px along its middle line, its text isn't across");
         }
     }
+    Ok(())
+}
+
+/// The menu item's button label: a conversation's name, as the line shows it.
+pub(crate) const CRUMB_MENU_LABEL: &str = "code-reviewer";
+
+/// The breadcrumb's menu: Main, a label, then a subagent and its child,
+/// each a level further in (`MenuItem::indent`, G40).
+pub(crate) fn crumb_entries() -> Vec<MenuEntry> {
+    vec![
+        MenuItem::new("Main conversation").checked(true).into(),
+        MenuEntry::Label("Subagents".into()),
+        MenuItem::new("Explore").description("running").into(),
+        MenuItem::new("Explore").indent(1).description("running").into(),
+        MenuItem::new("Explore").indent(2).description("running").into(),
+    ]
+}
+
+/// The breadcrumb menu's button is as wide as the helper an owner fits a
+/// row by says, for the font in use: `Button::trailing_icon_width` (the
+/// text system's measure) against the width the button was drawn at.
+pub(crate) async fn crumb_button_width_is_measured(c: &mut Checker) -> Check {
+    c.reveal("breadcrumb:menu").await?;
+    let measured = c.with(|_, window, cx| {
+        Button::trailing_icon_width(CRUMB_MENU_LABEL, ButtonVariant::Ghost, ButtonSize::Sm, window, cx)
+    })?;
+    let trigger = dropdown_trigger(c, Which::Crumb)?;
+    ensure!(
+        close_to(trigger.size.width, measured),
+        "the menu's button is drawn {:?} wide, the measure says {measured:?}",
+        trigger.size.width
+    );
+    // The trail's own join and text measure the other parts of a row.
+    let join = c.with(|_, window, _| brindle_ui::breadcrumb_join_width(window))?;
+    let link = c.with(|_, window, cx| brindle_ui::breadcrumb_text_width("~/src/api", window, cx))?;
+    // The trail sits in a column that stretches it; where the menu's
+    // button starts is what the link and the join measured say.
+    let trail = c.recorded("breadcrumb:menu")?;
+    let start = trigger.left() - trail.left();
+    let measured_start = link + join;
+    ensure!(
+        (start - measured_start).abs() <= px(2.),
+        "the button starts {start:?} into the trail, the link and the join measured {measured_start:?}"
+    );
+    Ok(())
+}
+
+/// Enter, space and down on the menu item's button open its menu below
+/// it, highlighting nothing; escape closes it and gives focus back.
+pub(crate) async fn crumb_menu_keys(c: &mut Checker) -> Check {
+    c.reveal("breadcrumb:menu").await?;
+    let handle = c.handle("crumb-menu-trigger")?;
+    let trigger = dropdown_trigger(c, Which::Crumb)?;
+    for key in ["enter", "space", "down"] {
+        c.focus("crumb-menu-trigger").await?;
+        c.key(key).await?;
+        ensure!(c.layers()? == 1 && open_menu(c, Which::Crumb)?.is_some(), "{key} on the button didn't open the menu");
+        c.tick().await;
+        let highlight = menu_highlight(c, Which::Crumb)?;
+        ensure!(highlight.is_none(), "{key}: the menu opened highlighting {highlight:?}");
+        let bounds = menu_bounds(c, Which::Crumb)?;
+        ensure!(
+            close_to(bounds.left(), trigger.left()) && bounds.top() > trigger.bottom(),
+            "{key}: the menu {bounds:?} isn't below the button {trigger:?}, aligned to its start"
+        );
+        c.key("escape").await?;
+        ensure!(c.layers()? == 0, "escape after {key} didn't close the menu");
+        ensure!(c.focused(&handle)?, "escape after {key} didn't give focus back to the button");
+    }
+    Ok(())
+}
+
+/// Each level of a nested item starts further in by the step the item
+/// says, for the root size in use: the first inked column of the same
+/// word at levels 0, 1 and 2 is `indent_padding` rems further each time.
+pub(crate) async fn crumb_menu_indents_by_depth(c: &mut Checker) -> Check {
+    c.reveal("breadcrumb:menu").await?;
+    c.focus("crumb-menu-trigger").await?;
+    c.key("enter").await?;
+    ensure!(open_menu(c, Which::Crumb)?.is_some(), "enter didn't open the menu");
+    // Pixels are read once the menu has faded in.
+    c.faded_in().await;
+    let rem = c.with(|_, window, _| window.rem_size())?;
+    let mut starts = Vec::new();
+    for ix in [2usize, 3, 4] {
+        let row = entry_bounds(c, Which::Crumb, ix)?;
+        // The row's first line: its text's ink starts where its padding ends.
+        // Several lines across the label's text, an x-height among them
+        // whatever the font; the least first inked column is the start.
+        let mut first = None;
+        for dy in [14., 17., 20.] {
+            let line = row.top() + px(dy);
+            let bg = c.pixel(point(row.right() - px(2.), line)).await?;
+            let points: Vec<_> = (0..120).map(|i| point(row.left() + px(4. + i as f32), line)).collect();
+            let pixels = c.pixels(&points).await?;
+            if let Some(at) = pixels.iter().position(|p| *p != bg) {
+                first = Some(first.map_or(at, |least: usize| least.min(at)));
+            }
+        }
+        let Some(first) = first else {
+            fail!("no ink on entry {ix} {row:?}'s first lines");
+        };
+        starts.push(px(first as f32));
+    }
+    let step = rem * (brindle_ui::indent_padding(2) - brindle_ui::indent_padding(1));
+    for pair in starts.windows(2) {
+        let moved = pair[1] - pair[0];
+        ensure!((moved - step).abs() <= px(2.), "a level starts {moved:?} further in, the step is {step:?} ({starts:?})");
+    }
+    c.key("escape").await?;
     Ok(())
 }

@@ -292,8 +292,9 @@ impl Step<'_> {
     /// log's first, relayed entry when sent; one already announced (a
     /// repeat, or a resumed generation `BASE:generation:N` of a held base,
     /// `agents-subagent-spawn-line` decision 3a) keeps its first name,
-    /// takes the new task and runs again (decision 3b); a generation of a
-    /// base that isn't held keeps nothing.
+    /// takes the new task and runs again (decision 3b), or stays blocked
+    /// while a request of its own waits; a generation of a base that isn't
+    /// held keeps nothing.
     pub(super) fn subagent_spawned(&mut self, from: Thread, form: SpawnForm) {
         if !usable_session(&form.child) {
             return;
@@ -310,16 +311,18 @@ impl Step<'_> {
             let Some(held) = self.s.transcript.child(thread) else {
                 return;
             };
-            let child = Child {
-                task,
-                state: ChildState::Running,
-                ..held.clone()
+            // One with a request still waiting on a person stays blocked: the
+            // record, the log's turn, and the requests held say one thing.
+            let (state, turn) = match self.s.rpc.child_waiting(thread).next() {
+                Some(_) => (ChildState::Blocked, TurnState::Blocked),
+                None => (ChildState::Running, TurnState::Working),
             };
+            let child = Child { task, state, ..held.clone() };
             self.set_child(child);
             if let Some(announced) = self.s.children.announced_mut(thread) {
                 announced.ended = None;
             }
-            self.child_turn(thread, TurnState::Working);
+            self.child_turn(thread, turn);
             return;
         }
         // A generation is its base's continuation: with no base held it is
@@ -701,6 +704,14 @@ impl Step<'_> {
             self.set_child(child);
             self.child_turn(thread, TurnState::Blocked);
         }
+    }
+
+    /// Whether child `thread` has ended, so it asks for nothing.
+    pub(super) fn child_ended(&self, thread: ThreadId) -> bool {
+        self.s.transcript.child(thread).is_some_and(|child| match child.state {
+            ChildState::Ended { .. } => true,
+            ChildState::Running | ChildState::Blocked => false,
+        })
     }
 
     /// With nothing of child `thread`'s left waiting on a person, a blocked

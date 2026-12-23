@@ -35,12 +35,20 @@ mod message;
 /// `agents-git-status`, task 5.1).
 mod git;
 
+/// The context card and the git row's card take the pointer from what
+/// they are drawn over.
+mod hover_card;
+
 /// A table's copy buttons and the two palette commands (OpenSpec change
 /// `agents-table-copy`, tasks 2.1 and 4.1).
 mod tables;
+
 /// Lists in the prompt input: enter, ctrl-enter, tab and shift-tab
 /// (OpenSpec change `agents-prompt-list-editing`, tasks 3.1 and 3.2).
 mod list;
+
+/// What is typed or attached before a prompt is answered (issue #337).
+mod in_flight;
 
 struct Fixture {
     zone: Zone,
@@ -544,6 +552,9 @@ fn every_focus_line_word_parses_as_its_stops_name() {
         AgentStop::Permission(2, "allow-once".into()),
         AgentStop::Failure(3, FailureWord::Retry),
         AgentStop::Failure(3, FailureWord::NewConversation),
+        AgentStop::Ask(1, 2, "allow-once".into()),
+        AgentStop::ConversationMenu,
+        AgentStop::TasksMenu,
         AgentStop::Git,
         AgentStop::Sheet,
         AgentStop::SheetClose,
@@ -574,6 +585,45 @@ fn enter_during_a_turn_queues_and_with_the_slot_taken_keeps_the_text() {
     assert!(f.calls().is_empty(), "the slot is taken");
     assert_eq!(f.draft(), "third");
     assert_eq!(f.reason().as_ref().map(SharedString::as_ref), Some(crate::agent::model::ALREADY_QUEUED));
+}
+
+/// Issue #337: the core sends a prompt's `turn=working` before its answer,
+/// so a person who saw the turn start may type the next prompt, and press
+/// enter, before the last one is answered. That enter sends nothing, since
+/// one prompt goes at a time, but what was typed since, and a file attached
+/// since, stay in the input when the answer takes the sent prompt out of
+/// it, and the next enter queues them.
+#[test]
+fn what_is_typed_and_attached_before_a_prompts_answer_stays_when_the_answer_comes() {
+    use crate::agent::model::Draft;
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let attach = |f: &mut Fixture, name: &'static str| {
+        f.zone.agent.update(f.cx, |agent, cx| agent.attach_draft(Draft::link(name), name, cx));
+        f.settle();
+    };
+    attach(&mut f, "sent.rs");
+    f.cx.simulate_input("two");
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.calls().len(), 1, "sent");
+    f.feed(&[working()]);
+    f.cx.simulate_input("three");
+    attach(&mut f, "next.rs");
+    f.cx.simulate_keystrokes("enter");
+    assert!(f.calls().is_empty(), "the last prompt isn't answered yet");
+
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    assert_eq!(f.draft(), "three", "only the prompt taken left the input");
+    let attached: Vec<String> = f.view.read_with(f.cx, |view, cx| {
+        view.prompt.read(cx).attachments().iter().map(|item| item.name.to_string()).collect()
+    });
+    assert_eq!(attached, ["next.rs"]);
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.calls().len(), 1, "queued");
+    f.zone.sink.reply(2, Ok(()));
+    f.settle();
+    assert_eq!(f.draft(), "");
 }
 
 /// `agents-prompt-context` 6.1: the draft's items show in the prompt
@@ -2825,9 +2875,13 @@ fn the_breadcrumb_above_the_prompt_says_where_the_session_works() {
     assert_eq!((root.0.as_ref(), root.1.as_ref()), ("~/src/api", full.as_str()));
     assert!(f.cx.debug_bounds("breadcrumb-item-0").is_some(), "drawn while starting");
     f.feed(&[ready()]);
+    // The directory, then the conversation: a page until a subagent starts
+    // (`agents-breadcrumb-menus`, decision 1).
     assert!(f.cx.debug_bounds("breadcrumb-item-0").is_some(), "the directory");
-    assert!(f.cx.debug_bounds("breadcrumb-item-1").is_none(), "the only item");
-    assert!(f.cx.debug_bounds("breadcrumb-separator-0").is_none(), "no separator");
+    assert!(f.cx.debug_bounds("breadcrumb-item-1").is_some(), "the main conversation");
+    assert!(f.cx.debug_bounds("breadcrumb-item-2").is_none(), "no tasks button without a task");
+    assert!(f.cx.debug_bounds("breadcrumb-separator-0").is_some(), "one separator between them");
+    assert!(f.cx.debug_bounds("breadcrumb-separator-1").is_none());
     assert!(f.cx.debug_bounds("prompt-place-text").is_none(), "nothing in the prompt input");
     let (trail, prompt) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-prompt-drop"));
     assert!(trail.bottom() <= prompt.top(), "above the input: {trail:?} {prompt:?}");
@@ -2837,6 +2891,97 @@ fn the_breadcrumb_above_the_prompt_says_where_the_session_works() {
         agent.model().wait_text(&agent.offer(cx), &links::plan_here, wall_now())
     });
     assert!(line.contains(&format!(" cwd={full:?}")), "{line}");
+}
+
+/// The directory's full path is a tooltip over the directory alone: resting
+/// the pointer on it shows the path, and on the conversation's menu button
+/// shows none.
+#[test]
+fn the_full_path_is_the_directorys_tooltip_alone() {
+    use crate::test_support::a11y::A11yTree;
+    use brindle_ui::a11y::Role;
+    let (mut f, dir) = in_home_dir(&["src", "api"]);
+    let full = dir.to_string_lossy().into_owned();
+    f.feed(&[ready(), added(1, user("go")), super::tests::background::child_named(1, "Explore", crate::agent::transcript::ChildState::Running)]);
+    f.cx.run_until_parked();
+    let away = gpui::point(px(1.), px(600.));
+    crate::test_support::a11y::activate(f.cx);
+    let rest_on = |f: &mut Fixture, selector: &'static str| {
+        let at = f.cx.debug_bounds(selector).expect("drawn").center();
+        f.cx.simulate_mouse_move(away, None, Modifiers::none());
+        f.cx.run_until_parked();
+        f.cx.simulate_mouse_move(at, None, Modifiers::none());
+        f.cx.executor().advance_clock(Duration::from_millis(800));
+        f.cx.run_until_parked();
+        f.cx.update(|window, _| window.refresh());
+        A11yTree::read(f.cx).try_find(Role::Tooltip, &full).is_some()
+    };
+    assert!(rest_on(&mut f, "breadcrumb-item-0"), "the directory shows its full path");
+    assert!(!rest_on(&mut f, "breadcrumb-item-1"), "the conversation's button shows none");
+}
+
+/// The spec's "the tooltips SHALL still hold every detail": in a narrow zone
+/// the conversation button's tooltip has the shown subagent's whole name,
+/// after the directory's path once the directory left the line, the tasks
+/// button's its words, and the button's name for assistive technology is
+/// whole at any width. Wide, neither has a tooltip, nor over an open menu.
+#[test]
+fn what_a_narrow_line_drops_is_in_its_tooltips() {
+    use super::tests::background::{child_named, task};
+    use crate::agent::model::Shown;
+    use crate::agent::transcript::{ChildState, TaskState, ThreadId};
+    use crate::test_support::a11y::A11yTree;
+    use brindle_ui::a11y::Role;
+    let name = "a-subagent-with-a-remarkably-long-name-indeed";
+    let (mut f, dir) = in_home_dir(&["src", "api"]);
+    let full = dir.to_string_lossy().into_owned();
+    f.feed(&[ready(), added(1, user("go")), child_named(1, name, ChildState::Running)]);
+    f.feed(&[Event::Task { task: task("t1", None, TaskState::Running) }, Event::Task { task: task("t2", None, TaskState::Running) }]);
+    f.zone.agent.update(f.cx, |agent, cx| agent.show(Shown::Child(ThreadId(1)), cx));
+    crate::test_support::a11y::activate(f.cx);
+    let tooltip = |f: &mut Fixture, button: &str| {
+        let at = f.hit_or_panic(button);
+        f.cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::none());
+        f.cx.run_until_parked();
+        f.cx.simulate_mouse_move(at, None, Modifiers::none());
+        f.cx.executor().advance_clock(Duration::from_millis(800));
+        f.cx.run_until_parked();
+        f.cx.update(|window, _| window.refresh());
+        let tree = A11yTree::read(f.cx);
+        assert!(tree.try_find(Role::Button, name).is_some(), "the whole name: {}", tree.outline());
+        tree.with_role(Role::Tooltip).first().map(|node| node.name().to_string())
+    };
+    let sized = |f: &mut Fixture, width: f32| {
+        f.cx.simulate_resize(gpui::size(px(width), px(480.)));
+        f.settle();
+        f.settle();
+        f.view.read_with(f.cx, |view, _| view.line_kept.borrow().clone()).expect("measured").fit
+    };
+    assert_eq!(sized(&mut f, 1200.).conversation_max, None, "whole");
+    assert_eq!(tooltip(&mut f, "breadcrumb-conversation"), None);
+    assert_eq!(tooltip(&mut f, "breadcrumb-tasks"), None);
+    // The name cut, the directory still there; then with no room for it.
+    let mut seen = Vec::new();
+    for width in (100..=600).rev().step_by(20) {
+        let fit = sized(&mut f, width as f32);
+        if fit.conversation_max.is_none() || seen.contains(&fit.dir) {
+            continue;
+        }
+        seen.push(fit.dir);
+        let want = if fit.dir == DirFit::Gone { format!("{full} › {name}") } else { name.to_string() };
+        assert_eq!(tooltip(&mut f, "breadcrumb-conversation"), Some(want), "{width}px");
+        assert!(fit.tasks_short);
+        assert_eq!(tooltip(&mut f, "breadcrumb-tasks").as_deref(), Some("2 tasks"), "{width}px");
+    }
+    assert_eq!(seen, [DirFit::Short, DirFit::Gone], "both widths were reached");
+    f.press("breadcrumb-conversation");
+    let at = f.hit_or_panic("breadcrumb-conversation");
+    f.cx.simulate_mouse_move(at, None, Modifiers::none());
+    f.cx.executor().advance_clock(Duration::from_millis(800));
+    f.cx.run_until_parked();
+    f.cx.update(|window, _| window.refresh());
+    let tree = A11yTree::read(f.cx);
+    assert!(tree.with_role(Role::Menu).len() == 1 && tree.with_role(Role::Tooltip).is_empty(), "{}", tree.outline());
 }
 
 /// `agents-zone-breadcrumb`'s "Below a suggestion", as ghost text has it
