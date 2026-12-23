@@ -260,7 +260,7 @@ When the turn a queued prompt waits for ends any other way than normally (stoppe
 - **THEN** the restored zone shows `next` as not sent, with its buttons
 
 ### Requirement: Sending a held prompt again, or discarding it
-The held row's send-again button and the `agent_resend` action SHALL send the held prompt: at once when the agent is ready and no turn runs, else queued again behind the running turn. Its discard button and `agent_unqueue` SHALL discard it. A new prompt sent while one is held and no turn runs SHALL be sent, leaving the held one held. When the agent isn't ready, send-again SHALL be unavailable; once the session has ended, discard SHALL only clear the row.
+The held row's send-again button and the `agent_resend` action SHALL send the held prompt: at once when the agent is ready and no turn runs, once the turn has ended when it is being stopped, else queued again behind the running turn. Its discard button and `agent_unqueue` SHALL discard it. A new prompt sent while one is held and no turn runs SHALL be sent, leaving the held one held. When the agent isn't ready, send-again SHALL be unavailable; once the session has ended, discard SHALL only clear the row.
 
 #### Scenario: Send again when idle
 - **WHEN** `next` is held, no turn runs, and the user presses the row's send-again button
@@ -269,6 +269,10 @@ The held row's send-again button and the `agent_resend` action SHALL send the he
 #### Scenario: Send again during a turn
 - **WHEN** `next` is held, the user sends `other`, and while that turn runs presses send-again
 - **THEN** the row shows `next` as queued, and it is sent when the `other` turn ends normally
+
+#### Scenario: Send again while the turn is stopping
+- **WHEN** the user stops the turn, which holds `next`, and presses send-again before the agent has ended the turn
+- **THEN** the row reads `Sending…`, and `next` is sent once the turn has ended
 
 #### Scenario: A new prompt beside a held one
 - **WHEN** `next` is held, no turn runs, and the user types `other` and presses enter

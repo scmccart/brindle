@@ -154,7 +154,7 @@ When the turn a prompt waits for, not being sent now, ends any other way than `e
 - **THEN** the client is told the prompt is held because the agent stopped, then the agent's exit, and the agent never receives it
 
 ### Requirement: A held prompt is sent again or discarded by the client
-A client attached to an agent session SHALL be able to send a held prompt again: with no turn running and the agent ready it is sent as a new turn, while a turn runs it waits again, and while the agent isn't ready the request is refused. A client SHALL be able to discard a waiting or held prompt, which empties the slot. Either request with no fitting prompt in the slot SHALL be refused with an error. A new prompt with no turn running SHALL be sent and leave a held prompt held.
+A client attached to an agent session SHALL be able to send a held prompt again: with no turn running and the agent ready it is sent as a new turn, while a turn runs it waits again, and while the agent isn't ready the request is refused. Sent again while the turn is being cancelled, it SHALL be sent once that turn ends in any way with the agent ready, and that end SHALL NOT hold it again. A client SHALL be able to discard a waiting or held prompt, which empties the slot. Either request with no fitting prompt in the slot SHALL be refused with an error. A new prompt with no turn running SHALL be sent and leave a held prompt held.
 
 #### Scenario: Sent again when idle
 - **WHEN** a prompt is held, no turn is running, and the client sends it again
@@ -163,6 +163,10 @@ A client attached to an agent session SHALL be able to send a held prompt again:
 #### Scenario: Sent again during a turn
 - **WHEN** a prompt is held, the client starts a new turn with another prompt, then sends the held one again
 - **THEN** the held prompt waits, and the agent receives it after the new turn ends with `end_turn`
+
+#### Scenario: Sent again while the turn is stopping
+- **WHEN** a cancel holds the waiting prompt, the client sends it again before the agent has answered the running prompt, and that turn then ends with stop reason `cancelled`
+- **THEN** the agent receives the held prompt once, after the turn's end, and it isn't held again
 
 #### Scenario: Discarded
 - **WHEN** a client discards a waiting prompt, and the turn then ends with `end_turn`
