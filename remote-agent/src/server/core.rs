@@ -801,7 +801,7 @@ mod tests {
 
     /// A core in a fresh directory that runs, as far as its peer check is
     /// concerned, as `identity`.
-    fn core_as(temp: &TempDir, identity: Identity) -> Core<Loop> {
+    pub(in crate::server::core) fn core_as(temp: &TempDir, identity: Identity) -> Core<Loop> {
         let paths = Paths::new(&temp.0).unwrap();
         let Claim::Core(lock) = claim(&paths).unwrap() else {
             panic!("another core holds the lock");

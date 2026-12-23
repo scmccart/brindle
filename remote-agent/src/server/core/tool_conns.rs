@@ -50,8 +50,8 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(15);
 /// was told and close.
 const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 
-/// How many connections may be closing at once. One past it is closed
-/// without the wait.
+/// How many connections may be closing at once. For one past it, the oldest
+/// isn't waited for any longer.
 const MAX_CLOSING: usize = 64;
 
 /// Where a checkpoint ends in what a holder is sent: it, and the count of
@@ -253,9 +253,24 @@ impl<L: EventLoop> Core<L> {
     /// without waiting for it here: the other side reads what is queued,
     /// then the end, even with bytes of its own still unread, which closing
     /// at once would turn into a reset (`process R10`).
+    ///
+    /// Past [`MAX_CLOSING`] an older one is dropped for it
+    /// ([`tools::makes_room`]), never this one: it hasn't been told yet, and
+    /// may be an ordinary client's, or have a call's answer.
     pub(super) fn close_refused(&mut self, token: Token, conn: Conn) {
         if self.closing.len() >= MAX_CLOSING {
-            return self.drop_source(token);
+            let leaving = |closing: &Closing| tools::Leaving {
+                told: closing.conn.written() == closing.conn.queued_end(),
+                until: closing.until,
+            };
+            if let Some(oldest) = tools::makes_room(self.closing.iter().map(|(&token, closing)| (token, leaving(closing)))) {
+                // What it sent since is read first: unread, it would turn
+                // the end into a reset.
+                self.tend_closing(oldest);
+                if self.closing.remove(&oldest).is_some() {
+                    self.drop_source(oldest);
+                }
+            }
         }
         self.sources.insert(token, Source::Closing);
         // Its interest is what it was registered with, or modified to since;
@@ -320,5 +335,106 @@ fn queue_or_log(conn: &mut Conn, message: &CoreToTool) {
     match message.encode() {
         Ok(frame) => conn.queue(&frame),
         Err(failure) => log!("can't answer a tool's connection: {failure}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brindle_remote_protocol::client::{self, Hello, ToClient, ToCore};
+    use brindle_remote_protocol::tools::OVER;
+
+    use super::*;
+    use crate::server::core::LISTENER;
+    use crate::server::core::tests::core_as;
+    use crate::server::dir::tests::TempDir;
+    use crate::server::event_loop::{Event, Loop};
+    use crate::server::platform::listen::{self, Identity};
+    use crate::test_support::limit;
+
+    /// A core that takes connections, turned by the test.
+    struct Test {
+        core: Core<Loop>,
+        events: Vec<Event>,
+        _temp: TempDir,
+    }
+
+    impl Test {
+        fn new(tag: &str) -> Self {
+            let temp = TempDir::new(tag);
+            let core = core_as(&temp, Identity::own());
+            let mut test = Self { core, events: Vec::new(), _temp: temp };
+            test.core.discover(true);
+            test.turn_until("taking connections", |core| core.lifecycle.accepting().then_some(()));
+            test
+        }
+
+        /// Turns the core until `done` gives something. A closing connection
+        /// has no time limit here, so only its other side ends it.
+        fn turn_until<T>(&mut self, what: &str, mut done: impl FnMut(&mut Core<Loop>) -> Option<T>) -> T {
+            let deadline = Instant::now() + limit(Duration::from_secs(10));
+            loop {
+                if let Some(value) = done(&mut self.core) {
+                    return value;
+                }
+                assert!(Instant::now() < deadline, "never happened: {what}");
+                self.core.turn(&mut self.events, Duration::from_millis(5)).unwrap();
+                for closing in self.core.closing.values_mut() {
+                    closing.until += Duration::from_secs(3600);
+                }
+            }
+        }
+
+        /// A connection that opened with `frame`, and what it was told: one
+        /// message, and then the end.
+        fn refused(&mut self, frame: &Frame) -> (Conn, Frame) {
+            let stream = listen::connect(&self.core.paths.endpoint).unwrap();
+            let mut peer = Conn::new(stream).unwrap();
+            peer.queue(frame);
+            let mut told = None;
+            self.turn_until("the refusal's end", |_| {
+                peer.flush().unwrap();
+                let ended = peer.read_available().unwrap();
+                told = told.take().or_else(|| peer.next_frame().unwrap());
+                ended.then_some(())
+            });
+            (peer, told.expect("closed without a word"))
+        }
+    }
+
+    /// The hello of a tool process that no session knows.
+    fn hello() -> Frame {
+        let hello = ToolHello { min: 1, max: 1, token: ToolToken::new([7; 16]), build: String::new() };
+        ToolToCore::Hello(hello).encode().unwrap()
+    }
+
+    /// However many refused connections are held open by their other side,
+    /// the next one is told why it is refused, and so is an ordinary client.
+    /// What was told and has gone leaves nothing behind.
+    #[test]
+    fn a_refused_connection_is_told_why_whatever_others_hold_open() {
+        let mut test = Test::new("tools-closing");
+        let mut held = Vec::new();
+        for n in 0..MAX_CLOSING + 8 {
+            let (peer, told) = test.refused(&hello());
+            assert_eq!(CoreToTool::decode(&told).unwrap(), CoreToTool::error(OVER), "{n}");
+            held.push(peer);
+            assert!(test.core.closing.len() <= MAX_CLOSING, "{n}");
+        }
+        let ahead = Hello { min: 98, max: 99, client_version: "test".into(), client_token: "a".into(), linger_secs: 0, process_info: false };
+        let (client, told) = test.refused(&ToCore::Hello(ahead).encode().unwrap());
+        let ToClient::Error(told) = ToClient::decode(&told).unwrap() else {
+            panic!("{told:?}");
+        };
+        let client::VersionRange { min, max } = client::PROTOCOLS;
+        assert_eq!(told.message, format!("no common protocol version: offered 98–99, supported {min}–{max}"));
+
+        // The client goes, as an ordinary one does at once, and its
+        // connection with it; then the held ones. (A pipe is let go as soon
+        // as it was told, whoever holds its other end.)
+        drop(client);
+        test.turn_until("the client's end", |core| (core.closing.len() < MAX_CLOSING).then_some(()));
+        drop(held);
+        test.turn_until("every other end", |core| core.closing.is_empty().then_some(()));
+        assert_eq!(test.core.sources.keys().copied().collect::<Vec<_>>(), [LISTENER]);
     }
 }

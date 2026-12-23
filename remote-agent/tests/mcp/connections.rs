@@ -2,6 +2,8 @@
 // whatever order (OpenSpec change `agents-mcp-server`, task 4.3). Any
 // program of the user's can be at the other end.
 
+use brindle_remote_protocol::tools::{FileAnswer, ToolSent};
+
 use super::*;
 
 /// Every message a client has sent in a recorded transcript of the client
@@ -234,6 +236,48 @@ fn a_flood_holds_up_nobody() {
     }
     let answer = refused_flood(&server);
     assert_eq!(answer, OVER);
+    client.list();
+}
+
+/// Refused connections that a program with no token holds open, more than the
+/// core keeps closing at once: each was told why, and so are an ordinary
+/// client of another version and an agent whose files were taken.
+#[test]
+fn connections_held_open_cost_nobody_their_answer() {
+    let (mut dir, mut client) = agent_core("mcp-held", &[]);
+    let (id, server) = zone(&mut dir, &mut client);
+    let file = dir.file("a.png", b"x");
+    let mut mcp = server.start();
+    #[cfg(target_os = "linux")]
+    let open_files = |core: u32| fs::read_dir(format!("/proc/{core}/fd")).unwrap().count();
+    #[cfg(target_os = "linux")]
+    let before = open_files(client.core_pid());
+
+    let hold = || {
+        let mut tool = Tool::hello(&server.endpoint, NO_ONES);
+        assert_eq!(tool.refused(), OVER);
+        tool
+    };
+    let mut held: Vec<Tool> = (0..80).map(|_| hold()).collect();
+    let mut call = Tool::welcomed(&server.endpoint, &server.token);
+    call.send_call(1, &[&file]);
+    let shown = CoreToTool::Sent(ToolSent::new(vec![FileAnswer::Shown]).unwrap());
+    assert_eq!(call.recv(), Some(shown));
+    held.extend((0..80).map(|_| hold()));
+    let ahead = client::Hello { min: 98, max: 99, client_version: "test".into(), client_token: "b".into(), linger_secs: 0, process_info: false };
+    let told = refused(&server.endpoint, &client::ToCore::Hello(ahead).encode().unwrap());
+    let ToClient::Error(told) = ToClient::decode(&told).unwrap() else {
+        panic!("{told:?}");
+    };
+    assert!(told.message.starts_with("no common protocol version: offered 98–99"), "{}", told.message);
+    held.extend((0..80).map(|_| hold()));
+    assert_eq!(mcp.sent(&[&file]), ("Shown: a.png".into(), false));
+    client.transcript_until(id, "has each file once", sent_entries(2));
+
+    // Nothing of them is left in the core once they have gone.
+    drop((held, call));
+    #[cfg(target_os = "linux")]
+    until("the core has closed them", TIMEOUT, || (open_files(client.core_pid()) <= before).then_some(()));
     client.list();
 }
 

@@ -88,6 +88,23 @@ pub fn greet<'a>(
     }
 }
 
+/// How a connection that is closing is getting on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Leaving {
+    /// Its socket or pipe has all it was told, which its other side can
+    /// then read even once the connection is dropped.
+    pub told: bool,
+    /// When it is dropped, whatever it does: the oldest's is the first.
+    pub until: Instant,
+}
+
+/// Which of the connections `closing` is dropped to make room for one more:
+/// the oldest of those that were told, else the oldest. So the one that
+/// comes last always gets its word.
+pub fn makes_room<T: Copy + Ord>(closing: impl IntoIterator<Item = (T, Leaving)>) -> Option<T> {
+    closing.into_iter().min_by_key(|(id, leaving)| (!leaving.told, leaving.until, *id)).map(|(id, _)| id)
+}
+
 /// When a session's calls were taken, oldest first: at most [`MAX_CALLS`],
 /// in the core's memory only, so a new core starts again.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -215,6 +232,16 @@ mod tests {
         let one = on(Some(start(1, &[])), None);
         assert!(greet(&hello(1), [(1, &one, MAX_CONNECTIONS - 1)]).is_ok());
         assert_eq!(greet(&hello(1), [(1, &one, MAX_CONNECTIONS)]), Err(Refused::Busy));
+    }
+
+    #[test]
+    fn the_oldest_that_was_told_makes_room() {
+        let now = Instant::now();
+        let leaving = |told, seconds| Leaving { told, until: now + Duration::from_secs(seconds) };
+        assert_eq!(makes_room::<u8>([]), None);
+        assert_eq!(makes_room([(1, leaving(true, 3)), (2, leaving(true, 2)), (3, leaving(false, 1))]), Some(2));
+        assert_eq!(makes_room([(1, leaving(false, 3)), (2, leaving(false, 2))]), Some(2), "none was told");
+        assert_eq!(makes_room([(5, leaving(true, 1)), (4, leaving(true, 1))]), Some(4));
     }
 
     #[test]
