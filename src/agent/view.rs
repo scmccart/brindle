@@ -999,6 +999,9 @@ pub struct AgentView {
     git_card: HoverCardState,
     git_timer: Option<gpui::Task<()>>,
     line_kept: Rc<RefCell<Option<LineKept>>>,
+    /// What the zone's code is highlighted with, and the job in line for it
+    /// (`agents-code-highlighting`, `view/highlights.rs`).
+    highlighting: Highlighting,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1110,7 +1113,7 @@ impl AgentView {
         });
         let sheet_view = cx.weak_entity();
         let sheet_scroller = cx.new(|cx| MessageScroller::new(0, move |ix, _, cx| render_sheet_item(&sheet_view, ix, cx), cx));
-        let (sub_view, sub_top, sub_told) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let (sub_view, sub_top, sub_told, sub_seen) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         let subagent_scroller = cx.new(|cx| {
             let mut scroller = MessageScroller::new(
                 0,
@@ -1127,6 +1130,10 @@ impl AgentView {
                             this.agent.update(cx, |agent, cx| agent.subagent_fetch_if_due(in_view, !in_view, cx));
                         })
                         .ok();
+                })
+                // The code in view is highlighted first.
+                .on_items_view(move |in_view, cx| {
+                    sub_seen.update(cx, |this, cx| this.highlight_view(Which::Subagent, in_view, cx)).ok();
                 })
         });
         // The line's two menus: ghost `sm` buttons that are stops of the
@@ -1248,6 +1255,16 @@ impl AgentView {
                 let id = cx.entity_id();
                 move |_, cx| Motion::want(id, false, cx)
             }),
+            // Nor start a highlight job it will not draw.
+            cx.on_release({
+                let id = cx.entity_id();
+                move |this, cx| {
+                    this.highlighting.close();
+                    if cx.has_global::<Highlighter>() {
+                        cx.global_mut::<Highlighter>().leave(id);
+                    }
+                }
+            }),
         ]);
         let mut this = Self {
             agent,
@@ -1316,6 +1333,7 @@ impl AgentView {
             git_card: HoverCardState::closed(Instant::now()),
             git_timer: None,
             line_kept,
+            highlighting: Highlighting::new(),
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -1535,6 +1553,7 @@ impl AgentView {
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
         };
         self.sheet_head = head;
+        let mut changed = true;
         if sheet != self.sheet_for {
             self.sheet_for = sheet;
             self.sheet_description = message_description(&items);
@@ -1550,6 +1569,13 @@ impl AgentView {
             self.sheet_description = message_description(&items);
             self.sheet_items = items;
             self.sheet_scroller.update(cx, |scroller, cx| scroller.splice(from..old, new - from, cx));
+        } else {
+            changed = false;
+        }
+        // What the sheet shows changed, or the open attachment's text did:
+        // its code is highlighted (`view/highlights.rs`).
+        if changed || self.attachment_changed(cx) {
+            self.highlight_sheet(cx);
         }
     }
 
@@ -1671,9 +1697,13 @@ impl AgentView {
                 | AttachedState::Gone(_)
                 | AttachedState::Undrawable => None,
             };
+            let lights = match (attachment, state) {
+                (Attachment::Text { id, .. }, AttachedState::Text { text, .. }) => self.attachment_lights(*id, text),
+                (Attachment::Text { .. } | Attachment::Image { .. } | Attachment::Link { .. }, _) => None,
+            };
             Sheet::new("agent-sheet", name.clone())
                 .description(description)
-                .children(attached_sheet_content(&name, state, picture, &code_font))
+                .children(attached_sheet_content(&name, state, picture, &code_font, lights))
         } else if let ZoneSheet::Tool { .. } = model.sheet() {
             // The head `sync_sheet` kept: the call's title, in the code
             // family for a command, and its summary or kind.
@@ -1978,11 +2008,14 @@ impl AgentView {
 
     fn on_update(&mut self, update: &AgentUpdate, cx: &mut Context<Self>) {
         match update {
-            AgentUpdate::Splices(splices) => self.scroller.update(cx, |scroller, cx| {
-                for splice in splices {
-                    scroller.splice(splice.range.clone(), splice.count, cx);
-                }
-            }),
+            AgentUpdate::Splices(splices) => {
+                self.scroller.update(cx, |scroller, cx| {
+                    for splice in splices {
+                        scroller.splice(splice.range.clone(), splice.count, cx);
+                    }
+                });
+                self.highlight_splices(Which::Main, splices, cx);
+            }
             AgentUpdate::SubagentSplices { epoch, splices } => {
                 // A list started over since: these splices are of one gone.
                 if *epoch < self.subagent_epoch {
@@ -1994,6 +2027,7 @@ impl AgentView {
                         scroller.splice(splice.range.clone(), splice.count, cx);
                     }
                 });
+                self.highlight_splices(Which::Subagent, splices, cx);
             }
             AgentUpdate::ClearDraft => self.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)),
             AgentUpdate::PromptTaken => self.prompt.update(cx, |prompt, cx| prompt.take_handed(cx)),
@@ -2105,6 +2139,9 @@ impl AgentView {
         }
         self.subagent_epoch = epoch;
         self.subagent_scroller.update(cx, |scroller, cx| scroller.reset(0, cx));
+        // Its code is of a list that is gone, and what is in view may be
+        // another conversation's now.
+        self.highlight_shown(cx);
     }
 
     /// Builds the picture of `bytes` on a background task (`process R13`),
@@ -2313,6 +2350,8 @@ impl AgentView {
     /// the prompt, as a stop that left the model does (`sync`). Nothing is
     /// answered, and a question's values are kept.
     fn give_back(&mut self, in_view: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        // The code in view is highlighted first.
+        self.highlight_view(Which::Main, in_view.clone(), cx);
         let Some(focused) = window.focused(cx) else { return };
         let Some(item) = self.request_item(&focused, cx) else { return };
         if gives_back(item, &in_view) {
@@ -3377,7 +3416,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
                             .map(|((_, _, option), handle)| (option.clone(), handle.clone()))
                             .collect();
                         let code_font = Settings::get(cx).font().family;
-                        let element = ask_element(view.clone(), row, &handles, &code_font);
+                        let element = ask_element(view.clone(), row, this.ask_lights(row), &handles, &code_font);
                         chat_inset(ChatInset::Item { top: true, bottom: true }).child(element).into_any_element()
                     }
                     None => div().into_any_element(),
@@ -3471,6 +3510,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
             this.open_citation((block.entry, block.part)).filter(|_| which == Which::Main),
             places,
             line,
+            this.block_lights(which, &block, cx),
         ),
         selecting,
     ));
@@ -3492,6 +3532,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
 fn ask_element(
     view: WeakEntity<AgentView>,
     row: &AskRow,
+    lights: Vec<PartLights>,
     handles: &[(SharedString, FocusHandle)],
     code_font: &SharedString,
 ) -> gpui::AnyElement {
@@ -3522,12 +3563,13 @@ fn ask_element(
         }
         confirmation = confirmation.action(action);
     }
+    let mut lights = lights.into_iter();
     let parts: Vec<gpui::AnyElement> = detail
         .iter()
         .enumerate()
         .map(|(k, shown)| {
             let id = ElementId::Name(format!("agent-ask-detail-{}-{}-{k}", thread.0, entry.0).into());
-            detail_element(&view, id, shown, code_font, Some(thread))
+            detail_element(&view, id, shown, code_font, Some(thread), lights.next().unwrap_or_default())
         })
         .collect();
     let confirmation = confirmation
@@ -3812,16 +3854,30 @@ fn detail_element(
     shown: &ShownPart,
     code_font: &SharedString,
     ask: Option<ThreadId>,
+    lights: PartLights,
 ) -> gpui::AnyElement {
     let entry = shown.entry;
     match &shown.part {
-        DetailPart::Text { .. } => {
-            response(view.clone(), id, shown.text.iter().cloned(), code_font.clone()).into_any_element()
-        }
+        DetailPart::Text { .. } => response(view.clone(), id, shown.text.iter().cloned(), code_font.clone())
+            .when_some(
+                match lights {
+                    PartLights::Text(codes) => Some(codes),
+                    PartLights::Plain | PartLights::Diff(_) => None,
+                },
+                Response::code_highlights,
+            )
+            .into_any_element(),
         DetailPart::Diff { item, head, rows, more } => {
             let (copying, showing, item) = (view.clone(), view.clone(), *item);
             Diff::new(id, rows.iter().cloned())
                 .font(code_font.clone())
+                .when_some(
+                    match lights {
+                        PartLights::Diff(rows) => Some(rows),
+                        PartLights::Plain | PartLights::Text(_) => None,
+                    },
+                    Diff::highlights,
+                )
                 .header(head.op.clone(), head.path.clone(), head.from.clone())
                 .on_copy(move |_, cx| copy_tool_item(&copying, ask, entry, item, cx))
                 .when(*more, |diff| diff.show_all(move |window, cx| show_all(&showing, ask, entry, window, cx)))
@@ -3870,7 +3926,14 @@ fn block_element(
     (handles, code_font): (&[(SharedString, FocusHandle)], SharedString),
     actions: MessageActions,
     (as_user, as_agent): (Speech, Speech),
-    (focus, motion, open_citation, places, line): (UserFocus, LineMotion, Option<CitationKey>, Rc<[PartPlace]>, ToolLine),
+    (focus, motion, open_citation, places, line, lights): (
+        UserFocus,
+        LineMotion,
+        Option<CitationKey>,
+        Rc<[PartPlace]>,
+        ToolLine,
+        highlights::BlockLights,
+    ),
     selecting: Selecting,
 ) -> gpui::AnyElement {
     let entry = block.entry;
@@ -4011,6 +4074,7 @@ fn block_element(
             let open = open_citation;
             let (hover, tables) = (view.clone(), view.clone());
             let content = response(view.clone(), id("response"), [rich.clone()], code_font)
+                .when_some(lights.codes, Response::code_highlights)
                 .on_copy_table(move |copy, _, cx| copy_table(&tables, which, entry, part, copy, cx))
                 .hit_targets(names(block.part))
                 .open_citation(open)
@@ -4024,6 +4088,7 @@ fn block_element(
             // A thought's blocks are its rendered parts, one to one.
             let tables = view.clone();
             let content = response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font)
+                .when_some(lights.codes, Response::code_highlights)
                 .on_copy_table(move |copy, _, cx| copy_table(&tables, which, entry, copy.block, copy, cx))
                 .hit_targets(names(0));
             let content = selecting.response(&view, content, (entry, part), (0, 0));
@@ -4118,9 +4183,10 @@ fn block_element(
             }
             // A pending request shows its call's detail inside its alert,
             // between the title and the buttons.
+            let mut lit = lights.parts.into_iter();
             let parts = detail.iter().enumerate().map(|(k, shown)| {
                 let id = ElementId::Name(format!("agent-permission-detail-{}-{k}", entry.0).into());
-                detail_element(&view, id, shown, &code_font, None)
+                detail_element(&view, id, shown, &code_font, None, lit.next().unwrap_or_default())
             });
             let parts: Vec<gpui::AnyElement> = parts.collect();
             confirmation
@@ -4371,9 +4437,10 @@ fn render_sheet_item(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> g
             // Keyed by its call, so one call's parts never share another's
             // state.
             let id = ElementId::Name(format!("agent-sheet-part-{}-{ix}", shown.entry.0).into());
+            let lights = entity.read(cx).part_lights(&shown, cx);
             div()
                 .debug_selector(|| "agent-sheet-part".into())
-                .child(detail_element(view, id, &shown, &code_font, None))
+                .child(detail_element(view, id, &shown, &code_font, None, lights))
                 .into_any_element()
         }
         None => div().into_any_element(),
@@ -4440,6 +4507,7 @@ fn attached_sheet_content(
     state: &AttachedState,
     picture: Option<Arc<gpui::Image>>,
     code_font: &SharedString,
+    lights: Option<brindle_ui::CodeHighlight>,
 ) -> Vec<gpui::AnyElement> {
     let words = |text: String| Marker::new(text).into_any_element();
     match state {
@@ -4449,6 +4517,7 @@ fn attached_sheet_content(
             let code = CodeBlock::new("agent-attached-code", Code::new(Some(name.to_string().into()), text.clone()))
                 .size(CodeBlockSize::Sm)
                 .font(code_font.clone())
+                .when_some(lights, CodeBlock::highlight)
                 .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
                 .into_any_element();
             let line = model::long_text_line(text.len() as u64, *total)
@@ -4507,6 +4576,7 @@ impl Render for AgentView {
         // The texts this frame draws record themselves as they paint
         // (`agents-chat-selection`, decision 4).
         self.selection_frame.clear();
+        self.highlighting.begin_draw();
         let model = self.agent.read(cx).model();
         // While a drag is held, it follows the pointer anywhere in the
         // window, and ends wherever the button comes up.
@@ -4722,6 +4792,10 @@ fn drag_listeners(view: WeakEntity<AgentView>) -> gpui::Canvas<()> {
 }
 
 mod question;
+
+mod highlights;
+pub use highlights::Highlighter;
+use highlights::{Highlighting, PartLights};
 
 #[cfg(test)]
 mod tests;

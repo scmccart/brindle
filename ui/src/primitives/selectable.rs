@@ -198,6 +198,11 @@ impl SelectableText {
         }
     }
 
+    /// The text it draws.
+    pub(crate) fn text(&self) -> &SharedString {
+        &self.text
+    }
+
     /// Draws the text in these runs, which cover it exactly.
     pub fn runs(mut self, runs: Vec<TextRun>) -> Self {
         self.styled = StyledText::new(self.text.clone()).with_runs(runs);

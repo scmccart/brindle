@@ -14,8 +14,8 @@ use crate::agent::table_copy;
 use crate::agent::asked::{self, Says};
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
-    Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
-    PermissionOption, PermissionOutcome, Severity, ThreadId, ToolKind, ToolStatus,
+    Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, FileChange, MessagePhase, NoticeLevel,
+    PermissionKind, PermissionOption, PermissionOutcome, Severity, ThreadId, ToolKind, ToolStatus,
 };
 
 use super::super::attach::AttachedState;
@@ -931,6 +931,12 @@ impl ChatList {
             | Entry::Notice { .. }
             | Entry::Failure(_) => None,
         }
+    }
+
+    /// Diff item `item` of tool entry `entry`, whole (a block draws all or
+    /// the first lines of it; the highlighter reads all).
+    pub(in crate::agent::model) fn tool_change(&self, entry: EntryId, item: usize) -> Option<&FileChange> {
+        tool::change(self.held(entry)?, item)
     }
 
     /// What content item `item` of tool entry `entry` copies.
@@ -2275,7 +2281,8 @@ mod tests {
             variant: tool::Sign::Removed,
             number: Some(11),
             text: "    old();".into(),
-            hunk_start: false
+            hunk_start: false,
+            highlight: None,
         });
 
         let absorbed = zone.feed(&[tool_completed(2)]);

@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Code blocks in the conversation
-A fenced or indented code block in an agent message or thought SHALL be drawn in the terminal's font family on the muted surface, keeping its line breaks and indentation, with the first word of its fence's info string as a label. It SHALL have a copy button, reached with the pointer only, that copies the block's content exactly, without its fences. A fenced block naming a supported language SHALL be highlighted in the zone's code colours; any other code block SHALL be drawn plain.
+A fenced or indented code block in an agent message or thought SHALL be drawn in the terminal's font family on the muted surface, keeping its line breaks and indentation, with the first word of its fence's info string as a label. It SHALL have a copy button, reached with the pointer only, that copies the block's content exactly, without its fences. A fenced block naming a supported language SHALL be highlighted in the zone's code colours, within its bounds; any other SHALL be drawn plain.
 
 #### Scenario: Fenced code
 - **WHEN** the agent's message holds a fence opened with three backticks and `rust`, the line `fn main() {}`, and the closing fence
@@ -78,7 +78,7 @@ A highlighted block that is still streaming SHALL keep the colours of the lines 
 - **THEN** each key's echo shows in the shell as promptly as it does beside an idle agent zone, give or take the time one frame takes to draw
 
 ### Requirement: Highlighting is bounded
-A block SHALL be highlighted up to its 2,000th line and its first 256 KiB, and SHALL stop at a line longer than 4,096 bytes; the rest of the block SHALL be drawn plain and stay fully shown and copyable. A line the highlighter can't read SHALL end highlighting there, the rest plain, with no other effect on the zone.
+A block SHALL be highlighted up to its 2,000th line and its first 256 KiB, and SHALL stop at a line longer than 4,096 bytes, at 20,000 coloured pieces, and where the code nests deeper than the highlighter keeps (128 KiB of state); the rest of the block SHALL be drawn plain and stay fully shown and copyable. A file change SHALL have 20,000 coloured pieces in all. A line the highlighter can't read SHALL end highlighting there, the rest plain, with no other effect on the zone.
 
 #### Scenario: A long block
 - **WHEN** the agent's message holds a fenced `json` block of 3,000 lines
@@ -88,12 +88,72 @@ A block SHALL be highlighted up to its 2,000th line and its first 256 KiB, and S
 - **WHEN** a fenced `javascript` block's third line is 50,000 bytes long
 - **THEN** its first two lines are highlighted and the rest is drawn plain
 
+### Requirement: A block that costs too much is cut
+A block that costs two seconds more of a processor's time than ordinary code of its size SHALL be drawn plain from there. How busy the machine is SHALL NOT count: ordinary code SHALL be highlighted to its end, later on a slower or busier machine.
+
+#### Scenario: A busy machine
+- **WHEN** the agent's message holds fenced `rust` blocks of ordinary code while other programs keep every processor busy, so that each block takes many seconds
+- **THEN** every block is highlighted to its end
+
+#### Scenario: A block made to be slow
+- **WHEN** a fenced `python` block's lines each cost the highlighter fifty times what ordinary code of their size does
+- **THEN** the block keeps the colours it has once it has cost two seconds too much, the rest is drawn plain, and its text is whole
+
+### Requirement: A cut block stays cut
+A block cut for its cost SHALL stay cut however it comes back: rewritten, put out of what the zone keeps and taken in again, scrolled to, or after another prompt. A zone SHALL remember what 4,096 blocks it no longer keeps cost, forgetting the ones that cost least first. Another session in the zone, which only the person starts, SHALL begin anew.
+
+#### Scenario: A cut block comes back
+- **WHEN** a block was cut, and the person scrolls away and back, or sends another prompt
+- **THEN** the block is not highlighted again
+
+#### Scenario: Another session
+- **WHEN** the agent has exited and the person starts a new conversation in the zone, whose second entry is a fenced `rust` block, as the old one's cut second entry was
+- **THEN** the new block is highlighted
+
+### Requirement: Zones take turns to highlight
+There SHALL be no limit on how much a zone highlights in all. One highlighting job SHALL run at a time in the whole app, ending after a quarter of a second or the line it is on, and between two jobs of one zone every other zone that waits SHALL have a turn. A zone whose code is in view SHALL go before one whose code is not, but not twice while that one waits. Within a zone, the code in view SHALL go first. A job SHALL be stopped when its zone closes.
+
+#### Scenario: A zone of slow blocks beside another
+- **WHEN** one zone's conversation holds thousands of blocks that are slow to highlight and another zone's agent sends a fenced `rust` block
+- **THEN** the other zone's block is highlighted after at most one job of the first zone
+
+#### Scenario: A long conversation
+- **WHEN** a conversation of ordinary code takes more than a minute of highlighting in all
+- **THEN** its next block is highlighted as its first was
+
+#### Scenario: A zone closes
+- **WHEN** a zone closes while its highlighting job runs
+- **THEN** the job ends at the line it is on, and the next zone has its turn
+
+### Requirement: More code than a zone highlights at once
+A zone SHALL colour at most 40,000 pieces of code in one redraw, in the order it draws them, and SHALL keep the colours of at most 2,000 blocks and 16 MiB. Code past either SHALL be drawn plain. Code in view, in the main conversation, a subagent's, or the sheet, SHALL take the room of code that is not, and SHALL NOT take that of other code in view.
+
+#### Scenario: A subagent's code
+- **WHEN** the main conversation holds more code than the zone keeps and the person opens a subagent's conversation holding a fenced `rust` block
+- **THEN** the block is highlighted
+
+#### Scenario: Code that appears in place
+- **WHEN** the zone keeps all it can and a fence in view that opened as `rus` becomes `rust`
+- **THEN** it is highlighted without a scroll
+
+#### Scenario: Many dense blocks in one list
+- **WHEN** a list in the agent's message holds twelve fences, each with 10,000 coloured pieces
+- **THEN** the first ones, up to 40,000 pieces, are drawn highlighted and the others plain
+
 ### Requirement: Highlighted file changes
 A file change's lines SHALL be highlighted in the language its path names: its context and removed lines as the file before the change, its context and added lines as the file after it, each hunk on its own. Signs, line numbers and the added and removed backgrounds SHALL be drawn as they are without highlighting. A path naming no supported language SHALL be drawn plain.
 
 #### Scenario: A modified Rust file
-- **WHEN** an open tool call row holds a `modify` of `/p/main.rs` removing `let a = 1;` and adding `let a = 2;`
+- **WHEN** a tool call's sheet shows a `modify` of `/p/main.rs` removing `let a = 1;` and adding `let a = 2;`
 - **THEN** both lines show `let` in the keyword colour, the removed one with `−` on the destructive tint and the added one with `+` on the muted colour
+
+#### Scenario: In a permission request
+- **WHEN** a permission request shows the same `modify`
+- **THEN** its lines are highlighted as the sheet's are
+
+#### Scenario: In a subagent's request
+- **WHEN** two subagents' permission requests, each to `modify` `/p/main.rs`, show in the main conversation
+- **THEN** the lines of each are highlighted, each request's as its own
 
 #### Scenario: An unknown file type
 - **WHEN** a tool call holds a file change of `/p/notes.xyz`
@@ -107,7 +167,11 @@ A text attachment opened in the zone's sheet SHALL be highlighted in the languag
 - **THEN** the sheet shows its text highlighted as Python
 
 ### Requirement: Output and labels stay plain
-Command output, a tool call's title, its raw input and result, a review's report and inline code in a message SHALL NOT be syntax highlighted.
+Command output, a tool call's title, its raw input and result, a review's report, a fence in the agent's plan, and inline code in a message SHALL NOT be syntax highlighted.
+
+#### Scenario: A fence in a plan
+- **WHEN** the agent's plan is Markdown holding a fence opened with `rust`
+- **THEN** the plan shows the code plain, under its label
 
 #### Scenario: Output of a cat
 - **WHEN** a tool call runs `cat src/main.rs` and its output is shown

@@ -42,6 +42,10 @@ pub mod markdown;
 // `markdown` reads of it (`agents-table-copy`).
 pub mod table_copy;
 
+// Syntax colours for code: languages, the scope map, the tokenizer and its
+// cache (`agents-code-highlighting`).
+pub mod highlight;
+
 // A tool call's detail, summary, copy text and open state.
 pub mod tool;
 

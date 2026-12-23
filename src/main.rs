@@ -2520,6 +2520,10 @@ fn main() {
         install_secrets(state_dir.as_deref(), cx);
         // The one stepped clock every spinner and shimmer follows.
         cx.set_global(motion::Motion::default());
+        // The syntax grammars and the one turn every agent zone's highlight
+        // job waits for; the grammars are decoded by the first job, on the
+        // background executor (`agents-code-highlighting`, decision 3).
+        cx.set_global(agent::view::Highlighter::new());
         bind_keys(cx);
         // brindle-ui's keystroke observer: a key sets keyboard modality, so
         // focus rings come back after a click had hidden them.

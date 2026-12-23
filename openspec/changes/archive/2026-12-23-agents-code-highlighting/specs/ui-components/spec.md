@@ -22,6 +22,10 @@ Spans that fall outside the text, overlap, are out of order or split a character
 - **WHEN** the owner gives spans one of which ends past the end of the text
 - **THEN** the whole block is drawn in the foreground, as with no spans
 
+#### Scenario: Selecting highlighted code
+- **WHEN** a response draws a highlighted code block as selectable text and its owner selects a range of it
+- **THEN** the selection is drawn under the same glyphs and records the same text and bounds as it does for the block unhighlighted, and the text is in the same place
+
 #### Scenario: The same copy text
 - **WHEN** the user presses the copy button of a highlighted code block
 - **THEN** the owner is given exactly the text it would be given with no highlight
@@ -57,4 +61,4 @@ Each token set SHALL carry a colour for each of the seven code token roles. The 
 
 #### Scenario: Legible on every line background
 - **WHEN** the built-in light and dark token sets are checked
-- **THEN** each code colour has at least 4.5:1 contrast against the block's background, the muted colour and the destructive tint of its set
+- **THEN** each code colour has at least 4.5:1 contrast against the block's backgrounds (over the card, the window's background and a pending permission's tint), the muted colour and the destructive tint of its set

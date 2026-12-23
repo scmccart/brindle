@@ -643,7 +643,8 @@ impl ZoneContent {
                 let at_end = view.scroller().read(cx).follow() == brindle_ui::Follow::AtEnd;
                 let agent = view.agent().read(cx);
                 let now = crate::agent::view::wall_now();
-                Some(agent.model().describe(zone.0, at_end, &agent.offer(cx), &links::plan_here, now))
+                let dump = agent.model().describe(zone.0, at_end, &agent.offer(cx), &links::plan_here, now);
+                Some(view.annotate_dump(&dump, cx))
             }
         }
     }
@@ -654,8 +655,10 @@ impl ZoneContent {
         match self {
             Self::Terminal(view) => view.read(cx).terminal.read(cx).screen_text(),
             Self::Agent(view) => {
-                let agent = view.read(cx).agent().read(cx);
-                agent.model().wait_text(&agent.offer(cx), &links::plan_here, crate::agent::view::wall_now())
+                let view = view.read(cx);
+                let agent = view.agent().read(cx);
+                let text = agent.model().wait_text(&agent.offer(cx), &links::plan_here, crate::agent::view::wall_now());
+                view.annotate_dump(&text, cx)
             }
         }
     }
@@ -1125,6 +1128,13 @@ impl ZoneTreeView {
     /// The active zone's content.
     pub fn active_content(&self) -> Option<&ZoneContent> {
         Some(&self.zones.get(&self.active)?.content)
+    }
+
+    /// The token set the active zone is drawn in: an agent zone's own
+    /// theme's, the one its code blocks take their colours from.
+    #[cfg(test)]
+    pub(crate) fn active_scope(&self) -> Option<Tokens> {
+        self.scope_of(self.active)
     }
 
     /// The active zone's agent dump block; `None` for a terminal zone.

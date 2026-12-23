@@ -43,6 +43,16 @@ mod hover_card;
 /// `agents-table-copy`, tasks 2.1 and 4.1).
 mod tables;
 
+/// Code highlighting: the background job's turn and what blocks draw
+/// (OpenSpec change `agents-code-highlighting`, tasks 4.1 to 4.4).
+mod highlight;
+
+/// What highlighting costs and holds, by counts (same change).
+mod highlight_bounds;
+
+/// The copy button of every place the zone draws code (same change).
+mod code_copy;
+
 /// Lists in the prompt input: enter, ctrl-enter, tab and shift-tab
 /// (OpenSpec change `agents-prompt-list-editing`, tasks 3.1 and 3.2).
 mod list;

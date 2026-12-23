@@ -40,6 +40,8 @@ install -m755 "$exe" "$dist/$name/brindle"
 install -m755 "$agent" "$dist/$name/brindle-remote-linux-x86_64"
 install -m755 scripts/uninstall.sh "$dist/$name/uninstall.sh"
 install -m644 LICENSE-MIT LICENSE-APACHE "$dist/$name/"
+# Oniguruma's licence and the grammars' (OpenSpec change agents-code-highlighting).
+install -m644 packaging/grammar-notices.txt "$dist/$name/THIRD-PARTY-NOTICES.txt"
 tar -C "$dist" --owner=0 --group=0 --numeric-owner --sort=name -czf "$dist/$name.tar.gz" "$name"
 rm -rf "${dist:?}/$name"
 echo "$(pwd)/$dist/$name.tar.gz"

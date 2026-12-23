@@ -485,6 +485,51 @@ pub fn ai_elements(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// A fenced Rust block in the `e2e` theme (OpenSpec change
+/// `agents-code-highlighting`, task 5.3): once the dump says its highlight is
+/// `done`, the capture holds the theme's keyword and string colours in the
+/// code, and the identifiers and punctuation stay in the foreground.
+pub fn code_highlight(ctx: &Ctx) -> Result<Outcome> {
+    use crate::brindle::theme;
+    let code = "```rust\nfn main() {\n    let greeting = \"hello\";\n    println!(\"{greeting}\");\n}\n```";
+    let profile = Script::ready(&ctx.dir.join("received.jsonl"))
+        .step("expect session/prompt")
+        .step(says(code))
+        .step(format!("wait-file {}", gate(ctx, "never").display()))
+        .profile(ctx, "highlight")?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for("language=rust state=done")
+        .capture_at(5.0)
+        .dump_at(5.5)
+        .run()?;
+    waited(&out)?;
+    let image = out.image.as_ref().ok_or("no capture")?;
+    let scale = window_scale(image, theme::CHROME_BORDER)?;
+    let area = scale * scale;
+    let conversation = zone_inner(image, scale, CONVERSATION);
+    // Text is drawn with subpixel antialiasing, whose colour fringes leave
+    // few pixels of a stroke at its exact colour: a wider tolerance, still
+    // far from the code fill and from the other colours.
+    const TEXT_NEAR: u8 = 24;
+    for (what, colour, least) in [
+        ("keywords", theme::CODE_KEYWORD, 8.0),
+        ("strings", theme::CODE_STRING, 8.0),
+        ("identifiers and punctuation", theme::FOREGROUND, 8.0),
+    ] {
+        let found = image.count_near(conversation, colour, TEXT_NEAR);
+        ensure!(
+            found as f32 >= least * area,
+            "the code's {what}: {found} pixels of {} in {conversation:?}; found {}",
+            colour.hex(),
+            image.summary(conversation)
+        );
+    }
+    Ok(Outcome::Pass)
+}
+
 /// The steps of a long conversation's turn (OpenSpec change
 /// `agents-log-paging` task 6.1): after the prompt, the conversation
 /// titled `title` when there is one, then `entries` chunks alternating a

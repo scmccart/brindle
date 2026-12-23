@@ -418,7 +418,7 @@ pub fn diff_rows(change: &FileChange) -> Vec<DiffRow> {
                     shown
                 }
             };
-            rows.push(DiffRow { variant, number, text: line.text().to_string().into(), hunk_start: index > 0 && at == 0 });
+            rows.push(DiffRow { variant, number, text: line.text().to_string().into(), hunk_start: index > 0 && at == 0, highlight: None });
         }
     }
     rows
@@ -712,6 +712,26 @@ pub fn trace_status(status: ToolStatus, exit_failed: bool, working: bool) -> Tra
         ToolStatus::Completed if exit_failed => TraceStatus::Error,
         ToolStatus::Completed => TraceStatus::Plain,
         ToolStatus::Failed => TraceStatus::Error,
+    }
+}
+
+/// Item `item` of tool call `call` when it is a file change: the whole of
+/// it, whatever part a block draws.
+pub fn change(call: &Entry, item: usize) -> Option<&FileChange> {
+    match call {
+        Entry::Tool { content, .. } => match content.get(item)? {
+            ToolItem::Diff(change) => Some(change),
+            ToolItem::Text { .. } | ToolItem::Output(_) => None,
+        },
+        Entry::User { .. }
+        | Entry::Agent { .. }
+        | Entry::Thought { .. }
+        | Entry::Relayed { .. }
+        | Entry::Permission { .. }
+        | Entry::Question { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => None,
     }
 }
 
