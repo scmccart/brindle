@@ -79,6 +79,9 @@ pub struct EditState {
     /// The most bytes an edit may leave (shadcn's Input with `maxLength`):
     /// typing, pasting and composing stop there ([`EditState::limit`]).
     max_len: Option<usize>,
+    /// The text its owner handed on, while no edit has touched it
+    /// ([`EditState::hand_over`]).
+    handed: Option<Range<usize>>,
 }
 
 /// Input text is a single line: line breaks become spaces and other control
@@ -153,7 +156,7 @@ impl EditState {
     pub fn with_lines(text: &str, lines: Lines) -> Self {
         let text = lines.normalize(text);
         let end = text.len();
-        Self { text, anchor: end, head: end, marked: None, lines, max_len: None }
+        Self { text, anchor: end, head: end, marked: None, lines, max_len: None, handed: None }
     }
 
     /// Stops edits at `max_len` bytes: what is typed, pasted or composed
@@ -289,8 +292,61 @@ impl EditState {
         let range = start..self.clamp(range.end).max(start);
         let new = self.fit(&range, &new).to_string();
         self.text.replace_range(range.clone(), &new);
+        self.handed = self.handed.take().and_then(|handed| {
+            if range.start >= handed.end {
+                Some(handed)
+            } else if range.end <= handed.start {
+                let shift = |at: usize| at - range.len() + new.len();
+                Some(shift(handed.start)..shift(handed.end))
+            } else {
+                None
+            }
+        });
         self.move_to(range.start + new.len(), false);
         self.marked = None;
+    }
+
+    /// The owner handed the whole text on (a prompt it sent) and will take
+    /// it out once that is accepted ([`EditState::take_handed`]). Edits
+    /// before and after the text leave it known; one inside it makes it the
+    /// person's again.
+    pub fn hand_over(&mut self) {
+        self.handed = (!self.text.is_empty()).then_some(0..self.text.len());
+    }
+
+    /// Takes the text last handed over out, once, and nothing else: the
+    /// cursor, the selection and a composition stay on the text they were
+    /// on. Whether there was any left as it was handed over.
+    pub fn take_handed(&mut self) -> bool {
+        let Some(handed) = self.handed.take() else { return false };
+        self.splice(handed, "");
+        true
+    }
+
+    /// Puts `text` before what is held, as the owner's: the cursor, the
+    /// selection and a composition stay on the text they were on.
+    pub fn put_before(&mut self, text: &str) {
+        let text = self.lines.normalize(text);
+        self.splice(0..0, &text);
+    }
+
+    /// Replaces `range` with `new` around what the person is doing: each
+    /// offset past `range` moves with its text, one inside it goes to its
+    /// start.
+    fn splice(&mut self, range: Range<usize>, new: &str) {
+        self.text.replace_range(range.clone(), new);
+        let moved = |at: usize| {
+            if at >= range.end {
+                at - range.len() + new.len()
+            } else {
+                at.min(range.start)
+            }
+        };
+        self.anchor = moved(self.anchor);
+        self.head = moved(self.head);
+        let moved_range = |held: Range<usize>| Some(moved(held.start)..moved(held.end)).filter(|held| !held.is_empty());
+        self.marked = self.marked.take().and_then(moved_range);
+        self.handed = self.handed.take().and_then(moved_range);
     }
 
     /// Typing and pasting: replaces the composition or the selection.
@@ -1883,6 +1939,75 @@ mod tests {
         ] {
             assert_eq!(hit_for_y(y, top, bottom), hit, "{y:?}");
         }
+    }
+
+    /// Text handed over leaves alone, whatever was typed around it: the
+    /// cursor, a selection either way round and a composition stay on
+    /// theirs.
+    #[test]
+    fn handed_text_goes_and_what_was_typed_around_it_stays() {
+        let mut s = EditState::multiline("two");
+        s.hand_over();
+        s.insert("three");
+        s.motion(Motion::Left, false);
+        s.motion(Motion::Left, true);
+        assert_eq!((s.selection(), s.reversed()), (6..7, true));
+        s.replace(0..0, "é ");
+        s.select(9..10, true);
+        assert!(s.take_handed());
+        assert_eq!((s.text(), s.selection(), s.reversed()), ("é three", 6..7, true));
+        assert!(!s.take_handed(), "once");
+
+        let mut s = EditState::multiline("two");
+        s.hand_over();
+        s.replace_and_mark(None, "ka", None);
+        assert!(s.take_handed());
+        assert_eq!((s.text(), s.marked(), s.cursor()), ("ka", Some(0..2), 2));
+
+        // A selection that reached into it is left with what stays.
+        let mut s = EditState::multiline("two");
+        s.hand_over();
+        s.insert(" three");
+        s.select(1..5, false);
+        assert!(s.take_handed());
+        assert_eq!((s.text(), s.selection()), (" three", 0..2));
+    }
+
+    /// An edit inside the text handed over makes it the person's: nothing
+    /// is guessed from what it still looks like.
+    #[test]
+    fn handed_text_that_was_edited_stays() {
+        type Edit = fn(&mut EditState);
+        let edits: [(Edit, &str); 5] = [
+            (|s| s.replace(1..1, "X"), "tXwo"),
+            (EditState::backspace, "tw"),
+            (|s| s.replace(0..3, "two and more"), "two and more"),
+            (|s| s.replace_and_mark(Some(2..3), "u", None), "twu"),
+            (|s| s.set_text("two three"), "two three"),
+        ];
+        for (edit, text) in edits {
+            let mut s = EditState::multiline("two");
+            s.hand_over();
+            edit(&mut s);
+            assert!(!s.take_handed(), "{text}");
+            assert_eq!(s.text(), text);
+        }
+        let mut empty = EditState::multiline("");
+        empty.hand_over();
+        empty.insert("typed");
+        assert!(!empty.take_handed());
+    }
+
+    #[test]
+    fn text_put_before_leaves_the_cursor_and_the_composition_on_theirs() {
+        let mut s = EditState::multiline("ab");
+        s.select(1..1, false);
+        s.replace_and_mark(None, "k", None);
+        s.put_before("one\r\n");
+        assert_eq!((s.text(), s.marked(), s.cursor()), ("one\nakb", Some(5..6), 6));
+        s.select(0..0, false);
+        s.put_before("x");
+        assert_eq!(s.cursor(), 1, "before what was typed, after what was put");
     }
 
     /// A text area's lines keep their breaks and tabs; `\r\n` and `\r`

@@ -455,10 +455,14 @@ pub enum AgentUpdate {
     /// starting over empty first when `epoch` is newer than the one it
     /// holds ([`model::ChatModel::subagent_epoch`]).
     SubagentSplices { epoch: u64, splices: Vec<Splice> },
-    /// A prompt was taken: the input empties.
+    /// A command of Brindle's own ran: the input empties.
     ClearDraft,
-    /// Text the user didn't type goes into the input: a first prompt that
-    /// wasn't sent (design.md decision 3). Never anything from the slot.
+    /// The server took the prompt sent from the input ([`Agent::prompt`]):
+    /// it leaves the input, which keeps what was typed since.
+    PromptTaken,
+    /// Text the user didn't type goes into the input, before what they
+    /// typed meanwhile: a first prompt that wasn't sent (design.md decision
+    /// 3). Never anything from the slot.
     SetDraft(String),
     /// The completion list wrote into the input (OpenSpec change
     /// `agents-commands`): this text, the cursor at this byte.
@@ -1953,7 +1957,7 @@ impl Agent {
 
     fn apply_replied(&mut self, replied: Replied, cx: &mut Context<Self>) {
         match replied {
-            Replied::ClearDraft => cx.emit(AgentUpdate::ClearDraft),
+            Replied::Taken => cx.emit(AgentUpdate::PromptTaken),
             Replied::SetDraft(text) => cx.emit(AgentUpdate::SetDraft(text)),
             // Held by the server through a login the zone can't run: out
             // of its queue and into the input, as `First::Unqueue` does.
@@ -2051,11 +2055,16 @@ impl Agent {
     /// Enter in the prompt input (or `agent_submit`) with `draft`,
     /// `composing` while an input method composes: sent when the model
     /// says so (during a turn the server queues it), else kept with the
-    /// reason shown.
-    pub fn prompt(&mut self, draft: &str, composing: bool, cx: &mut Context<Self>) {
+    /// reason shown. Whether the draft is on its way, now or once the
+    /// session runs: the input keeps it, and hands it over, until
+    /// [`AgentUpdate::PromptTaken`].
+    pub fn prompt(&mut self, draft: &str, composing: bool, cx: &mut Context<Self>) -> bool {
         self.follow_clears();
         match self.model.submit(draft, composing) {
-            Submit::Send(text) => self.send_prompt(text, cx),
+            Submit::Send(text) => {
+                self.send_prompt(text, cx);
+                return true;
+            }
             Submit::Set { option, name, value } => {
                 cx.emit(AgentUpdate::ClearDraft);
                 self.set_option(&option, name, value, cx);
@@ -2066,8 +2075,13 @@ impl Agent {
             }
             Submit::Zone(command) => self.run_zone_command(command, cx),
             // Kept by the model until the session runs; the input holds it.
-            Submit::Held | Submit::Nothing(_) => cx.notify(),
+            Submit::Held => {
+                cx.notify();
+                return true;
+            }
+            Submit::Nothing(_) => cx.notify(),
         }
+        false
     }
 
     /// A zone command of Brindle's own: the draft emptied, then what it

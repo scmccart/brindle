@@ -73,7 +73,7 @@ use super::forms::{
 };
 use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT, SHORT_ENTRY_LIMIT};
 use super::lines::{Lines, Piece};
-use super::rpc::{Ask, Purpose, Rpc};
+use super::rpc::{Ask, Cancelled, Purpose, Rpc};
 use super::scan::Head;
 use super::share::{self, EMPTY_ROOM, Greeted, RouteKey};
 use crate::agent_files::Source;
@@ -126,6 +126,7 @@ pub(in crate::acp) use children::{Announced, Children, LogSize, ThreadLog, ended
 pub(in crate::acp) use plans::keep_plan_file;
 pub use clear::{Clearing, Via};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
+pub(in crate::acp) use rewind::REWOUND;
 #[cfg(test)]
 pub(in crate::acp) use rewind::REWIND_LOST;
 pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
@@ -994,6 +995,10 @@ pub enum Input<'a> {
     /// last one ran for it (decision 5): their waiting requests are
     /// answered.
     TerminalsLost,
+    /// The session was adopted from a checkpoint that still awaited these
+    /// requests, whose entries an earlier core's clear or rewind had cut
+    /// from the log: each is answered cancelled.
+    CutUnanswered(Vec<Cancelled>),
     /// Time passed (at the [`Output::wake`] asked for).
     Tick,
     /// What the core's shell read of ACP session `session` from `source`'s
@@ -1714,6 +1719,7 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
         }
         Input::Terminal { terminal, event } => step.command_event(terminal, event),
         Input::TerminalsLost => step.terminals_lost(),
+        Input::CutUnanswered(cut) => step.cut_unanswered(cut),
         Input::Tick => {
             step.tick();
             // A prompt waiting for its process's room goes once there is
@@ -2893,6 +2899,7 @@ impl Step<'_> {
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
         self.s.anchors.forget_through(through);
+        self.s.anchors.fit(&self.s.transcript);
         if self.s.process.run.is_some_and(|run| run.entry <= through) {
             self.s.process.run = None;
         }

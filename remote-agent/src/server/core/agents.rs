@@ -731,6 +731,7 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
         | Input::Fault { .. }
         | Input::Terminal { .. }
         | Input::TerminalsLost
+        | Input::CutUnanswered(_)
         | Input::Login(_)
         | Input::Spent(_)
         | Input::Tick
@@ -2074,6 +2075,14 @@ impl<L: EventLoop> Core<L> {
             Ok(adopted) => {
                 if let Err(why) = &adopted.restored {
                     log!("session {id}: {}: {why}", checkpoint::NOT_RESTORED);
+                }
+                if !adopted.cut.is_empty() {
+                    let entries: Vec<String> = adopted.cut.iter().map(EntryId::to_string).collect();
+                    log!(
+                        "session {id}: its checkpoint still awaited requests that a clear or a rewind had cut from its log \
+                         (entries {}); restored without them, each answered cancelled",
+                        entries.join(", ")
+                    );
                 }
                 (adopted.session, Stepped::Clean(adopted.output))
             }

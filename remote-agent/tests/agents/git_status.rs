@@ -344,6 +344,49 @@ fn git_a_core_that_stops_mid_read_leaves_no_git_behind() {
     }
 }
 
+/// Issue #337 (`process R8`): with both child places taken by reads whose
+/// `git` never answers, one silent from its start and one flooding its
+/// output, the core goes on serving: a prompt sent during a turn is taken
+/// and shown queued while both still run. Each read then ends as too slow.
+#[test]
+fn git_reads_that_hang_or_flood_hold_up_no_prompt() {
+    let Some(mut repos) = repos("git-hang") else { return };
+    let root = repos.dir.path.clone();
+    let stand_in = |name: &str, does: &str| {
+        let path = root.join(name);
+        let runs = root.join(format!("{name}-runs"));
+        fs::write(&path, format!("#!/bin/sh\necho $$ >> '{}'\n{does}\n", runs.display())).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        (text(&path), runs)
+    };
+    let (silent, silent_runs) = stand_in("silent-git", "exec sleep 600");
+    let (flood, flood_runs) = stand_in("flood-git", "exec yes");
+    let (script, _first, _second) = working_agent(&repos.dir.path);
+    let (id, _) = spawned(&mut repos.client, &mut repos.dir, client_agent(&script));
+    repos.client.transcript_until(id, "is ready", ready);
+    repos.client.prompt(id, "one").unwrap();
+
+    let dirs = [repos.folder("a"), repos.folder("b")];
+    let asks = [
+        repos.client.send_git_status_running(&text(&dirs[0]), &[&silent]),
+        repos.client.send_git_status_running(&text(&dirs[1]), &[&flood]),
+    ];
+    let started = [&silent_runs, &flood_runs].map(|runs| {
+        until("a stand-in git runs", TIMEOUT, || fs::read_to_string(runs).ok()?.lines().next()?.parse::<u32>().ok())
+    });
+    repos.client.prompt(id, "two").unwrap();
+    repos.client.transcript_until(id, "has the prompt waiting", slot_is(waiting("two")));
+    let answered = repos.client.kept_git_answers();
+    assert_eq!(answered, 0, "the prompt was shown queued before either read ended");
+
+    for ask in asks {
+        assert_eq!(repos.client.git_reply(ask).unwrap().state, GitState::TimedOut);
+    }
+    for pid in started {
+        assert!(support::gone(pid), "process {pid} still runs");
+    }
+}
+
 /// Task 3.2, spec "The agent's own commit": a commit while a read is in
 /// flight succeeds, and a read never rewrites the index even when its
 /// stat data is stale, so it never holds `index.lock`.

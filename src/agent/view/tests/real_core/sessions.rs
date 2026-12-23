@@ -11,8 +11,11 @@ use super::*;
 use crate::server::client::{AttachRequest, Attaching, Session};
 use crate::test_support::wait::until;
 
-/// What the dump shows while a turn runs.
-pub(super) const WORKING: &str = "turn=working";
+/// What the dump shows while a turn runs and the prompt that started it is
+/// answered. `turn=working` alone shows sooner: the core sends the turn's
+/// event before the prompt's answer, and enter sends nothing in between
+/// (issue #337), so a test that goes on to type a prompt waits for this.
+pub(super) const WORKING: &str = "--- prompt status=streaming";
 
 /// The messages `path`'s agent recorded it was sent.
 pub(super) fn record(path: &Path) -> Vec<Value> {

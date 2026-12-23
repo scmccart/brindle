@@ -351,6 +351,32 @@ impl TextArea {
         }
     }
 
+    /// Remembers the text as handed on by the owner (a prompt it sent), for
+    /// [`TextArea::take_handed`].
+    pub fn hand_over(&mut self) {
+        self.state.hand_over();
+    }
+
+    /// Takes the text last handed over out, as the person goes on typing:
+    /// what they typed around it stays, with the cursor, the selection and a
+    /// composition on it. All of it stays when they edited that text since.
+    /// This emits no `Changed`.
+    pub fn take_handed(&mut self, cx: &mut Context<Self>) {
+        if self.state.take_handed() {
+            self.changed_text();
+            cx.notify();
+        }
+    }
+
+    /// Puts `text` before the text from the owner, the cursor, the selection
+    /// and a composition staying on the text they were on. This emits no
+    /// `Changed`.
+    pub fn put_before(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.state.put_before(text);
+        self.changed_text();
+        cx.notify();
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.state.select_all();
         cx.notify();

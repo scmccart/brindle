@@ -2443,7 +2443,15 @@ On protocol 4, the client that has an agent session attached SHALL be able to as
 - **THEN** the agent receives the prompt in the new session
 
 ### Requirement: A cleared conversation is cut from the log
-When the new session is ready, the server SHALL cut every entry, plan, queued and held prompt, the usage, every subagent conversation and its record, every background task and the goal of the old conversation from the log with one cleared event, followed by the new conversation, so a later attach or page shows only the new conversation. Kept attachment text only the cut entries named SHALL be removed as trimmed entries' is. A subagent conversation's number SHALL NOT be given again after a clear.
+When the new session is ready, the server SHALL cut every entry, plan, queued and held prompt, the usage, every subagent conversation and its record, every background task and the goal of the old conversation from the log with one cleared event, followed by the new conversation, so a later attach or page shows only the new conversation. Kept attachment text only the cut entries named SHALL be removed as trimmed entries' is. A subagent conversation's number SHALL NOT be given again after a clear. Every permission request and question still open in the cut entries SHALL be answered as its kind is cancelled, once, and so SHALL one the agent makes of the old conversation after the clear's `session/new` was sent, which is never shown. Apart from cancelling a running turn, the clear SHALL NOT answer an open request before the cut, so one whose new session never comes leaves it open.
+
+#### Scenario: Requests that outlived their turn
+- **WHEN** a permission request and a question are still open after their turn ended, and the conversation is cleared
+- **THEN** the agent receives the `cancelled` outcome for the one and `cancel` for the other, each once, and the new conversation shows neither
+
+#### Scenario: A request while the new conversation opens
+- **WHEN** the agent asks a permission of the old conversation after receiving the clear's `session/new` and before answering it
+- **THEN** the agent receives the `cancelled` outcome once it has answered, and no client is shown the request
 
 #### Scenario: Reattached
 - **WHEN** a conversation was cleared and a client attaches
@@ -2505,7 +2513,11 @@ The server SHALL refuse a clear with an error naming the reason, sending nothing
 - **THEN** it gets an error saying the agent isn't ready
 
 ### Requirement: A clear survives core restarts
-A clear under way SHALL be kept in the checkpoint. A core that restarts before the new session is ready SHALL keep the old conversation in the log and add a notice that the clear didn't finish; one that restarts after SHALL show the new conversation.
+A clear under way SHALL be kept in the checkpoint. A core that restarts before the new session is ready SHALL keep the old conversation in the log and add a notice that the clear didn't finish; one that restarts after SHALL show the new conversation. A checkpoint written by an earlier version, which still awaits permission requests or questions that a clear or a rewind had cut from the log, SHALL be restored without them: the server SHALL answer each as its kind is cancelled, once, and SHALL say so in its own log.
+
+#### Scenario: Cleared by an earlier version with requests open
+- **WHEN** the core adopts a session whose checkpoint holds the new conversation and still awaits a permission request and a question of the cleared one
+- **THEN** a client that attaches sees the new conversation, the agent receives the cancelled answer to each, and the next prompt is answered in that conversation
 
 #### Scenario: Killed mid-clear
 - **WHEN** the core is killed after sending a clear's `session/new` and before its answer
@@ -3128,7 +3140,11 @@ A later update of a placed cursor SHALL change only what its point allows; an up
 - **THEN** the user message's point is `c3`
 
 ### Requirement: A client rewinds a conversation to before a user message
-A client SHALL be able to ask to rewind the conversation to before a user message whose point allows it. The server SHALL send `_session/rewind` with that cursor and answer once the agent has. When the agent rewinds, the server SHALL cut the log from that message on, keeping the conversation, options, commands and plans, and SHALL add a notice that the conversation was rewound and files weren't changed back. Prompts sent meanwhile SHALL wait for the answer.
+A client SHALL be able to ask to rewind the conversation to before a user message whose point allows it. The server SHALL send `_session/rewind` with that cursor and answer once the agent has. When the agent rewinds, the server SHALL cut the log from that message on, keeping the conversation, options, commands and plans, and SHALL add a notice that the conversation was rewound and files weren't changed back. Every permission request and question still open in the cut entries SHALL be answered as its kind is cancelled, and a turn that waited only on them SHALL be idle again. Prompts sent meanwhile SHALL wait for the answer.
+
+#### Scenario: A request made during the rewind
+- **WHEN** the agent asks a permission after receiving the rewind request, a client sends a prompt, and the agent answers `{"rewound": true}`
+- **THEN** the agent receives the `cancelled` outcome for the request, which the cut takes from the log, and then the prompt
 
 #### Scenario: Rewound
 - **WHEN** the log holds prompts `one`, `two` and `three` with their answers, the client asks to rewind to before `two`, and the agent answers `{"rewound": true}`
