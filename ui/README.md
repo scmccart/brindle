@@ -722,7 +722,15 @@ rule, not a convenience.
     table its owner lays out as several blocks, one under another: the
     head and the frame's top only in the first, the bottom only in the
     last, and a line under every row but the table's last, so the pieces
-    read as one grid. Every paragraph, heading, table cell and code
+    read as one grid. With `.on_copy_table(|TableCopy, …|)` (Brindle
+    addition G38) each whole table and first piece has a header above its
+    head, inside the frame, on `sidebar`, holding two ghost `Sm` buttons
+    at its end, `Copy Markdown` and `Copy HTML` (`TableFormat`, `label`),
+    wrapping onto lines in a narrow table; a press reports the table
+    (`block`, and `index` among the block's tables, every one counted, the
+    pieces of a split one too) and the form, takes no focus and leaves it
+    where it was, and the response writes no clipboard. Without the
+    owner no header is drawn. Every paragraph, heading, table cell and code
     block's code is a `SelectableText` (OpenSpec change
     `agents-chat-selection`), numbered in the walk `text_leaves(blocks)`
     gives (each text's index, shown string and place); `leaf_copy_text`
@@ -1716,6 +1724,15 @@ forces it), an *approved gap* (naming the change and gap id), or a
   (`AgentView::git_row` in `src/agent/view.rs`) from `Badge`, `HoverCard`
   and the dock column, so nothing joins "Brindle additions"; `Badge`'s
   `secondary` is the reference's own variant.
+- **G38, a header with two copy buttons above a table**
+  (`agents-table-copy`, approved by the user in the mockup of 2026-12-22):
+  AI Elements' Response has no control on a table of its own; Streamdown,
+  which it renders through, wraps a table in a `bg-sidebar` frame with a
+  row of muted icon controls above it. The header follows that row's place
+  and surface (`Response::on_copy_table`, "Brindle additions") with two
+  ghost `Sm` text buttons, since two forms need telling apart, shown
+  always and pointer-only as a code block's copy button is, with the
+  keyboard's path two palette commands for the last table.
 - **G32, a form's step tabs and review** (`agents-question-steps`,
   approved by the user 2026-12-18): option (a), a row of badges, one per
   question labelled with its short title, the current one highlighted,
@@ -1793,7 +1810,8 @@ string; without one nothing is recorded, and with recording off (no
 `enable_hit_targets`) nothing is either:
 
 - `CodeBlock::hit_target(name)`: the copy button.
-- `Response::hit_targets(|ResponseTarget| …)`: `CopyCode`, `Link` and
+- `Response::hit_targets(|ResponseTarget| …)`: `CopyCode`, `CopyTable`
+  (with its `format`), `Link` and
   `Citation`, each `{ block, index }`, the response's top-level block and
   the K-th of its kind in it from 0 in document order, nested ones
   included. A link or citation is recorded as its first character's box.
@@ -1906,6 +1924,18 @@ the additions listed for it.
 - `Breadcrumb::badge` (G26): a `Badge` after an item's text, inside the
   item (a destructive `waiting` on the trail's conversation that waits,
   `agents-air-background-work`).
+- `Response::on_copy_table` (G38): a header above each table's head,
+  inside its frame, on the `sidebar` surface, with two ghost `Sm` text
+  buttons at its end, `Copy Markdown` and `Copy HTML`, that ask the owner
+  and take no focus (`agents-table-copy`). Streamdown's table wrapper has
+  the same shape (a `bg-sidebar` frame with a row of controls, justified
+  to the end, above the table) but its controls are muted icon buttons, a
+  copy menu of Markdown, CSV and TSV that also writes a `text/html`
+  flavour, a download menu and a fullscreen button, disabled while a
+  message streams. Ours are two text buttons for the two forms the user
+  asked for (no CSV, TSV, download or fullscreen), plain text only
+  (gpui 0.3.0 can't write an HTML flavour), and live while a message
+  streams; the user approved this in the mockup of 2026-12-22.
 - `ItemGroup::listbox` (G34): an item group that is a listbox named by the
   owner, its options in a vertical column (the settings dialog's Remotes
   list, `remotes-named`).

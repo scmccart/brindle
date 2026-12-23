@@ -339,6 +339,12 @@ pub enum AgentHit {
     Commentary(u64),
     /// `copy-code:N.P.K`: a code block's copy button.
     CopyCode(PartItem),
+    /// `copy-table-md:N.P.K`: a table's `Copy Markdown` button, K counting
+    /// the tables with buttons in the part's group from 0 (OpenSpec change
+    /// `agents-table-copy`).
+    CopyTableMarkdown(PartItem),
+    /// `copy-table-html:N.P.K`: the same table's `Copy HTML` button.
+    CopyTableHtml(PartItem),
     /// `link:N.P.K`: a link's first character.
     Link(PartItem),
     /// `citation:N.P.K`: a citation chip.
@@ -380,6 +386,8 @@ impl fmt::Display for AgentHit {
             AgentHit::Steps(n) => write!(f, "steps:{}", n),
             AgentHit::Commentary(n) => write!(f, "commentary:{}", n),
             AgentHit::CopyCode(item) => write!(f, "copy-code:{item}"),
+            AgentHit::CopyTableMarkdown(item) => write!(f, "copy-table-md:{item}"),
+            AgentHit::CopyTableHtml(item) => write!(f, "copy-table-html:{item}"),
             AgentHit::Link(item) => write!(f, "link:{item}"),
             AgentHit::Citation(item) => write!(f, "citation:{item}"),
             AgentHit::Text(item) => write!(f, "text:{item}"),
@@ -626,6 +634,8 @@ impl FromStr for HitName {
             "steps" => Ok(agent(AgentHit::Steps(entry("n")?))),
             "commentary" => Ok(agent(AgentHit::Commentary(entry("n")?))),
             "copy-code" => Ok(agent(AgentHit::CopyCode(with("n.p.k")?.parse()?))),
+            "copy-table-md" => Ok(agent(AgentHit::CopyTableMarkdown(with("n.p.k")?.parse()?))),
+            "copy-table-html" => Ok(agent(AgentHit::CopyTableHtml(with("n.p.k")?.parse()?))),
             "link" => Ok(agent(AgentHit::Link(with("n.p.k")?.parse()?))),
             "citation" => Ok(agent(AgentHit::Citation(with("n.p.k")?.parse()?))),
             "text" => Ok(agent(AgentHit::Text(with("n.p.k")?.parse()?))),
@@ -1076,6 +1086,8 @@ mod tests {
             (agent(AgentHit::Steps(8)), "steps:8"),
             (agent(AgentHit::Commentary(9)), "commentary:9"),
             (agent(AgentHit::CopyCode(item)), "copy-code:2.1.0"),
+            (agent(AgentHit::CopyTableMarkdown(item)), "copy-table-md:2.1.0"),
+            (agent(AgentHit::CopyTableHtml(item)), "copy-table-html:2.1.0"),
             (agent(AgentHit::Link(item)), "link:2.1.0"),
             (agent(AgentHit::Citation(item)), "citation:2.1.0"),
             (agent(AgentHit::Text(item)), "text:2.1.0"),
@@ -1142,6 +1154,9 @@ mod tests {
             "zone-close:",
             "copy-code:2.1",
             "copy-code:2.1.0.4",
+            "copy-table-md:2.1",
+            "copy-table-html:2.1.0.4",
+            "copy-table:2.1.0",
             "link:a.b.c",
             "citation:1",
             "text:1.0",
