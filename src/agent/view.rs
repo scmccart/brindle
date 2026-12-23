@@ -3496,7 +3496,7 @@ fn ask_element(
     code_font: &SharedString,
 ) -> gpui::AnyElement {
     let (thread, entry) = (row.thread, row.entry);
-    let BlockBody::Permission { title, description, options, detail, call, .. } = &row.block.body else {
+    let BlockBody::Permission { title, description, options, detail, spoken, call, .. } = &row.block.body else {
         return div().into_any_element();
     };
     let mut confirmation = Confirmation::new(
@@ -3505,6 +3505,7 @@ fn ask_element(
         ConfirmationState::Requested,
     )
     .tone(ConfirmationTone::Destructive)
+    .spoken(spoken.clone())
     .hit_targets(move |option| hit_name(AgentStop::Ask(thread.0, entry.0, option.as_str().to_string())));
     if let Some((kind, review)) = call {
         confirmation = confirmation.icon(tool::tool_icon(*kind, *review));
@@ -4082,7 +4083,7 @@ fn block_element(
         }
         // `description` (the agent's reason, then the call's summary) in
         // Confirmation's description slot.
-        BlockBody::Permission { title, description, options, outcome, detail, call, .. } => {
+        BlockBody::Permission { title, description, options, outcome, detail, spoken, call, .. } => {
             let state = match outcome {
                 None => ConfirmationState::Requested,
                 Some(PermissionOutcome::Selected { option }) => match options.iter().find(|o| o.id.as_ref() == option) {
@@ -4096,6 +4097,7 @@ fn block_element(
             // answered one plain whatever its tone.
             let mut confirmation = Confirmation::new(id("permission"), title.clone(), state)
                 .tone(ConfirmationTone::Destructive)
+                .spoken(spoken.clone())
                 .hit_targets(move |option| hit_name(AgentStop::Permission(entry.0, option.as_str().to_string())));
             // Its media is the call's icon (decision 2); the destructive
             // tone's warning icon takes its place while pending.

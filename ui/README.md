@@ -629,6 +629,8 @@ rule, not a convenience.
     `Requested` its media is `triangle-alert` in `destructive`, over the
     `destructive_tint` with a `destructive` border (`confirmation_frame`
     decides). An action may be `disabled` (muted, no stop, asking nothing).
+    `.spoken(text)` gives its alert node the text its detail shows, since a
+    code block's text is no node of its own; nothing drawn changes.
     A double click asks once, where shadcn's button would run its handler
     twice: the first click may take the request out of the owner's list and
     bring another one's button under the pointer

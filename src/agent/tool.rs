@@ -172,7 +172,8 @@ pub enum DetailPart {
     /// `agents-zone-review-fixes`, decision 3), under `label`: `command`
     /// for an execute call, `title` for any other. Each code a part holds
     /// is built once, here, so drawing clones it (OpenSpec change
-    /// `agents-markdown-long-blocks`, decision 7).
+    /// `agents-markdown-long-blocks`, decision 7). In a pending request,
+    /// the command it asks to run ([`super::asked::request`]).
     Title { code: Code },
     /// Text item `item`, its Markdown rendered by the model; its source
     /// stays in the entry (OpenSpec change `agents-absorb-cost`, decision 8).

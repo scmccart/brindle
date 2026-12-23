@@ -1505,6 +1505,7 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/markdown.rs",
     "src/agent/table_copy.rs",
     "src/agent/tool.rs",
+    "src/agent/asked.rs",
     "src/agent/model/mod.rs",
     "src/agent/model/phase.rs",
     "src/agent/model/ledger.rs",

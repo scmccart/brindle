@@ -917,6 +917,8 @@ pub struct ToolDetail {
     pub parent: Option<String>,
     /// ExitPlanMode's `rawInput.planFilePath` (decision 11).
     pub plan_file: Option<String>,
+    /// What its raw input says it runs.
+    pub command: InputCommand,
     /// Antigravity's `update_steps` (OpenSpec change
     /// `agents-antigravity-steps`): the call's structured `name` is
     /// `update_steps` and `rawInput.steps` is a list of items that each
@@ -924,6 +926,31 @@ pub struct ToolDetail {
     /// `in_progress` or `done`. The whole list, as sent, not yet bounded or
     /// cleaned; `None` for any other call, or one that differs in any way.
     pub steps: Option<Vec<PlanItem>>,
+}
+
+/// What a tool call's raw input says it runs (OpenSpec change
+/// `agents-permission-command`, decision 1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum InputCommand {
+    /// No raw input, or one that names nothing like a command.
+    #[default]
+    Absent,
+    /// It holds something with no field to name it (a string, a list, or
+    /// one cut in the log): a command, when the call runs one.
+    Unnamed,
+    /// It names a command in a form Brindle doesn't read as one text (an
+    /// argument list, an unknown field, two fields).
+    Unread,
+    Read(CommandForm),
+}
+
+/// A command as the agent sent it: not yet bounded or cleaned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandForm {
+    /// Never blank.
+    pub text: String,
+    /// The directory it runs in, when the agent gave one.
+    pub cwd: Option<String>,
 }
 
 impl Default for ToolDetail {
@@ -940,6 +967,7 @@ impl Default for ToolDetail {
             backgrounded: false,
             parent: None,
             plan_file: None,
+            command: InputCommand::Absent,
             steps: None,
         }
     }

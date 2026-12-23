@@ -1275,7 +1275,7 @@ mod tests {
         crate::agent::transcript::Event::Asked(Box::new(Ask {
             thread: ThreadId(thread),
             entry: EntryId(entry),
-            request: Entry::Permission { call: None, title: title.into(), options: Vec::new(), outcome: None, description: None },
+            request: Entry::Permission { call: None, title: title.into(), options: Vec::new(), outcome: None, description: None, asks: None },
             call: None,
         }))
     }

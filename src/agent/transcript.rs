@@ -7,7 +7,7 @@
 //! Pure: values in, values out.
 
 pub use brindle_transcript::{
-    Activity, AgentState, Attachment, Citation, ContextUsage, Conversation, Cost, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS,
+    Activity, AgentState, Asked, AskedCommand, AskedRun, Attachment, Citation, ContextUsage, Conversation, Cost, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS,
     PROMPT_IMAGES, UPLOAD_LIMIT, DiffLine, Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, image_type,
     LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
     PermissionOption, PermissionOutcome, SendingHow, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
@@ -78,7 +78,12 @@ pub use brindle_transcript::OptionDefault;
 
 /// What the zone's tests build tool content with.
 #[cfg(test)]
-pub use brindle_transcript::{Hunk, ITEM_LIMIT, Location};
+pub use brindle_transcript::{AskedDir, Hunk, ITEM_LIMIT, Location};
+/// Which characters a permission request writes out.
+pub use brindle_transcript::draws_blank;
+/// The bound the server cuts a raw input at, for the tests.
+#[cfg(test)]
+pub use brindle_transcript::RAW_LIMIT;
 
 /// What the zone's tests build conversations with; the zone itself reads
 /// only whether one is continuable.

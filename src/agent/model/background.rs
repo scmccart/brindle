@@ -544,7 +544,7 @@ mod tests {
         let ask = Ask {
             thread: ThreadId(1),
             entry: EntryId(4),
-            request: Entry::Permission { call: None, title: "t".into(), options: Vec::new(), outcome: None, description: None },
+            request: Entry::Permission { call: None, title: "t".into(), options: Vec::new(), outcome: None, description: None, asks: None },
             call: None,
         };
         assert_eq!(waiting_threads(&children, &[ask]), [ThreadId(1)]);

@@ -812,6 +812,7 @@ fn asks() -> [Event; 3] {
         call: Some("call_1".into()),
         title: ASKED.into(),
         description: None,
+        asks: None,
         options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce), option("reject-once", "Reject", PermissionKind::RejectOnce)],
         outcome: None,
     };
@@ -4044,6 +4045,7 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
         call: Some("call_1".into()),
         title: ASKED.into(),
         description: None,
+        asks: None,
         options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce), option("reject-once", "Reject", PermissionKind::RejectOnce)],
         outcome: None,
     };
