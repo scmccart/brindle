@@ -87,7 +87,9 @@ pub enum Cut {
     Bytes,
     /// A line is longer than [`MAX_LINE`].
     Line,
-    /// The parser's state grew past [`MAX_STATE`].
+    /// The parser's state grew past [`MAX_STATE`]. Measured when a job
+    /// ends (measuring costs about the state's size), so where a block is cut
+    /// depends on how its text was cut into jobs.
     Nesting,
     /// The engine failed on a line: a parse error or a panic in a pattern.
     Failed,

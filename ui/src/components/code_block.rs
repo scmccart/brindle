@@ -208,7 +208,10 @@ impl CodeHighlight {
 
     /// The highlight of `text[range]` alone: the spans inside it, clipped to
     /// it and moved to its start. `None` when `range` is outside the text or
-    /// splits a character.
+    /// splits a character. It walks every span: for each line of a long text
+    /// split the spans once instead (`split_lines` in the app's
+    /// `agent::highlight::sides`), not one `slice` a line, which is lines
+    /// times spans.
     pub fn slice(&self, range: Range<usize>) -> Option<Self> {
         if range.start > range.end
             || range.end > self.text.len()

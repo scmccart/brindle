@@ -138,11 +138,14 @@ pub fn split_lines(text: &str, spans: &[CodeSpan]) -> Vec<Vec<CodeSpan>> {
 /// spans of its line. A row whose line has no span, or whose side has no
 /// highlight, is `None` and drawn plain.
 pub fn row_highlights(sides: &Sides, highlight_of: impl Fn(usize, Side) -> Option<CodeHighlight>) -> Vec<Option<CodeHighlight>> {
-    let mut per_side: HashMap<(usize, Side), Vec<Vec<CodeSpan>>> = HashMap::new();
+    // Each side's lines and their spans, made once: a row finds its line by
+    // index, not by walking the text (rows times lines is quadratic).
+    let mut per_side: HashMap<(usize, Side), (Vec<&str>, Vec<Vec<CodeSpan>>)> = HashMap::new();
     for (at, hunk) in sides.hunks.iter().enumerate() {
         for side in [Side::Old, Side::New] {
             if let Some(highlight) = highlight_of(at, side) {
-                per_side.insert((at, side), split_lines(hunk.text(side), highlight.spans()));
+                let text = hunk.text(side);
+                per_side.insert((at, side), (text.split('\n').collect(), split_lines(text, highlight.spans())));
             }
         }
     }
@@ -150,12 +153,12 @@ pub fn row_highlights(sides: &Sides, highlight_of: impl Fn(usize, Side) -> Optio
         .rows
         .iter()
         .map(|row| {
-            let spans = per_side.get(&(row.hunk, row.side))?.get(row.line)?;
+            let (lines, spans) = per_side.get(&(row.hunk, row.side))?;
+            let spans = spans.get(row.line)?;
             if spans.is_empty() {
                 return None;
             }
-            let text = sides.hunks.get(row.hunk)?.text(row.side).split('\n').nth(row.line)?;
-            CodeHighlight::new(text.to_string(), spans.iter().cloned())
+            CodeHighlight::new(lines.get(row.line)?.to_string(), spans.iter().cloned())
         })
         .collect()
 }

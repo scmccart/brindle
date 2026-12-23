@@ -43,7 +43,10 @@ use crate::agent::transcript::{AttachmentId, EntryId};
 /// go, so a fast stream coalesces into a few jobs.
 pub const BUDGET: usize = 64 * 1024;
 
-/// A zone's cache holds at most this many bytes of text, spans and states.
+/// A zone's cache holds at most this many bytes of text, spans and states:
+/// counted when keys are noted and results applied, so a draw's copy of a
+/// highlight (`get` builds one, counted at the next note) can take it to
+/// about twice this, 16 MiB, until then.
 pub const CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 /// What a saved parse state counts for, besides half its weight (the debug
