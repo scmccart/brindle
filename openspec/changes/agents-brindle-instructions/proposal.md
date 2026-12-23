@@ -17,10 +17,9 @@ ACP has a place to say so: `systemPrompt` on `session/new`, for agents that adve
 
 ### The text
 
-> The user is talking to you in Brindle, a desktop app that shows your messages as formatted text.
->
-> - When you need the user to choose or decide something, ask with your question tool if you have one. Brindle shows its questions as pages with options to click. Don't also write the questions out in your message.
-> - When a task has several steps, keep its plan with your plan or to-do tool if you have one, and update it as you go. Brindle shows it above the user's input.
+> You are running in Brindle, a GUI client.
+> - Ask the user questions only with your question tool, never in prose.
+> - Track multi-step work with your plan tool. Keep it current.
 
 For an agent whose tool's name is known from a recording, the name follows in brackets: "your question tool (`AskUserQuestion`)" for Claude, and "(`ask_question`)" and "(`update_steps`)" for Antigravity. A name that hasn't been seen is left out, since a wrong one is worse than none.
 
