@@ -110,6 +110,8 @@ pub fn part_slots(list: List, shown: &ShownPart) -> Vec<Option<CodeSlot>> {
         | DetailPart::Output { .. }
         | DetailPart::Locations { .. }
         | DetailPart::Raw { .. }
+        | DetailPart::Input { .. }
+        | DetailPart::InputLength { .. }
         | DetailPart::Mark { .. } => Vec::new(),
     }
 }
@@ -149,6 +151,8 @@ pub fn diff_items<'a>(parts: impl IntoIterator<Item = &'a ShownPart>) -> Vec<(En
             | DetailPart::Output { .. }
             | DetailPart::Locations { .. }
             | DetailPart::Raw { .. }
+            | DetailPart::Input { .. }
+            | DetailPart::InputLength { .. }
             | DetailPart::Mark { .. } => None,
         })
         .collect()

@@ -65,7 +65,7 @@ use brindle_ui::{CodeHighlight, CodeToken};
 use std::ops::Range;
 use brindle_ui::{CodeLine, CodeLineVariant, ContextLimit, ContextUsage, ContextValues, Diff, Empty, Progress, RadioGroup, RadioItem};
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet, SheetFooter};
-use brindle_ui::{ChainOfThought, StepInset};
+use brindle_ui::{ChainOfThought, ScrollAreaState, StepInset};
 use brindle_ui::{
     Collapsible, CollapsibleContent, Sidebar, SidebarCollapsible, SidebarContent, SidebarFooter, SidebarGroup,
     SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInput, SidebarInset, SidebarInsetContent,
@@ -598,6 +598,7 @@ impl Gallery {
             motion_step: 0,
             response: demo_response(),
             response_log: Vec::new(),
+            code_scroll: ScrollAreaState::new(cx),
             response_selection: None,
             response_dragging: false,
             response_frame: brindle_ui::SelectionFrame::new(),

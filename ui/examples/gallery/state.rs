@@ -142,6 +142,8 @@ pub struct Gallery {
     /// What the responses and the code block told the gallery, in order:
     /// `link:TARGET:ctrl|plain` and `copy:TEXT`.
     pub(crate) response_log: Vec<String>,
+    /// The long code's Scroll Area on the Code Block page.
+    pub(crate) code_scroll: ScrollAreaState,
     /// The demo response's selection within one text (OpenSpec change
     /// `agents-chat-selection`): the text, the anchor and head offsets, and
     /// whether a drag holds it.

@@ -896,7 +896,7 @@ pub struct ToolCall {
 pub struct ToolDetail {
     /// The whole content list, which replaces the call's when set.
     pub content: Patch<Vec<ToolItemForm>>,
-    /// Content items left out because they couldn't be read.
+    /// Content items and locations left out because they couldn't be read.
     pub unreadable: u32,
     pub locations: Patch<Vec<Location>>,
     /// The raw input and result, as text: a JSON string as itself,
@@ -919,6 +919,10 @@ pub struct ToolDetail {
     pub plan_file: Option<String>,
     /// What its raw input says it runs.
     pub command: InputCommand,
+    /// The directory its raw input names, with a command or without one:
+    /// `Clear` for one that isn't a text with something in it. Read from
+    /// the whole input, which the log may cut.
+    pub directory: Patch<String>,
     /// Antigravity's `update_steps` (OpenSpec change
     /// `agents-antigravity-steps`): the call's structured `name` is
     /// `update_steps` and `rawInput.steps` is a list of items that each
@@ -968,6 +972,7 @@ impl Default for ToolDetail {
             parent: None,
             plan_file: None,
             command: InputCommand::Absent,
+            directory: Patch::Keep,
             steps: None,
         }
     }
@@ -1033,13 +1038,35 @@ pub struct ToolChange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionRequest {
     pub session_id: String,
-    /// The tool call it asks about, when `toolCall` decodes; its title may
-    /// differ from the `tool_call`'s (Copilot's does).
-    pub call: Option<ToolChange>,
+    /// The tool call it asks about; its title may differ from the
+    /// `tool_call`'s (Copilot's does).
+    pub call: RequestedCall,
     /// The options that are well-formed, in the agent's order.
     pub options: Vec<RequestedOption>,
     /// AIR's presentation record (`agents-air-extensions`, decision 6).
     pub presentation: AirRecord<Presentation>,
+}
+
+/// A permission request's `toolCall`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestedCall {
+    /// None, or `null`.
+    Absent,
+    Read(Box<ToolChange>),
+    /// One that doesn't decode (it names no `toolCallId`, say), as indented
+    /// JSON, not yet bounded: the person is shown what was sent (OpenSpec
+    /// change `agents-permission-row-order`, decision 3).
+    Unread(String),
+}
+
+#[cfg(test)]
+impl RequestedCall {
+    pub fn read(self) -> Option<ToolChange> {
+        match self {
+            Self::Read(change) => Some(*change),
+            Self::Absent | Self::Unread(_) => None,
+        }
+    }
 }
 
 /// One option a permission request offers.

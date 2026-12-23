@@ -131,7 +131,7 @@ forms!(notice_weight_form, NOTICE_WEIGHT_FORMS, NoticeWeight, "NoticeWeight::": 
 forms!(permission_kind_form, PERMISSION_KIND_FORMS, PermissionKind, "PermissionKind::":
     AllowOnce, AllowAlways, RejectOnce, RejectAlways);
 forms!(outcome_form, OUTCOME_FORMS, PermissionOutcome, "PermissionOutcome::": Selected, Cancelled);
-forms!(asked_run_form, ASKED_RUN_FORMS, AskedRun, "AskedRun::": Command, Unread, Missing);
+forms!(asked_run_form, ASKED_RUN_FORMS, AskedRun, "AskedRun::": Command, Unread, Missing, Garbled);
 forms!(slot_form, SLOT_FORMS, Slot, "Slot::": Empty, Waiting, Held, Sending);
 forms!(sending_form, SENDING_FORMS, SendingHow, "SendingHow::": Steering, Stopping);
 forms!(hold_form, HOLD_FORMS, HoldReason, "HoldReason::":
@@ -2101,6 +2101,13 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             asking(Asked {
                 run: Some(AskedRun::Missing),
                 input: None,
+            }),
+        ),
+        (
+            "added-permission-asks-garbled",
+            asking(Asked {
+                run: Some(AskedRun::Garbled),
+                input: Some("{\n  \"rawInput\": {\n    \"command\": \"rm -rf x\"\n  }\n}".into()),
             }),
         ),
         (

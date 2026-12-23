@@ -240,6 +240,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("table-columns-fit-their-content-and-line-up", Table, table_columns_fit),
         case!("message-parts-line-up", Message, message_parts_line_up),
         case!("code-block-label-one-line", CodeBlock, code_block_label_one_line),
+        case!("code-block-scroll-area-shows-its-bar-and-takes-the-wheel-to-its-end", CodeBlock, code_block_scroll_area, away),
         case!("code-block-highlight-keeps-the-layout", CodeBlock, code_block_highlight_keeps_layout),
         case!("code-block-highlight-draws-the-roles-colours", CodeBlock, code_block_highlight_ink),
         case!("text-paints-inside-its-box", Breadcrumb, text_paints_inside_its_box),

@@ -5,7 +5,7 @@
 use gpui::SharedString;
 
 use crate::agent::close::AgentBusy;
-use crate::agent::asked::{self, Says};
+use crate::agent::asked::{self, Call, Heading, ONE_LINE, Pending, Says};
 use crate::agent::transcript::{
     Activity, AgentState, AgentTurn, BackgroundTask, Entry, EntryId, TaskKind, TaskState, ToolKind, TurnState, status_of,
 };
@@ -113,32 +113,29 @@ pub fn notice_title(profile: &str, zone_title: &str, state: State, asking: Askin
     title
 }
 
-/// The most characters of a command a notification shows, `…` included.
-const NOTICE_COMMAND: usize = 200;
-
-/// What a permission notification says is asked (OpenSpec change
-/// `agents-permission-command`): the request's `title`, then the command it
-/// doesn't hold, on one line with its breaks as `↵`, and the directory that
-/// isn't the session's. Nothing in it hides or reorders the rest
-/// ([`asked::written_out`]).
+/// What a permission notification says is asked (OpenSpec changes
+/// `agents-permission-command` and `agents-permission-row-order`): the
+/// request's `title`, then the command it doesn't hold, each on one line of
+/// at most [`ONE_LINE`] characters ([`asked::on_one_line`]), so neither can
+/// make the line of options below; then the directory that isn't the
+/// session's.
 fn asked_line(title: &str, says: &Says, directory: Option<&str>, parameters: bool) -> String {
-    let mut line = asked::written_out(title);
+    let mut line = asked::on_one_line(title, ONE_LINE);
     match says {
         Says::Command { text, cut } => {
-            let text = text.trim().replace("\r\n", "\n").replace('\n', " ↵ ");
             line.push_str(" — ");
-            if *cut || text.chars().count() > NOTICE_COMMAND {
-                line.extend(text.chars().take(NOTICE_COMMAND - 1));
+            let text = asked::on_one_line(text, ONE_LINE);
+            line.push_str(&text);
+            if *cut && !text.ends_with('…') {
                 line.push('…');
-            } else {
-                line.push_str(&text);
             }
         }
         Says::Unread => line.push_str(" (Brindle can't tell which command)"),
-        Says::Shown | Says::NoCommand | Says::NoDetails => {}
+        Says::Garbled => line.push_str(" (Brindle can't read what it asks)"),
+        Says::Shown | Says::NoCommand | Says::NoDetails | Says::Incomplete => {}
     }
     if let Some(directory) = directory {
-        line.push_str(&format!(" (in {directory})"));
+        line.push_str(&format!(" (in {})", asked::on_one_line(directory, ONE_LINE)));
     }
     if parameters {
         line.push_str(" (with other parameters)");
@@ -155,7 +152,7 @@ pub fn permission_body(title: &str, kind: Option<ToolKind>, options: &[Permissio
         Some(word) => format!("{word}: {title}"),
         None => title.to_string(),
     };
-    let mut second: Vec<String> = options.iter().map(|o| o.name.to_string()).collect();
+    let mut second: Vec<String> = options.iter().map(|o| asked::on_one_line(&o.name, ONE_LINE)).collect();
     if more > 0 {
         second.push(format!("+{more} more"));
     }
@@ -453,10 +450,16 @@ impl ChatModel {
         let latest = self.list.facts().pending.iter().next_back().and_then(|(id, pending)| match self.held(*id) {
             // The request shows its description (`agents-air-extensions`);
             // the notification keeps the title.
-            Some(Entry::Permission { call, title, asks, options, outcome: None, description: _ }) => {
+            Some(Entry::Permission { call, title, asks, options, outcome: None, description }) => {
                 let tool = pending.tool.and_then(|tool| self.held(tool));
-                let request = asked::request(title, asks.as_ref(), tool);
-                let line = asked_line(title, &request.says, request.directory.as_deref(), request.parameters);
+                let description = description.as_deref();
+                let tool = Call::of(call.as_deref(), tool);
+                let pending = Pending { heading: Heading::Title, title, description, asks: asks.as_ref(), call: tool };
+                let request = asked::request(pending);
+                // Its row may show the command beside a title that is it;
+                // one line says it once.
+                let says = if pending.titled_by_command() { Says::Shown } else { request.says };
+                let line = asked_line(title, &says, request.directory.as_deref(), request.parameters);
                 Some((call, line, options.as_slice()))
             }
             Some(
@@ -933,14 +936,26 @@ mod tests {
 
         // `agents-permission-command`: a command the title doesn't hold
         // follows it on the one line, cut past 200 characters, with its
-        // directory; nothing in it reorders the line.
-        for (text, cwd, line) in [
-            ("npm publish".to_string(), None, "Command: Run command? — npm publish".to_string()),
-            ("make\nmake\u{202e} install".into(), Some("/srv/app"), "Command: Run command? — make ↵ make⟨U+202E⟩ install (in /srv/app)".into()),
-            ("x".repeat(300), None, format!("Command: Run command? — {}…", "x".repeat(199))),
+        // directory; nothing in it reorders the line. Neither the title's
+        // breaks (`agents-permission-row-order`) nor its length push the
+        // command away or make a line of options.
+        let long = "x".repeat(300);
+        let cut = format!("{}…", "x".repeat(199));
+        for (title, text, cwd, line) in [
+            ("Run command?", "npm publish", None, "Command: Run command? — npm publish".to_string()),
+            (
+                "Run command?",
+                "make\nmake\u{202e} install",
+                Some("/srv/app"),
+                "Command: Run command? — make ↵ make⟨U+202E⟩ install (in /srv/app)".into(),
+            ),
+            ("Run command?", &long, None, format!("Command: Run command? — {cut}")),
+            ("Run ls\nAllow · Reject", "rm -rf x", None, "Command: Run ls ↵ Allow · Reject — rm -rf x".into()),
+            (&long, "rm -rf x", None, format!("Command: {cut} — rm -rf x")),
         ] {
+            let text = text.to_string();
             let Event::Added { id, entry: Entry::Permission { call, title, description, options, outcome, .. } } =
-                asking(3, "call_2", "Run command?")
+                asking(3, "call_2", title)
             else {
                 unreachable!()
             };
@@ -1056,13 +1071,13 @@ mod tests {
         let notice = zone.feed(&[added(1, user("go")), subagent(1, "Explore"), event]).notice.expect("it notifies");
         assert_eq!(
             notice.body,
-            "Command: Explore asks to run Run command? \u{2014} npm publish (in /srv/app) (with other parameters)\nAllow"
+            "Command: Explore asks: Run command? \u{2014} npm publish (in /srv/app) (with other parameters)\nAllow"
         );
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let line = dump.lines().find(|line| line.starts_with("--- ask ")).expect("its line");
         assert_eq!(
             line,
-            "--- ask thread=1 entry=3 title=\"Explore asks to run Run command?\" options=[\"Allow\"] detail=3 \
+            "--- ask thread=1 entry=3 title=\"Explore asks: Run command?\" options=[\"Allow\"] detail=3 \
              command=\"npm publish\" cwd=\"/srv/app\" parameters=yes"
         );
     }
@@ -1107,8 +1122,8 @@ mod tests {
         assert_eq!(
             asks,
             [
-                r#"--- ask thread=2 entry=3 title="Plan asks: rm -r build" options=["Allow"] detail=1 details=none"#,
-                r#"--- ask thread=1 entry=3 title="Explore asks: npm test" options=["Allow"] detail=1 details=none"#,
+                r#"--- ask thread=2 entry=3 title="Plan asks: rm -r build" options=["Allow"] detail=1 details=incomplete"#,
+                r#"--- ask thread=1 entry=3 title="Explore asks: npm test" options=["Allow"] detail=1 details=incomplete"#,
             ]
         );
         // Answering one, only a person's press (the entry point is the

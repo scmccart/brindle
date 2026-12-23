@@ -423,6 +423,16 @@ rule, not a convenience.
   press on the track (`Page { toward_end }`). `thumb_of` (at least 2rem
   long) and `dragged_offset` are pure. It takes no focus (OpenSpec change
   `agents-ui-reference-gaps`).
+- **ScrollArea** (`components/scroll_area.rs`, Scroll Area): content in a
+  view at most `.max_height` tall, with a `ScrollBar` over the view's end
+  while it doesn't fit; content that fits has no bar. The owner keeps a
+  `ScrollAreaState` (the offset, the focus handle, the wheel's last step)
+  and lists its handle among its stops while `scrolls()`. The wheel
+  scrolls the area, then what is around it once it is at its end, and a
+  scroll already going on elsewhere isn't caught (`wheel_step`, pure); the
+  arrow keys, page up and down, home, end and space scroll it while it has
+  focus (`key_offset`, pure). A press takes no focus (OpenSpec change
+  `agents-permission-input-scroll`).
 - **The AI elements** (`components/`), named after shadcn/ui's AI Elements
   and drawn from the tokens; they know nothing of agents:
   - `MessageScroller` (an entity): gpui's `list` with
@@ -805,7 +815,10 @@ rule, not a convenience.
     header; a joined edge has no border, rounding or padding.
     `.code_text(SelectableText)` draws a block of code as a selectable
     text (a response does): the code alone is text, never the header, a
-    line number or a sign (Code Block's `select-none`). Syntax
+    line number or a sign (Code Block's `select-none`).
+    `.scroll_area(state, lines, title)` (G42) draws a code longer than
+    `lines` lines, as they wrap, in a `ScrollArea` that tall, under
+    `title` while it scrolls, highlighted or not. Syntax
     highlighting is the reference's (its "Syntax Highlighting" section: a
     hook gives the owner coloured spans): the block tokenizes nothing and
     takes a `CodeHighlight` (`.highlight`) from its owner, spans of
@@ -1236,6 +1249,21 @@ Scroll Area:
   the thumb shows (OpenSpec change `agents-ui-reference-gaps`, decision 9).
   It doesn't fade in on hover or scroll (Radix's `type="hover"`), and a
   track press pages rather than jumping to the press.
+- **`ScrollArea`'s thumb is `muted_foreground`, not `border`**
+  (`ScrollBar::over_content`). Reason: shadcn's dark `border` is translucent
+  and shows on any surface, but a theme's here is opaque and made for its
+  background, so on a tinted surface (a permission request) it can't be
+  seen: its contrast there is 1.03.
+- **`ScrollArea` takes the wheel itself.** Reason: a gpui scroll container
+  scrolls and lets the event through, so the area and the list around it
+  would both move. gpui reports no start or end of a wheel's scroll, so a
+  step within half a second of the last, with the pointer still, goes on
+  with the same scroll, as Chromium decides it.
+- **`ScrollArea` is a group while it scrolls**, where Radix's has no role.
+  Reason: a keyboard stop with no node is read as nothing.
+- **In a code block the area's ring is round the code, under the header**,
+  and the block doesn't clip it. Reason: gpui clips a child's ring to a
+  parent that hides its overflow.
 
 Select:
 
@@ -1964,6 +1992,9 @@ the additions listed for it.
   the owner and takes no focus (the failed Earlier row's retry).
 - `CodeBlock::show_all` (G8): a footer holding a small ghost `Show all`
   button that asks the owner and takes no focus (a capped tool detail).
+- `CodeBlock::scroll_area` (G42): a long code in a Scroll Area under its
+  header, which then says how much there is (a permission request's raw
+  input, the user's decision of 2026-12-23).
 - `CodeLine::number` (G11): a line's number, the owner's, in one column
   before its sign (a diff's new line, a removed line's old one).
 - `ContextValues::cost` (G10): a `Cost` row ending the Context card's

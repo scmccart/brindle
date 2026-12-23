@@ -84,6 +84,8 @@ pub use brindle_transcript::Hunk;
 pub use brindle_transcript::{AskedDir, ITEM_LIMIT, Location};
 /// Which characters a permission request writes out.
 pub use brindle_transcript::draws_blank;
+/// The most locations the log keeps of a call.
+pub use brindle_transcript::MAX_LOCATIONS;
 /// The bound the server cuts a raw input at, for the tests.
 #[cfg(test)]
 pub use brindle_transcript::RAW_LIMIT;

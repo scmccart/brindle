@@ -403,7 +403,7 @@ fn another_sessions_log_starts_over_and_a_prompt_or_a_replay_does_not() {
 
 // ---- the places the design names ----
 
-use crate::agent::transcript::{AttachmentId, DiffLine, FileChange, FileOp, Hunk, ToolItem, ToolKind, ToolStatus};
+use crate::agent::transcript::{Asked, AskedCommand, AskedRun, AttachmentId, DiffLine, FileChange, FileOp, Hunk, ToolItem, ToolKind, ToolStatus};
 use crate::server::agent::AttachmentChunk;
 
 /// A call editing `path`, replacing `old` with `new`.
@@ -474,6 +474,70 @@ fn a_modified_rust_files_removed_and_added_lines_are_highlighted_in_the_sheet_an
     });
     let request_rows = diff_rows(&in_request[0]).expect("the request's rows are highlighted");
     assert_eq!(request_rows, rows, "the request's rows are the sheet's");
+}
+
+/// A pending request draws its call's text written out. A text that changes
+/// is drawn plain, and one that doesn't has its fence coloured; a changed
+/// line that was written out has a highlight of the line as it came, which
+/// the block then ignores. The raw input and the command are plain ("Output
+/// and labels stay plain").
+#[test]
+fn a_requests_colours_are_only_over_the_text_it_draws() {
+    let mut f = fixture();
+    let mut call = edit("/p/main.rs", "let a\u{202e} = 1;", "let a = 2;");
+    if let Entry::Tool { content, .. } = &mut call {
+        for text in ["```rust\nlet \u{202e}c = 3;\n```", "```rust\nlet d = 4;\n```"] {
+            content.push(ToolItem::Text { text: text.into(), cut: false });
+        }
+    }
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, call)]);
+    let mut request = permission();
+    if let Entry::Permission { asks, .. } = &mut request {
+        let run = AskedRun::Command(AskedCommand { text: "cargo test".into(), cwd: None, cut: false });
+        *asks = Some(Asked { run: Some(run), input: Some(r#"{"command":"cargo test","note":"let y = 2;"}"#.into()) });
+    }
+    f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, request)]);
+    let parts: Vec<(ShownPart, highlights::PartLights)> = f.view.read_with(f.cx, |view, cx| {
+        let blocks = view.agent.read(cx).model().blocks_of(Which::Main);
+        let request = blocks.iter().find(|block| matches!(block.body, BlockBody::Permission { .. })).expect("the request");
+        let BlockBody::Permission { detail, .. } = &request.body else { unreachable!() };
+        let lights = view.block_lights(Which::Main, request, cx).parts;
+        assert_eq!(detail.len(), lights.len());
+        detail.iter().cloned().zip(lights).collect()
+    });
+    let (mut diffs, mut fences, mut inputs, mut commands, mut written) = (0, 0, 0, 0, 0);
+    for (shown, lights) in &parts {
+        match &shown.part {
+            DetailPart::Diff { rows, .. } => {
+                let lights = diff_rows(lights).expect("highlighted");
+                let same: Vec<bool> = rows.iter().zip(&lights).map(|(row, light)| *light.as_ref().unwrap().text() == row.text).collect();
+                assert_eq!(same, [false, true], "{rows:?}");
+                diffs += 1;
+            }
+            DetailPart::Text { .. } => {
+                let highlights::PartLights::Text(lights) = lights else { panic!("the fence is plain") };
+                let codes = brindle_ui::code_blocks(shown.text.iter().map(|block| &**block));
+                assert_eq!(lights[0].as_ref().map(CodeHighlight::text), Some(codes[0].shown()));
+                assert!(has_keyword(&lights[0]));
+                fences += 1;
+            }
+            DetailPart::Input { .. } => {
+                assert!(matches!(lights, highlights::PartLights::Plain));
+                inputs += 1;
+            }
+            DetailPart::Title { .. } => {
+                assert!(matches!(lights, highlights::PartLights::Plain));
+                commands += 1;
+            }
+            DetailPart::Report { code, .. } => {
+                assert!(matches!(lights, highlights::PartLights::Plain));
+                assert!(!code.shown().contains('\u{202e}'), "{:?}", code.shown());
+                written += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!((diffs, fences, inputs, commands, written), (1, 1, 1, 1, 1));
 }
 
 /// The spec's "An unknown file type": plain, and no job for it.

@@ -789,7 +789,9 @@ impl ChatList {
                 | DetailPart::Diff { .. }
                 | DetailPart::Output { .. }
                 | DetailPart::Locations { .. }
-                | DetailPart::Raw { .. } => return None,
+                | DetailPart::Raw { .. }
+                | DetailPart::Input { .. }
+                | DetailPart::InputLength { .. } => return None,
             }
         } else {
             first
@@ -812,7 +814,7 @@ impl ChatList {
             return self.redraw(permission, context);
         };
         // A first output may be what a request with no details lacked.
-        if *shows != tool || *says == Says::NoDetails {
+        if *shows != tool || matches!(says, Says::NoDetails | Says::Incomplete) {
             return self.redraw(permission, context);
         }
         let Some(parts) = self.output_shown(tool, grown.item) else { return self.redraw(permission, context) };
@@ -825,8 +827,8 @@ impl ChatList {
             return None;
         }
         let block = &mut self.blocks[at];
-        if let BlockBody::Permission { detail, spoken, .. } = &mut block.body {
-            *spoken = asked::spoken(fresh.iter().map(|shown| &shown.part)).map(Into::into);
+        // Its `spoken` says nothing of an output (`asked::request`).
+        if let BlockBody::Permission { detail, .. } = &mut block.body {
             *detail = fresh.into();
         }
         Some(Splice { range: at..at + 1, count: 1 })

@@ -4004,6 +4004,8 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
                 AgentStop::LoginCancel => "login:cancel",
                 AgentStop::Permission(..) => "permission",
                 AgentStop::Ask(..) => "ask",
+                AgentStop::PermissionInput(..) => "permission-input",
+                AgentStop::AskInput(..) => "ask-input",
                 AgentStop::Failure(..) => "failure",
                 AgentStop::ConversationMenu => "breadcrumb-conversation",
                 AgentStop::TasksMenu => "breadcrumb-tasks",

@@ -39,6 +39,7 @@ fn asked_within(asks: &Asked, room: usize) -> Asked {
         }
         AskedRun::Unread => AskedRun::Unread,
         AskedRun::Missing => AskedRun::Missing,
+        AskedRun::Garbled => AskedRun::Garbled,
     });
     Asked {
         run,

@@ -311,7 +311,7 @@ impl Page {
             Page::Button => &["button"],
             Page::Card => &["card"],
             Page::Checkbox => &["checkbox"],
-            Page::CodeBlock => &["code_block"],
+            Page::CodeBlock => &["code_block", "scroll_area"],
             Page::Collapsible => &["collapsible"],
             Page::Combobox => &["combobox"],
             Page::Command => &["command"],
@@ -442,11 +442,11 @@ mod tests {
     }
 
     /// A component has a page of its own, with its name, unless it is only a
-    /// part of another component's page: these six follow another
+    /// part of another component's page: these seven follow another
     /// component's docs page (or a utility's), and are shown on it.
     #[test]
     fn only_a_part_of_another_component_shares_a_page() {
-        const PARTS: [&str; 6] = ["menu", "sidebar_menu", "edge_bar", "diff", "scroll_bar", "shimmer"];
+        const PARTS: [&str; 7] = ["menu", "sidebar_menu", "edge_bar", "diff", "scroll_area", "scroll_bar", "shimmer"];
         for module in component_modules() {
             let own = Page::ALL.iter().any(|page| page.modules().first() == Some(&module));
             assert_eq!(own, !PARTS.contains(&module), "components/{module}.rs: a page of its own, or a listed part");

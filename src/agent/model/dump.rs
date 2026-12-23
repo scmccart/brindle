@@ -1301,10 +1301,14 @@ fn asked_words(body: &BlockBody) -> String {
         Says::Unread => " command=unread".into(),
         Says::NoCommand => " command=none".into(),
         Says::NoDetails => " details=none".into(),
+        Says::Incomplete => " details=incomplete".into(),
+        Says::Garbled => " details=unread".into(),
     };
     let cwd = directory.as_ref().map(|cwd| format!(" cwd={:?}", cwd.as_ref())).unwrap_or_default();
     let parameters = if *parameters { " parameters=yes" } else { "" };
-    format!(" detail={}{says}{cwd}{parameters}", detail.len())
+    // An input's length by the buttons is drawn only while its box scrolls.
+    let parts = detail.iter().filter(|shown| !matches!(shown.part, tool::DetailPart::InputLength { .. })).count();
+    format!(" detail={parts}{says}{cwd}{parameters}")
 }
 
 fn severity_word(severity: Severity) -> &'static str {
@@ -1576,7 +1580,7 @@ mod tests {
 --- entry 3 thought open=false \"Considering\"
 --- block entry=3 part=0 kind=paragraph \"Considering\"
 --- entry 4 tool call=\"call_1\" kind=read status=completed open=none items=0 \"Read main.rs\"
---- entry 5 permission call=\"call_2\" options=reject-once:\"Reject\"|allow-once:\"Allow once\" outcome=pending detail=1 details=none \"Run cargo test?\"
+--- entry 5 permission call=\"call_2\" options=reject-once:\"Reject\"|allow-once:\"Allow once\" outcome=pending detail=1 details=incomplete \"Run cargo test?\"
 --- entry 6 notice level=warn \"1 line was not an ACP message\"
 --- working \"Working…\"
 --- queued waiting \"next\"

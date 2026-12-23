@@ -12,19 +12,13 @@
 use std::sync::Arc;
 
 use brindle_ui::{Inline, RichBlock};
-use gpui::SharedString;
 
-use crate::agent::asked::{self, Says};
+use crate::agent::asked::{self, Call, Heading, Pending};
 use crate::agent::markdown;
 use crate::agent::tool::{self, DetailPart};
-use crate::agent::transcript::{Ask, Child, Entry, EntryId, ThreadId, ToolItem, ToolKind};
+use crate::agent::transcript::{Ask, Child, Entry, EntryId, ThreadId, ToolItem};
 
 use super::list::blocks::{Block, BlockBody, Inset, Rich, ShownPart, buttons, permission_description};
-
-/// What a request's detail says when its call's entry isn't held any more
-/// (the subagent's log was trimmed, or the call was too large): it names
-/// the call, so the person knows to look in the subagent's conversation.
-pub const CALL_GONE: &str = "The call's details aren't held here. Open the subagent's conversation to see them.";
 
 /// One subagent request, as the main conversation draws it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,19 +48,6 @@ impl AskRow {
     /// The text a copy button of detail item `item` copies.
     pub fn copy_text(&self, item: usize) -> Option<&str> {
         self.copies.iter().find(|(own, _)| *own == item).map(|(_, text)| text.as_str())
-    }
-}
-
-/// The request's title (decision 4): the subagent named, then what it asks:
-/// `Explore asks to run npm test` for a command, `Plan asks: Edit src/a.rs`
-/// for anything else. Both are the agent's words, written out.
-pub fn ask_title(name: &str, title: &str, kind: Option<ToolKind>) -> String {
-    let (name, title) = (asked::written_out(name), asked::written_out(title));
-    let title = title.trim();
-    match kind {
-        Some(ToolKind::Execute) if !title.is_empty() => format!("{name} asks to run {title}"),
-        Some(_) | None if !title.is_empty() => format!("{name} asks: {title}"),
-        Some(_) | None => format!("{name} asks permission"),
     }
 }
 
@@ -107,17 +88,10 @@ fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
     };
     let review = call.is_some_and(|call| tool::review(call).is_some());
     let summary = call.and_then(|call| tool::review(call).as_ref().map(tool::review_words).or_else(|| tool::summary(call)));
-    let mut request = asked::request(title, asks.as_ref(), call);
-    // A request that names a call whose entry isn't held says so: there may
-    // be details beyond its title.
-    if call.is_none() && named.is_some() {
-        if request.says == Says::NoDetails {
-            request.parts.clear();
-        }
-        request.parts.push(DetailPart::Mark { text: SharedString::from(CALL_GONE) });
-    }
+    // The title names the subagent (decision 4), so it stands for nothing.
+    let pending = Pending { heading: Heading::Named(name), title, description: description.as_deref(), asks: asks.as_ref(), call: Call::of(named.as_deref(), call) };
+    let request = asked::request(pending);
     let detail = shown(ask.entry, call, request.parts);
-    let spoken = asked::spoken(detail.iter().map(|shown| &shown.part)).map(Into::into);
     let copies = call.map(copies).unwrap_or_default();
     let block = Block {
         entry: ask.entry,
@@ -125,7 +99,7 @@ fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
         start: 0,
         last: true,
         body: BlockBody::Permission {
-            title: ask_title(name, title, kind).into(),
+            title: pending.heading().into(),
             description: permission_description(description.as_deref(), summary.as_ref()).map(|words| asked::written_out(&words).into()),
             options: buttons(options),
             outcome: None,
@@ -133,7 +107,7 @@ fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
             says: request.says,
             directory: request.directory,
             parameters: request.parameters,
-            spoken,
+            spoken: request.spoken,
             shows: None,
             call: kind.map(|kind| (kind, review)),
         },
@@ -176,6 +150,8 @@ fn shown(id: EntryId, call: Option<&Entry>, parts: Vec<DetailPart>) -> Vec<Shown
                 | DetailPart::Output { .. }
                 | DetailPart::Locations { .. }
                 | DetailPart::Raw { .. }
+                | DetailPart::Input { .. }
+                | DetailPart::InputLength { .. }
                 | DetailPart::Mark { .. } => Arc::from([]),
             };
             ShownPart { entry: id, part, text }
@@ -223,10 +199,10 @@ pub(super) fn rendered(before: &[AskRow], now: &[AskRow]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::asked;
+    use crate::agent::asked::{self, CALL_IN_SUBAGENT as CALL_GONE, Says};
     use crate::agent::model::harness::{Zone, added, diff_item, own};
     use crate::agent::transcript::{
-        Asked, AskedCommand, AskedDir, AskedRun, ChildState, Location, Output, PermissionKind, PermissionOption, ToolStatus,
+        Asked, AskedCommand, AskedDir, AskedRun, ChildState, Location, Output, PermissionKind, PermissionOption, ToolKind, ToolStatus,
     };
 
     fn child(thread: u32, name: &str) -> Child {
@@ -272,16 +248,6 @@ mod tests {
         (title, options.len(), detail.len())
     }
 
-    /// The title names the subagent and what it asks: a command by its
-    /// words, anything else after a colon.
-    #[test]
-    fn the_title_names_the_subagent_and_what_it_asks() {
-        assert_eq!(ask_title("Explore", "npm test", Some(ToolKind::Execute)), "Explore asks to run npm test");
-        assert_eq!(ask_title("Plan", "Edit src/a.rs", Some(ToolKind::Edit)), "Plan asks: Edit src/a.rs");
-        assert_eq!(ask_title("Plan", "Edit src/a.rs", None), "Plan asks: Edit src/a.rs");
-        assert_eq!(ask_title("Plan", "  ", None), "Plan asks permission");
-    }
-
     /// Two subagents asking give two rows, oldest first, each a pending
     /// request naming its subagent, both options; the same entry number in
     /// two subagents' logs stays two rows.
@@ -292,7 +258,8 @@ mod tests {
         let rows = ask_rows(&children, &[ask(2, 4, None), ask(1, 4, Some(call))], (&[], Vec::new()));
         assert_eq!(rows.iter().map(|row| (row.thread.0, row.entry.0)).collect::<Vec<_>>(), [(2, 4), (1, 4)]);
         assert_eq!(permission(&rows[0]).0, "Plan asks: npm test", "no call held: the request's title alone");
-        assert_eq!(permission(&rows[1]).0, "Explore asks to run npm test");
+        // The title isn't the command: the agent gave none.
+        assert_eq!(permission(&rows[1]).0, "Explore asks: npm test");
         assert_eq!(permission(&rows[1]).1, 2);
     }
 
@@ -311,7 +278,28 @@ mod tests {
         *asks = Some(Asked { run, input: None });
         let rows = ask_rows(&[child(1, "Explore")], &[asked], (&[], Vec::new()));
         let BlockBody::Permission { spoken, .. } = &rows[0].block.body else { panic!() };
-        assert_eq!(spoken.as_deref(), Some(format!("npm publish\n{CALL_GONE}").as_str()));
+        assert_eq!(spoken.as_deref(), Some(format!("{CALL_GONE}\nnpm publish").as_str()));
+    }
+
+    /// OpenSpec change `agents-permission-row-order`: a subagent's command
+    /// is always a part of its own in the main conversation, whatever its
+    /// request is titled, and is said and dumped as one; in its own
+    /// conversation, a title that is the command stands for it.
+    #[test]
+    fn a_subagents_command_is_always_a_part_of_its_own() {
+        let mut asked = request(Some("c1"));
+        let Entry::Permission { asks, .. } = &mut asked else { unreachable!() };
+        let run = Some(AskedRun::Command(AskedCommand { text: "npm test".into(), cwd: None, cut: false }));
+        *asks = Some(Asked { run, input: Some(r#"{"command": "npm test"}"#.into()) });
+        let call = tool_call("c1", ToolKind::Execute, "npm test");
+        let [own, main] = both_rows(&asked, Some(&call));
+        let read = |body: &BlockBody| {
+            let BlockBody::Permission { title, detail, says, spoken, .. } = body.clone() else { panic!("{body:?}") };
+            (title.to_string(), detail.len(), says, spoken.map(|spoken| spoken.to_string()))
+        };
+        assert_eq!(read(&own), ("npm test".into(), 0, Says::Shown, None));
+        let command = Says::Command { text: "npm test".into(), cut: false };
+        assert_eq!(read(&main), ("Explore asks to run a command".into(), 1, command, Some("npm test".into())));
     }
 
     /// An answered request, and one whose subagent the session doesn't hold,
@@ -398,7 +386,7 @@ mod tests {
             let [own, main] = both_rows(asked, call.as_ref());
             let BlockBody::Permission { title: own_title, .. } = &own else { panic!("{own:?}") };
             let BlockBody::Permission { title, description, options, detail, spoken, .. } = &main else { panic!("{main:?}") };
-            assert!(title.starts_with("Explore asks") && title.ends_with(own_title.trim()), "{title:?}");
+            assert_eq!(title.as_ref(), format!("Explore asks: {}", own_title.trim()));
             // But for the title and whose entry the parts are of.
             let alike = |body: &BlockBody| {
                 let BlockBody::Permission { description, options, detail, says, directory, parameters, spoken, call, .. } = body.clone() else {
@@ -428,11 +416,8 @@ mod tests {
         for kind in 0..2 {
             asked::tests::every_field_is_in(2_000, |asked, call| {
                 let row = &both_rows(asked, Some(call))[kind];
-                let (Entry::Permission { title: asked, .. }, BlockBody::Permission { title, detail, .. }) = (asked, row) else {
-                    panic!("{row:?}")
-                };
-                assert!(title.trim_end().ends_with(asked::written_out(asked).trim()) || asked.trim().is_empty(), "{title:?}");
-                detail.iter().map(|shown| shown.part.clone()).collect()
+                let BlockBody::Permission { title, detail, .. } = row else { panic!("{row:?}") };
+                (title.to_string(), detail.iter().map(|shown| shown.part.clone()).collect())
             });
         }
     }

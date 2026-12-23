@@ -501,6 +501,8 @@ impl AgentView {
             | DetailPart::Output { .. }
             | DetailPart::Locations { .. }
             | DetailPart::Raw { .. }
+            | DetailPart::Input { .. }
+            | DetailPart::InputLength { .. }
             | DetailPart::Mark { .. } => PartLights::Plain,
         }
     }

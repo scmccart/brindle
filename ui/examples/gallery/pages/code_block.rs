@@ -1,5 +1,7 @@
 //! The Code Block page.
 
+use gpui::{ScrollDelta, ScrollEvent};
+
 use crate::*;
 use crate::check::*;
 
@@ -54,6 +56,11 @@ impl Gallery {
                 })
                 .ok();
         });
+        // A long code in a Scroll Area, as a permission request's raw input.
+        let log = (1..=312).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let long = CodeBlock::new("long-code", Code::new(Some("log".into()), log))
+            .font(self.code_font.clone())
+            .scroll_area(&self.code_scroll, 8, "log, 312 lines");
         div()
             .flex()
             .flex_col()
@@ -64,6 +71,7 @@ impl Gallery {
                 "Copied: {}",
                 self.response_log.last().map_or("—", String::as_str)
             )))
+            .child(div().w(px(320.)).child(recorded(long, "long-code", records)))
             .child(labels)
             .child(heading("Syntax highlighting", cx))
             .child(self.highlighted(cx))
@@ -175,6 +183,41 @@ pub(crate) async fn code_block_highlight_ink(c: &mut Checker) -> Check {
         let shown = ink(&c.pixels(&first_word(diff, row, small, rem * 0.75 + rem)).await?, surface);
         ensure!(within(shown, keyword, 40), "the {which} line's `fn` is {shown:?}, not the keyword {keyword:?}");
     }
+    Ok(())
+}
+
+/// OpenSpec change `agents-permission-input-scroll`: a long code's bar is
+/// painted with the pointer elsewhere, and the wheel over it scrolls it and
+/// not the page, then the page once the code is at its end.
+pub(crate) async fn code_block_scroll_area(c: &mut Checker) -> Check {
+    let block = c.reveal("long-code").await?;
+    let reads = |c: &mut Checker| c.with(|gallery, _, _| (gallery.code_scroll.metrics(), f32::from(gallery.scroll.offset().y)));
+    let (metrics, page) = reads(c)?;
+    ensure!(metrics.offset == 0. && metrics.content > metrics.view, "a long code doesn't scroll: {metrics:?}");
+    // The bar's middle, 0.3125rem in from the block's border, near its top.
+    let rem = c.with(|_, window, _| f32::from(window.rem_size()))?;
+    let thumb = point(block.right() - px(1. + 0.3125 * rem), block.bottom() - px(metrics.view - 8.));
+    let (muted, background) = c.with(|_, _, cx| (cx.ui_theme().muted_foreground, cx.ui_theme().background))?;
+    let drawn = c.pixel(thumb).await?;
+    ensure!(near(drawn, over(muted, background)), "no thumb at {thumb:?}, but {drawn:?}");
+    let at = center(block);
+    let wheel = |down: f32| {
+        PlatformInput::Scroll(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.), px(-down))), ..ScrollEvent::default() })
+    };
+    c.hover(at).await?;
+    c.send(wheel(100.))?;
+    c.tick().await;
+    let (scrolled, still) = reads(c)?;
+    ensure!(scrolled.offset == 100. && still == page, "the wheel moved the code to {scrolled:?} and the page from {page} to {still}");
+    c.send(wheel(metrics.content))?;
+    c.tick().await;
+    c.send(wheel(20.))?;
+    c.tick().await;
+    let (end, moved) = reads(c)?;
+    ensure!(end.offset == end.content - end.view, "the code isn't at its end: {end:?}");
+    // A page already at its own end can't go on.
+    let room = c.with(|gallery, _, _| f32::from(gallery.scroll.max_offset().y))? + page;
+    ensure!(room <= 0. || moved < page, "at the code's end the page stayed at {moved}");
     Ok(())
 }
 
