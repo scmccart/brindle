@@ -43,6 +43,15 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Land after `agents-promp
 - [x] 6.2 Update `docs/code-map.md` and `docs/manual-checks/README.md` (the trail, the menu, and the waiting badge entries), with a check of the menus and a narrow split by pointer on Linux and Windows.
 - [x] 6.3 Run `cargo test --workspace` and the clippy command from AGENTS.md. Verify: both pass.
 
+## 7. The review's findings (2026-12-23)
+
+- [x] 7.1 Keep a subagent's record blocked exactly while a request of its own waits: one announced again, and one that asks after its end. Verify: reducer tests for both; the check after every reducer step; the random-steps test of what a cut leaves, with short logs, trims, cuts, and nested subagents.
+- [x] 7.2 Take a double click on a `Confirmation` once. Verify: component tests with clicks, enter, space, and the event an assistive press comes as; a view test with two subagents' requests; a gallery check.
+- [x] 7.3 Reveal a subagent's request that tab lands on, and give focus back when it is scrolled away. Verify: view tests with nine requests and with one in a long conversation.
+- [x] 7.4 Render a waiting request only when it comes or changes. Verify: a model test that counts the rows rendered over background events with 16 waiting.
+- [x] 7.5 One state a row in the conversation menu, the owner in a call's sheet, and tooltips and names that hold what a narrow line cuts. Verify: model tests, and view tests that read the tooltips and the accessibility tree.
+- [x] 7.6 Name the requests' and the two buttons' focus stops in the dump's `--- focus` line, and correct the docs. Verify: a view test that walks the stops.
+
 ## Workflow follow-up
 
 - Archive on the implementation PR.

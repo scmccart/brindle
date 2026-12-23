@@ -14,7 +14,7 @@ On protocol 4 the server SHALL send the attached client, with the main log's eve
 - **THEN** its replay holds the request once, and it can answer it
 
 ### Requirement: A subagent's request is settled once
-The client SHALL answer a subagent's request by naming the subagent's conversation, and only the first answer SHALL count; a later one SHALL be refused as already answered. The server SHALL tell the attached client when a request it was told of is settled: by an answer, a cancel, a trim, or the subagent's end, each of the last three answering the agent cancelled.
+The client SHALL answer a subagent's request by naming the subagent's conversation, and only the first answer SHALL count; a later one SHALL be refused as already answered. The server SHALL tell the attached client when a request it was told of is settled: by an answer, a cancel, a trim, or the subagent's end, each of the last three answering the agent cancelled. A request that comes after its subagent ended SHALL be answered cancelled at once, and told of to nobody.
 
 #### Scenario: Settled
 - **WHEN** a client answers that request naming `child-1`'s conversation
@@ -23,6 +23,10 @@ The client SHALL answer a subagent's request by naming the subagent's conversati
 #### Scenario: The subagent ends first
 - **WHEN** `child-1` ends while its request is pending
 - **THEN** the agent is answered cancelled, and the client is told the request is settled
+
+#### Scenario: Asked after the end
+- **WHEN** `child-1` has ended and then asks permission
+- **THEN** the agent is answered cancelled, `child-1`'s log says why, and the session isn't blocked
 
 #### Scenario: Answered twice
 - **WHEN** a client answers that request `allow`, and then answers it `reject`
@@ -93,6 +97,10 @@ While the agent is ready and a subagent is blocked on a permission request, the 
 #### Scenario: After the main turn
 - **WHEN** an agent session's turn has ended with `end_turn` and its subagent waits on a permission request
 - **THEN** the list shows it as `blocked`, and as `done` once the request is answered
+
+#### Scenario: Announced again while it waits
+- **WHEN** a subagent waits on a permission request and the agent announces it again
+- **THEN** the list still shows the session as `blocked` until the request is answered
 
 #### Scenario: The agent exited
 - **WHEN** the agent exits while its subagent waits on a permission request

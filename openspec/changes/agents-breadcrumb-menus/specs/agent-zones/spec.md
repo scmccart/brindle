@@ -14,7 +14,7 @@ An agent zone SHALL show, on one line directly above the prompt input, or as the
 - **THEN** the line reads `~/src/api`, `Explore`, `2 tasks`, and `main`, and is the dock's last row
 
 ### Requirement: The conversation menu
-The breadcrumb's conversation item SHALL always show, reading `Main conversation` or the shown subagent's name. While the session holds a subagent it SHALL be a button opening a menu of `Main conversation` and, under `Subagents`, each subagent below its parent, indented by depth, with its state, `Waiting for approval` for a conversation that isn't shown and holds a pending permission request, and the shown one checked. Choosing one SHALL show it.
+The breadcrumb's conversation item SHALL always show, reading `Main conversation` or the shown subagent's name. While the session holds a subagent it SHALL be a button opening a menu of `Main conversation` and, under `Subagents`, each subagent below its parent, indented by depth, with its state, the shown one checked. Choosing one SHALL show it.
 
 #### Scenario: No subagents
 - **WHEN** the session has never had a subagent
@@ -28,9 +28,16 @@ The breadcrumb's conversation item SHALL always show, reading `Main conversation
 - **WHEN** `Explore`'s conversation is shown and the user chooses `Main conversation`
 - **THEN** the main conversation shows at the place the user left it, with the prompt input
 
+### Requirement: One state for each row of the conversation menu
+A subagent's row in the conversation menu SHALL say its state at the right of its name. A conversation that isn't shown and holds a pending permission request, the main one included, SHALL say `Waiting for approval` there in place of its state.
+
 #### Scenario: Main waits while a subagent is shown
 - **WHEN** subagent `Explore` is shown and the main conversation asks permission
 - **THEN** the menu's `Main conversation` row says `Waiting for approval`
+
+#### Scenario: A subagent waits
+- **WHEN** the main conversation is shown, subagent `Explore` runs, and subagent `Plan` asks permission
+- **THEN** `Explore`'s row ends in `running`, and `Plan`'s in `Waiting for approval` with no other state
 
 ### Requirement: The waiting badge
 The breadcrumb's conversation button SHALL carry a `waiting` badge while a permission request is pending that the shown conversation doesn't show, and none otherwise.
@@ -50,6 +57,10 @@ While the session holds a background task other than the agent's own turn, the b
 - **WHEN** the main conversation is shown, `Dev server` is its task and `Watch tests` is subagent `Explore`'s, and the user chooses `Watch tests`
 - **THEN** the menu listed them under `Main conversation` and `Explore`, the zone shows `Explore`'s conversation, and `Watch tests`'s sheet is open
 
+#### Scenario: A task with a tool call
+- **WHEN** subagent `Explore`'s running shell task has a tool call, and the user chooses it
+- **THEN** that call's sheet opens, saying `Shell, running, started by Explore` under its title
+
 #### Scenario: All ended
 - **WHEN** the session's only task has ended
 - **THEN** the button reads `Tasks`, and its menu lists the task as ended
@@ -68,6 +79,10 @@ The line SHALL stay one line at any width, giving up in this order, only as far 
 #### Scenario: A narrow split
 - **WHEN** a zone in `~/src/api` with two running tasks is narrowed until dropping every git badge but the branch isn't enough
 - **THEN** the directory reads `…/api`, then the tasks' button reads `2`, and both buttons still open their menus
+
+#### Scenario: A name and a directory with no room
+- **WHEN** the zone is so narrow that the shown subagent's name ends in an ellipsis and the directory is gone
+- **THEN** the conversation button's tooltip holds the directory's full path and the whole name, and a screen reader reads the whole name
 
 ### Requirement: The dock line's keyboard stops
 The conversation button, the tasks button, and the git badges SHALL each be one keyboard stop while they can be pressed or show, in that order, just before focus comes round to the prompt input or the shown subagent's conversation. Enter, space, or down on a button SHALL open its menu, and closing the menu without a choice SHALL return focus to the button.
@@ -90,6 +105,10 @@ A subagent's pending permission request SHALL show at the end of the main conver
 #### Scenario: Answered in its own conversation
 - **WHEN** the user opens `Explore`'s conversation, answers the request there, and goes back
 - **THEN** the main conversation no longer shows it
+
+#### Scenario: A double click with another request waiting
+- **WHEN** `Explore` and then `Plan` ask permission, and the user double-clicks `Allow once` on `Plan`'s request
+- **THEN** `Plan`'s request alone is allowed, though `Explore`'s takes its place under the pointer
 
 ### Requirement: A trimmed subagent conversation says so
 When a subagent's older entries were trimmed and none is left to fetch, its conversation SHALL start with a marker saying how many went (`142 earlier entries trimmed`). A finished subagent's conversation SHALL stay open to reading, however long it was.
@@ -141,6 +160,25 @@ An agent zone SHALL hold its session's activity as a status: `working` (starting
 #### Scenario: The agent's own turn
 - **WHEN** the agent runs a turn of its own after a late answer, then reports itself idle
 - **THEN** the zone's status is `working`, then `done`
+
+### Requirement: A focused permission button is in view
+When keyboard focus moves with tab or shift-tab onto a button of a pending permission row that isn't wholly in view, a subagent's in the main conversation included, the conversation SHALL scroll the least distance that shows the row, its top when the row is taller than the view. When a permission button has focus and the user scrolls its row wholly out of view, focus SHALL go back to the prompt input.
+
+#### Scenario: Tab to a request below the view
+- **WHEN** the user has scrolled up, a permission request arrives below the view, and the user presses tab in the prompt input
+- **THEN** the conversation scrolls to show the request's row with its `Reject` button focused, and enter answers `Reject`
+
+#### Scenario: A request already in view
+- **WHEN** a pending permission row is wholly in view and the user tabs onto its button
+- **THEN** the conversation doesn't scroll
+
+#### Scenario: Scrolled away from a focused button
+- **WHEN** a permission row's button has focus and the user scrolls the row out of view with the wheel
+- **THEN** the prompt input has focus, and the request stays pending
+
+#### Scenario: More subagents' requests than fit
+- **WHEN** nine subagents' requests wait in the main conversation, which shows its end, and the user presses tab in the prompt input
+- **THEN** the oldest request's row is wholly in view with its first button focused
 
 ### Requirement: An agent zone shows its directory
 An agent zone SHALL show the directory its agent works in, from its first frame and in every phase. The breadcrumb above the prompt input SHALL show it as its first item, and the prompt input SHALL NOT show it. The home directory SHALL be written `~`. A path longer than 40 characters SHALL keep only its last two components after `…/`. A remote host SHALL be named first. The full path SHALL be the label's tooltip.

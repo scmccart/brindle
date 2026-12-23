@@ -30,14 +30,14 @@ A pure `dock_line(...) -> DockLine` gives, in order, `Directory`, `Conversation 
 
 ### 2. Two menus
 
-- **Conversations:** `Main conversation`, then `Subagents` in start order under their parents, indented by depth, each with its state; the shown one checked.
-- **Tasks:** a heading per owning conversation, main first and then in the conversation menu's order, over its tasks in start order with their states. A task whose owner isn't held goes under `Main conversation`. Choosing a task shows its owner and opens its sheet, which names the owner.
+- **Conversations:** `Main conversation`, then `Subagents` in start order under their parents, indented by depth, each with its state at the row's end, as in the mockup; the shown one checked. A row says one thing: one that waits and isn't shown says `Waiting for approval` in place of its state (decided after the review, 2026-12-23).
+- **Tasks:** a heading per owning conversation, main first and then in the conversation menu's order, over its tasks in start order with their states. A task whose owner isn't held goes under `Main conversation`. Choosing a task shows its owner and opens its sheet, which names the owner: a line of a task's own sheet, and `Shell, running, started by Explore` under the title of a call's, as in the mockup.
 
 Both rows and choices are keyed by thread and task id, never by index (`types R3`).
 
 ### 3. Narrow zones
 
-`fit(widths, room)` is pure and measured, with no breakpoints. It applies steps until the line fits: drop the changed-files mark, the lines, ahead and behind, the worktree, and the repository's name; shorten the directory to `…/` and its last component; shorten `2 tasks` to `2`; end the branch in an ellipsis; end the conversation's label in one; drop the directory. The conversation and tasks buttons are never dropped. The hover card and tooltips keep every detail.
+`fit(widths, room)` is pure and measured, with no breakpoints. It applies steps until the line fits: drop the changed-files mark, the lines, ahead and behind, the worktree, and the repository's name; shorten the directory to `…/` and its last component; shorten `2 tasks` to `2`; end the branch in an ellipsis; end the conversation's label in one; drop the directory. The conversation and tasks buttons are never dropped. The hover card and tooltips keep every detail: the conversation item's tooltip has its whole name once it is cut, after the directory's path once that is gone, and the tasks button's its words. The buttons' names for assistive technology are never cut.
 
 ### 4. A subagent's request in the main conversation
 
@@ -52,9 +52,13 @@ The core derives both from the subagents' logs, so nothing new is checkpointed a
 - **Oldest first survives a restart:** the waiting requests are kept, and checkpointed, in the order they came. That is the order of an array the checkpoint already has.
 - **The call is the one shown.** It is taken before the step's trims, so a live client sees the whole diff. When the call changes while the request waits, `Asked` is sent again and replaces the one held. A call that would take the event past `MAX_EVENT` is cut as decision 5 cuts an entry. A replay whose log no longer holds the call has none, and `request` still names it.
 - **A settled ask nobody was told of** changes nothing, so a client that attaches in between can't break.
-- **A subagent that ends** has its waiting requests answered cancelled, as a stop does: its state says ended, and nothing is left to ask for.
+- **A subagent that ends** has its waiting requests answered cancelled, as a stop does: its state says ended, and nothing is left to ask for. One that asks after its end is answered cancelled at once, with a notice in its log. One announced again while it waits stays blocked. So a record reads blocked exactly while a request of its own waits.
 
 The client keeps the asks by `(thread, entry)` and draws them after the last entry of the main conversation, oldest first, with the same `Confirmation` as the main log's requests, titled `Explore asks to run npm test`. Their buttons join the zone's stops after the main requests'. A settled ask goes; its outcome is in the subagent's log. Only a person's press answers (`process R19`).
+
+- **A settled ask brings the one above it under the pointer,** so `Confirmation` takes only the first click of a run: a double click answers one request. Slower clicks are `agents-moved-request-guard`.
+- **Tab shows what it lands on:** the request's row is revealed as a main request's is, and one scrolled away gives focus back.
+- **Rendered once:** a request's row is built when it comes or changes. A task's or a subagent's event copies and renders none.
 
 While a subagent's conversation shows, only its own requests show in it. Others are told by a `waiting` badge on the conversation button, by `Waiting for approval` on their conversation's menu row, and by the zone's status and its notification (question 3). The badge is `DockLine`'s `Conversation {label, menu, waiting}`: a pure answer to whether any pending request isn't shown in the conversation on screen. With the main conversation shown it never is, since every request shows there.
 
@@ -120,8 +124,8 @@ Entries in a log are numbered from 1 without gaps, so when no earlier entry is l
 | The line | shadcn `Breadcrumb`: https://ui.shadcn.com/docs/components/breadcrumb | Approved gap G23 (a dock row above the input), widened by the mockup to hold the git badges after the crumbs |
 | The `waiting` badge on the conversation button | shadcn `Badge`: https://ui.shadcn.com/docs/components/badge | Approved gap G26 (a badge on a breadcrumb item), now on the menu item; kept by the user on 2026-12-22 |
 | Conversation and tasks items | shadcn `Breadcrumb`, "Dropdown" example: a `DropdownMenuTrigger` with a chevron inside `BreadcrumbItem` | none: a `BreadcrumbItem::Menu` in `brindle-ui` |
-| Their menus | shadcn `DropdownMenu` with `DropdownMenuLabel` and checkbox items: https://ui.shadcn.com/docs/components/dropdown-menu | Nested rows are indented, as today's menu does |
-| A subagent's request | AI Elements Confirmation: https://ui.shadcn.com/docs/ai-elements/confirmation | none |
+| Their menus | shadcn `DropdownMenu` with `DropdownMenuLabel` and checkbox items: https://ui.shadcn.com/docs/components/dropdown-menu | Nested rows are indented, as today's menu does; a row's state is `MenuItem::mark` (approved gap G21), as the mockup shows it |
+| A subagent's request | AI Elements Confirmation: https://ui.shadcn.com/docs/ai-elements/confirmation | A double click asks once: a settled request brings another one's button under the pointer (after the review, 2026-12-23) |
 | Trim marker | `brindle-ui`'s `Marker`, as "Show whole message" uses | Approved in the mockup: a dashed line; drawn as `Marker` draws if that has no dashed form |
 
 ## Risks / Trade-offs

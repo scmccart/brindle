@@ -1,7 +1,7 @@
 # Proposal
 
 **Depends on:** `agents-prompt-ghost-text-send-now` (archived 2026-12-23, PR #339), which took the predicted prompt's button out of the dock; this branch is stacked on it.
-**Next:** nothing depends on it. It meets the open `agents-subagent-spawn-line` (design.md, decision 8); either can land first.
+**Next:** `agents-moved-request-guard`, from this change's review. It meets the open `agents-subagent-spawn-line` (design.md, decision 8); either can land first.
 
 **Status: in progress; every question is answered** (design.md, "Questions for the user"). From the user's feedback of 2026-12-22, with the approved mockup. Refreshed on 2026-12-23 against the code after Send now, the remote home paths, the resume directory question, and table copy.
 
@@ -29,11 +29,12 @@ None.
 
 - `agent-zones`: the dock line and its menus, a subagent's request in the main conversation, the trim marker, and the dump.
 - `agent-sessions`: which subagent logs are kept and how they are trimmed, and telling the main conversation of a subagent's requests.
+- `ui-components`: a double click answers a confirmation once.
 
 ## Impact
 
 - `transcript/`: `Event::Asked`, `Event::AskSettled`, `Event::Cut`; `Child::log` and `ChildLog` go.
 - `remote-agent/`: `acp/limits.rs`, `acp/rpc.rs`, `acp/reduce/children.rs`, `acp/reduce/permission.rs`, `acp/checkpoint/state.rs`, `server/core/agents.rs`, `server/core/policy.rs`.
-- `ui/`: a menu item in `Breadcrumb`; its `badge` addition (G26) stays, on the menu item.
+- `ui/`: a menu item in `Breadcrumb`; its `badge` addition (G26) stays, on the menu item. `Confirmation` takes a double click once.
 - `src/agent/`: `model/children.rs`, `model/background.rs`, `model/git.rs`, `model/attention.rs`, `model/list/`, `model/dump.rs`, `view.rs`.
 - Docs: `docs/code-map.md`, `docs/reference/debug-hooks.md`, `docs/manual-checks/README.md`, `ui/README.md`.
