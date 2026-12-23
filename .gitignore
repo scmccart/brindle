@@ -5,3 +5,5 @@
 # Security audits' per-batch results describe attack paths in detail; kept local.
 /docs/security/audits/*/
 /spike
+# What Python compiles beside the scripts it runs; it holds absolute paths.
+__pycache__/
