@@ -39,6 +39,14 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Agents never run a real 
 - [x] 5.2 Update `docs/code-map.md` and `docs/manual-checks/README.md`: the ghost text replaces the button's entry; add an IME check on ghost text, and `Send now` with real Claude, Codex, and Antigravity.
 - [x] 5.3 Run `cargo test --workspace` and the clippy command from AGENTS.md. Verify: both pass.
 
+## 6. Review fixes (2026-12-23)
+
+- [x] 6.1 Keep in `Purpose::Steer` that the person stopped the agent, and hold a message the agent then didn't take (design decision 4). Verify: reducer tests over every ending, the stop that travels, and the agent's own turn; a restart test.
+- [x] 6.2 Hold every unanswered steer as `Unconfirmed`, with a row that doesn't say `not sent` and a notice that starts with what matters. Verify: reducer, view, and component tests; screenshots in a narrow zone.
+- [x] 6.3 Mark a steered user entry and check every reader of user entries (design decision 9). Verify: tests for `Retry`, commentary, and rewind points; a new fixture, with no existing one changed.
+- [x] 6.4 Don't call a lost answer a refusal, and say why `agent_send_now` does nothing on a launch's prompt or an older server. Verify: model tests.
+- [x] 6.5 Add the `command-line` and `ui-components` deltas and the missing `agent-zones` and `agent-sessions` entries; give ghost text G39. Verify: `openspec validate --strict`.
+
 ## Workflow follow-up
 
 - Archive on the implementation PR.
