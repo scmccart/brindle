@@ -54,6 +54,12 @@ const RESUME_BASE: usize = 1024;
 /// more jobs (real code runs a job in a few milliseconds).
 pub const MAX_SLOW_JOBS: u32 = 16;
 
+/// All the jobs of a zone together may run this long: real code costs
+/// milliseconds a block (a day's conversation, a few seconds), so only
+/// hostile text, streamed in pieces that are each under every other limit,
+/// reaches it.
+pub const ZONE_TIME: Duration = Duration::from_secs(60);
+
 /// How many keys the cache remembers the time of after forgetting them.
 const LEDGER_KEYS: usize = 4_096;
 
@@ -323,6 +329,8 @@ pub struct HighlightCache {
     ledger: HashMap<CodeKey, Duration>,
     /// How many jobs ran their whole slice.
     slow: u32,
+    /// How long all its jobs ran for.
+    used: Duration,
     /// How many jobs have been made.
     jobs: u64,
     limit: usize,
@@ -341,7 +349,13 @@ impl HighlightCache {
 
     /// A cache holding at most `limit` bytes.
     pub fn with_limit(limit: usize) -> Self {
-        Self { entries: HashMap::new(), clock: Cell::new(0), in_flight: None, stop: None, ledger: HashMap::new(), slow: 0, jobs: 0, limit }
+        Self { entries: HashMap::new(), clock: Cell::new(0), in_flight: None, stop: None, ledger: HashMap::new(), slow: 0, used: Duration::ZERO, jobs: 0, limit }
+    }
+
+    /// Whether the zone has had all the job time it is given: it asks for no
+    /// more, and what is not highlighted yet stays plain.
+    fn exhausted(&self) -> bool {
+        self.slow >= MAX_SLOW_JOBS || self.used >= ZONE_TIME
     }
 
     /// Remember what a key that is going used.
@@ -395,7 +409,7 @@ impl HighlightCache {
             let text = clip(want.text);
             // What the key used before it was forgotten is still counted.
             let remembered = self.ledger.get(&want.key).copied().unwrap_or_default();
-            let giving_up = self.slow >= MAX_SLOW_JOBS;
+            let giving_up = self.exhausted();
             let entry = self.entries.entry(want.key).or_insert_with(|| {
                 let mut entry = Entry::new(now, want.language, now);
                 entry.spent = remembered;
@@ -435,7 +449,7 @@ impl HighlightCache {
     /// Whether a job could be made now: no job is out, and some key has text
     /// to tokenize.
     pub fn has_work(&self) -> bool {
-        self.in_flight.is_none() && self.slow < MAX_SLOW_JOBS && self.entries.values().any(|entry| !entry.settled() && !entry.running)
+        self.in_flight.is_none() && !self.exhausted() && self.entries.values().any(|entry| !entry.settled() && !entry.running)
     }
 
     /// Whether a key that is shown has text to tokenize: the zone's work is
@@ -479,6 +493,9 @@ impl HighlightCache {
         if job_spent >= engine::SLICE {
             self.slow += 1;
         }
+        // And the whole of what its jobs ever ran for is bounded too, for
+        // hostile fences streamed so that no one job is slow.
+        self.used += job_spent;
         for (item, output) in finished.done {
             let Some(entry) = self.entries.get_mut(&item.key) else { continue };
             if entry.generation != item.generation {
@@ -533,7 +550,7 @@ impl HighlightCache {
             // What was built for a draw is over the old cover.
             *entry.built.borrow_mut() = None;
         }
-        if self.slow >= MAX_SLOW_JOBS {
+        if self.exhausted() {
             for entry in self.entries.values_mut().filter(|entry| !entry.settled() && !entry.running) {
                 entry.cut_for_time();
                 changed = true;
@@ -643,7 +660,7 @@ impl HighlightCache {
     /// one waiting longest first, each from where its done lines end, up to
     /// [`BUDGET`] bytes.
     fn next_job(&mut self) -> Option<Job> {
-        if self.in_flight.is_some() || self.slow >= MAX_SLOW_JOBS {
+        if self.in_flight.is_some() || self.exhausted() {
             return None;
         }
         let mut waiting: Vec<(bool, u64, CodeKey)> = self
@@ -1403,6 +1420,26 @@ mod tests {
         cache.note(&[want(key(99), "z\n")]);
         assert!(!cache.has_work() && cache.job().is_none(), "nothing more is asked for, whatever the key");
         assert_eq!(cache.state(&key(99), "z\n"), State::Cut(Cut::Time));
+    }
+
+    /// Hostile fences streamed so that no job is slow and none is a key's
+    /// total (each key a fraction of its allowance, each job under a
+    /// slice) are bounded by the zone's whole time.
+    #[test]
+    fn a_zone_whose_jobs_add_up_to_its_whole_time_asks_for_no_more() {
+        let mut cache = HighlightCache::new();
+        let each = engine::SLICE / 2;
+        let mut taken = 0u32;
+        let mut last = 0;
+        for n in 0..10_000 {
+            last = n;
+            cache.note(&[want(key(n), "x\n")]);
+            let Some(job) = cache.job() else { break };
+            taken += 1;
+            cache.settle(answer_spending(job, each));
+        }
+        assert_eq!(u64::from(taken), ZONE_TIME.as_millis() as u64 / each.as_millis() as u64);
+        assert_eq!(cache.state(&key(last), "x\n"), State::Cut(Cut::Time));
     }
 
     /// Review B1: a job that is out is told to stop (it ends between two
