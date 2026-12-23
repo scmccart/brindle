@@ -120,6 +120,17 @@ name = "Shell"
 # theme = "tokyo-night"
 # font_size = 13
 
+# An agent profile (type = "agent") is given Brindle's own tool, which lets
+# the agent show you files in the conversation, unless it says
+# `brindle_tools = false` (the settings dialog's "Brindle tools" switch). It
+# applies when an agent starts or a conversation is continued, and is an error
+# on a terminal profile.
+# [[profiles]]
+# name = "Claude (no Brindle tools)"
+# type = "agent"
+# command = "claude-agent-acp"
+# brindle_tools = false
+
 # Remotes are named tables that profiles pick with `remote = "<name>"`. A name
 # is the remote's identity: renaming one starts its restored tabs, recent
 # directories and remembered agent options afresh. Optional keys of any remote

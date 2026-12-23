@@ -2,7 +2,7 @@
 
 The processes and files Brindle runs as. [Index](README.md) · previous: [system context](1-system-context.md) · next: [the app's components](3-components-app.md)
 
-Brindle is two binaries. `brindle` is the window. `brindle-remote` is the helper, and each of its roles is a process of its own: `serve` (the core), `hold` (a holder), `relay`, and the management commands. Brindle runs no PTY or pseudoconsole itself: every tab with a program is a session of a terminal server, this machine's or a remote endpoint's.
+Brindle is two binaries. `brindle` is the window. `brindle-remote` is the helper, and each of its roles is a process of its own: `serve` (the core), `hold` (a holder), `relay`, `mcp` (the tool an agent starts), and the management commands. Brindle runs no PTY or pseudoconsole itself: every tab with a program is a session of a terminal server, this machine's or a remote endpoint's.
 
 ## On this machine
 
@@ -25,6 +25,9 @@ flowchart TB
         holder["`**Holder**
         *[Container: brindle-remote hold, one or more]*
         Parent of the programs. Owns their PTYs, pseudoconsoles and pipes, and parses nothing. Keeps each session's last checkpoint and the raw output since.`"]:::container
+        mcp["`**Brindle's MCP server**
+        *[Container: brindle-remote mcp, one per agent conversation that starts it]*
+        The agent's child, which offers it one tool, send_files. Reads nothing of the files: it hands each call's paths to the core, and gives the agent the core's one-line answer.`"]:::container
 
         config[("`**Configuration**
         *[Container: config.toml]*
@@ -63,6 +66,9 @@ flowchart TB
     holder -->|"Runs each on a terminal<br/>[PTY, or ConPTY on Windows]"| programs
     holder -->|"Runs each on plain pipes<br/>[stdin, stdout, stderr]"| agents
     core -->|"Prompts, answers, reads updates, through the holder's INPUT and OUTPUT<br/>[ACP v1: JSON-RPC lines]"| agents
+    core -.->|"Names it in session/new, load and resume, with a token for that start<br/>[ACP mcpServers: command, args, env]"| agents
+    agents -->|"Starts it and calls send_files<br/>[MCP over stdio, JSON-RPC lines]"| mcp
+    mcp -->|"Says it is there, then each call, on a connection of its own<br/>[tool protocol, framed, over core.sock or a named pipe]"| core
     app -->|"Reads at launch, polls its mtime, writes the settings dialog's edits<br/>[TOML]"| config
     app -->|"Locks, records, restores<br/>[TOML]"| state
     core -->|"Locks, listens, logs"| dir
@@ -83,12 +89,14 @@ flowchart TB
 | Brindle | `brindle` | `src/` |
 | Server core | `brindle-remote-agent`, binary `brindle-remote`, role `serve` | `remote-agent/src/server/core.rs`, `core/`, `remote-agent/src/acp/` |
 | Holder | the same binary, role `hold` | `remote-agent/src/server/holder.rs`, `pty/`, `conpty/` |
+| Brindle's MCP server | the same binary, role `mcp` | `remote-agent/src/server/mcp.rs`, `mcp/protocol.rs`; the core's side is `server/core/{tool_server,tool_conns,sent_files,looks,sent,tools}.rs` |
 | Management commands | the same binary | `remote-agent/src/server/{cli,check}.rs` |
 | Configuration | written by the user and by `src/config_edit.rs` | `src/config.rs` |
 | Session state | written by Brindle | `src/session.rs`, `src/instance.rs` |
 | Server directory | made by the core | `remote-protocol/src/{server_dir,endpoint}.rs` |
 | Kept attachments | written by the core | `remote-agent/src/server/core/{kept,attachments}.rs` |
 
+- **Brindle's MCP server** is started by the agent, not by Brindle, from what the conversation's `session/new`, `session/load` or `session/resume` gave it, and ends with the agent. It holds no files and never opens one; on a remote endpoint it runs there, and reaches that endpoint's core. A local profile whose command crosses into another system (`wsl.exe`, `docker exec`) runs the agent where this program isn't, and has no tool. The agent is told the server's name, which the core keeps in `mcp-server-name` beside the usage ledger, and a token that ends with the start.
 - **The server directory on Windows** holds the locks and logs only. The core and the holders listen on named pipes, named from the directory's path and the user's SID.
 - **Kept attachments** sit under the cache directory's `attachments` unless the profile's `attachments_dir` names another place. A remote agent's are kept on its endpoint, by that endpoint's core.
 
@@ -126,6 +134,9 @@ flowchart TB
         rholder["`**Holder**
         *[Container: brindle-remote hold]*
         As on the user's machine`"]:::container
+        rmcp["`**Brindle's MCP server**
+        *[Container: brindle-remote mcp]*
+        Started by the agent there, as on the user's machine`"]:::container
         cache[("`**Helper cache**
         *[Container: directory named by version and digest]*
         The static Linux helper Brindle copied here`")]:::container
@@ -146,6 +157,8 @@ flowchart TB
     rcore --> rdir
     rholder --> rdir
     rholder -->|"PTYs and pipes"| rprograms
+    rprograms -->|"Starts it, for an agent<br/>[MCP over stdio]"| rmcp
+    rmcp -->|"Says it is there, then each call<br/>[tool protocol over core.sock]"| rcore
 
     classDef container fill:#438dd5,stroke:#2e6295,color:#fff
     classDef external fill:#8a8a8a,stroke:#5f5f5f,color:#fff

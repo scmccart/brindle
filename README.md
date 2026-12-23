@@ -981,7 +981,8 @@ category, id or name, and one of its choices, or `true` or `false`; a row
 with a repeated key, or a key or value missing, is marked and Save waits),
 Run commands (the `terminals` key: whether the agent may have commands run on
 its host), Share agent process (the `share_process` key: whether its zones
-share one agent process), and Billing (the `billing` key: how its agent is
+share one agent process), Brindle tools (the `brindle_tools` key: whether its
+agents are given the tool that shows you files, on by default), and Billing (the `billing` key: how its agent is
 paid for, "Automatic", "Subscription" or "API, billed per use"). A save writes only the settings you changed, so the rest of a
 hand-written table, its comments included, stays as it was. It reaches
 running zones no further than their theme and font size: a running agent keeps
@@ -1135,19 +1136,64 @@ command = "codex-acp"
 terminals = false    # don't run commands for the agent
 ```
 
-An agent may show you files with Brindle's own `send_files` tool. The
+An agent may show you files with Brindle's own `send_files` tool (`files`,
+one to 20 paths, and an optional `caption`). Each file is a row in the
+conversation, by its name and size, under a line saying how many; a press on a
+row of this machine's shows the file selected in its folder in your file
+manager, and never opens or runs it. An agent on a remote (SSH or a container)
+gets the tool from the remote's own terminal server, and its rows name the
+remote and the file's path there (`A8:~/out/report.pdf`) and don't lead
+anywhere, since the file isn't on this computer; the same path here is another
+file. A file that can't be shown has its row in the error state, with why
+(not found, not a file, can't be read, on another computer, took too long to
+look at, or a hidden character in its path), and a file that has gone, or
+become a link, since says so when pressed.
+
+The agent may send any file you can read, without a question: a row names it
+in your own conversation, and that is all that happens, since nothing is
+opened, run, or sent on, and the answer the agent gets holds no contents. The
 terminal server looks up each file's size and time on the agent's host and
-reads none of it. In a OneDrive folder whose list isn't on the computer yet,
-that look can make your OneDrive connect to get it. The agent is given a
-token for the tool, and some Claude adapters pass it on in `claude`'s command
-line, which other users of a Linux machine can read:
-`@agentclientprotocol/claude-agent-acp` 0.112.0 when `CLAUDE_CODE_EXECUTABLE`
-is set, and the older `@zed-industries/claude-code-acp` always. They can't
-reach your terminal server with it. Version 0.119.0 of the adapter no longer
-does this. Antigravity keeps the token in its database of the conversation,
-also after the zone is closed. It is worth nothing by then: a token ends when
-its zone is closed, cleared, or continued. Copilot CLI (1.0.129) is given the
-tool and doesn't use it.
+reads none of it. It never follows a link onto another computer or looks at a
+network path (`\\host\share`), and on Windows a OneDrive folder whose list isn't on the
+computer yet can make your OneDrive connect to get it. The agent is told only
+`Shown: NAME` or `Not shown: NAME (not found, or not a readable file)` for
+each file, and no size, time, real path, or contents; a session may call the
+tool 30 times in 10 minutes. A conversation that is loaded again (a fork, a
+continued conversation, a restore) shows the files its calls sent as they are
+now: one that has gone shows as not found.
+
+The tool is for Claude (`@agentclientprotocol/claude-agent-acp`), Codex, and
+Antigravity. Copilot CLI (1.0.129) is given the tool and doesn't use it. When
+one of these agents asks permission to use Brindle's own `send_files`, Brindle
+answers it with Allow once itself, with no request, no mark on the tab, and
+`Allowed by Brindle` on the call's line; a tool of another server that is
+titled alike is asked about as usual. An agent profile's `brindle_tools = false`
+(the profile editor's "Brindle tools" switch, on by default, an error on a
+terminal profile) gives the agent no tool; it applies when an agent starts or
+a conversation is continued. A profile whose own command crosses into
+another system (`wsl.exe codex-acp`, `docker exec …`, or `ssh host …` as a
+local profile's command) runs the agent where Brindle's program isn't, so the
+tool can't start there: use a remote profile for that. When an agent never
+started the tool, a detail notice says so at the end of its first turn.
+With Remote Control on, Claude is asked to send a file with both its own
+`SendUserFile` and this tool, which reach the phone and the window. Brindle
+never approves `SendUserFile`.
+
+The agent is given a token for the tool, which ends when its zone is closed,
+cleared, or continued; it lets whoever has it put rows into that one
+conversation, 30 calls in 10 minutes, and learn whether a file is there. Some
+Claude adapters pass the token on in `claude`'s command line, which other
+users of a Linux machine can read: `@agentclientprotocol/claude-agent-acp`
+0.112.0 when `CLAUDE_CODE_EXECUTABLE` is set, and the older
+`@zed-industries/claude-code-acp` always. They can't reach your terminal
+server with it. Version 0.119.0 of the adapter no longer does this.
+Antigravity keeps the token in its database of the conversation, also after
+the zone is closed. It is worth nothing by then. The tool's name on a host,
+`brindle-` and eight digits, is made once and kept in the terminal server's
+state directory in the file `mcp-server-name`. Tests that press a row name a
+program in `BRINDLE_FOLDER_OPENER` to run in place of the file manager, with
+the file's path as its one argument; it is not `BRINDLE_LINK_OPENER`, which
+may be a browser.
 
 Zones of one agent profile share one agent process on each host: a second
 zone, a split or a fork of the profile opens its conversation in the agent

@@ -382,7 +382,7 @@ A subagent's call came in the subagent's own conversation (Claude), as decision 
 - [Agents don't choose the tool] → In the live check Copilot alone didn't. Instructions as well as a description, and the tool loaded upfront for Claude.
 - [Antigravity's names aren't what is assumed] → Then its requests go to the person, as before. Task 6.5 looks.
 - [An injected agent lists files that the user didn't expect] → Decision 11: it reaches nobody but the user. The user accepted this for any readable file.
-- [A process for each session] → It is a small Rust binary that idles on a read. Task 6.3 measures its memory.
+- [A process for each session] → It is a small Rust binary that idles on a read. Task 6.3 measured it (2026-12-23, the static musl release build of `brindle-remote`, 11.5 MB on disk, started as `brindle-remote mcp` with its standard input held open and no core to reach): 2,612 kB resident when idle, a peak of 13,368 kB at the start, and 2 threads. Each call adds a connection of its own for as long as it takes.
 - [About 200 context tokens in every session] → One tool, short texts, and the profile setting.
 - [The approval exception weakens a clear rule] → It is one tool, one call at a time, once a call, under four conditions, and `process R19` says so with its reason.
 - [A reload shows files as they are now] → The README says so. Keeping them as they were would need copies that outlast every session.

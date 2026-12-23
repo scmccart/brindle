@@ -89,6 +89,9 @@ flowchart TB
         acp["`**ACP client**
         *[Component: acp/]*
         Pure. See the next diagram.`"]:::component
+        tools["`**Tool server and sent files**
+        *[Component: server/core/tool_server.rs, tool_conns.rs, sent_files.rs, looks.rs, sent.rs, tools.rs]*
+        Names Brindle's MCP server and gives each start its token; takes the tool process's connections, which can hand over one call; looks at a call's files on bounded threads, without reading them, and answers`"]:::component
         commands["`**Agent commands**
         *[Component: server/core/commands.rs]*
         The terminals an agent asks for, run as PTYs on the agent's own holder`"]:::component
@@ -126,7 +129,13 @@ flowchart TB
     files[("`**Kept attachments**
     *[Container: files]*`")]:::container
 
+    toolproc["`**Brindle's MCP server**
+    *[Container: brindle-remote mcp]*`"]:::container
+
     clientsext -->|"Client protocol 1–4"| clients
+    toolproc -->|"Hello, then each send_files call<br/>[tool protocol]"| tools
+    tools -->|"The call's files, looked at; the answer"| agents
+    agents -->|"The server's name and a token, for a session/new, load or resume"| tools
     clients --> manage
     clients -->|"SPAWN, ATTACH, DATA, RESIZE, CLOSE, DETACH"| sessions
     clients -->|"SPAWN_AGENT and the AGENT_ messages"| agents
@@ -140,6 +149,7 @@ flowchart TB
     agents --> kept
     agents --> holders
     commands --> holders
+    tools --> platform
     clients --> policy
     sessions --> policy
     agents --> policy
@@ -160,7 +170,7 @@ flowchart TB
     style core fill:none,stroke:#888,stroke-dasharray:5 5
 ```
 
-- **The core is one struct.** `clients.rs`, `manage.rs`, `sessions.rs`, `agents.rs`, `commands.rs`, `kept.rs`, `finder.rs`, `process.rs` and `holders.rs` are each an `impl Core` block over the same state, split by concern. The arrows between them are calls among parts of one loop, not layers: they name each other's types freely. `policy.rs`, `attachments.rs` and `files.rs` are the pure code those blocks call, and `screen.rs` is a type of its own.
+- **The core is one struct.** `clients.rs`, `manage.rs`, `sessions.rs`, `agents.rs`, `commands.rs`, `kept.rs`, `finder.rs`, `process.rs`, `holders.rs` and the tool server's `tool_conns.rs` and `sent_files.rs` are each an `impl Core` block over the same state, split by concern. The arrows between them are calls among parts of one loop, not layers: they name each other's types freely. `policy.rs`, `attachments.rs` and `files.rs` are the pure code those blocks call, and `screen.rs` is a type of its own.
 - **The crates.** Every file of the core names `brindle-remote-protocol`; the diagram draws the two parts that speak it on a connection. `brindle-transcript` is named by `agents.rs`, `kept.rs`, `attachments.rs` and `policy.rs`, and `brindle-term-core` by `screen.rs` and `sessions.rs`.
 - **A session's content is a screen or an agent.** A terminal session has an emulator the core feeds whether or not a client is attached. An agent session has an `AgentSession` from the ACP reducer instead.
 - **The core and the holder name no platform type.** What they need from the system is in `server/platform/{unix,windows}`, two module sets with the same items (`event_loop`, `conn`, `listen`, `lock`, `daemon`, `pty`, `piped`, `dir`, `files`, `store`, `sys`), and in the crate's `pty` module (the PTY command, the shutdown timings, a session's `Foreground`, with the Linux PTY in `pty/unix.rs`) and `conpty/`.
