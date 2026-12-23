@@ -21,6 +21,10 @@ use brindle_transcript::{
     ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
 };
+// The subagents' requests and cuts (OpenSpec change
+// `agents-breadcrumb-menus`).
+#[allow(unused_imports)]
+use brindle_transcript::{Ask, LEAST_CUT, kept_item};
 
 #[test]
 fn every_public_item_keeps_its_path() {}

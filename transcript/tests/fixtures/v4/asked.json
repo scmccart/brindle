@@ -1,0 +1,1 @@
+{"call":{"call":"toolu_1","input":"{\"command\":\"npm test\"}","kind":"execute","status":"pending","title":"npm test","type":"tool"},"entry":7,"event":"asked","request":{"call":"toolu_1","options":[{"id":"allow","kind":"allow_once","name":"Allow once"}],"title":"npm test","type":"permission"},"thread":1}

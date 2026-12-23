@@ -232,7 +232,7 @@ impl Gallery {
             [
                 "disabled", "icon-label", "behind", "open-dialog", "open-stubborn", "open-sticky", "open-command-dialog", "context-opener", "choice-beside", "choice-below",
                 "command-popover", "corner-0", "corner-1", "corner-2", "corner-3", "checkbox", "checkbox-off", "switch",
-                "switch-off", "airplane", "theme", "toggle", "toggle-off", "dropdown-trigger", "long-dropdown-trigger", "tabs-default",
+                "switch-off", "airplane", "theme", "toggle", "toggle-off", "dropdown-trigger", "long-dropdown-trigger", "crumb-menu-trigger","tabs-default",
                 "tabs-plain", "tabs-strip", "confirm-allow", "confirm-reject", "login-group", "login-submit",
                 "alert-retry", "alert-new", "suggestion", "sidebar-group-action", "sidebar-item-a", "sidebar-item-a-action",
                 "sidebar-item-b", "sidebar-item-sub", "sidebar-sub-a", "sidebar-sub-b", "sidebar-group-label",
@@ -267,6 +267,22 @@ impl Gallery {
             DropdownMenu::new(
                 trigger("long-dropdown-trigger", "Forty profiles", handles["long-dropdown-trigger"].clone()),
                 long_entries(),
+            )
+        });
+        // The breadcrumb's menu item (G41): a ghost `sm` button with a
+        // trailing chevron, as an agent zone's line draws it.
+        let crumb_handle = handles["crumb-menu-trigger"].clone();
+        let crumb_menu = cx.new(|_| {
+            DropdownMenu::new(
+                move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
+                    Button::new("crumb-menu-trigger", CRUMB_MENU_LABEL)
+                        .dropdown(trigger)
+                        .trailing_icon(Icon::ChevronDown)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .focus(&crumb_handle)
+                },
+                crumb_entries(),
             )
         });
         let name = cx.new(|cx| TextInput::new("", cx).with_placeholder("Name").with_name("Name"));
@@ -556,6 +572,7 @@ impl Gallery {
             context_menu,
             dropdown,
             long_dropdown,
+            crumb_menu,
             menu_log: Vec::new(),
             tabs: initial_tabs(),
             tab_log: Vec::new(),
@@ -662,6 +679,7 @@ impl Gallery {
         self.context_menu.update(cx, |menu, cx| menu.close(window, cx));
         self.dropdown.update(cx, |menu, cx| menu.close(window, cx));
         self.long_dropdown.update(cx, |menu, cx| menu.close(window, cx));
+        self.crumb_menu.update(cx, |menu, cx| menu.close(window, cx));
         cx.notify();
     }
 

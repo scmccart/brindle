@@ -981,7 +981,28 @@ fn child(rng: &mut XorShift) -> Child {
         task: text(rng),
         call: rng.chance(2).then(|| EntryId(1 + rng.below(8) as u64)),
         state,
-        log: if rng.chance(4) { ChildLog::Dropped } else { ChildLog::Kept },
+    }
+}
+
+/// A subagent's request, of one of four threads and four entries, waiting
+/// on a person or, once in eight, not one the fold takes.
+fn ask(rng: &mut XorShift) -> Ask {
+    let answered = rng.chance(8);
+    Ask {
+        thread: ThreadId(1 + rng.below(4) as u32),
+        entry: EntryId(1 + rng.below(4) as u64),
+        request: Entry::Permission {
+            call: rng.chance(2).then(|| CALLS[rng.below(CALLS.len())].into()),
+            title: text(rng),
+            description: rng.chance(3).then(|| text(rng)),
+            options: vec![PermissionOption {
+                id: "allow".into(),
+                name: "Allow".into(),
+                kind: PERMISSION_KINDS[rng.below(PERMISSION_KINDS.len())],
+            }],
+            outcome: answered.then_some(PermissionOutcome::Cancelled),
+        },
+        call: rng.chance(2).then(|| Entry::tool(short_text(rng), text(rng), ToolKind::Execute, ToolStatus::Pending)),
     }
 }
 
@@ -1036,9 +1057,21 @@ fn goal(rng: &mut XorShift) -> Option<Goal> {
     })
 }
 
-/// A `Child`, `Task`, `TaskRemoved` or `Goal`: each applies to any log.
+/// A `Child`, `Asked`, `AskSettled`, `Task`, `TaskRemoved` or `Goal`: each
+/// applies to any log.
 fn background_event(rng: &mut XorShift) -> Event {
-    match rng.below(4) {
+    match rng.below(6) {
+        4 => {
+            let mut ask = ask(rng);
+            if let Entry::Permission { outcome, .. } = &mut ask.request {
+                *outcome = None;
+            }
+            Event::Asked(Box::new(ask))
+        }
+        5 => Event::AskSettled {
+            thread: ThreadId(1 + rng.below(4) as u32),
+            entry: EntryId(1 + rng.below(4) as u64),
+        },
         0 => Event::Child { child: child(rng) },
         1 => Event::Task { task: background_task(rng) },
         2 => Event::TaskRemoved {
@@ -1051,7 +1084,9 @@ fn background_event(rng: &mut XorShift) -> Event {
 /// Any event, with ids near the log's, valid or not.
 fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
-    match rng.below(27) {
+    match rng.below(29) {
+        27 => Event::Asked(Box::new(ask(rng))),
+        28 => Event::Cut { id, entry: entry(rng) },
         25 => Event::Pointed {
             id,
             point: point_of(rng.below(8)),
@@ -1312,6 +1347,14 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
                 conversation: conversation(rng),
             },
         },
+        // An entry cut in place, to any size (`agents-breadcrumb-menus`).
+        _ if rng.chance(4) => {
+            let (id, entry) = ids.get(rng.below(ids.len()))?;
+            Event::Cut {
+                id: *id,
+                entry: entry.cut_within(rng.below(400)),
+            }
+        }
         _ => {
             let limit = transcript.encoded_len() / (1 + rng.below(4));
             return transcript.trim_to(limit);
@@ -2093,6 +2136,9 @@ fn live_points_and_rewinds_after_a_page_keep_the_copy_equal_to_the_servers_suffi
                 | Event::Compacted { .. }
                 | Event::Suggested { .. }
                 | Event::Child { .. }
+                | Event::Asked(_)
+                | Event::AskSettled { .. }
+                | Event::Cut { .. }
                 | Event::Task { .. }
                 | Event::TaskRemoved { .. }
                 | Event::Goal { .. } => {}

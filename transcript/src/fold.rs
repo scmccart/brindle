@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::output::output_fields_len;
 use crate::{
-    AgentState, AgentTurn, BackgroundTask, Child, Conversation, Entry, EntryId, Event, Goal, Kept, ListPage, MAX_CITATIONS,
+    AgentState, AgentTurn, Ask, BackgroundTask, Child, ChildState, Conversation, Entry, EntryId, Event, Goal, Kept, ListPage, MAX_CITATIONS,
     MAX_LIST_PAGES, MoreChoices, OptionControl, Pending, Plan, PlanBody, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ThreadId, ToolItem, Transcript, Trim, TurnState, Window,
 };
 
@@ -106,6 +106,12 @@ pub enum FoldError {
     /// A page of options whose `more` doesn't name the select the page
     /// before ended with, or comes on a list's first page.
     MoreUnmatched { option: String },
+    /// An `Asked` whose request isn't an unanswered permission, or whose
+    /// call isn't a tool call.
+    NotAnAsk { thread: ThreadId, entry: EntryId },
+    /// A `Cut` to another kind of entry, or to a request answered
+    /// otherwise than the one held.
+    NotACut { id: EntryId },
 }
 
 impl fmt::Display for FoldError {
@@ -230,6 +236,10 @@ impl fmt::Display for FoldError {
                 f,
                 "a page of options continues option {option:?}, which the page before didn't end with"
             ),
+            Self::NotAnAsk { thread, entry } => {
+                write!(f, "subagent {thread}'s entry {entry} isn't a permission request that waits")
+            }
+            Self::NotACut { id } => write!(f, "entry {id} was cut to an entry that isn't a cut of it"),
         }
     }
 }
@@ -368,6 +378,9 @@ impl Transcript {
             | Event::Compacted { .. }
             | Event::Suggested { .. }
             | Event::Child { .. }
+            | Event::Asked(_)
+            | Event::AskSettled { .. }
+            | Event::Cut { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => {}
@@ -691,6 +704,35 @@ impl Transcript {
                 Some(held) => held.clone_from(child),
                 None => self.children.push(child.clone()),
             },
+            Event::Asked(ask) => {
+                if !ask.is_pending() {
+                    return Err(FoldError::NotAnAsk {
+                        thread: ask.thread,
+                        entry: ask.entry,
+                    });
+                }
+                let mut ask = (**ask).clone();
+                if let Some(call) = &mut ask.call {
+                    call.bound_tool();
+                }
+                let same = |held: &&mut Ask| (held.thread, held.entry) == (ask.thread, ask.entry);
+                match self.asks.iter_mut().find(same) {
+                    Some(held) => *held = ask,
+                    None => self.asks.push(ask),
+                }
+            }
+            Event::AskSettled { thread, entry } => {
+                self.asks.retain(|held| (held.thread, held.entry) != (*thread, *entry));
+            }
+            Event::Cut { id, entry } => {
+                let kept = self.kept_mut(*id)?;
+                if !entry.is_cut_of(&kept.entry) {
+                    return Err(FoldError::NotACut { id: *id });
+                }
+                kept.entry.clone_from(entry);
+                kept.entry.bound_tool();
+                self.resize_entry(*id);
+            }
             Event::Task { task } => match self.tasks.iter_mut().find(|held| held.id == task.id) {
                 Some(held) => held.clone_from(task),
                 None => self.tasks.push(task.clone()),
@@ -792,6 +834,7 @@ impl Transcript {
         self.cleared = Some(through);
         self.plans.clear();
         self.children.clear();
+        self.asks.clear();
         self.tasks.clear();
         self.goal = None;
         self.slot = Slot::Empty;
@@ -988,6 +1031,14 @@ impl Transcript {
         self.children.iter().find(|child| child.thread == thread)
     }
 
+    /// The subagents' permission requests that wait on a person, oldest
+    /// first, on a client's copy (OpenSpec change
+    /// `agents-breadcrumb-menus`, decision 4): what the main conversation
+    /// shows after its last entry.
+    pub fn asks(&self) -> &[Ask] {
+        &self.asks
+    }
+
     /// The agent's background tasks, in the order each was first set
     /// (decision 7).
     pub fn tasks(&self) -> &[BackgroundTask] {
@@ -1047,7 +1098,9 @@ impl Transcript {
     }
 
     /// What the session list shows for this log (design decision 15). The
-    /// slot doesn't change it.
+    /// slot doesn't change it. While the agent is ready, a subagent blocked
+    /// on a person blocks the session whatever the main turn does (OpenSpec
+    /// change `agents-breadcrumb-menus`, decision 4).
     pub fn activity(&self) -> Activity {
         match &self.agent {
             AgentState::Starting { .. } | AgentState::LoggingIn { .. } => Activity::Working,
@@ -1059,6 +1112,9 @@ impl Transcript {
             | AgentState::Failed { .. }
             | AgentState::Exited { .. }
             | AgentState::Lost { .. } => Activity::Error,
+            AgentState::Ready { .. } if self.children.iter().any(|child| child.state == ChildState::Blocked) => {
+                Activity::Blocked
+            }
             AgentState::Ready { .. } => match &self.turn {
                 TurnState::Working | TurnState::Cancelling => Activity::Working,
                 TurnState::Blocked => Activity::Blocked,
@@ -1116,6 +1172,7 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::Replied { id, .. }
         | Event::Revised { id, .. }
         | Event::Compacted { id, .. }
+        | Event::Cut { id, .. }
         | Event::Pointed { id, .. } => Some(*id),
         Event::Added { .. }
         | Event::Queue { .. }
@@ -1133,6 +1190,8 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::PlanRemoved { .. }
         | Event::Suggested { .. }
         | Event::Child { .. }
+        | Event::Asked(_)
+        | Event::AskSettled { .. }
         | Event::Task { .. }
         | Event::TaskRemoved { .. }
         | Event::Goal { .. }
@@ -2652,7 +2711,6 @@ mod tests {
             task: "List the files".into(),
             call: None,
             state,
-            log: ChildLog::Kept,
         }
     }
 
@@ -2738,6 +2796,144 @@ mod tests {
         assert!(transcript.children().is_empty());
         assert!(transcript.tasks().is_empty());
         assert_eq!(transcript.goal(), None);
+    }
+
+    /// An ask of `thread`'s entry `entry`, about call `c1` when `call`.
+    fn an_ask(thread: u32, entry: u64, title: &str, call: Option<Entry>) -> Event {
+        Event::Asked(Box::new(Ask {
+            thread: ThreadId(thread),
+            entry: EntryId(entry),
+            request: Entry::Permission {
+                call: Some("c1".into()),
+                title: title.into(),
+                description: None,
+                options: vec![PermissionOption {
+                    id: "allow".into(),
+                    name: "Allow".into(),
+                    kind: PermissionKind::AllowOnce,
+                }],
+                outcome: None,
+            },
+            call,
+        }))
+    }
+
+    fn asked_titles(transcript: &Transcript) -> Vec<(u32, u64, &str)> {
+        transcript
+            .asks()
+            .iter()
+            .map(|ask| {
+                let Entry::Permission { title, .. } = &ask.request else {
+                    panic!("{ask:?}")
+                };
+                (ask.thread.0, ask.entry.0, title.as_str())
+            })
+            .collect()
+    }
+
+    /// `agents-breadcrumb-menus` task 1.1: asks are held oldest first, one
+    /// told again replaces the one held in its place, and a settled one
+    /// goes; one settled that was never told changes nothing.
+    #[test]
+    fn asks_are_held_until_settled_and_one_never_told_changes_nothing() {
+        let settled = |thread, entry| Event::AskSettled { thread: ThreadId(thread), entry: EntryId(entry) };
+        let mut transcript = fold(&[an_ask(2, 5, "b", None), an_ask(1, 9, "a", None)]).unwrap();
+        assert_eq!(asked_titles(&transcript), [(2, 5, "b"), (1, 9, "a")]);
+        transcript.apply(&an_ask(2, 5, "b again", Some(tool("c1")))).unwrap();
+        assert_eq!(asked_titles(&transcript), [(2, 5, "b again"), (1, 9, "a")]);
+        assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+        let before = transcript.clone();
+        // Neither the thread nor the entry alone names it.
+        for (thread, entry) in [(2, 9), (1, 5), (7, 7)] {
+            transcript.apply(&settled(thread, entry)).unwrap();
+        }
+        assert_eq!(transcript, before);
+        transcript.apply(&settled(2, 5)).unwrap();
+        assert_eq!(asked_titles(&transcript), [(1, 9, "a")]);
+        transcript.apply(&Event::Cleared { through: EntryId(1), listed: false }).unwrap();
+        assert!(transcript.asks().is_empty(), "a clear takes them");
+    }
+
+    #[test]
+    fn an_ask_that_isnt_an_unanswered_permission_is_refused() {
+        let mut transcript = Transcript::new();
+        let Event::Asked(ask) = an_ask(1, 2, "a", None) else {
+            panic!("not an ask")
+        };
+        let mut answered = ask.clone();
+        if let Entry::Permission { outcome, .. } = &mut answered.request {
+            *outcome = Some(PermissionOutcome::Cancelled);
+        }
+        let mut message = ask.clone();
+        message.request = agent("not a request");
+        let mut call = ask;
+        call.call = Some(agent("not a call"));
+        for ask in [answered, message, call] {
+            assert_eq!(
+                transcript.apply(&Event::Asked(ask)),
+                Err(FoldError::NotAnAsk { thread: ThreadId(1), entry: EntryId(2) })
+            );
+        }
+        assert_eq!(transcript, Transcript::new());
+    }
+
+    /// `agents-breadcrumb-menus` decision 5: a cut replaces its entry, and
+    /// is refused when it is of another kind or would answer a request, so
+    /// no cut approves anything; a paged copy ignores one below its window.
+    #[test]
+    fn a_cut_replaces_its_entry_and_never_answers_a_request() {
+        let Event::Asked(ask) = an_ask(1, 2, "rm -r build", None) else {
+            panic!("not an ask")
+        };
+        let mut transcript = fold(&[added(1, agent("a long message")), added(2, ask.request.clone())]).unwrap();
+        transcript.apply(&Event::Cut { id: EntryId(1), entry: agent("message") }).unwrap();
+        assert_eq!(transcript.entry(EntryId(1)), Some(&agent("message")));
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        let before = transcript.clone();
+        let with_outcome = |outcome| {
+            let mut request = ask.request.clone();
+            if let Entry::Permission { outcome: own, .. } = &mut request {
+                *own = Some(outcome);
+            }
+            request
+        };
+        for entry in [
+            agent("another kind"),
+            with_outcome(PermissionOutcome::Cancelled),
+            with_outcome(PermissionOutcome::Selected { option: "allow".into() }),
+        ] {
+            let cut = Event::Cut { id: EntryId(2), entry };
+            assert_eq!(transcript.apply(&cut), Err(FoldError::NotACut { id: EntryId(2) }));
+        }
+        let gone = Event::Cut { id: EntryId(3), entry: agent("x") };
+        assert_eq!(transcript.apply(&gone), Err(FoldError::UnknownEntry { id: EntryId(3) }));
+        assert_eq!(transcript, before);
+        let mut paged = fold(&transcript.page(1)).unwrap();
+        assert!(paged.window().is_some());
+        let held = paged.clone();
+        paged.apply(&Event::Cut { id: EntryId(1), entry: agent("m") }).unwrap();
+        assert_eq!(paged, held);
+    }
+
+    /// `agents-breadcrumb-menus` task 3.2: a subagent blocked on a person
+    /// blocks the session while the agent is ready, whatever the main turn
+    /// does; a running or ended one doesn't, nor any once the agent stopped.
+    #[test]
+    fn a_blocked_subagent_blocks_the_session_while_the_agent_is_ready() {
+        let with_child = |agent: AgentState, turn: TurnState, state: ChildState| {
+            let mut transcript = with(agent, turn);
+            transcript.apply(&Event::Child { child: a_child(1, ChildState::Running) }).unwrap();
+            transcript.apply(&Event::Child { child: a_child(2, state) }).unwrap();
+            transcript.activity()
+        };
+        let ended_child = || ChildState::Ended { end: ChildEnd::Completed };
+        for turn in [TurnState::Working, TurnState::Idle, ended(StopReason::EndTurn), TurnState::failed("m")] {
+            assert_eq!(with_child(ready(), turn.clone(), ChildState::Blocked), Activity::Blocked, "{turn:?}");
+        }
+        assert_eq!(with_child(ready(), TurnState::Working, ended_child()), Activity::Working);
+        assert_eq!(with_child(ready(), ended(StopReason::EndTurn), ChildState::Running), Activity::Done);
+        let exited = AgentState::Exited { code: Some(0), stderr: String::new() };
+        assert_eq!(with_child(exited, TurnState::Working, ChildState::Blocked), Activity::Error);
     }
 
     /// Task 1.3: the backgrounded mark is kept once set, through changes

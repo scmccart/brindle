@@ -1,1 +1,1 @@
-{"child":{"call":4,"log":"kept","name":"Explore","state":{"state":"running"},"task":"List the files here and report their names.","thread":1},"event":"child"}
+{"child":{"call":4,"name":"Explore","state":{"state":"running"},"task":"List the files here and report their names.","thread":1},"event":"child"}

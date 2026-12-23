@@ -3,6 +3,7 @@ use std::ops::Deref;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::cut::end_within;
 use crate::event::{is_false, is_zero_u64};
 use crate::fold::escaped_len;
 use crate::{Exit, ITEM_LIMIT};
@@ -145,7 +146,23 @@ impl Output {
     /// does, and leaves `exit` alone.
     pub fn append(&mut self, text: &str) -> usize {
         self.text.buf.push_str(text);
-        let cut = self.cut();
+        self.drop_start(self.cut(self.text.len().saturating_sub(ITEM_LIMIT)))
+    }
+
+    /// Keeps the text's longest end that takes at most `limit` bytes inside
+    /// a JSON string, as [`Output::append`] keeps one within
+    /// [`ITEM_LIMIT`]: whole lines go from the start, and `omitted` counts
+    /// them (OpenSpec change `agents-breadcrumb-menus`, decision 5).
+    pub(crate) fn keep_end(&mut self, limit: usize) {
+        let low = self.text.len() - end_within(&self.text, limit).len();
+        if low > 0 {
+            self.drop_start(self.cut(low));
+        }
+    }
+
+    /// Drops the shown text's first `cut` bytes, a character boundary, and
+    /// returns their escaped length.
+    fn drop_start(&mut self, cut: usize) -> usize {
         if cut == 0 {
             return 0;
         }
@@ -162,13 +179,12 @@ impl Output {
         dropped
     }
 
-    /// Where the kept text starts, as an offset into the shown text: the
-    /// first line start at or after the limit's reach, or failing one the
-    /// first character boundary there. The text's own start is a line
-    /// start unless it is `partial`.
-    fn cut(&self) -> usize {
+    /// Where the kept text starts, as an offset into the shown text, when
+    /// it can't start before `low`: the first line start at or after it, or
+    /// failing one the first character boundary there. The text's own start
+    /// is a line start unless it is `partial`.
+    fn cut(&self, low: usize) -> usize {
         let text = self.text.as_str();
-        let low = text.len().saturating_sub(ITEM_LIMIT);
         if low == 0 && !self.partial {
             return 0;
         }

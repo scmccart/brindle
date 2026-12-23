@@ -424,9 +424,12 @@ pub fn ai_elements(ctx: &Ctx) -> Result<Outcome> {
         .step(tool_call("c2", "Run tests", "failed", "[]", ""))
         .step(format!("wait-file {}", gate(ctx, "never").display()))
         .profile(ctx, "elements")?;
+    // No git badges: on the dock's one line they reach up into the
+    // conversation's region, which is measured as a fraction of the zone.
     let out = Run::new(ctx, "run")
         .config(&profile)
         .agent("Fake")
+        .no_git_row()
         .first_prompt("hi")
         .wait_for("status=failed")
         .capture_at(5.0)

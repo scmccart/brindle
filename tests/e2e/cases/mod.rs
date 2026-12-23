@@ -206,6 +206,7 @@ fn unix() -> Vec<Case> {
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
         display("agent-subagent-open", agent_background::subagent_open).needs_fake_agent(),
         display("agent-subagent-attention", agent_background::subagent_attention).needs_fake_agent(),
+        display("agent-subagent-ask-main", agent_background::subagent_ask_main).needs_fake_agent(),
         display("agent-background-task-stop", agent_background::background_task_stop).needs_fake_agent(),
         display("agent-notices-hidden", agent::notices_hidden).needs_fake_agent(),
         display("agent-pointer-copy", agent::pointer_copy).needs_fake_agent(),

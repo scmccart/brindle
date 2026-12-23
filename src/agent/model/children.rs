@@ -1,9 +1,10 @@
 //! Subagent conversations in an agent zone (OpenSpec change
 //! `agents-air-background-work`, decision 13): which conversation the zone
-//! shows, the breadcrumb's trail to it with each item's attention (gap
-//! G26), Next and Previous Subagent, the way back to the main conversation
-//! when a shown subagent's record or log goes. The [`Threads`] part holds
-//! the session's subagents, background tasks and goal as the main
+//! shows, the dock line's items and menus over it (`agents-breadcrumb-menus`),
+//! Next and Previous Subagent, the way back to the main conversation
+//! when a shown subagent's record goes. The [`Threads`] part holds
+//! the session's subagents, background tasks, goal and the subagents'
+//! pending requests as the main
 //! transcript last had them, the shown conversation, and the shown
 //! subagent's copy with its paging; the view reads the shown subagent's
 //! list through [`Which`].
@@ -16,19 +17,16 @@ use crate::agent::markdown::PartPlace;
 use crate::agent::shared::Changes;
 use crate::agent::tool::{self, BackgroundLine, SubagentLine};
 use crate::agent::transcript::{
-    BackgroundTask, Child, ChildLog, ChildState, Entry, EntryId, Goal, GoalAction, PAGE_BYTES, ThreadId, ToolStatus, Transcript,
+    Ask, BackgroundTask, Child, ChildState, Entry, EntryId, Goal, GoalAction, PAGE_BYTES, ThreadId, ToolStatus, Transcript,
     Window,
 };
 
+use super::asks::{AskRow, ask_rows, asker};
 use super::attention::WorkingRow;
 use super::list::change::{Copied, Due};
 use super::list::{ChatList, Context};
 use super::paging::{Earlier, Fetch, Pages};
 use super::{Block, ChatModel, Splice, TailItem, ZoneSheet};
-
-/// What the zone says when a subagent's log is gone: its record stays, but
-/// nothing of its conversation can show.
-pub const LOG_DROPPED: &str = "This subagent's conversation was too long to keep";
 
 /// The conversation an agent zone shows: each window's own choice, never
 /// on the wire.
@@ -50,21 +48,6 @@ impl Shown {
     }
 }
 
-/// One item of the breadcrumb's trail.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Crumb {
-    /// A conversation the trail shows on a press: the directory, standing
-    /// for the main conversation, or an ancestor of the shown subagent.
-    /// `waiting` while that conversation holds a pending permission request
-    /// (gap G26), which it can only while it isn't shown.
-    Link { label: String, shows: Shown, waiting: bool },
-    /// The ancestors between the directory and the shown subagent's parent,
-    /// past three items.
-    Ellipsis,
-    /// The shown conversation.
-    Page { label: String },
-}
-
 /// Subagent `thread`'s record, if the session holds one.
 fn record(children: &[Child], thread: ThreadId) -> Option<&Child> {
     children.iter().find(|child| child.thread == thread)
@@ -79,55 +62,57 @@ pub fn waits(child: &Child) -> bool {
     }
 }
 
-/// Subagent `thread` and the subagents it was started under, outermost
-/// first; empty when the session holds no record of it. A parent the
-/// session doesn't hold ends the line there, and so does a loop, which a
-/// correct server never sends.
-fn ancestry(children: &[Child], thread: ThreadId) -> Vec<&Child> {
-    let mut line = Vec::new();
-    let mut next = Some(thread);
-    while let Some(thread) = next {
-        let Some(child) = record(children, thread) else { break };
-        if line.len() >= children.len() || line.iter().any(|seen: &&Child| seen.thread == thread) {
-            break;
-        }
-        line.push(child);
-        next = child.parent;
-    }
-    line.reverse();
-    line
+/// How many entries a trim marker says were trimmed (decision 7): the
+/// log's drops, when the copy's window has no entry before it that can be
+/// fetched (a window with earlier entries shows the Earlier row instead),
+/// and some were dropped.
+pub fn trim_marker(window: Option<Window>, dropped: u64) -> Option<u64> {
+    (window.is_none() && dropped > 0).then_some(dropped)
 }
 
-/// How deep subagent `thread` is: 0 when the main conversation started it,
-/// one more for each subagent it was started under.
-pub fn depth(children: &[Child], thread: ThreadId) -> usize {
-    ancestry(children, thread).len().saturating_sub(1)
+/// The trim marker's words: `142 earlier entries trimmed`, `1 earlier entry
+/// trimmed`.
+pub fn trim_marker_words(count: u64) -> String {
+    format!("{count} earlier {} trimmed", if count == 1 { "entry" } else { "entries" })
 }
 
-/// The breadcrumb's trail (decision 13): the directory alone while the main
-/// conversation shows; else the directory, the shown subagent's ancestors
-/// as links and the subagent as the current page, with the items between
-/// the directory and the subagent's parent one ellipsis past three items.
-/// `main_waits`: the main conversation holds a pending permission request.
-pub fn trail(directory: &str, children: &[Child], shown: Shown, main_waits: bool) -> Vec<Crumb> {
-    let line = match shown {
-        Shown::Main => Vec::new(),
-        Shown::Child(thread) => ancestry(children, thread),
-    };
-    let Some((own, ancestors)) = line.split_last() else {
-        return vec![Crumb::Page { label: directory.to_string() }];
-    };
-    let mut crumbs = vec![Crumb::Link { label: directory.to_string(), shows: Shown::Main, waiting: main_waits }];
-    let link = |child: &Child| Crumb::Link { label: child.name.clone(), shows: Shown::Child(child.thread), waiting: waits(child) };
-    match ancestors.split_last() {
-        Some((parent, _)) if ancestors.len() > 1 => {
-            crumbs.push(Crumb::Ellipsis);
-            crumbs.push(link(parent));
+/// The subagents in the order a menu lists them (OpenSpec change
+/// `agents-breadcrumb-menus`, decision 2): each below the subagent that
+/// started it, the ones the main conversation started and the children of
+/// each in the order they started, with how deep each sits. A subagent whose
+/// parent the session doesn't hold is listed as one of main's. Every record
+/// appears once, a loop (which a correct server never sends) included.
+pub fn tree(children: &[Child]) -> Vec<(&Child, usize)> {
+    let held = |thread: Option<ThreadId>| thread.is_some_and(|thread| children.iter().any(|child| child.thread == thread));
+    let mut out: Vec<(&Child, usize)> = Vec::with_capacity(children.len());
+    let mut seen = vec![false; children.len()];
+    // Depth first with a stack, so a chain of 64 can't run the stack out.
+    for (at, root) in children.iter().enumerate() {
+        if held(root.parent) {
+            continue;
         }
-        Some(_) | None => crumbs.extend(ancestors.iter().map(|child| link(child))),
+        let mut stack = vec![(at, 0_usize)];
+        while let Some((index, depth)) = stack.pop() {
+            if std::mem::replace(&mut seen[index], true) {
+                continue;
+            }
+            let child = &children[index];
+            out.push((child, depth));
+            for (next, own) in children.iter().enumerate().rev() {
+                if own.parent == Some(child.thread) && own.thread != child.thread && !seen[next] {
+                    stack.push((next, depth + 1));
+                }
+            }
+        }
     }
-    crumbs.push(Crumb::Page { label: own.name.clone() });
-    crumbs
+    // A loop has no root: its members come last, in the order held.
+    for (at, child) in children.iter().enumerate() {
+        if !seen[at] {
+            out.push((child, 0));
+            seen[at] = true;
+        }
+    }
+    out
 }
 
 /// Which way Next and Previous Subagent step.
@@ -156,43 +141,21 @@ pub fn step(children: &[Child], shown: Shown, step: Step) -> Shown {
     target.map_or(shown, |thread| Shown::Child(*thread))
 }
 
-/// What choosing a conversation does (decision 13).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Showing {
-    /// The zone shows it.
-    Show(Shown),
-    /// The zone stays as it is, saying why when it says anything: a
-    /// subagent whose log is gone shows [`LOG_DROPPED`]; one the session no
-    /// longer holds, nothing.
-    Stay(Option<&'static str>),
-}
-
-/// What choosing `target` does, among the session's `children`.
-pub fn choose(children: &[Child], target: Shown) -> Showing {
-    let Shown::Child(thread) = target else { return Showing::Show(Shown::Main) };
-    match record(children, thread).map(|child| child.log) {
-        Some(ChildLog::Kept) => Showing::Show(target),
-        Some(ChildLog::Dropped) => Showing::Stay(Some(LOG_DROPPED)),
-        None => Showing::Stay(None),
+/// Whether `target` can show, among the session's `children` (decision
+/// 13): the main conversation always, a subagent's while its record is
+/// held, since every held one has a log (OpenSpec change
+/// `agents-breadcrumb-menus`, decision 5).
+pub fn can_show(children: &[Child], target: Shown) -> bool {
+    match target {
+        Shown::Main => true,
+        Shown::Child(thread) => record(children, thread).is_some(),
     }
-}
-
-/// The zone going back to the main conversation, and what it says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Back {
-    pub notice: Option<&'static str>,
 }
 
 /// Whether the zone goes back to the main conversation now: when the shown
-/// subagent's record went (a clear), silently; when its log was dropped,
-/// saying so.
-pub fn follow(children: &[Child], shown: Shown) -> Option<Back> {
-    let Shown::Child(thread) = shown else { return None };
-    match record(children, thread).map(|child| child.log) {
-        Some(ChildLog::Kept) => None,
-        Some(ChildLog::Dropped) => Some(Back { notice: Some(LOG_DROPPED) }),
-        None => Some(Back { notice: None }),
-    }
+/// subagent's record went (a clear).
+pub fn shown_went(children: &[Child], shown: Shown) -> bool {
+    !can_show(children, shown)
 }
 
 /// What the main transcript says of the session's work beside its main
@@ -202,12 +165,23 @@ pub struct BackgroundCopy {
     pub children: Vec<Child>,
     pub tasks: Vec<BackgroundTask>,
     pub goal: Option<Goal>,
+    /// The subagents' pending requests, oldest first: at most the core's 16
+    /// (`MAX_WAITING`), each within one event's size. `None` when none came,
+    /// changed or was settled, so a task's or a subagent's change copies
+    /// none.
+    pub asks: Option<Vec<Ask>>,
 }
 
 impl BackgroundCopy {
-    /// The copy of `transcript`'s.
-    pub fn of(transcript: &Transcript) -> Self {
-        Self { children: transcript.children().to_vec(), tasks: transcript.tasks().to_vec(), goal: transcript.goal().cloned() }
+    /// The copy of `transcript`'s, with its requests when `asks` says they
+    /// may have moved.
+    pub fn of(transcript: &Transcript, asks: bool) -> Self {
+        Self {
+            children: transcript.children().to_vec(),
+            tasks: transcript.tasks().to_vec(),
+            goal: transcript.goal().cloned(),
+            asks: asks.then(|| transcript.asks().to_vec()),
+        }
     }
 }
 
@@ -219,6 +193,9 @@ pub struct ThreadCopy {
     entries: Vec<(EntryId, Copied)>,
     /// Where the watched copy starts, for its Earlier row.
     window: Option<Window>,
+    /// How many entries the subagent's log lost to a trim in all, for the
+    /// trim marker (`agents-breadcrumb-menus`, decision 7).
+    dropped: u64,
 }
 
 /// Which of the zone's lists a view call reads: the main conversation's,
@@ -280,12 +257,20 @@ pub(super) struct Threads {
     children: Vec<Child>,
     tasks: Vec<BackgroundTask>,
     goal: Option<Goal>,
+    /// The subagents' pending requests the main conversation shows
+    /// (`agents-breadcrumb-menus`, decision 4), oldest first.
+    asks: Vec<Ask>,
+    /// Each ask as the main conversation draws it, built when the asks are
+    /// absorbed.
+    rows: Vec<AskRow>,
     shown: Shown,
     /// The shown subagent's conversation, as a list of its own: its
     /// number, so a page of another one never lands in it.
     copy: Option<(ThreadId, ChatList)>,
     /// The shown subagent's Earlier row, as its copy's window says.
     pages: Pages,
+    /// How many entries the shown subagent's log lost to trims in all.
+    dropped: u64,
     /// What the view reads while the shown subagent's page hasn't come.
     blank: ChatList,
     /// How many times the copy was dropped ([`ChatModel::subagent_epoch`]).
@@ -303,6 +288,14 @@ impl Threads {
 
     pub(super) fn goal(&self) -> Option<&Goal> {
         self.goal.as_ref()
+    }
+
+    pub(super) fn asks(&self) -> &[Ask] {
+        &self.asks
+    }
+
+    pub(super) fn ask_rows(&self) -> &[AskRow] {
+        &self.rows
     }
 
     /// Task `id`, while the session holds it.
@@ -323,14 +316,23 @@ impl Threads {
     }
 
     /// The main transcript's subagents, tasks and goal, copied: the zone
-    /// goes back to the main conversation when [`follow`] says so.
-    fn set(&mut self, copy: BackgroundCopy) -> Option<Back> {
-        let BackgroundCopy { children, tasks, goal } = copy;
+    /// goes back to the main conversation when [`shown_went`] says so, and
+    /// this says it did.
+    fn set(&mut self, copy: BackgroundCopy) -> bool {
+        let BackgroundCopy { children, tasks, goal, asks } = copy;
         self.children = children;
         self.tasks = tasks;
         self.goal = goal;
-        let back = follow(&self.children, self.shown);
-        if back.is_some() {
+        // The rows follow the requests and their subagents' names alone: up
+        // to 16 wait, each with a call's whole detail to render.
+        let renamed = self.rows.iter().any(|row| asker(&self.children, row.thread) != row.name);
+        if asks.is_some() || renamed {
+            let asks = asks.unwrap_or_else(|| self.asks.clone());
+            self.rows = ask_rows(&self.children, &asks, (&self.asks, std::mem::take(&mut self.rows)));
+            self.asks = asks;
+        }
+        let back = shown_went(&self.children, self.shown);
+        if back {
             self.go_main();
         }
         back
@@ -352,6 +354,7 @@ impl Threads {
         self.epoch += 1;
         self.copy = None;
         self.pages = Pages::default();
+        self.dropped = 0;
     }
 
     /// The shown subagent's list, or a blank one until its page comes.
@@ -397,36 +400,50 @@ impl ChatModel {
         !self.list.facts().pending.is_empty()
     }
 
-    /// The breadcrumb's trail, its root labelled `directory`.
-    pub fn trail(&self, directory: &str) -> Vec<Crumb> {
-        trail(directory, self.threads.children(), self.threads.shown(), self.main_waits())
+    /// What the dock's line holds after the directory (OpenSpec change
+    /// `agents-breadcrumb-menus`, decision 1).
+    pub fn dock_line(&self) -> super::background::DockLine {
+        let waiting = self.waiting_threads();
+        super::background::dock_line(self.threads.children(), self.threads.tasks(), self.threads.shown(), self.main_waits(), &waiting)
     }
 
-    /// Shows `target` when it can show ([`choose`]): the watch to send, or
-    /// nothing, the notice line saying why a gone log can't show.
+    /// The subagents whose conversation holds a pending request.
+    fn waiting_threads(&self) -> Vec<ThreadId> {
+        super::background::waiting_threads(self.threads.children(), self.threads.asks())
+    }
+
+    /// The conversation menu's entries.
+    pub fn conversation_menu(&self) -> Vec<brindle_ui::MenuEntry> {
+        let waiting = self.waiting_threads();
+        super::background::conversation_menu(self.threads.children(), self.threads.shown(), self.main_waits(), &waiting)
+    }
+
+    /// The tasks menu's entries.
+    pub fn tasks_menu(&self) -> Vec<brindle_ui::MenuEntry> {
+        super::background::tasks_menu(self.threads.children(), self.threads.tasks())
+    }
+
+    /// The subagents' pending requests the main conversation shows, oldest
+    /// first (decision 4).
+    pub fn asks(&self) -> &[Ask] {
+        self.threads.asks()
+    }
+
+    /// Shows `target` when it can show ([`can_show`]): the watch to send,
+    /// or nothing.
     pub fn show(&mut self, target: Shown) -> ShowStep {
-        if target == self.threads.shown {
+        if target == self.threads.shown || !can_show(self.threads.children(), target) {
             return ShowStep::Stay;
         }
-        match choose(self.threads.children(), target) {
-            Showing::Show(shown) => {
-                self.threads.shown = shown;
-                self.threads.drop_copy();
-                // A selection is the conversation's it was made in
-                // (`agents-chat-selection`, decision 8): the subagent's went
-                // with its copy, the main one's goes as it is left.
-                self.list.clear_selection();
-                // The sheet was the other conversation's.
-                self.close_sheet();
-                ShowStep::Watch(shown.thread())
-            }
-            Showing::Stay(notice) => {
-                if let Some(notice) = notice {
-                    self.refusal = Some(notice.into());
-                }
-                ShowStep::Stay
-            }
-        }
+        self.threads.shown = target;
+        self.threads.drop_copy();
+        // A selection is the conversation's it was made in
+        // (`agents-chat-selection`, decision 8): the subagent's went with
+        // its copy, the main one's goes as it is left.
+        self.list.clear_selection();
+        // The sheet was the other conversation's.
+        self.close_sheet();
+        ShowStep::Watch(target.thread())
     }
 
     /// Next or Previous Subagent ([`step`]), shown as [`ChatModel::show`]
@@ -487,18 +504,24 @@ impl ChatModel {
     /// a subagent's whose log can't show (the notice line says why).
     pub fn open_task(&mut self, id: &str) -> Option<ShowStep> {
         let task = self.threads.task(id)?;
-        let Some(call) = task.call else {
-            self.list.close_rows();
-            self.set_sheet(ZoneSheet::Task { id: id.to_string() });
-            return Some(ShowStep::Stay);
+        // The owner shows, as the spec has it ("Choosing a task shows the
+        // conversation that owns it"): the subagent's while its record is
+        // held, else main. A call names an entry of its owner's own log, so
+        // a task whose owner isn't held opens its own sheet.
+        let (target, call) = match task.thread {
+            Some(thread) if can_show(self.threads.children(), Shown::Child(thread)) => (Shown::Child(thread), task.call),
+            Some(_) => (Shown::Main, None),
+            None => (Shown::Main, task.call),
         };
-        let target = task.thread.map_or(Shown::Main, Shown::Child);
         let step = self.show(target);
         if self.threads.shown() != target {
             return None;
         }
         self.list.close_rows();
-        self.set_sheet(ZoneSheet::Tool { entry: call });
+        self.set_sheet(match call {
+            Some(entry) => ZoneSheet::Tool { entry },
+            None => ZoneSheet::Task { id: id.to_string() },
+        });
         Some(step)
     }
 
@@ -506,7 +529,8 @@ impl ChatModel {
     /// lock: [`ChatModel::copy_changes`]) when `changes` says they may have
     /// moved.
     pub(super) fn copy_background(transcript: &Transcript, changes: &Changes) -> Option<BackgroundCopy> {
-        (changes.reset || changes.background_changed).then(|| BackgroundCopy::of(transcript))
+        (changes.reset || changes.background_changed || changes.asks_changed)
+            .then(|| BackgroundCopy::of(transcript, changes.reset || changes.asks_changed))
     }
 
     /// Applies a copy of the background, outside the lock: `true` when the
@@ -516,12 +540,11 @@ impl ChatModel {
         if reset {
             self.threads.main_reset();
         }
-        let Some(back) = self.threads.set(copy) else { return false };
-        self.close_sheet();
-        if let Some(notice) = back.notice {
-            self.refusal = Some(notice.into());
+        let back = self.threads.set(copy);
+        if back {
+            self.close_sheet();
         }
-        true
+        back
     }
 
     /// The first half for the watched subagent's fold, under its lock:
@@ -541,14 +564,14 @@ impl ChatModel {
             Some(_) | None => &empty,
         };
         let entries = list.copy_entries(transcript, &changes);
-        Some(ThreadCopy { thread, changes, entries, window: transcript.window() })
+        Some(ThreadCopy { thread, changes, entries, window: transcript.window(), dropped: transcript.dropped() })
     }
 
     /// The second half, outside the lock: the shown subagent's list takes
     /// the copy, and its Earlier row follows the copy's window. Drawn by
     /// the next [`ChatModel::draw_subagent`].
     pub fn absorb_thread(&mut self, copy: ThreadCopy) {
-        let ThreadCopy { thread, changes, entries, window } = copy;
+        let ThreadCopy { thread, changes, entries, window, dropped } = copy;
         if self.threads.shown() != Shown::Child(thread) {
             return;
         }
@@ -560,6 +583,7 @@ impl ChatModel {
             list.absorb(&changes, entries);
         }
         self.threads.pages.follow(window, changes.reset, changes.prepended.is_some());
+        self.threads.dropped = dropped;
         // The sheet closes with its entry gone.
         self.sheet_follows();
     }
@@ -601,7 +625,7 @@ impl ChatModel {
     /// What the shown subagent's list reads of the zone: the main list's
     /// context, as the list of the subagent's conversation, with no start.
     fn subagent_context(&self) -> Context<'_> {
-        Context { start: None, thread: self.threads.shown().thread(), ..self.list_context() }
+        Context { start: None, thread: self.threads.shown().thread(), asked: &[], ..self.list_context() }
     }
 
     /// The shown subagent's list, to change, with what it reads; `None`
@@ -622,6 +646,7 @@ impl ChatModel {
             children,
             tasks,
             thread,
+            asked: &[],
         };
         Some((list, context))
     }
@@ -745,6 +770,14 @@ impl ChatModel {
         self.threads.pages.earlier(fetching)
     }
 
+    /// The trim marker's count (`agents-breadcrumb-menus`, decision 7): how
+    /// many entries the shown subagent's log lost to trims, once no earlier
+    /// entry can be fetched (the first held entry's number less one); while
+    /// some can, the Earlier row says so and no marker shows.
+    pub fn subagent_trimmed(&self) -> Option<u64> {
+        trim_marker(self.threads.pages.window(), self.threads.dropped)
+    }
+
     /// The fetch of the shown subagent's older entries the row in view
     /// asks for, as [`ChatModel::fetch_due`] decides it for main's: its
     /// thread and where it starts.
@@ -807,6 +840,41 @@ impl ChatModel {
         }
     }
 
+    /// Whether choosing `option` answers subagent `thread`'s pending request
+    /// `entry`, as the main conversation draws it (decision 4): the request
+    /// is held, offers the option, and a request can be sent.
+    pub fn answer_ask(&self, thread: ThreadId, entry: EntryId, option: &str) -> bool {
+        let offered = self.threads.ask_rows().iter().any(|row| {
+            row.thread == thread
+                && row.entry == entry
+                && matches!(&row.block.body, super::blocks::BlockBody::Permission { options, .. } if options.iter().any(|o| o.id.as_ref() == option))
+        });
+        offered && self.can_send()
+    }
+
+    /// What the copy button of item `item` of subagent `thread`'s request
+    /// `entry`'s call detail copies (decision 4).
+    pub fn ask_copy_text(&self, thread: ThreadId, entry: EntryId, item: usize) -> Option<String> {
+        let row = self.threads.ask_rows().iter().find(|row| row.thread == thread && row.entry == entry)?;
+        row.copy_text(item).map(str::to_string)
+    }
+
+    /// The subagents' pending requests as the main conversation draws them,
+    /// oldest first.
+    pub fn ask_rows(&self) -> &[AskRow] {
+        self.threads.ask_rows()
+    }
+
+    /// The main list's item subagent `thread`'s request `entry` is drawn as:
+    /// one of those after the list's blocks. `None` once it is settled.
+    pub fn ask_item(&self, thread: ThreadId, entry: EntryId) -> Option<usize> {
+        let at = self.tail_now().iter().position(|item| match item {
+            TailItem::Ask { thread: own, entry: id, .. } => (*own, *id) == (thread, entry),
+            TailItem::Working | TailItem::Step(..) => false,
+        })?;
+        Some(self.blocks_of(Which::Main).len() + at)
+    }
+
     /// The tasks Stop Background Task… lists: each the agent can stop now,
     /// running or paused, in the agent's order.
     pub fn stoppable_tasks(&self) -> Vec<&BackgroundTask> {
@@ -830,17 +898,34 @@ impl ChatModel {
     /// the conversation shown: its sheet's footer offers Stop (decision
     /// 10).
     pub fn call_task(&self, entry: EntryId) -> Option<String> {
+        self.call_tasks(entry).find(|task| super::sheet::can_stop(task)).map(|task| task.id.clone())
+    }
+
+    /// The tasks whose call is tool entry `entry` of the conversation shown.
+    fn call_tasks(&self, entry: EntryId) -> impl Iterator<Item = &BackgroundTask> {
         let log = self.threads.shown().thread();
-        self.threads
-            .tasks()
-            .iter()
-            .find(|task| task.thread == log && task.call == Some(entry) && super::sheet::can_stop(task))
-            .map(|task| task.id.clone())
+        self.threads.tasks().iter().filter(move |task| task.thread == log && task.call == Some(entry))
+    }
+
+    /// What the sheet of tool entry `entry` of the conversation shown says
+    /// of the background task it started, naming the conversation that owns
+    /// it ([`super::sheet::task_words`]); `None` for a call with no task.
+    pub(super) fn call_task_words(&self, entry: EntryId) -> Option<String> {
+        self.call_tasks(entry).next().map(|task| super::sheet::task_words(task, self.task_owner(task)))
+    }
+
+    /// The conversation that owns `task`, by name: `Main conversation` for
+    /// one whose subagent isn't held.
+    fn task_owner(&self, task: &BackgroundTask) -> &str {
+        task.thread
+            .and_then(|thread| record(self.threads.children(), thread))
+            .map_or(super::background::MAIN_CONVERSATION, |child| child.name.as_str())
     }
 
     /// Task `id`'s own sheet, while the session holds the task.
     pub fn task_sheet(&self, id: &str) -> Option<super::sheet::TaskSheet> {
-        self.threads.task(id).map(super::sheet::task_sheet)
+        let task = self.threads.task(id)?;
+        Some(super::sheet::task_sheet(task, self.task_owner(task)))
     }
 }
 
@@ -857,7 +942,6 @@ mod tests {
             task: String::new(),
             call: None,
             state: ChildState::Running,
-            log: ChildLog::Kept,
         }
     }
 
@@ -866,71 +950,43 @@ mod tests {
         child
     }
 
-    fn dropped(mut child: Child) -> Child {
-        child.log = ChildLog::Dropped;
-        child
-    }
-
-    fn link(label: &str, shows: Shown, waiting: bool) -> Crumb {
-        Crumb::Link { label: label.into(), shows, waiting }
-    }
-
-    fn page(label: &str) -> Crumb {
-        Crumb::Page { label: label.into() }
-    }
-
-    /// The main conversation's trail is the directory alone, as before
-    /// this change.
+    /// The menu's order: each subagent below its parent, children in the
+    /// order they started; a parent the session doesn't hold, or a loop,
+    /// loses no record.
     #[test]
-    fn the_main_conversations_trail_is_the_directory() {
-        assert_eq!(trail("api", &[child(1, None, "Explore")], Shown::Main, true), [page("api")]);
-        // A subagent the session no longer holds reads as main.
-        assert_eq!(trail("api", &[], Shown::Child(ThreadId(1)), false), [page("api")]);
-    }
-
-    /// A subagent's trail: the directory a link to main, the ancestors
-    /// links, the subagent the page; past three items an ellipsis stands
-    /// for the ancestors before the parent.
-    #[test]
-    fn a_subagents_trail_names_its_ancestors_and_cuts_past_three() {
-        let children = [child(1, None, "a"), child(2, Some(1), "b"), child(3, Some(2), "c"), child(4, Some(3), "d")];
-        let main = |waiting| link("api", Shown::Main, waiting);
-        assert_eq!(trail("api", &children, Shown::Child(ThreadId(1)), false), [main(false), page("a")]);
-        assert_eq!(
-            trail("api", &children, Shown::Child(ThreadId(2)), false),
-            [main(false), link("a", Shown::Child(ThreadId(1)), false), page("b")]
-        );
-        assert_eq!(
-            trail("api", &children, Shown::Child(ThreadId(3)), false),
-            [main(false), Crumb::Ellipsis, link("b", Shown::Child(ThreadId(2)), false), page("c")],
-            "the spec's deep scenario: dir, …, b, c"
-        );
-        assert_eq!(
-            trail("api", &children, Shown::Child(ThreadId(4)), false),
-            [main(false), Crumb::Ellipsis, link("c", Shown::Child(ThreadId(3)), false), page("d")]
-        );
-    }
-
-    /// G26: each item whose conversation waits and isn't shown says so; the
-    /// shown one never does.
-    #[test]
-    fn a_waiting_ancestor_and_a_waiting_main_say_so() {
-        let children = [blocked(child(1, None, "a")), blocked(child(2, Some(1), "b"))];
-        assert_eq!(
-            trail("api", &children, Shown::Child(ThreadId(2)), true),
-            [link("api", Shown::Main, true), link("a", Shown::Child(ThreadId(1)), true), page("b")]
-        );
-    }
-
-    /// A parent the session doesn't hold, or a loop, ends the line.
-    #[test]
-    fn a_missing_parent_or_a_loop_ends_the_line() {
+    fn the_tree_puts_each_subagent_under_its_parent_and_loses_none() {
+        let named = |rows: Vec<(&Child, usize)>| rows.into_iter().map(|(child, depth)| format!("{depth}{}", child.name)).collect::<Vec<_>>();
+        let children = [child(1, None, "a"), child(2, None, "b"), child(3, Some(1), "c"), child(4, Some(3), "d"), child(5, Some(1), "e")];
+        assert_eq!(named(tree(&children)), ["0a", "1c", "2d", "1e", "0b"]);
         let orphan = [child(2, Some(9), "b")];
-        assert_eq!(trail("api", &orphan, Shown::Child(ThreadId(2)), false), [link("api", Shown::Main, false), page("b")]);
-        assert_eq!(depth(&orphan, ThreadId(2)), 0);
-        let looped = [child(1, Some(2), "a"), child(2, Some(1), "b")];
-        assert_eq!(depth(&looped, ThreadId(1)), 1);
-        assert_eq!(depth(&[child(1, None, "a"), child(2, Some(1), "b")], ThreadId(2)), 1);
+        assert_eq!(named(tree(&orphan)), ["0b"], "a parent the session doesn't hold: one of main's");
+        let looped = [child(1, Some(2), "a"), child(2, Some(1), "b"), child(3, Some(3), "c")];
+        assert_eq!(named(tree(&looped)), ["0a", "0b", "0c"], "a loop loses none");
+        assert!(tree(&[]).is_empty());
+    }
+
+    /// The trim marker (decision 7) counts the log's drops, and only while
+    /// nothing earlier can be fetched.
+    #[test]
+    fn the_trim_marker_counts_the_drops_only_when_nothing_earlier_can_be_fetched() {
+        let window = Some(Window { from: EntryId(143), earlier: 4 });
+        assert_eq!(trim_marker(None, 142), Some(142));
+        assert_eq!(trim_marker(None, 1), Some(1));
+        assert_eq!(trim_marker(None, 0), None, "nothing was trimmed");
+        assert_eq!(trim_marker(window, 142), None, "earlier entries can still be fetched: the Earlier row says so");
+        assert_eq!(trim_marker_words(142), "142 earlier entries trimmed");
+        assert_eq!(trim_marker_words(1), "1 earlier entry trimmed");
+    }
+
+    /// Sixty-four subagents in one chain and 64 in one fan are each 64
+    /// rows, without running a stack out.
+    #[test]
+    fn the_tree_of_sixty_four_is_sixty_four() {
+        let chain: Vec<Child> = (1..=64).map(|n| child(n, (n > 1).then(|| n - 1), "s")).collect();
+        let rows = tree(&chain);
+        assert_eq!((rows.len(), rows[63].1), (64, 63));
+        let fan: Vec<Child> = (1..=64).map(|n| child(n, (n > 1).then_some(1), "s")).collect();
+        assert_eq!(tree(&fan).len(), 64);
     }
 
     /// The spec's stepping: from main Next the first, then the next, then
@@ -949,26 +1005,20 @@ mod tests {
         assert_eq!(step(&[], Shown::Main, Step::Next), Shown::Main);
     }
 
-    /// Choosing a gone log says so and stays; a record that went stays
-    /// silently; main always shows.
+    /// Any held subagent can show, ended ones too, and main always; one the
+    /// session no longer holds can't, and takes the zone that shows it back.
     #[test]
-    fn choosing_a_dropped_log_says_why_and_stays() {
-        let children = [child(1, None, "a"), dropped(child(2, None, "b"))];
-        assert_eq!(choose(&children, Shown::Child(ThreadId(1))), Showing::Show(Shown::Child(ThreadId(1))));
-        assert_eq!(choose(&children, Shown::Child(ThreadId(2))), Showing::Stay(Some(LOG_DROPPED)));
-        assert_eq!(choose(&children, Shown::Child(ThreadId(3))), Showing::Stay(None));
-        assert_eq!(choose(&[], Shown::Main), Showing::Show(Shown::Main));
-    }
-
-    /// A shown subagent whose record went goes back to main silently; one
-    /// whose log was dropped says so; one still kept, or main, stays.
-    #[test]
-    fn a_gone_record_or_log_goes_back_to_main() {
-        let one = Shown::Child(ThreadId(1));
-        assert_eq!(follow(&[child(1, None, "a")], one), None);
-        assert_eq!(follow(&[dropped(child(1, None, "a"))], one), Some(Back { notice: Some(LOG_DROPPED) }));
-        assert_eq!(follow(&[], one), Some(Back { notice: None }));
-        assert_eq!(follow(&[], Shown::Main), None);
+    fn a_held_subagent_shows_and_a_gone_one_goes_back_to_main() {
+        let mut ended = child(2, None, "b");
+        ended.state = ChildState::Ended { end: ChildEnd::Completed };
+        let children = [child(1, None, "a"), ended];
+        for thread in [1, 2] {
+            assert!(can_show(&children, Shown::Child(ThreadId(thread))), "{thread}");
+            assert!(!shown_went(&children, Shown::Child(ThreadId(thread))), "{thread}");
+        }
+        let gone = Shown::Child(ThreadId(3));
+        assert!(!can_show(&children, gone) && shown_went(&children, gone));
+        assert!(can_show(&[], Shown::Main) && !shown_went(&[], Shown::Main));
     }
 
     /// Task 5.1, through the zone's model: showing a subagent sends its
@@ -1020,6 +1070,48 @@ mod tests {
         assert_eq!(zone.model.rewatch(), None);
     }
 
+    /// Task 4.5 (decision 7), through the zone's model: the trim marker's
+    /// count is what the shown subagent's log lost, when its page held
+    /// everything kept (a live trim moves it), and none while earlier
+    /// entries can still be fetched; the dump says it as `--- trimmed`.
+    #[test]
+    fn the_trim_marker_follows_the_shown_subagents_page_and_live_trims() {
+        use super::super::harness::{DUMP_NOW, Zone, added, agent, found, linux};
+        use crate::agent::transcript::Event;
+        let mut zone = Zone::ready();
+        zone.feed(&[Event::Child { child: child(3, None, "Explore") }]);
+        let thread = ThreadId(3);
+        zone.model.show(Shown::Child(thread));
+        let fold = |zone: &mut Zone| {
+            let (thread, changes) = zone.shared.take_thread_changes().expect("the watched copy changed");
+            let (_, transcript) = zone.shared.thread().expect("watched");
+            let copy = zone.model.copy_thread_changes(thread, transcript, changes).expect("shown");
+            zone.model.absorb_thread(copy);
+        };
+        // A page that trimmed two entries away, all that is kept held.
+        let page: Vec<_> =
+            [added(1, agent("one")), added(2, agent("two")), added(3, agent("three")), Event::Trimmed { through: EntryId(2), dropped: 2 }]
+                .iter()
+                .map(Event::to_value)
+                .collect();
+        zone.shared.watch_page(thread, &page).unwrap();
+        fold(&mut zone);
+        assert_eq!(zone.model.subagent_trimmed(), Some(2), "two entries trimmed, none earlier to fetch");
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- trimmed count=2\n"), "{dump}");
+        // A live trim adds to it.
+        zone.shared.apply_thread(thread, &[added(4, agent("four")).to_value(), Event::Trimmed { through: EntryId(3), dropped: 1 }.to_value()]).unwrap();
+        fold(&mut zone);
+        assert_eq!(zone.model.subagent_trimmed(), Some(3), "a live trim moves the count");
+        // Main shown, or no trim: no marker.
+        zone.model.show(Shown::Main);
+        assert_eq!(zone.model.subagent_trimmed(), None);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(!dump.contains("--- trimmed"), "{dump}");
+        // With earlier entries still to fetch the Earlier row speaks and no
+        // marker shows: `trim_marker`'s own test holds that case.
+    }
+
     /// The dump describes what is drawn: while a subagent is shown neither
     /// the prompt input nor the predicted prompt's button is (decision 13),
     /// so neither is its `--- prompt` or `--- suggestion` line; with main
@@ -1050,24 +1142,23 @@ mod tests {
         assert!(main.contains("--- suggestion \"Run the tests\"\n"), "{main}");
     }
 
-    /// Task 5.1: the shown subagent whose log drops, or whose record goes,
-    /// takes the zone back to main with the entity told to end the watch;
-    /// a dropped log can't be chosen; a refused watch goes back too.
+    /// Task 5.1: the shown subagent whose record goes takes the zone back
+    /// to main with the entity told to end the watch; a refused watch goes
+    /// back too.
     #[test]
     fn a_shown_subagent_that_goes_takes_the_zone_back_to_main() {
         use super::super::harness::Zone;
         use crate::agent::transcript::Event;
         let mut zone = Zone::ready();
-        zone.feed(&[Event::Child { child: child(1, None, "a") }, Event::Child { child: child(2, None, "b") }]);
+        zone.feed(&[Event::Child { child: child(1, None, "a") }]);
         zone.model.show(Shown::Child(ThreadId(1)));
-        let absorbed = zone.feed(&[Event::Child { child: dropped(child(1, None, "a")) }]);
+        let absorbed = zone.feed(&[Event::Cleared { through: EntryId(1), listed: false }]);
         assert!(absorbed.unwatch);
         assert_eq!(zone.model.shown(), Shown::Main);
-        assert_eq!(zone.model.refusal.as_deref(), Some(LOG_DROPPED));
-        assert_eq!(zone.model.show(Shown::Child(ThreadId(1))), ShowStep::Stay, "a dropped log stays unshown");
+        assert_eq!(zone.model.show(Shown::Child(ThreadId(1))), ShowStep::Stay, "a gone one stays unshown");
         assert_eq!(zone.model.shown(), Shown::Main);
 
-        assert_eq!(zone.model.step_subagent(Step::Next), ShowStep::Stay, "the first, whose log dropped");
+        zone.feed(&[Event::Child { child: child(2, None, "b") }]);
         assert_eq!(zone.model.step_subagent(Step::Previous), ShowStep::Watch(Some(ThreadId(2))), "the newest");
         assert!(!zone.model.watch_refused(ThreadId(1), "not this one".into()), "another subagent's refusal");
         assert!(zone.model.watch_refused(ThreadId(2), "the core has no subagent 2".into()));
@@ -1089,7 +1180,7 @@ mod tests {
                 && !dump.contains("--- background"),
             "{dump}"
         );
-        let mut nested = dropped(child(2, Some(1), "code-reviewer"));
+        let mut nested = child(2, Some(1), "code-reviewer");
         nested.call = Some(EntryId(4));
         nested.state = ChildState::Ended { end: ChildEnd::Other { name: "merged".into() } };
         let task = BackgroundTask {
@@ -1122,15 +1213,19 @@ mod tests {
         let wanted = [
             "--- shown main\n",
             "--- child thread=1 parent=main name=\"Explore\" state=blocked\n",
-            "--- child thread=2 parent=1 name=\"code-reviewer\" state=other:merged call=4 log=dropped\n",
+            "--- child thread=2 parent=1 name=\"code-reviewer\" state=other:merged call=4\n",
             "--- task id=\"ping\" kind=shell state=paused thread=1 call=6\n",
             "--- goal status=active tokens=6149 seconds=17 objective=\"Ship it\"\n",
-            // The menu, by `background-item:N`'s index: 0 is the label.
-            "--- background trigger=\"1 waiting for approval\"\n",
-            "--- background-item 1 \"Main conversation\" checked\n",
-            "--- background-item 2 \"Explore\" description=\"waiting\" mark=\"Waiting for approval\"\n",
-            "--- background-item 3 \"code-reviewer\" description=\"merged · from Explore\"\n",
-            "--- background-item 6 \"ping\" description=\"paused · shell\"\n",
+            // The line and its menus, by `breadcrumb-conversation-item:N`'s
+            // and `breadcrumb-tasks-item:N`'s index among the entries: 1 is
+            // the `Subagents` label, 0 the tasks' `Explore` heading.
+            "--- line conversation=\"Main conversation\" menu tasks=\"1 task\"\n",
+            "--- menu conversation\n",
+            "--- menu-item conversation 0 \"Main conversation\" checked\n",
+            "--- menu-item conversation 2 \"Explore\" mark=\"Waiting for approval\"\n",
+            "--- menu-item conversation 3 \"code-reviewer\" indent=1 mark=\"merged\"\n",
+            "--- menu tasks\n",
+            "--- menu-item tasks 1 \"ping\" description=\"paused · shell\"\n",
         ];
         for line in wanted {
             assert!(dump.contains(line), "{line:?} in {dump}");
@@ -1180,6 +1275,75 @@ mod tests {
         zone.model.open_task("workflow");
         zone.feed(&[Event::TaskRemoved { id: "workflow".into() }]);
         assert_eq!(zone.model.sheet(), ZoneSheet::Closed, "its task went");
+    }
+
+    fn asked(thread: u32, entry: u64, title: &str) -> crate::agent::transcript::Event {
+        crate::agent::transcript::Event::Asked(Box::new(Ask {
+            thread: ThreadId(thread),
+            entry: EntryId(entry),
+            request: Entry::Permission { call: None, title: title.into(), options: Vec::new(), outcome: None, description: None },
+            call: None,
+        }))
+    }
+
+    /// Each waiting request's item is its place after the main list's
+    /// blocks, oldest first, and moves up as an older one settles; a settled
+    /// one, or another subagent's entry of the same number, has none.
+    #[test]
+    fn a_waiting_requests_item_follows_the_lists_blocks() {
+        use super::super::harness::{Zone, added, user};
+        use crate::agent::transcript::Event;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), Event::Child { child: child(1, None, "a") }, Event::Child { child: child(2, None, "b") }]);
+        zone.feed(&[asked(2, 4, "first"), asked(1, 4, "second")]);
+        let blocks = zone.model.blocks_of(Which::Main).len();
+        let item = |zone: &Zone, thread| zone.model.ask_item(ThreadId(thread), EntryId(4));
+        assert_eq!((item(&zone, 2), item(&zone, 1), item(&zone, 3)), (Some(blocks), Some(blocks + 1), None));
+        zone.feed(&[Event::AskSettled { thread: ThreadId(2), entry: EntryId(4) }]);
+        assert_eq!((item(&zone, 2), item(&zone, 1)), (None, Some(blocks)));
+    }
+
+    /// A task's, a goal's, or a subagent's change renders none of the
+    /// requests that wait, sixteen or not; a request settled renders none of
+    /// the others, and a new one itself alone.
+    #[test]
+    fn a_background_event_renders_no_waiting_request_again() {
+        use super::super::asks::rendered;
+        use super::super::harness::Zone;
+        use crate::agent::transcript::{Event, TaskKind, TaskState};
+        let mut zone = Zone::ready();
+        zone.feed(&(1..=17).map(|thread| Event::Child { child: child(thread, None, "a") }).collect::<Vec<_>>());
+        zone.feed(&(1..=16).map(|thread| asked(thread, 4, "npm test")).collect::<Vec<_>>());
+        let rows = zone.model.ask_rows().to_vec();
+        assert_eq!(rows.len(), 16);
+        let task = |summary: &str| BackgroundTask {
+            id: "ping".into(),
+            thread: None,
+            name: "ping".into(),
+            kind: TaskKind::Shell,
+            description: None,
+            summary: Some(summary.into()),
+            output: None,
+            call: None,
+            state: TaskState::Running,
+            stoppable: true,
+        };
+        let steps = [
+            Event::Task { task: task("one") },
+            Event::Task { task: task("two") },
+            Event::Child { child: blocked(child(3, None, "a")) },
+            Event::Goal { goal: None },
+            Event::TaskRemoved { id: "ping".into() },
+        ];
+        for event in steps {
+            zone.feed(std::slice::from_ref(&event));
+            assert_eq!(rendered(&rows, zone.model.ask_rows()), 0, "{event:?}");
+            assert_eq!(zone.model.ask_rows(), rows, "{event:?}");
+        }
+        zone.feed(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(4) }]);
+        assert_eq!((zone.model.ask_rows().len(), rendered(&rows, zone.model.ask_rows())), (15, 0));
+        zone.feed(&[asked(17, 4, "ls")]);
+        assert_eq!((zone.model.ask_rows().len(), rendered(&rows, zone.model.ask_rows())), (16, 1));
     }
 
     /// Only `Blocked` waits.

@@ -28,7 +28,7 @@ use crate::components::{ACTIVATION_KEYS, ClickHandler, DISABLED_OPACITY, FocusRi
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
 use crate::style::{ButtonSize, ButtonVariant, button_style};
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveFont, ActiveTheme};
 
 /// A button. Build it with [`Button::new`] or [`Button::icon_only`], refine
 /// its layout through `Styled` (width, margins, flex), and render it.
@@ -219,6 +219,37 @@ impl TooltipFor for Button {
 impl Styled for Button {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
+    }
+}
+
+impl Button {
+    /// How wide a button reading `label` with a trailing icon is, in
+    /// `variant` and `size`: the label in the chrome's medium weight, the
+    /// sides' padding, the gap and the icon, and the border's two pixels
+    /// when the variant has one. For an owner fitting buttons in one row
+    /// (OpenSpec change `agents-breadcrumb-menus`, decision 3). Measured
+    /// with the text system: for `prepaint`, never `render`.
+    pub fn trailing_icon_width(
+        label: impl Into<SharedString>,
+        variant: ButtonVariant,
+        size: ButtonSize,
+        window: &mut Window,
+        cx: &App,
+    ) -> Pixels {
+        let style = button_style(variant, size, &cx.ui_theme());
+        let label: SharedString = label.into();
+        let rem = window.rem_size();
+        let run = gpui::TextRun {
+            len: label.len(),
+            font: gpui::Font { weight: FontWeight::MEDIUM, ..gpui::font(cx.ui_font()) },
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text = window.text_system().shape_line(label, style.text_size.to_pixels(rem), &[run], None).width;
+        let border = if style.border.is_some() { gpui::px(2.) } else { gpui::px(0.) };
+        text + style.padding_x_with_icon.to_pixels(rem) * 2. + style.gap.to_pixels(rem) + style.icon_size.to_pixels(rem) + border
     }
 }
 

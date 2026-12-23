@@ -15,7 +15,7 @@ use crate::links::Plan;
 use super::{ChatModel, Removal, SendNowHow, Shown, ZoneSheet};
 use crate::agent::transcript::SendingHow;
 use super::list::ChatList;
-use crate::agent::transcript::{ChildEnd, ChildLog, ChildState};
+use crate::agent::transcript::{ChildEnd, ChildState};
 use super::attach::{AttachedState, Draft};
 use super::limits::EpochSeconds;
 use super::usage::UsageLevel;
@@ -25,6 +25,33 @@ use super::paging::Earlier;
 use super::phase::{AgentPhase, Link, PromptStatus, SessionLife};
 use super::plan::{Plans, Summary};
 use super::question::{Counter, FieldDraft, SingleChoice, StepTab};
+
+/// `menu`'s lines (`agents-breadcrumb-menus`, decision 2): `--- menu NAME`,
+/// then one `--- menu-item NAME N "LABEL"` per item, N its index among the
+/// menu's entries (labels and separators counted), with `indent=D` below
+/// the first level, `description`, `checked` and `mark`.
+fn menu_lines(out: &mut String, name: &str, menu: &[brindle_ui::MenuEntry]) {
+    out.push_str(&format!("--- menu {name}\n"));
+    for (index, entry) in menu.iter().enumerate() {
+        let Some(item) = entry.item() else {
+            continue;
+        };
+        out.push_str(&format!("--- menu-item {name} {index} {:?}", item.label.as_ref() as &str));
+        if item.indent > 0 {
+            out.push_str(&format!(" indent={}", item.indent));
+        }
+        if let Some(description) = &item.description {
+            out.push_str(&format!(" description={:?}", description.as_ref() as &str));
+        }
+        if item.checked == Some(true) {
+            out.push_str(" checked");
+        }
+        if let Some(mark) = &item.mark {
+            out.push_str(&format!(" mark={:?}", mark.as_ref() as &str));
+        }
+        out.push('\n');
+    }
+}
 
 /// The `--- agent-selection` line of `list`'s selection (OpenSpec change
 /// `agents-chat-selection`, decision 12), while there is one: each end as
@@ -1027,10 +1054,6 @@ impl ChatModel {
             if let Some(call) = child.call {
                 out.push_str(&format!(" call={call}"));
             }
-            match child.log {
-                ChildLog::Kept => {}
-                ChildLog::Dropped => out.push_str(" log=dropped"),
-            }
             out.push('\n');
         }
         for task in self.background_tasks() {
@@ -1053,28 +1076,49 @@ impl ChatModel {
             }
             out.push_str(&format!(" objective={:?}\n", goal.objective));
         }
-        // The background-work menu as the zone draws it (decision 9): its
-        // trigger's words, then each item by its index among the menu's
-        // entries, as `background-item:N` counts them.
-        let (tasks, shown, waits) = (self.background_tasks(), self.shown(), self.main_waits());
-        if let Some(trigger) = super::background_trigger(children, tasks, shown, waits) {
-            out.push_str(&format!("--- background trigger={trigger:?}\n"));
-            for (index, row) in super::background_menu(children, tasks, shown, waits).iter().enumerate() {
-                let Some(item) = row.entry.item() else {
-                    continue;
-                };
-                out.push_str(&format!("--- background-item {index} {:?}", item.label.as_ref() as &str));
-                if let Some(description) = &item.description {
-                    out.push_str(&format!(" description={:?}", description.as_ref() as &str));
-                }
-                if item.checked == Some(true) {
-                    out.push_str(" checked");
-                }
-                if let Some(mark) = &item.mark {
-                    out.push_str(&format!(" mark={:?}", mark.as_ref() as &str));
-                }
-                out.push('\n');
+        // The dock's line and its two menus as the zone draws them
+        // (`agents-breadcrumb-menus`, decisions 1 and 2): the conversation
+        // button's words, whether it carries the `waiting` badge and the
+        // tasks button's words, then each menu's items by their index among
+        // the menu's entries, as `breadcrumb-conversation-item:N` and
+        // `breadcrumb-tasks-item:N` count them.
+        // Only once the line holds more than the main conversation's page,
+        // so the dump of a zone with no background work reads as before.
+        let line = self.dock_line();
+        if line.conversation.menu || line.tasks.is_some() {
+            out.push_str(&format!("--- line conversation={:?}", line.conversation.label));
+            if line.conversation.menu {
+                out.push_str(" menu");
             }
+            if line.conversation.waiting {
+                out.push_str(&format!(" {}", super::WAITING_BADGE));
+            }
+            if let Some(tasks) = &line.tasks {
+                out.push_str(&format!(" tasks={:?}", tasks.words));
+            }
+            out.push('\n');
+        }
+        if line.conversation.menu {
+            menu_lines(&mut out, "conversation", &self.conversation_menu());
+        }
+        if line.tasks.is_some() {
+            menu_lines(&mut out, "tasks", &self.tasks_menu());
+        }
+        // A subagent's pending requests the main conversation shows,
+        // oldest first (decision 4), with the title it draws.
+        for row in self.threads.ask_rows() {
+            if let BlockBody::Permission { title, options, .. } = &row.block.body {
+                let words: Vec<&str> = options.iter().map(|option| option.name.as_ref()).collect();
+                out.push_str(&format!(
+                    "--- ask thread={} entry={} title={:?} options={words:?}\n",
+                    row.thread.0, row.entry.0, title.as_ref() as &str
+                ));
+            }
+        }
+        // The trim marker above the shown subagent's first entry
+        // (decision 7).
+        if let Some(count) = self.subagent_trimmed() {
+            out.push_str(&format!("--- trimmed count={count}\n"));
         }
         out
     }

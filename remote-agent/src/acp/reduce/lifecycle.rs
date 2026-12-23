@@ -1487,6 +1487,9 @@ mod tests {
             | Event::Compacted { .. }
             | Event::Suggested { .. }
             | Event::Child { .. }
+            | Event::Asked(_)
+            | Event::AskSettled { .. }
+            | Event::Cut { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => None,
@@ -2926,6 +2929,7 @@ mod tests {
             fault: None,
             now: agent.now,
             event_limit: MAX_EVENT,
+            asking: Vec::new(),
         };
         let next = step.s.transcript.next_id();
         step.respawn(Start::New);

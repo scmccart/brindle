@@ -6,7 +6,7 @@
 // through a real core and holder, the fake agent playing the captures'
 // shapes (B2, B3, B10, B12).
 
-use brindle_transcript::{ChildEnd, ChildLog, ChildState, GoalStatus, TaskState};
+use brindle_transcript::{ChildEnd, ChildState, GoalStatus, TaskState};
 
 use super::support::fake_agent::{
     BACKGROUND_AIR, child_ask, child_said, declaring, goal, subagent, subagent_ended, task_spawned, task_state,
@@ -148,7 +148,7 @@ fn a_subagents_permission_request_is_answered_in_its_thread() {
 }
 
 #[test]
-fn a_watch_of_a_thread_with_no_log_is_refused() {
+fn a_watch_of_a_thread_not_held_is_refused_and_a_fifth_running_one_is_not() {
     let (mut dir, mut client) = agent_core("agent-watch-refused", &[]);
     let (mut script, _) = background(&dir.path, "watch-refused");
     script.step("expect session/prompt");
@@ -159,11 +159,10 @@ fn a_watch_of_a_thread_with_no_log_is_refused() {
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "go").unwrap();
-    let log = client.transcript_until(id, "has five subagents", |log| log.children().len() == 5);
-    // Four logs are kept while their subagents run (decision 4).
-    assert_eq!(log.child(brindle_transcript::ThreadId(5)).map(|child| child.log), Some(ChildLog::Dropped));
-    let refusal = client.watch(id, Some(5)).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: subagent thread 5's conversation was too long to keep"));
+    client.transcript_until(id, "has five subagents", |log| log.children().len() == 5);
+    // The fifth, started while four run, has a short log of its own
+    // (`agents-breadcrumb-menus`, decision 5).
+    assert_eq!(client.watch(id, Some(5)), Ok(false));
     let refusal = client.watch(id, Some(9)).unwrap_err();
     assert_eq!(refusal.message, format!("session {id}: no subagent thread 9"));
     let refusal = client.fetch_in(id, Some(9), 1, 1024).unwrap_err();
@@ -214,6 +213,64 @@ fn a_subagents_log_and_waiting_request_survive_a_core_kill() {
     });
     let thread = client.thread(id, 1);
     assert_eq!(thread_says(&thread)[4..], ["agent:  After the answer.".to_owned()]);
+}
+
+/// `agents-breadcrumb-menus` task 3.1: a client that watches no subagent is
+/// told of one's request, with the call it asks about, and again in its
+/// replay after a core restart; its answer settles it, a second is refused,
+/// and the session is listed blocked meanwhile, the main turn over.
+#[test]
+fn a_client_watching_nothing_is_told_of_a_subagents_request_and_again_after_a_restart() {
+    let token = "token-agent-child-asks";
+    let (mut dir, mut client) = agent_core("agent-child-asks", &[]);
+    let (mut script, record) = background(&dir.path, "child-asks");
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_2", "title": "Edit src/a.rs", "kind": "edit",
+                      "status": "pending", "content": [{"type": "diff", "path": "/w/src/a.rs", "oldText": "a\n", "newText": "b\n"}]});
+    script
+        .step("expect session/prompt")
+        .step(subagent("c1", "Plan", "Plan it."))
+        .step(stop("end_turn"))
+        .step(update_on("c1", call))
+        .step(child_ask("c1", "p1", "toolu_2"))
+        .step(r#"expect-response "p1""#)
+        .step(child_said("c1", "Thanks."));
+    let done = script.gate();
+    script.step(subagent_ended("c1", "completed"));
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "go").unwrap();
+    /// The one ask's entry, its call's change checked.
+    fn asked(log: &Transcript) -> u64 {
+        let [ask] = log.asks() else { panic!("{:?}", log.asks()) };
+        assert_eq!(ask.thread, brindle_transcript::ThreadId(1));
+        assert!(matches!(&ask.request, Entry::Permission { title, .. } if title == "echo child"));
+        assert!(matches!(&ask.call, Some(Entry::Tool { title, content, .. })
+            if title == "Edit src/a.rs" && matches!(content.as_slice(), [ToolItem::Diff(_)])));
+        ask.entry.0
+    }
+    let log = client.transcript_until(id, "is told of the request", |log| !log.asks().is_empty());
+    let entry = asked(&log);
+    assert_eq!(*log.turn(), end(StopReason::EndTurn));
+    assert!(permissions(&log).is_empty(), "the main log holds none");
+    assert_eq!(client.thread_frames(id), 0, "it watches no subagent");
+    assert_eq!(activity_of(&mut client, id), Some(AgentActivity::Blocked));
+
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    client.reconnect_replay();
+    assert_eq!(asked(&client.transcript(id)), entry, "the replay has it once");
+    client.answer_in(id, 1, entry, Some("allow-once")).unwrap();
+    let response = answered(&record, 1).remove(0);
+    assert_eq!(outcome_sent(&response, "p1"), json!({"outcome": "selected", "optionId": "allow-once"}));
+    client.transcript_until(id, "is told it is settled", |log| {
+        log.asks().is_empty() && child_state(log, 1) == Some(ChildState::Running)
+    });
+    let refusal = client.answer_in(id, 1, entry, Some("reject")).unwrap_err();
+    assert!(refusal.message.contains("already answered"), "{}", refusal.message);
+    assert_eq!(activity_of(&mut client, id), Some(AgentActivity::Done));
+    done.open();
+    client.transcript_until(id, "has the subagent's end", |log| {
+        child_state(log, 1) == Some(ChildState::Ended { end: ChildEnd::Completed })
+    });
 }
 
 #[test]

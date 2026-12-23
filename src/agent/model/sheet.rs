@@ -80,12 +80,27 @@ pub fn can_stop(task: &BackgroundTask) -> bool {
     task.stoppable && task.state.is_live()
 }
 
-/// [`TaskSheet`] of `task`.
-pub fn task_sheet(task: &BackgroundTask) -> TaskSheet {
-    let mut rows = vec![("Kind", task.kind.name().to_string()), ("State", task.state.name().to_string())];
+/// [`TaskSheet`] of `task`, which the conversation `owner` started (the
+/// breadcrumb's `Main conversation` or a subagent's name), named first.
+pub fn task_sheet(task: &BackgroundTask, owner: &str) -> TaskSheet {
+    let mut rows = vec![
+        ("Conversation", owner.to_string()),
+        ("Kind", task.kind.name().to_string()),
+        ("State", task.state.name().to_string()),
+    ];
     let texts = [("Description", &task.description), ("Summary", &task.summary), ("Output", &task.output)];
     rows.extend(texts.into_iter().filter_map(|(label, text)| text.as_ref().map(|text| (label, text.clone()))));
     TaskSheet { title: task.name.clone(), rows, stop: can_stop(task) }
+}
+
+/// What the sheet of `task`'s own tool call says of the task under the
+/// call's title (OpenSpec change `agents-breadcrumb-menus`): its kind, its
+/// state, and the conversation `owner` that started it, as [`task_sheet`]
+/// names it: `Shell, running, started by Explore`.
+pub fn task_words(task: &BackgroundTask, owner: &str) -> String {
+    let mut kind = task.kind.name().chars();
+    let kind: String = kind.next().map(|first| first.to_uppercase().chain(kind).collect()).unwrap_or_default();
+    format!("{kind}, {}, started by {owner}", task.state.name())
 }
 
 /// Which way Previous and Next Tool Call step.
@@ -243,19 +258,23 @@ mod tests {
             state: TaskState::Running,
             stoppable: true,
         };
-        let sheet = task_sheet(&task);
+        assert_eq!(task_words(&task, "Explore"), "Workflow, running, started by Explore", "in its call's sheet");
+        let sheet = task_sheet(&task, "Explore");
         assert_eq!(sheet.title, "nightly");
         let rows = |sheet: &TaskSheet| sheet.rows.iter().map(|(label, text)| format!("{label}: {text}")).collect::<Vec<_>>();
-        assert_eq!(rows(&sheet), ["Kind: workflow", "State: running", "Description: Runs the checks", "Output: /tmp/w1.out"]);
+        assert_eq!(
+            rows(&sheet),
+            ["Conversation: Explore", "Kind: workflow", "State: running", "Description: Runs the checks", "Output: /tmp/w1.out"]
+        );
         assert!(sheet.stop);
         task.state = TaskState::Paused;
-        assert!(task_sheet(&task).stop, "paused");
+        assert!(task_sheet(&task, "Explore").stop, "paused");
         task.stoppable = false;
-        assert!(!task_sheet(&task).stop, "the agent can't stop it");
+        assert!(!task_sheet(&task, "Explore").stop, "the agent can't stop it");
         task.stoppable = true;
         task.state = TaskState::Completed;
         task.summary = Some("done".into());
-        let sheet = task_sheet(&task);
+        let sheet = task_sheet(&task, "Explore");
         assert!(!sheet.stop, "ended");
         assert!(rows(&sheet).contains(&"Summary: done".to_string()));
     }
