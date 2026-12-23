@@ -74,6 +74,7 @@ pub mod radio_group;
 pub mod prompt_input;
 pub mod reasoning;
 pub mod response;
+pub mod scroll_area;
 pub mod scroll_bar;
 pub mod select;
 pub mod separator;
@@ -121,12 +122,14 @@ pub use chain_of_thought::{ChainOfThought, StepInset};
 pub use response::{
     Code, ColumnAlign, HeadingLevel, CitationKey, Inline, InlineCitation, InlineError, InlineLink, ItemPlace, LeafKind, LinkKey, ListItem,
     ListKind, Piece, PieceEdges, Response, ResponseTarget, RichBlock, RunBase, RunStyle, Span, Table, TableCopy, TableFormat, Task, TextLeaf,
-    holds_modifiers,
+    code_blocks, holds_modifiers,
     leaf_copy_text, list_marker, spans, text_leaves, text_runs, tooltip_at,
 };
+pub use scroll_area::{ScrollArea, ScrollAreaState, WheelStep, key_offset, wheel_step};
 pub use scroll_bar::{ScrollBar, ScrollBarEvent, ScrollMetrics, Thumb, dragged_offset, thumb_of};
 pub use code_block::{
-    COPY_CODE, CodeBlock, CodeBlockSize, CodeLine, CodeLineVariant, SHOW_ALL, code_line_background, whole_pixel_line_height,
+    COPY_CODE, CodeBlock, CodeBlockSize, CodeHighlight, CodeLine, CodeLineVariant, CodeSpan, CodeToken, SHOW_ALL, code_line_background,
+    code_runs, whole_pixel_line_height,
 };
 pub use tool::Tool;
 pub use plan::{DISMISS_PLAN, Plan, PlanItem, PlanStatus};

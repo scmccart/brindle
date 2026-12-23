@@ -1002,6 +1002,47 @@ fn only_the_markdown_module_names_the_parser() {
     );
 }
 
+/// The syntax highlighter's one door: no source in `src/` or `tests/` but
+/// `src/agent/highlight/engine.rs` names `syntect`, `two_face` (the grammars)
+/// or `onig_sys` (Oniguruma's limits), so the rest of the app sees only
+/// spans of `brindle-ui`'s code roles and an engine swap touches one file
+/// (ports R3, `agents-code-highlighting` decision 2).
+#[test]
+fn only_the_highlight_engine_names_syntect() {
+    let door = Path::new("src/agent/highlight/engine.rs");
+    let mut files = sources("src");
+    assert!(files.iter().any(|file| file == door), "{} is missing", door.display());
+    files.extend(sources("tests"));
+    files.retain(|file| file != door);
+    assert_none(
+        offenders(&files, Scope::All, HIGHLIGHT_ENGINE_NAMES),
+        "the app names syntect, two_face and onig_sys only in src/agent/highlight/engine.rs; \
+         highlight through crate::agent::highlight (docs/architecture/ports-and-adapters.md R3)",
+    );
+}
+
+/// What only the highlight engine names: the grammar crates and Oniguruma's
+/// bindings.
+const HIGHLIGHT_ENGINE_NAMES: &[&str] = &["syntect", "two_face", "onig_sys"];
+
+/// The check behind [`only_the_highlight_engine_names_syntect`] finds each
+/// name, written out or imported, and none in a comment or a string.
+#[test]
+fn the_highlight_engine_check_finds_a_planted_name() {
+    let text = "\
+use syntect::parsing::SyntaxSet;
+use two_face::syntax;
+// syntect in a comment, and \"two_face\" in a string
+fn f() -> usize {
+    let set = two_face::syntax::extra_newlines();
+    unsafe { onig_sys::onig_set_retry_limit_in_match(1) };
+    set.syntaxes().len()
+}
+";
+    let found = needle_lines(&code_lines(text, Scope::All), HIGHLIGHT_ENGINE_NAMES);
+    assert_eq!(found, [1, 2, 5, 6]);
+}
+
 /// The line diff's one door in the helper (ports R3): no source but
 /// `remote-agent/src/acp/diff.rs` names `similar`, and the diff itself sets
 /// no deadline or timeout, so the same texts always give the same hunks
@@ -1505,6 +1546,13 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/shared.rs",
     "src/agent/markdown.rs",
     "src/agent/table_copy.rs",
+    "src/agent/highlight/language.rs",
+    "src/agent/highlight/scopes.rs",
+    "src/agent/highlight/cache.rs",
+    "src/agent/highlight/sides.rs",
+    "src/agent/highlight/turns.rs",
+    "src/agent/highlight/drawn.rs",
+    "src/agent/model/code.rs",
     "src/agent/tool.rs",
     "src/agent/asked.rs",
     "src/agent/model/mod.rs",
@@ -1886,6 +1934,8 @@ const SEAMS: &[&str] = &[
     "src/primary.rs",
     // showing a frame's pointer at once
     "src/cursor.rs",
+    // the processor time a thread has used
+    "src/agent/highlight/clock.rs",
     // desktop notifications and window activation
     "src/notify/dbus.rs",
     "src/notify/toast.rs",

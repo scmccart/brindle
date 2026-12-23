@@ -1043,10 +1043,11 @@ fn child(rng: &mut XorShift) -> Child {
 /// What a permission request asked.
 fn asked(rng: &mut XorShift) -> Asked {
     Asked {
-        run: match rng.below(4) {
+        run: match rng.below(5) {
             0 => None,
             1 => Some(AskedRun::Unread),
             2 => Some(AskedRun::Missing),
+            3 => Some(AskedRun::Garbled),
             _ => Some(AskedRun::Command(AskedCommand {
                 text: text(rng),
                 cwd: rng.chance(2).then(|| AskedDir {

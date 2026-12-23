@@ -82,6 +82,16 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 2648058083dd
 
+### agent-code-highlight
+- Asserts: a reply with a fenced `rust` block reaches `language=rust state=done` in the dump's `--- highlight` line, and a capture then holds the `e2e` theme's keyword, string, and foreground colours in the conversation.
+- Verdict: KEEP
+- Why: Pixels: the code colours counted in a capture of the launched app, whose `main` sets the grammars' global and whose background executor runs the job on a thread of its own. Which words take which role, when a block turns from plain to coloured, and the dump's line are view and unit tests (`src/agent/view/tests/highlight.rs`), and the gallery reads a keyword's ink, but on the component's own spans. New with `agents-code-highlighting`, read by that change's reviewer and its implementer, not yet judged by an audit.
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Confidence: medium
+- Hash: df9769209183
+
 ### agent-tool-diff
 - Asserts: a running call's sheet (opened by `--action agent_previous_tool_call`) dumps its diff item, hunk and summary and draws the added and removed lines in the zone set's diff colours.
 - Verdict: KEEP

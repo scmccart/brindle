@@ -391,6 +391,100 @@ fn files_still_being_looked_at_show_their_names() {
     assert_eq!(tree.find(Role::Group, "a.png").description.as_deref(), Some("looking\u{2026}"), "{}", tree.outline());
 }
 
+/// A request for `send_files` with its raw input, as the server keeps it,
+/// and the call it is of.
+fn asking_to_send(files: usize, outcome: Option<PermissionOutcome>) -> [Entry; 2] {
+    use crate::agent::transcript::{Asked, ToolKind, ToolStatus};
+    let paths: Vec<String> = (0..files).map(|n| format!("    \"/p/{n}.png\"")).collect();
+    let given = format!("{{\n  \"files\": [\n{}\n  ]\n}}", paths.join(",\n"));
+    let mut call = Entry::tool("call_1".into(), "brindle: send_files".into(), ToolKind::Other, ToolStatus::InProgress);
+    if let Entry::Tool { input, .. } = &mut call {
+        *input = Some(given.clone());
+    }
+    let Entry::Permission { call: named, title, description, options, .. } = permission() else { unreachable!() };
+    let asks = Some(Asked { run: None, input: Some(given) });
+    [call, Entry::Permission { call: named, title, description, asks, options, outcome }]
+}
+
+/// A request for the tool that Brindle didn't allow is as every other
+/// (OpenSpec changes `agents-permission-row-order` and
+/// `agents-permission-input-scroll`): its input last, in a box that scrolls
+/// when it is long, right above the buttons. One that Brindle allowed keeps
+/// what it asked too, and draws none of it.
+#[test]
+fn a_send_brindle_didnt_allow_asks_as_any_other_and_one_it_allowed_draws_no_request() {
+    let asked = |files: usize, outcome: Option<PermissionOutcome>| {
+        let mut f = Fixture::new();
+        f.cx.simulate_resize(gpui::size(px(700.), px(700.)));
+        let [call, request] = asking_to_send(files, outcome);
+        f.feed(&[ready(), added(1, user("go")), working(), added(2, call), added(3, request)]);
+        f
+    };
+    for (files, scrolls) in [(20, true), (2, false)] {
+        let f = asked(files, None);
+        let input = f.cx.debug_bounds("scroll-area-viewport").expect("the input's box");
+        let content = f.cx.debug_bounds("scroll-area-content").expect("the input");
+        let button = f.cx.debug_bounds("confirmation-button-0").expect("the request's buttons");
+        assert_eq!(content.size.height > input.size.height + px(1.), scrolls, "{files} files: {content:?} in {input:?}");
+        assert!(input.top() > px(0.) && input.bottom() < button.top() && button.bottom() < px(700.), "{input:?}, then {button:?}");
+        let waits = f.zone.agent.read_with(f.cx, |agent, _| agent.model().pending_permissions().len());
+        assert_eq!(waits, 1, "it waits for the person");
+    }
+    let f = asked(20, Some(PermissionOutcome::AllowedByBrindle { option: "allow-once".into() }));
+    for part in ["scroll-area-viewport", "confirmation-button-0", "agent-input-length-0"] {
+        assert!(f.cx.debug_bounds(part).is_none(), "{part}");
+    }
+    let answer = f.zone.agent.read_with(f.cx, |agent, _| {
+        agent.model().blocks().iter().find_map(|block| match &block.body {
+            BlockBody::Tool { answer, .. } => answer.clone(),
+            _ => None,
+        })
+    });
+    assert_eq!(answer.as_deref(), Some("Brindle allowed send_files"), "on the call's line");
+}
+
+/// A sent file between two replies with code (OpenSpec change
+/// `agents-code-highlighting`): both blocks get their colours, and the row
+/// is drawn between them, also once it says more than it did.
+#[test]
+fn a_sent_file_stands_between_highlighted_code() {
+    use crate::agent::test_support::agent;
+    let mut f = super::highlight::fixture();
+    let code = "```rust\nfn main() {}\n```";
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, agent(code)),
+        added(3, sent(None, vec![there("/p/main.rs", "/p/main.rs", 1)])),
+        added(4, agent(code)),
+        ended(StopReason::EndTurn),
+    ]);
+    let coloured = |f: &mut Fixture| -> Vec<u64> {
+        f.view.read_with(f.cx, |view, cx| {
+            let blocks = view.agent.read(cx).model().blocks_of(Which::Main).iter();
+            let has = |block: &&Block| {
+                let codes = view.block_lights(Which::Main, block, cx).codes;
+                codes.is_some_and(|codes| codes.iter().flatten().any(|light| !light.spans().is_empty()))
+            };
+            blocks.filter(has).map(|block| block.entry.0).collect()
+        })
+    };
+    assert_eq!(coloured(&mut f), [2, 4]);
+    let between = |f: &mut Fixture| {
+        let row = f.hit_or_panic("sent:3.0").y;
+        // The last code block drawn is the second reply's.
+        let after = f.cx.debug_bounds("code-block-code").expect("the code").top();
+        assert!(row < after, "{row:?} above {after:?}");
+        after - row
+    };
+    let before = between(&mut f);
+    let at = SentAt { shown: Shown::Main, entry: EntryId(3), index: 0, path: "/p/main.rs".into() };
+    f.zone.agent.update(f.cx, |agent, cx| agent.sent_tried(at, Some("the file is gone".into()), cx));
+    f.settle();
+    assert!(between(&mut f) > before, "the line under the row has its own room");
+    assert_eq!(coloured(&mut f), [2, 4]);
+}
+
 /// Task 5.5, "A permission Brindle answered": a request for Brindle's own
 /// `send_files` that Brindle allowed shows no request (no row, no buttons)
 /// and doesn't mark the zone as waiting; its call's line says `Brindle

@@ -423,6 +423,16 @@ rule, not a convenience.
   press on the track (`Page { toward_end }`). `thumb_of` (at least 2rem
   long) and `dragged_offset` are pure. It takes no focus (OpenSpec change
   `agents-ui-reference-gaps`).
+- **ScrollArea** (`components/scroll_area.rs`, Scroll Area): content in a
+  view at most `.max_height` tall, with a `ScrollBar` over the view's end
+  while it doesn't fit; content that fits has no bar. The owner keeps a
+  `ScrollAreaState` (the offset, the focus handle, the wheel's last step)
+  and lists its handle among its stops while `scrolls()`. The wheel
+  scrolls the area, then what is around it once it is at its end, and a
+  scroll already going on elsewhere isn't caught (`wheel_step`, pure); the
+  arrow keys, page up and down, home, end and space scroll it while it has
+  focus (`key_offset`, pure). A press takes no focus (OpenSpec change
+  `agents-permission-input-scroll`).
 - **The AI elements** (`components/`), named after shadcn/ui's AI Elements
   and drawn from the tokens; they know nothing of agents:
   - `MessageScroller` (an entity): gpui's `list` with
@@ -806,6 +816,30 @@ rule, not a convenience.
     `.code_text(SelectableText)` draws a block of code as a selectable
     text (a response does): the code alone is text, never the header, a
     line number or a sign (Code Block's `select-none`).
+    `.scroll_area(state, lines, title)` (G42) draws a code longer than
+    `lines` lines, as they wrap, in a `ScrollArea` that tall, under
+    `title` while it scrolls, highlighted or not. Syntax
+    highlighting is the reference's (its "Syntax Highlighting" section: a
+    hook gives the owner coloured spans): the block tokenizes nothing and
+    takes a `CodeHighlight` (`.highlight`) from its owner, spans of
+    seven `CodeToken` roles (comment, keyword, string, constant, entity,
+    variable, tag) over its text, checked by `CodeHighlight::new` (inside
+    the text, on char boundaries, in order, apart, none empty; a prefix
+    may be all there is, and the rest draws plain). The roles are the
+    reference's `github-light` and `github-dark` colour groups, and their
+    colours are tokens (`Tokens::code_*`: the reference's own in the
+    neutral sets, pushed where short of 4.5:1 on every backdrop in
+    `Tokens::code_backgrounds`: the block's own, a pending permission's,
+    `muted` and `destructive_tint`), so a theme scope recolours them. They
+    are drawn as runs of the text the block already has (`code_runs`; a
+    `StyledText`, or the `.code_text`'s `SelectableText`), so the text,
+    its selection, copy text, size and line height are the unhighlighted
+    block's, and a highlight over another text than the one shown is
+    ignored. `CodeLine.highlight` does the same for a line beside its sign
+    and number (`Diff::highlights`, one per row), and
+    `Response::code_highlights` takes one per code block in
+    `code_blocks`' order. The differences from Shiki are listed with the
+    approved gaps.
   - `Sheet` (`components/sheet.rs`, shadcn's Sheet, side `right`): drawn
     by its owner as the last child of the `relative` area it covers (an
     agent zone, not the window): an overlay (`bg-black/10`) and a panel
@@ -1215,6 +1249,21 @@ Scroll Area:
   the thumb shows (OpenSpec change `agents-ui-reference-gaps`, decision 9).
   It doesn't fade in on hover or scroll (Radix's `type="hover"`), and a
   track press pages rather than jumping to the press.
+- **`ScrollArea`'s thumb is `muted_foreground`, not `border`**
+  (`ScrollBar::over_content`). Reason: shadcn's dark `border` is translucent
+  and shows on any surface, but a theme's here is opaque and made for its
+  background, so on a tinted surface (a permission request) it can't be
+  seen: its contrast there is 1.03.
+- **`ScrollArea` takes the wheel itself.** Reason: a gpui scroll container
+  scrolls and lets the event through, so the area and the list around it
+  would both move. gpui reports no start or end of a wheel's scroll, so a
+  step within half a second of the last, with the pointer still, goes on
+  with the same scroll, as Chromium decides it.
+- **`ScrollArea` is a group while it scrolls**, where Radix's has no role.
+  Reason: a keyboard stop with no node is read as nothing.
+- **In a code block the area's ring is round the code, under the header**,
+  and the block doesn't clip it. Reason: gpui clips a child's ring to a
+  parent that hides its overflow.
 
 Select:
 
@@ -1632,8 +1681,20 @@ forces it), an *approved gap* (naming the change and gap id), or a
   buttons, links, the footer items and the scroll button take no focus: a
   conversation holds many, and Tab through each would bury the prompt.
   The owner gives each a keyboard path (an action).
-- **G12, no syntax highlighting** in code blocks or inline code, and no
-  Mermaid diagrams or math: plain code until `agents-code-highlighting`.
+- **G12, no syntax highlighting in inline code, no Mermaid diagrams and
+  no math**: inline code stays plain (Streamdown highlights it neither),
+  and a `math` or `mermaid` fence is shown as its source, until
+  `agents-markdown-math-diagrams`. Code blocks are highlighted
+  (`agents-code-highlighting`), by spans their owner computes with TextMate
+  grammars, not Shiki (a constraint: gpui has no JavaScript engine; the
+  grammar format and state model are the same), in seven colour roles of
+  the reference's themes (a constraint: tokens are colours, so a bold
+  heading's weight or an inserted line's background is drawn in the
+  foreground), and a block is plain until its owner's job returns
+  (`process R13`: no tokenizing on the UI thread). A set derived from a
+  terminal theme takes its code colours from the theme's ANSI palette
+  (gap H1, approved 2026-12-18), which the reference has no counterpart
+  for.
 - **G2, the reason line's action**: one labelled button after the reason,
   for what to do while the input can't send (an agent zone's Continue
   conversation), a focus stop right after the text area.
@@ -1931,6 +1992,9 @@ the additions listed for it.
   the owner and takes no focus (the failed Earlier row's retry).
 - `CodeBlock::show_all` (G8): a footer holding a small ghost `Show all`
   button that asks the owner and takes no focus (a capped tool detail).
+- `CodeBlock::scroll_area` (G42): a long code in a Scroll Area under its
+  header, which then says how much there is (a permission request's raw
+  input, the user's decision of 2026-12-23).
 - `CodeLine::number` (G11): a line's number, the owner's, in one column
   before its sign (a diff's new line, a removed line's old one).
 - `ContextValues::cost` (G10): a `Cost` row ending the Context card's

@@ -39,7 +39,9 @@ pub use style::{
 };
 pub use text_area::{DEFAULT_MAX_LINES, TextArea, TextAreaEvent, text_area_semantics};
 pub use text_input::{InputNode, TextInput, TextInputEvent, text_input_semantics};
-pub use theme::{ActiveFont, ActiveTheme, Tokens, UiFont, UiTheme};
+pub use theme::{
+    ActiveFont, ActiveTheme, CODE_CONTRAST, GITHUB_DARK_CODE, GITHUB_LIGHT_CODE, Tokens, UiFont, UiTheme, contrast_ratio,
+};
 
 /// Sets the crate up in the app: it registers the keystroke observer that
 /// tracks focus-visible modality (`primitives::focus_visible`), and nothing

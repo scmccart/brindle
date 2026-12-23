@@ -656,6 +656,25 @@ impl ChatModel {
         self.list_of(which).blocks()
     }
 
+    /// Diff item `item` of tool entry `entry` in list `which`, whole: what
+    /// the highlighter tokenizes, whatever part of it a block draws.
+    pub fn tool_change_of(&self, which: Which, entry: EntryId, item: usize) -> Option<&crate::agent::transcript::FileChange> {
+        self.list_of(which).tool_change(entry, item)
+    }
+
+    /// Diff item `item` of the call subagent `thread`'s request `entry` is
+    /// about, whole, as [`ChatModel::tool_change_of`] gives a list's.
+    pub fn ask_change(&self, thread: ThreadId, entry: EntryId, item: usize) -> Option<&crate::agent::transcript::FileChange> {
+        let ask = self.threads.asks().iter().find(|ask| (ask.thread, ask.entry) == (thread, entry))?;
+        tool::change(ask.call.as_ref()?, item)
+    }
+
+    /// Which session's log the main conversation's entries are of
+    /// ([`ChatList::log`]).
+    pub fn log(&self) -> u64 {
+        self.list.log()
+    }
+
     /// The items of list `which`: its blocks, then its working row.
     pub fn item_count_of(&self, which: Which) -> usize {
         match which {

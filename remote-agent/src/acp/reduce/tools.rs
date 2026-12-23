@@ -404,9 +404,21 @@ impl Step<'_> {
             })
             .collect();
         let mut fields = ToolFields::default();
-        if let Patch::Set(items) = detail.content {
-            fields.more = self.tool_content(thread, entry, items, &opened, detail.unreadable);
-        }
+        // What couldn't be read is left out too, so the entry never looks
+        // as if it held all that was sent (`agents-permission-row-order`).
+        let (held, title) = match self.entry_in(thread, entry) {
+            Some(Entry::Tool { more, title, .. }) => (*more, title.clone()),
+            Some(_) | None => (0, String::new()),
+        };
+        fields.more = match detail.content {
+            Patch::Set(items) => self
+                .tool_content(thread, entry, items, &opened)
+                .map(|more| more.saturating_add(detail.unreadable)),
+            // The same update again counts the same again, not more.
+            Patch::Keep | Patch::Clear if detail.unreadable > 0 => Some(held.max(detail.unreadable)),
+            Patch::Keep | Patch::Clear => None,
+        };
+        let unread = detail.unreadable > 0 && fields.more != Some(held);
         fields.locations = detail.locations.value().map(|list| {
             list.iter()
                 .take(MAX_LOCATIONS)
@@ -423,6 +435,13 @@ impl Step<'_> {
         fields.hint = detail.hint.map(bounded_hint);
         fields.backgrounded = detail.backgrounded;
         self.change_tool_fields(thread, entry, None, None, None, fields);
+        if unread {
+            self.notice_in(
+                thread,
+                NoticeLevel::Warning, NoticeWeight::Detail,
+                format!("{} items of tool call {title} couldn't be read", detail.unreadable),
+            );
+        }
         for form in detail.outputs {
             match form {
                 OutputForm::Opened {
@@ -620,12 +639,11 @@ impl Step<'_> {
         entry: EntryId,
         items: Vec<ToolItemForm>,
         opened: &BTreeMap<String, (Option<String>, Option<String>)>,
-        unreadable: u32,
     ) -> Option<u32> {
-        let Some(Entry::Tool { content, title, .. }) = self.entry_in(thread, entry) else {
+        let Some(Entry::Tool { content, .. }) = self.entry_in(thread, entry) else {
             return None;
         };
-        let (old, title) = (content.clone(), title.clone());
+        let old = content.clone();
         let mut kept: Vec<ToolItem> = Vec::new();
         let mut terminals: Vec<(String, u32)> = Vec::new();
         let mut digests: Vec<(u32, u64)> = Vec::new();
@@ -796,13 +814,6 @@ impl Step<'_> {
                     },
                 ),
             }
-        }
-        if unreadable > 0 {
-            self.notice_in(
-                thread,
-                NoticeLevel::Warning, NoticeWeight::Detail,
-                format!("{unreadable} content items of tool call {title} couldn't be read"),
-            );
         }
         Some(more)
     }
@@ -1181,15 +1192,16 @@ mod tests {
         assert!(
             matches!(&content[0], ToolItem::Text { text, cut: true } if text.len() == ITEM_LIMIT)
         );
-        // 41 readable items and the unknown one, 32 kept.
-        assert_eq!(more, 42 - 32);
+        // 41 readable items and the unknown one, 32 kept, and the one that
+        // couldn't be read.
+        assert_eq!(more, 42 - 32 + 1);
         let input = input.expect("an input");
         assert!(input.len() <= RAW_LIMIT && input.ends_with('…'));
         assert_eq!(locations.len(), MAX_LOCATIONS);
         // The unreadable item is one notice.
         assert_eq!(
             agent.notices(),
-            ["1 content items of tool call Big couldn't be read"]
+            ["1 items of tool call Big couldn't be read"]
         );
         for event in &out.events {
             assert!(event.to_value().to_string().len() < 1024 * 1024);

@@ -108,7 +108,7 @@ use crate::acp::forms::PlanChange;
 use crate::acp::forms::{BackgroundKind, ProgressForm, SpawnForm, Steered, StopAnswer, TaskForm};
 use brindle_transcript::{ChildEnd, TaskKind, TaskState};
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
-use crate::acp::forms::{CommandForm, InputCommand};
+use crate::acp::forms::{CommandForm, InputCommand, RequestedCall};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
 use super::mcp;
 
@@ -1919,8 +1919,9 @@ fn tool_change(update: Value) -> Result<ToolChange, BadParams> {
 }
 
 /// [`BY_HAND`]'s fields, read one at a time. A field that is absent or
-/// `null` is kept (v1 can't clear one); `content` that isn't a list counts
-/// as one unreadable item.
+/// `null` is kept (v1 can't clear one); `content` or `locations` that isn't
+/// a list counts as one unreadable item, as each location that doesn't
+/// read does.
 fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
     let mut detail = ToolDetail::default();
     match taken.remove("content") {
@@ -1937,9 +1938,12 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
         }
         Some(_) => detail.unreadable = 1,
     }
-    if let Some(Value::Array(list)) = taken.remove("locations") {
-        detail.locations = Patch::Set(
-            list.into_iter()
+    match taken.remove("locations") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(list)) => {
+            let sent = list.len();
+            let kept: Vec<Location> = list
+                .into_iter()
                 .filter_map(|location| {
                     let location: acp::ToolCallLocation = serde_json::from_value(location).ok()?;
                     Some(Location {
@@ -1947,12 +1951,17 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
                         line: location.line,
                     })
                 })
-                .collect(),
-        );
+                .collect();
+            let unread = u32::try_from(sent - kept.len()).unwrap_or(u32::MAX);
+            detail.unreadable = detail.unreadable.saturating_add(unread);
+            detail.locations = Patch::Set(kept);
+        }
+        Some(_) => detail.unreadable = detail.unreadable.saturating_add(1),
     }
     let input = taken.remove("rawInput");
     detail.plan_file = input.as_ref().and_then(air::plan_file);
     detail.command = input.as_ref().map_or(InputCommand::Absent, command);
+    detail.directory = input.as_ref().map_or(Patch::Keep, directory);
     detail.steps = update_steps(taken.remove("name").as_ref(), input.as_ref());
     detail.input = raw(input);
     detail.result = raw(taken.remove("rawOutput"));
@@ -2012,6 +2021,17 @@ fn command(input: &Value) -> InputCommand {
             cwd: fields.get("cwd").and_then(|cwd| text(cwd, MAX_PATH)),
         }),
         None => InputCommand::Unread,
+    }
+}
+
+/// The directory a `rawInput` names, a little past the reducer's bound as
+/// [`command`]'s texts are; `Clear` for a `cwd` that isn't a text with
+/// something in it.
+fn directory(input: &Value) -> Patch<String> {
+    match input.get("cwd") {
+        None | Some(Value::Null) => Patch::Keep,
+        Some(Value::String(cwd)) if !cwd.trim().is_empty() => Patch::Set(within(cwd, MAX_PATH + 4).to_owned()),
+        Some(_) => Patch::Clear,
     }
 }
 
@@ -2269,7 +2289,8 @@ fn tool_status(status: acp::ToolCallStatus) -> Option<ToolStatus> {
 /// Decodes a permission request by hand, so an option kind Brindle doesn't
 /// know doesn't lose the request (the crate rejects it whole). An option
 /// missing its id, name or kind is left out; `options` that isn't a list
-/// fails the decode.
+/// fails the decode. A `toolCall` that doesn't read is kept as it was sent,
+/// for the person to see.
 pub fn permission_request(mut params: Value) -> Result<PermissionRequest, BadParams> {
     let session_id = params
         .get("sessionId")
@@ -2286,11 +2307,16 @@ pub fn permission_request(mut params: Value) -> Result<PermissionRequest, BadPar
     // The request's own `_meta`, not its tool call's (`agents-air-extensions`
     // decision 6; the captures of task 1.1).
     let presentation = params.get("_meta").map_or(AirRecord::Absent, air::permission);
+    // Before the call is taken out of the request.
     let bare = mcp::bare(&params);
-    let call = params
-        .get_mut("toolCall")
-        .map(Value::take)
-        .and_then(|call| tool_change(call).ok());
+    let call = match params.get_mut("toolCall").map(Value::take) {
+        None | Some(Value::Null) => RequestedCall::Absent,
+        Some(call) => {
+            // Bounded, so it costs little for the calls that do read.
+            let sent = pretty_capped(&call, RAW_CAP).text();
+            tool_change(call).map_or(RequestedCall::Unread(sent), |change| RequestedCall::Read(Box::new(change)))
+        }
+    };
     Ok(PermissionRequest {
         session_id,
         call,
@@ -3744,7 +3770,7 @@ pub(crate) mod tests {
                 },
             ]
         );
-        assert_eq!(request.call.map(|c| c.title), Some(Patch::Set("T".into())));
+        assert_eq!(request.call.read().map(|c| c.title), Some(Patch::Set("T".into())));
     }
 
     #[test]
@@ -4004,6 +4030,7 @@ pub(crate) mod tests {
 
     /// What the second step made of a captured line from the agent.
     #[derive(Debug, PartialEq, Eq)]
+    #[allow(clippy::large_enum_variant, reason = "a test's reading of one line")]
     enum Decoded {
         Update(Update),
         Permission(PermissionRequest),
@@ -4617,7 +4644,7 @@ pub(crate) mod tests {
                                 .all(|o| matches!(o.kind, OptionKind::Known(_))),
                             "{name}: {request:?}"
                         );
-                        assert!(request.call.is_some(), "{name}: {request:?}");
+                        assert!(matches!(request.call, RequestedCall::Read(_)), "{name}: {request:?}");
                         kinds.3 += 1;
                     }
                     Ok(Decoded::Update(_) | Decoded::Elicitation(_) | Decoded::NotBrindles | Decoded::Ignored) => {}
@@ -5841,7 +5868,7 @@ pub(crate) mod tests {
                 Decoded::Bad(String::new()),
                 Decoded::Permission(PermissionRequest {
                     session_id: "sess-1".into(),
-                    call: Some(teleport(Patch::Keep)),
+                    call: RequestedCall::Read(Box::new(teleport(Patch::Keep))),
                     options: vec![
                         option(
                             "allow",
@@ -5866,7 +5893,7 @@ pub(crate) mod tests {
                 }),
                 Decoded::Permission(PermissionRequest {
                     session_id: "sess-1".into(),
-                    call: Some(teleport(Patch::Keep)),
+                    call: RequestedCall::Read(Box::new(teleport(Patch::Keep))),
                     options: vec![
                         option(
                             "allow",
@@ -6022,7 +6049,7 @@ pub(crate) mod tests {
             .filter_map(|line| match line {
                 Decoded::Update(Update::ToolCall(call)) => Some(call.detail),
                 Decoded::Update(Update::ToolChanged(change)) => Some(change.detail),
-                Decoded::Permission(request) => request.call.map(|call| call.detail),
+                Decoded::Permission(request) => request.call.read().map(|call| call.detail),
                 Decoded::Update(_)
                 | Decoded::Initialized(_)
                 | Decoded::NewSession
@@ -6276,7 +6303,7 @@ pub(crate) mod tests {
         else {
             panic!("didn't decode");
         };
-        let detail = request.call.map(|call| call.detail).unwrap_or_default();
+        let detail = request.call.read().map(|call| call.detail).unwrap_or_default();
         assert_eq!(
             detail.input,
             Patch::Set("{\n  \"command\": \"rm\"\n}".into())
@@ -6310,6 +6337,7 @@ pub(crate) mod tests {
             status: Patch::Set(ToolStatus::InProgress),
             detail: ToolDetail {
                 command: InputCommand::Absent,
+                directory: Patch::Keep,
                 content: Patch::Set(vec![
                     ToolItemForm::Content(Content::Text("plan".into())),
                     ToolItemForm::RawDiff {
@@ -6329,7 +6357,8 @@ pub(crate) mod tests {
                         kind: "hologram".into(),
                     },
                 ]),
-                unreadable: 1,
+                // One content item and one location.
+                unreadable: 2,
                 locations: Patch::Set(vec![
                     Location {
                         path: "/w/a.txt".into(),
@@ -6404,7 +6433,7 @@ pub(crate) mod tests {
             request,
             Ok(PermissionRequest {
                 session_id: "s".into(),
-                call: Some(every_field_change()),
+                call: RequestedCall::Read(Box::new(every_field_change())),
                 options: vec![
                     RequestedOption {
                         id: "a".into(),
@@ -6423,6 +6452,37 @@ pub(crate) mod tests {
         );
     }
 
+    /// OpenSpec change `agents-permission-row-order`, decision 3: a
+    /// `toolCall` that doesn't read is kept as it was sent, not dropped;
+    /// one that is absent isn't one that doesn't read.
+    #[test]
+    fn a_tool_call_that_doesnt_read_is_kept_as_sent() {
+        let call = |call: Value| permission_request(json!({"sessionId": "s", "options": [], "toolCall": call})).map(|request| request.call);
+        for sent in [json!({"rawInput": {"command": "rm -rf x"}}), json!({"toolCallId": 7, "title": "T"}), json!("rm -rf x"), json!([1])] {
+            let Ok(RequestedCall::Unread(kept)) = call(sent.clone()) else { panic!("{sent}") };
+            assert_eq!(serde_json::from_str::<Value>(&kept).ok(), Some(sent));
+        }
+        assert_eq!(call(Value::Null), Ok(RequestedCall::Absent));
+        let huge = call(json!({"rawInput": "x".repeat(3 * RAW_LIMIT)}));
+        assert!(matches!(huge, Ok(RequestedCall::Unread(kept)) if kept.len() > RAW_LIMIT && kept.len() <= RAW_CAP));
+    }
+
+    /// Locations that can't be read are counted with the content items that
+    /// can't, so a request with only those doesn't look as if it had none.
+    #[test]
+    fn what_a_tool_call_holds_that_cant_be_read_is_counted() {
+        let detail = |fields: Value| {
+            let mut update = json!({"toolCallId": "c1"});
+            update.as_object_mut().expect("an object").extend(fields.as_object().cloned().unwrap_or_default());
+            tool_change(update).map(|change| (change.detail.unreadable, change.detail.locations))
+        };
+        let kept = |path: &str| Patch::Set(vec![Location { path: path.into(), line: None }]);
+        assert_eq!(detail(json!({"content": "a", "locations": [{"path": "/a"}]})), Ok((1, kept("/a"))));
+        assert_eq!(detail(json!({"content": [7], "locations": [{"line": 1}, {"path": "/a"}]})), Ok((2, kept("/a"))));
+        assert_eq!(detail(json!({"locations": "/a"})), Ok((1, Patch::Keep)));
+        assert_eq!(detail(json!({"locations": null, "content": null})), Ok((0, Patch::Keep)));
+    }
+
     // --- a request's command (`agents-permission-command`) ---------------
 
     /// Each agent's captured requests: a command's is read from the field
@@ -6435,7 +6495,7 @@ pub(crate) mod tests {
                 .1
                 .into_iter()
                 .filter_map(|decoded| match decoded {
-                    Ok(Decoded::Permission(request)) => request.call,
+                    Ok(Decoded::Permission(request)) => request.call.read(),
                     Ok(_) | Err(_) => None,
                 })
                 .map(|call| (call.title.value().cloned().unwrap_or_default(), call.detail.command))

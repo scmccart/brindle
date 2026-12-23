@@ -70,6 +70,13 @@ pub mod theme {
     /// `input` (`CHROME_BORDER`) at 30% over `BACKGROUND`
     /// (`dark:bg-input/30`, the `e2e` theme being dark).
     pub const ZONE_CODE_FILL: Rgb = Rgb(0x16, 0x1a, 0x1e);
+    /// The colours a highlighted code block's keywords and strings take in
+    /// an `e2e` tab (OpenSpec change `agents-code-highlighting`): the
+    /// theme's red, made legible on the code fill (lighter), and its cyan
+    /// as it is. `src/theme.rs` checks them
+    /// (`the_e2e_theme_gives_the_code_colours_the_e2e_harness_expects`).
+    pub const CODE_KEYWORD: Rgb = Rgb(0xe6, 0x66, 0x66);
+    pub const CODE_STRING: Rgb = Rgb(0x40, 0xd0, 0xd0);
 
     /// Find bar highlights in the `e2e` theme.
     pub const SEARCH_MATCH_BG: Rgb = Rgb(0x20, 0x50, 0x90);

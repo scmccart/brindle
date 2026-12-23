@@ -1,0 +1,1 @@
+{"entry":{"asks":{"input":"{\n  \"rawInput\": {\n    \"command\": \"rm -rf x\"\n  }\n}","run":{"is":"garbled"}},"call":"call_1","options":[{"id":"allow-once","kind":"allow_once","name":"Allow"}],"title":"Run command?","type":"permission"},"event":"added","id":5}

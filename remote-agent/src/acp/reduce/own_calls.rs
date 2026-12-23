@@ -28,7 +28,7 @@ use brindle_transcript::{
 };
 
 use crate::acp::envelope::Message;
-use crate::acp::forms::{McpCall, McpSaid, McpWays, OptionKind, PermissionRequest, Said, SendForm};
+use crate::acp::forms::{McpCall, McpSaid, McpWays, OptionKind, PermissionRequest, RequestedCall, Said, SendForm};
 use crate::acp::limits::MAX_PERMISSION_OPTIONS;
 
 use super::lifecycle::{Phase, Replay, ReplayEnd};
@@ -294,7 +294,11 @@ impl Step<'_> {
             Thread::Main => open == request.session_id,
             Thread::Child(child) => self.child_of(&request.session_id) == Some(child) && !self.child_ended(child),
         };
-        let asked = request.call.as_ref().filter(|_| its_own)?;
+        let asked = match &request.call {
+            RequestedCall::Read(asked) if its_own => asked,
+            // One that can't be read is never certainly the tool's.
+            RequestedCall::Read(_) | RequestedCall::Unread(_) | RequestedCall::Absent => return None,
+        };
         let held = self.s.own_calls.get(thread, &asked.call)?;
         let now = self.s.tools.now()?;
         let fresh = held.stage == OwnStage::Live { asked: false };
@@ -672,6 +676,9 @@ mod tests {
                 ("/toolCall/rawInput", json!("send_files")),
                 ("/toolCall/toolCallId", json!("c1 ")),
                 ("/toolCall/toolCallId", json!("C1")),
+                // A call that doesn't read, and none.
+                ("/toolCall/toolCallId", Value::Null),
+                ("/toolCall", Value::Null),
                 ("/_meta", json!({"jetbrains": {"air": {"version": 1, "permission": {"version": 1, "title": "T", "scope": "all"}}}})),
             ];
             let inner = |key: &str| format!("{arguments}/{key}");

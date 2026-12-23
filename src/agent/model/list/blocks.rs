@@ -11,11 +11,11 @@ use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
 use crate::agent::table_copy;
-use crate::agent::asked::{self, Says};
+use crate::agent::asked::{self, Call, Heading, Pending, Says};
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
-    Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
-    PermissionOption, PermissionOutcome, SentFiles, Severity, ThreadId, ToolKind, ToolStatus,
+    Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, FileChange, MessagePhase, NoticeLevel,
+    PermissionKind, PermissionOption, PermissionOutcome, SentFiles, Severity, ThreadId, ToolKind, ToolStatus,
 };
 
 use super::super::attach::AttachedState;
@@ -98,7 +98,8 @@ pub enum BlockBody {
         directory: Option<SharedString>,
         /// Its command has other parameters, shown in the detail.
         parameters: bool,
-        /// What the detail reads to a screen reader ([`asked::spoken`]).
+        /// What the detail reads to a screen reader
+        /// ([`asked::Request::spoken`]).
         spoken: Option<SharedString>,
         shows: Option<EntryId>,
         /// While pending, the kind of the call it shows and whether that is
@@ -264,6 +265,7 @@ pub(in crate::agent::model) struct ToolDraw {
     says: Says,
     directory: Option<SharedString>,
     parameters: bool,
+    spoken: Option<SharedString>,
     shows: Option<EntryId>,
     /// A user message's attachments' rows, in order.
     rows: Vec<AttachedState>,
@@ -614,7 +616,7 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             says: draw.says,
             directory: draw.directory,
             parameters: draw.parameters,
-            spoken: asked::spoken(draw.detail.iter().map(|shown| &shown.part)).map(Into::into),
+            spoken: draw.spoken,
             description: if outcome.is_none() {
                 permission_description(description.as_deref(), draw.call_summary.as_ref()).map(|words| asked::written_out(&words).into())
             } else {
@@ -755,6 +757,8 @@ impl ChatList {
                     | DetailPart::Output { .. }
                     | DetailPart::Locations { .. }
                     | DetailPart::Raw { .. }
+                    | DetailPart::Input { .. }
+                    | DetailPart::InputLength { .. }
                     | DetailPart::Mark { .. } => Arc::from([]),
                 };
                 ShownPart { entry: id, part, text }
@@ -768,19 +772,26 @@ impl ChatList {
             Entry::Tool { .. } => {
                 ToolDraw { state: Some(self.tool_state(id, entry)), place: self.place(id, entry), ..ToolDraw::default() }
             }
-            Entry::Permission { title, asks, .. } => {
+            Entry::Permission { call: named, title, description, asks, .. } => {
                 let place = self.place(id, entry);
                 let Some(pending) = self.facts.pending.get(&id) else {
                     return ToolDraw { place, ..ToolDraw::default() };
                 };
                 let shown = pending.tool.and_then(|tool| Some((tool, self.held(tool)?)));
-                let request = asked::request(title, asks.as_ref(), shown.map(|(_, entry)| entry));
+                let request = asked::request(Pending {
+                    heading: Heading::Title,
+                    title,
+                    description: description.as_deref(),
+                    asks: asks.as_ref(),
+                    call: Call::of(named.as_deref(), shown.map(|(_, entry)| entry)),
+                });
                 let detail = self.shown(shown.map_or(id, |(tool, _)| tool), request.parts);
                 let draw = ToolDraw {
                     detail,
                     says: request.says,
                     directory: request.directory,
                     parameters: request.parameters,
+                    spoken: request.spoken,
                     place,
                     ..ToolDraw::default()
                 };
@@ -949,6 +960,12 @@ impl ChatList {
             | Entry::Notice { .. }
             | Entry::Failure(_) | Entry::Sent { .. } => None,
         }
+    }
+
+    /// Diff item `item` of tool entry `entry`, whole (a block draws all or
+    /// the first lines of it; the highlighter reads all).
+    pub(in crate::agent::model) fn tool_change(&self, entry: EntryId, item: usize) -> Option<&FileChange> {
+        tool::change(self.held(entry)?, item)
     }
 
     /// What content item `item` of tool entry `entry` copies.
@@ -2323,7 +2340,8 @@ mod tests {
             variant: tool::Sign::Removed,
             number: Some(11),
             text: "    old();".into(),
-            hunk_start: false
+            hunk_start: false,
+            highlight: None,
         });
 
         let absorbed = zone.feed(&[tool_completed(2)]);
@@ -2498,8 +2516,9 @@ mod tests {
         assert!(hidden(&zone.model, 2));
         assert_eq!(row(&zone.model, 1).0, RowState::Closed);
 
-        // No call, or a call the model doesn't hold: the title, and that
-        // nothing more is known (`agents-permission-command`).
+        // No call: the title, and that nothing more is known
+        // (`agents-permission-command`); a call the model doesn't hold: that
+        // it doesn't (`agents-permission-row-order`).
         let mut zone = Zone::ready();
         let mut no_call = named_permission("c1");
         if let Entry::Permission { call, .. } = &mut no_call {
@@ -2510,14 +2529,15 @@ mod tests {
         assert_eq!((shown_with(&zone.model, 2), shown_with(&zone.model, 3)), (1, 1));
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("outcome=pending detail=1 details=none \"Write a file\"\n"), "{dump}");
+        assert!(dump.contains("outcome=pending detail=1 details=incomplete \"Write a file\"\n"), "a call that isn't held: {dump}");
         zone.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Cancelled }]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("outcome=cancelled \"Write a file\"\n"), "answered: {dump}");
     }
 
     /// OpenSpec change `agents-permission-command`: a request titled `Run
-    /// command?` for a call that holds a terminal shows its command first,
-    /// spelled out, then its directory, and reads both to a screen reader;
+    /// command?` for a call that holds a terminal shows its directory, then
+    /// its command, spelled out, last, and reads both to a screen reader;
     /// answered, it shows none of it. A first output of a call with no
     /// details takes the place of the words that say so.
     #[test]
@@ -2537,12 +2557,13 @@ mod tests {
         let text = "rm a\u{27e8}U+202E\u{27e9}b\nmake";
         assert_eq!(says, Says::Command { text: text.into(), cut: false });
         assert_eq!(directory.as_deref(), Some("/srv/app"));
-        assert_eq!(spoken.as_deref(), Some(format!("{text}\nIn /srv/app").as_str()));
+        assert_eq!(spoken.as_deref(), Some(format!("In /srv/app\n{text}").as_str()));
+        // After the call's output, last above the buttons.
+        assert!(matches!(&detail[1].part, DetailPart::Mark { text } if text == "In /srv/app"), "{detail:?}");
         assert!(
-            matches!(&detail[0].part, DetailPart::Title { code } if code.shown().as_ref() == text && code.label().is_some_and(|l| l == "command")),
+            matches!(&detail[2].part, DetailPart::Title { code } if code.shown().as_ref() == text && code.label().is_some_and(|l| l == "command")),
             "{detail:?}"
         );
-        assert!(matches!(&detail[1].part, DetailPart::Mark { text } if text == "In /srv/app"), "{detail:?}");
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains(" command=\"rm a\u{27e8}U+202E\u{27e9}b\\nmake\" cwd=\"/srv/app\" \"Write a file\"\n"), "{dump}");
         assert_drawn_afresh(&zone.model);

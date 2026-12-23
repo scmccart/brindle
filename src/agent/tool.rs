@@ -13,7 +13,7 @@ use brindle_ui::{Code, Icon, TraceStatus};
 use gpui::SharedString;
 
 use crate::agent::transcript::{
-    BackgroundTask, Child, ChildEnd, ChildState, DiffLine, Entry, EntryId, Exit, FileChange, FileOp, Output, TaskState, ThreadId,
+    BackgroundTask, Child, ChildEnd, ChildState, DiffLine, Entry, EntryId, Exit, FileChange, FileOp, MAX_LOCATIONS, Output, TaskState, ThreadId,
     ToolHint, ToolItem, ToolKind, ToolStatus,
 };
 pub use crate::config::Shown;
@@ -165,6 +165,25 @@ impl Raw {
     }
 }
 
+/// Which of a pending request's raw inputs a part shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputOf {
+    /// The one it asked with.
+    Asked,
+    /// The one its call has now, when an update changed it since.
+    Now,
+}
+
+impl InputOf {
+    /// Its number in its box's name (`permission-input:N:K`).
+    pub fn index(self) -> usize {
+        match self {
+            Self::Asked => 0,
+            Self::Now => 1,
+        }
+    }
+}
+
 /// One part of a tool call's detail, a list item of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailPart {
@@ -191,6 +210,14 @@ pub enum DetailPart {
     Locations { lines: Arc<[SharedString]> },
     /// A raw value, as text, labelled with its word.
     Raw { which: Raw, code: Code },
+    /// A pending request's raw input ([`super::asked::request`]), drawn in
+    /// a box that scrolls past [`DETAIL_LINES`] lines as they wrap, whose
+    /// header then says its `length` in words (`312 lines`).
+    Input { of: InputOf, code: Code, length: SharedString },
+    /// The words that input `of` of a request with no command of its own is
+    /// long, right above the buttons: drawn only while that input's box
+    /// scrolls, which the view alone can tell.
+    InputLength { of: InputOf, text: SharedString },
     /// What was left out, in words.
     Mark { text: SharedString },
 }
@@ -359,6 +386,11 @@ fn detail_cut(entry: &Entry, cut: Option<usize>) -> Vec<DetailPart> {
             })
             .collect();
         parts.push(DetailPart::Locations { lines });
+        // The log keeps no count of those past its bound.
+        if locations.len() >= MAX_LOCATIONS {
+            let text = format!("At most {MAX_LOCATIONS} files are listed, so there may be more");
+            parts.push(DetailPart::Mark { text: text.into() });
+        }
     }
     if content.is_empty() {
         for (which, value) in [(Raw::Input, input), (Raw::Result, result)] {
@@ -418,7 +450,7 @@ pub fn diff_rows(change: &FileChange) -> Vec<DiffRow> {
                     shown
                 }
             };
-            rows.push(DiffRow { variant, number, text: line.text().to_string().into(), hunk_start: index > 0 && at == 0 });
+            rows.push(DiffRow { variant, number, text: line.text().to_string().into(), hunk_start: index > 0 && at == 0, highlight: None });
         }
     }
     rows
@@ -712,6 +744,27 @@ pub fn trace_status(status: ToolStatus, exit_failed: bool, working: bool) -> Tra
         ToolStatus::Completed if exit_failed => TraceStatus::Error,
         ToolStatus::Completed => TraceStatus::Plain,
         ToolStatus::Failed => TraceStatus::Error,
+    }
+}
+
+/// Item `item` of tool call `call` when it is a file change: the whole of
+/// it, whatever part a block draws.
+pub fn change(call: &Entry, item: usize) -> Option<&FileChange> {
+    match call {
+        Entry::Tool { content, .. } => match content.get(item)? {
+            ToolItem::Diff(change) => Some(change),
+            ToolItem::Text { .. } | ToolItem::Output(_) => None,
+        },
+        Entry::User { .. }
+        | Entry::Agent { .. }
+        | Entry::Thought { .. }
+        | Entry::Relayed { .. }
+        | Entry::Permission { .. }
+        | Entry::Question { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Sent { .. }
+        | Entry::Compaction { .. } => None,
     }
 }
 
@@ -1014,6 +1067,23 @@ mod tests {
         assert_eq!(parts[2], DetailPart::Raw { which: Raw::Result, code: Code::new(Some("result".into()), "done".into()) });
         assert!(detail(&tool(Vec::new())).is_empty());
         assert!(detail(&Entry::agent("x")).is_empty());
+    }
+
+    /// A list of files at the log's bound says that there may be more
+    /// (OpenSpec change `agents-permission-row-order`): a delete's list is
+    /// all there is of it.
+    #[test]
+    fn a_full_list_of_files_says_there_may_be_more() {
+        let of = |count: usize| {
+            detail(&with(tool(Vec::new()), |e| {
+                if let Entry::Tool { locations, .. } = e {
+                    *locations = vec![Location { path: "/p/a.rs".into(), line: None }; count];
+                }
+            }))
+        };
+        assert_eq!(of(MAX_LOCATIONS - 1).len(), 1);
+        let more = "At most 32 files are listed, so there may be more";
+        assert!(matches!(&of(MAX_LOCATIONS)[1..], [DetailPart::Mark { text }] if text == more));
     }
 
     /// claude-agent-acp 0.115.1's WebSearch raw input while the search

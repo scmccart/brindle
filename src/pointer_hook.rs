@@ -175,6 +175,14 @@ pub enum AgentStop {
     /// `ask:T:N:OPTION`: subagent T's entry N's pending permission's option,
     /// as the main conversation draws it (`agents-breadcrumb-menus`).
     Ask(u32, u64, String),
+    /// `permission-input:N:K`: the box of entry N's pending permission's raw
+    /// input while it scrolls, K 0 for the one it asked with and 1 for the
+    /// one its call has now (OpenSpec change
+    /// `agents-permission-input-scroll`).
+    PermissionInput(u64, usize),
+    /// `ask-input:T:N:K`: the same of subagent T's, as the main conversation
+    /// draws it.
+    AskInput(u32, u64, usize),
     /// `failure:N:ACTION`: entry N's failure alert's action.
     Failure(u64, FailureWord),
     /// `breadcrumb-conversation`: the dock line's conversation button, which
@@ -307,6 +315,8 @@ impl fmt::Display for AgentStop {
             AgentStop::LoginCancel => f.write_str("login:cancel"),
             AgentStop::Permission(entry, option) => write!(f, "permission:{}:{option}", entry),
             AgentStop::Ask(thread, entry, option) => write!(f, "ask:{thread}:{entry}:{option}"),
+            AgentStop::PermissionInput(entry, n) => write!(f, "permission-input:{entry}:{n}"),
+            AgentStop::AskInput(thread, entry, n) => write!(f, "ask-input:{thread}:{entry}:{n}"),
             AgentStop::Failure(entry, action) => write!(f, "failure:{}:{}", entry, action.word()),
             AgentStop::ConversationMenu => f.write_str("breadcrumb-conversation"),
             AgentStop::TasksMenu => f.write_str("breadcrumb-tasks"),
@@ -614,6 +624,14 @@ impl FromStr for HitName {
                 let (entry, option) = entry_and("n:option")?;
                 Ok(stop(AgentStop::Permission(entry, option.to_string())))
             }
+            "permission-input" => {
+                let (entry, n) = entry_and("n:k")?;
+                Ok(stop(AgentStop::PermissionInput(entry, number(n)?)))
+            }
+            "ask-input" => match with("t:n:k")?.splitn(3, ':').collect::<Vec<_>>()[..] {
+                [thread, entry, n] => Ok(stop(AgentStop::AskInput(number(thread)?, number(entry)?, number(n)?))),
+                _ => Err("ask-input needs THREAD:N:K".to_string()),
+            },
             "failure" => {
                 let (entry, action) = entry_and("n:action")?;
                 let action = match action {
@@ -1138,6 +1156,8 @@ mod tests {
             (stop(AgentStop::TasksMenu), "breadcrumb-tasks"),
             (agent(AgentHit::TasksItem(2)), "breadcrumb-tasks-item:2"),
             (stop(AgentStop::Ask(2, 4, "allow-once".into())), "ask:2:4:allow-once"),
+            (stop(AgentStop::PermissionInput(4, 1)), "permission-input:4:1"),
+            (stop(AgentStop::AskInput(2, 4, 0)), "ask-input:2:4:0"),
             (HitName::ConfirmCancel, "confirm:cancel"),
             (HitName::ConfirmClose, "confirm:close"),
             (HitName::ConfirmOpen, "confirm:open"),

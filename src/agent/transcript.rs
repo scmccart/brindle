@@ -73,19 +73,24 @@ pub use brindle_transcript::{Failure, SkillMark};
 /// [`Plan`].
 #[cfg(test)]
 pub use brindle_transcript::PlanItem;
-/// The tests' kept-text ids; the app reads them inside an [`Attachment`].
-#[cfg(test)]
+/// A kept text's id: a shown attachment's highlight is named by it
+/// (`agents-code-highlighting`).
 pub use brindle_transcript::AttachmentId;
 /// The tests' resolved defaults; the app reads them inside a
 /// [`SessionOption`].
 #[cfg(test)]
 pub use brindle_transcript::OptionDefault;
 
+/// A diff's hunks, which a highlight reads the two sides of
+/// (`agents-code-highlighting`).
+pub use brindle_transcript::Hunk;
 /// What the zone's tests build tool content with.
 #[cfg(test)]
-pub use brindle_transcript::{AskedDir, Hunk, ITEM_LIMIT, Location};
+pub use brindle_transcript::{AskedDir, ITEM_LIMIT, Location};
 /// Which characters a permission request writes out.
 pub use brindle_transcript::draws_blank;
+/// The most locations the log keeps of a call.
+pub use brindle_transcript::MAX_LOCATIONS;
 /// The bound the server cuts a raw input at, for the tests.
 #[cfg(test)]
 pub use brindle_transcript::RAW_LIMIT;

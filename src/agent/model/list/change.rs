@@ -291,6 +291,9 @@ impl ChatList {
         let whole = self.whole.as_ref().map(|(held, _)| *held);
         let whole_moved = whole.is_some_and(|held| changes.reset || changes.trimmed_through.is_some() || entries.iter().any(|(id, _)| *id == held));
         if changes.reset {
+            if std::mem::take(&mut self.log.due) {
+                self.log.logs += 1;
+            }
             self.entries.clear();
             for (id, copied) in entries {
                 match copied {
@@ -594,11 +597,18 @@ impl ChatList {
         self.rows.clear();
         self.fetched.clear();
         self.auto_open = None;
+        self.log.due = true;
         let mut splices = self.refresh_rows(Rows::All, context);
         splices.extend(self.update_thoughts(true, context));
         splices.extend(self.refresh_steps(context));
         splices.extend(self.working(context));
         splices
+    }
+
+    /// Which log the entries are of: it moves when another session's entries
+    /// replace them.
+    pub(in crate::agent::model) fn log(&self) -> u64 {
+        self.log.logs
     }
 
     /// The entries a settled draw left for the next whole one.
@@ -779,7 +789,9 @@ impl ChatList {
                 | DetailPart::Diff { .. }
                 | DetailPart::Output { .. }
                 | DetailPart::Locations { .. }
-                | DetailPart::Raw { .. } => return None,
+                | DetailPart::Raw { .. }
+                | DetailPart::Input { .. }
+                | DetailPart::InputLength { .. } => return None,
             }
         } else {
             first
@@ -802,7 +814,7 @@ impl ChatList {
             return self.redraw(permission, context);
         };
         // A first output may be what a request with no details lacked.
-        if *shows != tool || *says == Says::NoDetails {
+        if *shows != tool || matches!(says, Says::NoDetails | Says::Incomplete) {
             return self.redraw(permission, context);
         }
         let Some(parts) = self.output_shown(tool, grown.item) else { return self.redraw(permission, context) };
@@ -815,8 +827,8 @@ impl ChatList {
             return None;
         }
         let block = &mut self.blocks[at];
-        if let BlockBody::Permission { detail, spoken, .. } = &mut block.body {
-            *spoken = asked::spoken(fresh.iter().map(|shown| &shown.part)).map(Into::into);
+        // Its `spoken` says nothing of an output (`asked::request`).
+        if let BlockBody::Permission { detail, .. } = &mut block.body {
             *detail = fresh.into();
         }
         Some(Splice { range: at..at + 1, count: 1 })

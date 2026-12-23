@@ -627,15 +627,23 @@ Agent messages and thoughts SHALL be rendered as CommonMark with GitHub's strike
 - **THEN** the message shows one list numbered 1 to 120, with the same space between items 50 and 51 as between any other two
 
 ### Requirement: Code blocks in the conversation
-A fenced or indented code block in an agent message or thought SHALL be drawn in the terminal's font family on the muted surface, keeping its line breaks and indentation, with the first word of its fence's info string as a label. It SHALL have a copy button, reached with the pointer only, that copies the block's content exactly, without its fences. Code SHALL NOT be syntax highlighted.
+A fenced or indented code block in an agent message or thought SHALL be drawn in the terminal's font family on the muted surface, keeping its line breaks and indentation, with the first word of its fence's info string as a label. It SHALL have a copy button, reached with the pointer only, that copies the block's content exactly, without its fences. A fenced block naming a supported language SHALL be highlighted in the zone's code colours, within its bounds; any other SHALL be drawn plain.
 
 #### Scenario: Fenced code
 - **WHEN** the agent's message holds a fence opened with three backticks and `rust`, the line `fn main() {}`, and the closing fence
-- **THEN** the message shows `fn main() {}` in the terminal's font family under the label `rust`, and no backticks
+- **THEN** the message shows `fn main() {}` in the terminal's font family under the label `rust`, `fn` in the zone's keyword colour, and no backticks
 
 #### Scenario: Copying a code block
 - **WHEN** the user presses the copy button of a code block holding two indented lines
 - **THEN** the clipboard holds those two lines exactly, indentation and final line break included, and no fence
+
+#### Scenario: An unknown language
+- **WHEN** the agent's message holds a fence opened with `brainfudge` and the line `+[>+<-]`
+- **THEN** the block is labelled `brainfudge` and drawn plain
+
+#### Scenario: No language
+- **WHEN** the agent's message holds a fence with no info string around `#!/bin/sh` and `echo hi`
+- **THEN** the block is drawn plain: no language is guessed from its content
 
 ### Requirement: Copy Last Code Block
 The `copy_last_code_block` action, listed in the command palette as "Copy Last Code Block" with no default key, SHALL copy the content of the last code block of the latest agent message that has one, exactly as the code block's copy button does. When no agent message has a code block, the clipboard SHALL be left unchanged.
@@ -4902,18 +4910,22 @@ A pending permission row, a subagent's included, SHALL show the command its requ
 - **THEN** its row there shows `npm publish` and `force`, as the row in `Explore`'s own conversation does, under a title that names `Explore`
 
 ### Requirement: A permission row says where and how long its command is
-A pending permission row SHALL name the directory the agent gives for its command, and say when it is the session's. It SHALL say when the command was cut, and how long it is when it is longer than 16 lines or 1,500 characters.
+A pending permission row SHALL name the directory the agent gives for its command, on one line with each line break written as `↵`, and say when it is the session's. It SHALL say under the command when its end was cut, and how long it is when it is longer than 16 lines or 1,500 characters, as sent or as drawn.
 
 #### Scenario: Another directory
 - **WHEN** a session in `/w` asks to run `make` in `/srv/app`
 - **THEN** the row says the command runs in `/srv/app`
 
+#### Scenario: A directory with line breaks
+- **WHEN** the agent gives the directory `/srv`, a line break, and `command`
+- **THEN** the row says `In /srv ↵ command` on one line
+
 #### Scenario: A long command
 - **WHEN** the agent asks to run a command of 200 lines that isn't its title
-- **THEN** the row shows all 200 lines above its buttons, and says how many there are
+- **THEN** the row shows all 200 lines above its buttons, and says under them how many there are and that the start is above
 
 ### Requirement: A permission row says when nothing is given
-A pending permission row SHALL say when the agent didn't give the command, and when Brindle can't read the one its raw input names, as the server says of the request. When the row shows nothing under its title, it SHALL show the call's own title when that differs from the request's, else say that there are no details beyond the title.
+A pending permission row SHALL say when the agent didn't give the command, and when Brindle can't read the one its raw input names, as the server says of the request. When the row shows nothing under its title, it SHALL show the call's own title when that differs from the request's, else, when nothing of the request is missing, say that there are no details beyond the title.
 
 #### Scenario: A list of arguments
 - **WHEN** the agent asks permission for a call that holds a text and whose raw input is `{"command": ["rm", "-rf", "x"]}`
@@ -5040,11 +5052,11 @@ The conversation button, the tasks button, and the git badges SHALL each be one 
 - **THEN** focus goes to the git badges, the tasks button, and the conversation button in turn
 
 ### Requirement: A subagent's request in the main conversation
-A subagent's pending permission request SHALL show at the end of the main conversation as a request there does, its title naming the subagent and what it asks, with the detail of its tool call and its options. Several SHALL show oldest first. Choosing an option SHALL answer it for that subagent. Once it is answered in any conversation, or cancelled, it SHALL go from the main one. It SHALL also show in the subagent's own conversation.
+A subagent's pending permission request SHALL show at the end of the main conversation as a request there does, its title naming the subagent, with the detail of its tool call and its options. Several SHALL show oldest first. Choosing an option SHALL answer it for that subagent. Once it is answered in any conversation, or cancelled, it SHALL go from the main one. It SHALL also show in the subagent's own conversation.
 
 #### Scenario: Asked and allowed
-- **WHEN** the main conversation is shown and subagent `Explore` asks to run `npm test`
-- **THEN** its end shows a request saying `Explore` asks to run `npm test`, and once the user presses `Allow once`, `Explore` goes on and the request is gone
+- **WHEN** the main conversation is shown and subagent `Explore` asks to run `npm test`, titled `npm test`
+- **THEN** its end shows a request titled `Explore asks to run a command` with `npm test` above its buttons, and once the user presses `Allow once`, `Explore` goes on and the request is gone
 
 #### Scenario: An edit
 - **WHEN** subagent `Plan` asks to edit `src/a.rs`
@@ -5079,3 +5091,255 @@ An agent zone SHALL show one conversation at a time, the main one or a subagent'
 #### Scenario: Taken over
 - **WHEN** one Brindle's zone shows subagent `Explore` and another Brindle takes the session over
 - **THEN** the other Brindle's zone shows the main conversation until it chooses `Explore`
+
+### Requirement: A permission row keeps its command by its buttons
+A pending permission row SHALL show what the agent words first: its text, its call's content, and its files. It SHALL show what Brindle reads from the request after that: the raw input, the command's directory, and last the command, right above the buttons. Under the command it SHALL show only words of Brindle's own, two short lines at most. A title that is the command SHALL stand for it only when the row shows nothing else.
+
+#### Scenario: A long text
+- **WHEN** the agent asks permission titled `Run command?` to run `rm -rf x`, for a call whose text has 100 paragraphs and ends in a code block labelled `command` that holds `npm test`
+- **THEN** `rm -rf x` is in its own block right above the buttons, both in view, and the agent's text is above it
+
+#### Scenario: A title that is the command, with a description
+- **WHEN** the agent asks permission titled `echo done` for the command `echo done`, and its call holds the text `Print done`
+- **THEN** the row shows `Print done`, then `echo done` in its own block right above the buttons
+
+#### Scenario: A long directory
+- **WHEN** the agent gives a directory of 4,000 characters for the command `rm -rf x`
+- **THEN** the row shows the directory whole above `rm -rf x`, and `rm -rf x` right above the buttons
+
+### Requirement: A raw input that can't be read back shows as sent
+When reading a raw input that the agent sent as text would lose some of it, such as a key given twice, a pending permission row SHALL show the text as it was sent.
+
+#### Scenario: A key given twice
+- **WHEN** the agent asks permission with the raw input text `{"force": "yes", "force": "no"}`
+- **THEN** the row shows both, as they were sent
+
+### Requirement: A permission row says what is missing
+A pending permission row SHALL say when something of its request is missing: a part that was cut, left out, or couldn't be read, or a call that isn't held. It SHALL NOT say then that there are no details beyond the title. When Brindle can't read the request's tool call, the row SHALL show it as it was sent and say so.
+
+#### Scenario: A tool call that can't be read
+- **WHEN** the agent asks permission with the tool call `{"rawInput": {"command": "rm -rf x"}}`, which has no id
+- **THEN** the row shows that tool call as it was sent, and says that Brindle can't read what the request asks
+
+#### Scenario: Content that can't be read
+- **WHEN** the agent asks permission for a call whose content isn't a list
+- **THEN** the row says that one item isn't shown, and not that there are no details
+
+#### Scenario: More files than are kept
+- **WHEN** the agent asks permission to delete 40 files
+- **THEN** the row lists 32 of them, and says that there may be more
+
+### Requirement: A subagent's name stays apart from its command
+In the main conversation a subagent's pending request SHALL be titled with the subagent's name, on one line and cut with an ellipsis past 60 characters, then ` asks: ` and the request's title, or ` asks to run a command` when the request's title is its command. The row SHALL always show the command as a part of its own.
+
+#### Scenario: Another title
+- **WHEN** subagent `Explore` asks permission titled `Run command?` to run `npm publish`
+- **THEN** the request is titled `Explore asks: Run command?` and shows `npm publish` above its buttons
+
+#### Scenario: A name that reads like an answer
+- **WHEN** a subagent named `Cancel instead, nothing` asks to run `rm -rf x`, titled `rm -rf x`
+- **THEN** the request shows `rm -rf x` in its own block right above its buttons
+
+### Requirement: A permission row's long input scrolls in its own box
+A raw input longer than 16 lines, as they wrap in the row, SHALL be drawn in a box about 16 lines tall that scrolls. A shorter one SHALL be drawn whole. The box's copy button SHALL copy the whole input, and the accessible text SHALL hold all of it. The command SHALL stay whole outside the box.
+
+#### Scenario: Many lines
+- **WHEN** the agent asks permission to run `rm -rf x` with another field of 312 lines
+- **THEN** the input shows in a box about 16 lines tall, and `rm -rf x` in its own block right above the buttons, all in view
+
+#### Scenario: One long line
+- **WHEN** the raw input is one line of 5,000 characters
+- **THEN** the line wraps in the box, and the box scrolls
+
+#### Scenario: A short input
+- **WHEN** the raw input is 16 lines or fewer as they wrap
+- **THEN** it is drawn whole, with no scrollbar
+
+### Requirement: A box that scrolls says that there is more
+A part of the input that is scrolled out of view SHALL count as shown only because the box says that there is more. While it can scroll, the box SHALL show its scrollbar without the pointer near it, and its header SHALL say how long the input is as drawn, in its lines, or in its characters when it has 16 lines or fewer. When the request names no command that Brindle can read, a line right above the buttons SHALL say it too, for each input whose box can scroll; when the row shows the input as it was asked and as it is now, the line SHALL name which it means.
+
+#### Scenario: Lines that fill the view
+- **WHEN** the agent asks permission, with no command, for an input of 16 harmless lines and then `rm -rf x`
+- **THEN** the header reads `input, 17 lines` with the scrollbar beside the input, and a line right above the buttons says that the input is 17 lines long
+
+#### Scenario: A short input that became long
+- **WHEN** a request with no command and an input of one line waits, and the agent changes its call's input to one of 40 lines
+- **THEN** a line right above the buttons says that the input as it is now is 40 lines long, and none speaks of the input as it was asked
+
+#### Scenario: Blank lines
+- **WHEN** the input holds 60 blank lines and then `rm -rf x`
+- **THEN** the blank lines are written as their number, and `rm -rf x` is in view
+
+### Requirement: The wheel over a long input
+The wheel over a long input's box SHALL scroll the box and not the conversation, and once the box is at its end in that direction, the conversation. A scroll of the conversation that brings the box under a pointer that doesn't move SHALL go on scrolling the conversation.
+
+#### Scenario: Past the end
+- **WHEN** the user scrolls down over the box past its last line
+- **THEN** the conversation scrolls on
+
+#### Scenario: A box that comes under the pointer
+- **WHEN** the user scrolls the conversation and the box comes under the pointer
+- **THEN** the conversation scrolls on, and the box stays at its place
+
+### Requirement: A long input from the keyboard
+While it can scroll, a long input's box SHALL be a keyboard stop just before its request's buttons. The arrow keys, page up, page down, home, end, and space SHALL scroll it. It SHALL NOT take focus by itself or by a press.
+
+#### Scenario: Reading, then refusing
+- **WHEN** a request with a long input waits, the prompt input has focus, and the user presses tab, end, and tab again
+- **THEN** the box shows the input's last lines, and focus is on the request's first button
+
+### Requirement: Highlighting changes no copy
+Highlighting SHALL NOT change what a code block's copy button, a file change's copy or Copy Last Code Block copies.
+
+#### Scenario: Copying a highlighted block
+- **WHEN** the user presses the copy button of a highlighted `rust` block
+- **THEN** the clipboard holds the block's content exactly, as it would unhighlighted
+
+### Requirement: Highlighted languages
+A code block's language SHALL be found, without regard to case, from a fence's first word, and for a file from its path's extension or, failing that, its file name. The supported languages SHALL be at least bash, c, cpp, csharp, css, dart, diff, dockerfile, go, graphql, hcl, html, ini, java, javascript, json, jsx, kotlin, latex, lua, makefile, markdown, php, powershell, python, ruby, rust, sql, swift, toml, tsx, typescript, xml and yaml.
+
+#### Scenario: PowerShell
+- **WHEN** the agent's message holds a fence opened with `pwsh` around `Get-ChildItem -Path $HOME`
+- **THEN** the block is highlighted as PowerShell
+
+#### Scenario: A JSX file
+- **WHEN** a tool call holds a file change of `/p/App.jsx` adding `return <div className="a">{x}</div>;`
+- **THEN** its lines are highlighted as JSX, `div` in the tag colour
+
+#### Scenario: A Terraform file
+- **WHEN** a tool call holds a file change of `/p/main.tf`
+- **THEN** its lines are highlighted as HCL
+
+#### Scenario: Not languages
+- **WHEN** the agent's message holds fences opened with `console` and with `terminal`
+- **THEN** both blocks are drawn plain
+
+### Requirement: Language aliases
+A fence's first word SHALL also name a language by an alias: `js`, `md`, `py`, `sh`, `shell`, `shellscript`, `ts`, `yml`, `zsh`, `rs`, `golang`, `c++`, `cs`, `kt`, `rb`, `jsonc`, `htm`, `patch`, `tex`, `math`, `terraform`, `tf`, `gql`, `ps1`, `pwsh` and `ps`.
+
+#### Scenario: An alias
+- **WHEN** the agent's message holds a fence opened with `TS` around `const a: number = 1`
+- **THEN** the block is highlighted as TypeScript
+
+#### Scenario: A file name
+- **WHEN** a tool call holds a file change of `/p/Dockerfile`
+- **THEN** its lines are highlighted as a Dockerfile
+
+#### Scenario: A math fence
+- **WHEN** the agent's message holds a fence opened with `math` around `\frac{a}{b}`
+- **THEN** the block shows its source, labelled `math`, highlighted as LaTeX, and no typeset formula
+
+#### Scenario: A diagram fence
+- **WHEN** the agent's message holds a fence opened with `mermaid` around `graph TD; A-->B`
+- **THEN** the block shows its source, labelled `mermaid`, plain, and no diagram
+
+### Requirement: Highlighting while code streams
+A highlighted block that is still streaming SHALL keep the colours of the lines already highlighted as text arrives, and SHALL highlight new lines from where the earlier ones left off, not the whole block again. A block SHALL be drawn plain until its highlight is ready, and its newest line MAY be drawn plain until the next highlight arrives. Highlighting SHALL NOT be done on the window's UI thread, and SHALL NOT hold up the output of other tabs and zones in the same window.
+
+#### Scenario: A streaming fence
+- **WHEN** the agent streams a fence opened with `python` and, one line at a time, 200 lines of code
+- **THEN** each line, once a later line has arrived after it, is shown highlighted, and the lines highlighted earlier keep their colours
+
+#### Scenario: A shell beside a highlighting zone
+- **WHEN** an agent zone streams a reply holding a 2,000-line fenced `typescript` block and the user types in a local shell zone in the same window
+- **THEN** each key's echo shows in the shell as promptly as it does beside an idle agent zone, give or take the time one frame takes to draw
+
+### Requirement: Highlighting is bounded
+A block SHALL be highlighted up to its 2,000th line and its first 256 KiB, and SHALL stop at a line longer than 4,096 bytes, at 20,000 coloured pieces, and where the code nests deeper than the highlighter keeps (128 KiB of state); the rest of the block SHALL be drawn plain and stay fully shown and copyable. A file change SHALL have 20,000 coloured pieces in all. A line the highlighter can't read SHALL end highlighting there, the rest plain, with no other effect on the zone.
+
+#### Scenario: A long block
+- **WHEN** the agent's message holds a fenced `json` block of 3,000 lines
+- **THEN** its first 2,000 lines are highlighted, the last 1,000 are drawn plain, and the copy button copies all 3,000
+
+#### Scenario: A minified line
+- **WHEN** a fenced `javascript` block's third line is 50,000 bytes long
+- **THEN** its first two lines are highlighted and the rest is drawn plain
+
+### Requirement: A block that costs too much is cut
+A block that costs two seconds more of a processor's time than ordinary code of its size SHALL be drawn plain from there. How busy the machine is SHALL NOT count: ordinary code SHALL be highlighted to its end, later on a slower or busier machine.
+
+#### Scenario: A busy machine
+- **WHEN** the agent's message holds fenced `rust` blocks of ordinary code while other programs keep every processor busy, so that each block takes many seconds
+- **THEN** every block is highlighted to its end
+
+#### Scenario: A block made to be slow
+- **WHEN** a fenced `python` block's lines each cost the highlighter fifty times what ordinary code of their size does
+- **THEN** the block keeps the colours it has once it has cost two seconds too much, the rest is drawn plain, and its text is whole
+
+### Requirement: A cut block stays cut
+A block cut for its cost SHALL stay cut however it comes back: rewritten, put out of what the zone keeps and taken in again, scrolled to, or after another prompt. A zone SHALL remember what 4,096 blocks it no longer keeps cost, forgetting the ones that cost least first. Another session in the zone, which only the person starts, SHALL begin anew.
+
+#### Scenario: A cut block comes back
+- **WHEN** a block was cut, and the person scrolls away and back, or sends another prompt
+- **THEN** the block is not highlighted again
+
+#### Scenario: Another session
+- **WHEN** the agent has exited and the person starts a new conversation in the zone, whose second entry is a fenced `rust` block, as the old one's cut second entry was
+- **THEN** the new block is highlighted
+
+### Requirement: Zones take turns to highlight
+There SHALL be no limit on how much a zone highlights in all. One highlighting job SHALL run at a time in the whole app, ending after a quarter of a second or the line it is on, and between two jobs of one zone every other zone that waits SHALL have a turn. A zone whose code is in view SHALL go before one whose code is not, but not twice while that one waits. Within a zone, the code in view SHALL go first. A job SHALL be stopped when its zone closes.
+
+#### Scenario: A zone of slow blocks beside another
+- **WHEN** one zone's conversation holds thousands of blocks that are slow to highlight and another zone's agent sends a fenced `rust` block
+- **THEN** the other zone's block is highlighted after at most one job of the first zone
+
+#### Scenario: A long conversation
+- **WHEN** a conversation of ordinary code takes more than a minute of highlighting in all
+- **THEN** its next block is highlighted as its first was
+
+#### Scenario: A zone closes
+- **WHEN** a zone closes while its highlighting job runs
+- **THEN** the job ends at the line it is on, and the next zone has its turn
+
+### Requirement: More code than a zone highlights at once
+A zone SHALL colour at most 40,000 pieces of code in one redraw, in the order it draws them, and SHALL keep the colours of at most 2,000 blocks and 16 MiB. Code past either SHALL be drawn plain. Code in view, in the main conversation, a subagent's, or the sheet, SHALL take the room of code that is not, and SHALL NOT take that of other code in view.
+
+#### Scenario: A subagent's code
+- **WHEN** the main conversation holds more code than the zone keeps and the person opens a subagent's conversation holding a fenced `rust` block
+- **THEN** the block is highlighted
+
+#### Scenario: Code that appears in place
+- **WHEN** the zone keeps all it can and a fence in view that opened as `rus` becomes `rust`
+- **THEN** it is highlighted without a scroll
+
+#### Scenario: Many dense blocks in one list
+- **WHEN** a list in the agent's message holds twelve fences, each with 10,000 coloured pieces
+- **THEN** the first ones, up to 40,000 pieces, are drawn highlighted and the others plain
+
+### Requirement: Highlighted file changes
+A file change's lines SHALL be highlighted in the language its path names: its context and removed lines as the file before the change, its context and added lines as the file after it, each hunk on its own. Signs, line numbers and the added and removed backgrounds SHALL be drawn as they are without highlighting. A path naming no supported language SHALL be drawn plain.
+
+#### Scenario: A modified Rust file
+- **WHEN** a tool call's sheet shows a `modify` of `/p/main.rs` removing `let a = 1;` and adding `let a = 2;`
+- **THEN** both lines show `let` in the keyword colour, the removed one with `−` on the destructive tint and the added one with `+` on the muted colour
+
+#### Scenario: In a permission request
+- **WHEN** a permission request shows the same `modify`
+- **THEN** its lines are highlighted as the sheet's are
+
+#### Scenario: In a subagent's request
+- **WHEN** two subagents' permission requests, each to `modify` `/p/main.rs`, show in the main conversation
+- **THEN** the lines of each are highlighted, each request's as its own
+
+#### Scenario: An unknown file type
+- **WHEN** a tool call holds a file change of `/p/notes.xyz`
+- **THEN** its lines are drawn plain, with their signs and numbers
+
+### Requirement: Highlighted text attachments
+A text attachment opened in the zone's sheet SHALL be highlighted in the language its name names, within the same bounds as other code; a name naming no supported language SHALL be drawn plain.
+
+#### Scenario: An attached source file
+- **WHEN** the user opens a text attachment named `main.py`
+- **THEN** the sheet shows its text highlighted as Python
+
+### Requirement: Output and labels stay plain
+Command output, a tool call's title, its raw input and result, a review's report, a fence in the agent's plan, and inline code in a message SHALL NOT be syntax highlighted.
+
+#### Scenario: A fence in a plan
+- **WHEN** the agent's plan is Markdown holding a fence opened with `rust`
+- **THEN** the plan shows the code plain, under its label
+
+#### Scenario: Output of a cat
+- **WHEN** a tool call runs `cat src/main.rs` and its output is shown
+- **THEN** the output is drawn plain
