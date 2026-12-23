@@ -116,6 +116,7 @@ It is never on a command line. On Linux the environment is `/proc/<pid>/environ`
 - To put rows that name files into that one conversation, 30 calls in 10 minutes, with any caption. They are the agent's words to the user, so a row or a caption may lie as the agent's own text may.
 - To learn that a file is there and the user can read it, a row each time (decision 10).
 - To keep the real tool process out, by holding the session's two connections or using up its calls.
+- To say that the tool process is there, which is the third of the four conditions for an approval without a question (decision 8). With a server of Brindle's name in its place as well, that server's `send_files` would be allowed, one call at a time.
 
 It gives no other session, no list of them, no typing, no answer to a permission, and no contents of a file. A program that runs as the user can do more than this through the same socket as a client. A sandboxed one that reaches the socket can as well, so what keeps it out is the socket's folder, not the token.
 
