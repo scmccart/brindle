@@ -2289,6 +2289,36 @@ fn the_plan_shows_above_the_prompt_and_a_press_opens_it() {
     assert!(f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().plans().is_empty()));
 }
 
+/// `agents-antigravity-steps`: what the server sends for Antigravity's
+/// `update_steps` calls is a plan under its own id, and no tool entry. The
+/// block shows above the prompt with the last list, one plan however many
+/// lists came; the conversation holds the turn's text and nothing else.
+#[test]
+fn antigravitys_steps_show_as_the_plan_and_leave_no_tool_row() {
+    use crate::agent::transcript::ItemStatus;
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("fix calc.py"))]);
+    let items_before = f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().item_count());
+    f.feed(&[checklist_plan(
+        "antigravity-steps",
+        &[("Read calc.py", ItemStatus::InProgress), ("Fix it", ItemStatus::Pending)],
+    )]);
+    f.feed(&[checklist_plan(
+        "antigravity-steps",
+        &[("Read calc.py", ItemStatus::Completed), ("Fix it", ItemStatus::InProgress)],
+    )]);
+    let block = f.cx.debug_bounds("agent-plans").expect("the block");
+    let prompt = f.cx.debug_bounds("agent-prompt-drop").expect("the prompt input");
+    assert!(block.bottom() <= prompt.top(), "{block:?} above {prompt:?}");
+    let (plans, items) = f.view.read_with(f.cx, |view, cx| {
+        let model = view.agent.read(cx).model();
+        let plans: Vec<_> = model.plans().plans().iter().map(|plan| plan.id().to_owned()).collect();
+        (plans, model.item_count())
+    });
+    assert_eq!(plans, ["antigravity-steps"]);
+    assert_eq!(items, items_before, "the plan adds no row to the conversation");
+}
+
 /// `agents-plans` 6.2a: the dismiss mark asks for its plan and the action
 /// for every plan; the plan stays until the server removes it.
 #[test]

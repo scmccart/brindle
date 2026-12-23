@@ -150,8 +150,11 @@ fn within(text: Option<String>, limit: usize, past: impl FnOnce() -> Bound) -> R
 /// select repeating a value, or past a bound of decision 6. A
 /// custom-answer field whose mark names a select of the form is folded
 /// into that select's "Other" answer; one naming nothing stays an ordinary
-/// field. A default that isn't a valid value of its field is dropped, and
-/// a `required` name that isn't a property is ignored. Every text is
+/// field. An unmarked plain text field `<select's key>_other` that directly
+/// follows a select with no custom answer (Antigravity's) is folded the
+/// same way when all it says is `Other` and the question. A default that
+/// isn't a valid value of its field is dropped, and a `required` name that
+/// isn't a property is ignored. Every text is
 /// cleaned; keys and choice values, which an answer sends back, are never
 /// changed.
 pub(super) fn shown(asked: AskedForm) -> Shown {
@@ -184,6 +187,8 @@ fn form_of(asked: AskedForm) -> Result<(String, Form), Why> {
     let mut fields = Vec::with_capacity(properties.len());
     // Each custom-answer field, by its index, with the select it names.
     let mut marks = Vec::new();
+    // Each field that carries a mark of any shape, read or not.
+    let mut marked = BTreeSet::new();
     for (key, property) in properties {
         let name = named(&key);
         if !sendable(&key, MAX_FORM_KEY) {
@@ -212,8 +217,14 @@ fn form_of(asked: AskedForm) -> Result<(String, Form), Why> {
         })?;
         let kind = kind_of(kind, &name)?;
         match custom {
-            AirRecord::Read(CustomAnswer { question }) => marks.push((fields.len(), question)),
-            AirRecord::Absent | AirRecord::Unread { .. } => {}
+            AirRecord::Read(CustomAnswer { question }) => {
+                marked.insert(fields.len());
+                marks.push((fields.len(), question));
+            }
+            AirRecord::Unread { .. } => {
+                marked.insert(fields.len());
+            }
+            AirRecord::Absent => {}
         }
         fields.push(Field {
             required: required.contains(&key),
@@ -224,7 +235,7 @@ fn form_of(asked: AskedForm) -> Result<(String, Form), Why> {
             kind,
         });
     }
-    let fields = folded(fields, marks);
+    let fields = folded(fields, marks, &marked);
     let mut form = Form {
         title,
         description,
@@ -409,7 +420,14 @@ fn choices_of(choices: Vec<Choice>, name: &str) -> Result<Vec<Choice>, Why> {
 /// its own key, title and description; the rest as they were, in order.
 /// A secret custom-answer field makes its select secret (decision 15), so
 /// its "Other" answer is hidden with the select's.
-fn folded(mut fields: Vec<Field>, marks: Vec<(usize, String)>) -> Vec<Field> {
+///
+/// Then each field with no mark that [`unmarked_other`] takes for the
+/// "Other" answer of the select before it is folded the same way, for an
+/// agent that sends its "Other" as a field of its own and marks nothing
+/// (Antigravity: `q1` and `q1_other`). Its title is `Other` and its
+/// description is left off: all it said was the question again. A mark
+/// always wins, since the select then has its answer.
+fn folded(mut fields: Vec<Field>, marks: Vec<(usize, String)>, marked: &BTreeSet<usize>) -> Vec<Field> {
     let mut gone = BTreeSet::new();
     for (index, question) in marks {
         let Some(select) = fields.iter().position(|field| field.key == question) else {
@@ -442,12 +460,92 @@ fn folded(mut fields: Vec<Field>, marks: Vec<(usize, String)>) -> Vec<Field> {
         select.secret |= secret;
         gone.insert(index);
     }
+    for index in 1..fields.len() {
+        if marked.contains(&index) || gone.contains(&index) {
+            continue;
+        }
+        let (before, from) = fields.split_at_mut(index);
+        let (select, other) = (&mut before[index - 1], &from[0]);
+        if !unmarked_other(select, other) {
+            continue;
+        }
+        let slot = match &mut select.kind {
+            FieldKind::Single { other, .. } | FieldKind::Multi { other, .. } => other,
+            FieldKind::Text { .. }
+            | FieldKind::Number { .. }
+            | FieldKind::Integer { .. }
+            | FieldKind::Boolean { .. } => continue,
+        };
+        *slot = Some(OtherAnswer {
+            key: other.key.clone(),
+            title: OTHER.to_owned(),
+            description: None,
+        });
+        gone.insert(index);
+    }
     fields
         .into_iter()
         .enumerate()
         .filter(|(index, _)| !gone.contains(index))
         .map(|(_, field)| field)
         .collect()
+}
+
+/// What a select's "Other" row is called when its field has no title.
+const OTHER: &str = "Other";
+
+/// The suffix of the key an agent that marks nothing gives a select's own
+/// text field (`q1` and `q1_other`).
+const OTHER_SUFFIX: &str = "_other";
+
+/// Whether `field`, which carries no custom-answer mark and directly
+/// follows `select`, is `select`'s "Other" answer: by structure alone,
+/// never by what the texts say.
+/// - `select` is a single-select or multi-select with no "Other" answer yet,
+///   and the key of `field` is its key and `_other`;
+/// - `field` is a plain optional text: not required (by the caller), not
+///   secret, with no format, length bound, pattern or default;
+/// - nothing it says is lost by showing the row as `Other`: its title, when
+///   it has one, is `Other` (in any case), and its description, when it has
+///   one, ends with the select's title, which is all a repeat of the
+///   question is. A select with no title has no question to repeat, so a
+///   description of any kind keeps the field apart; so does any other
+///   title, or a description that says more.
+fn unmarked_other(select: &Field, field: &Field) -> bool {
+    let open = match &select.kind {
+        FieldKind::Single { other: None, .. } | FieldKind::Multi { other: None, .. } => true,
+        FieldKind::Single { other: Some(_), .. }
+        | FieldKind::Multi { other: Some(_), .. }
+        | FieldKind::Text { .. }
+        | FieldKind::Number { .. }
+        | FieldKind::Integer { .. }
+        | FieldKind::Boolean { .. } => false,
+    };
+    let plain = matches!(
+        &field.kind,
+        FieldKind::Text {
+            format: None,
+            min_length: None,
+            max_length: None,
+            pattern: None,
+            default: None,
+        }
+    );
+    let titled = field.title.as_deref().is_none_or(|title| title.trim().eq_ignore_ascii_case(OTHER));
+    let repeats = match (&field.description, &select.title) {
+        (None, _) => true,
+        (Some(description), Some(question)) => {
+            let question = question.trim();
+            !question.is_empty() && description.trim_end().ends_with(question)
+        }
+        (Some(_), None) => false,
+    };
+    open && plain
+        && !field.required
+        && !field.secret
+        && titled
+        && repeats
+        && field.key.strip_suffix(OTHER_SUFFIX) == Some(select.key.as_str())
 }
 
 /// A multi-select can't require more items than it offers, its "Other"
@@ -974,6 +1072,222 @@ mod tests {
         );
     }
 
+    /// A select `q` offering `a` and `b`, titled `Fruit`, and a text field
+    /// `q_other` after it, as Antigravity sends its "Other" (the capture
+    /// `antigravity-1.6.1-question-form-*`), `other` merged into the text
+    /// field's own properties.
+    fn unmarked_pair(other: Value) -> Value {
+        let mut text = json!({"type": "string", "title": "Other", "description": "Optional free-form answer to: Fruit"});
+        if let (Value::Object(text), Value::Object(other)) = (&mut text, other) {
+            text.extend(other);
+        }
+        json!({"q": {"type": "string", "title": "Fruit", "oneOf": [{"const": "1", "title": "A"}, {"const": "2", "title": "B"}]},
+               "q_other": text})
+    }
+
+    fn keys_of(form: &Form) -> Vec<&str> {
+        form.fields.iter().map(|field| field.key.as_str()).collect()
+    }
+
+    /// The captured form's own words: Antigravity's `Other` is a string
+    /// field of its own with no mark, and each is shown as its select's
+    /// `Other` row, with the key it was sent under and the title `Other`
+    /// and no description (the one it sent only repeats the question).
+    #[test]
+    fn an_unmarked_other_field_that_follows_its_select_folds_into_it() {
+        for (name, log) in [
+            ("1", include_str!("../../../tests/fixtures/acp/antigravity-1.6.1-question-form-1.log")),
+            ("2", include_str!("../../../tests/fixtures/acp/antigravity-1.6.1-question-form-2.log")),
+            ("3", include_str!("../../../tests/fixtures/acp/antigravity-1.6.1-question-form-3.log")),
+        ] {
+            let params = log
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .filter_map(|(_, json)| serde_json::from_str::<Value>(json).ok())
+                .find(|line| line["method"] == json!("elicitation/create"))
+                .map(|line| line["params"].clone())
+                .expect("the capture's form");
+            let form = shown_form(params);
+            assert_eq!(keys_of(&form), ["q1", "q2"], "{name}");
+            let other = |key: &str| Some(OtherAnswer { key: key.into(), title: "Other".into(), description: None });
+            assert!(matches!(&form.fields[0].kind, FieldKind::Single { other: o, .. } if *o == other("q1_other")), "{name}");
+            assert!(matches!(&form.fields[1].kind, FieldKind::Multi { other: o, .. } if *o == other("q2_other")), "{name}");
+            assert_eq!(form.fields[0].label(), "What is your favourite color?", "{name}");
+            assert!(form.fields.iter().all(|field| !field.required && !field.secret), "{name}");
+        }
+    }
+
+    /// Six questions, as the user's Antigravity asked: six selects, each
+    /// with its `Other`, in the order sent, not twelve fields.
+    #[test]
+    fn six_unmarked_pairs_are_six_fields() {
+        let mut properties = serde_json::Map::new();
+        for n in 1..=6 {
+            let one = unmarked_pair(json!({}));
+            let (select, other) = (one["q"].clone(), one["q_other"].clone());
+            let mut select = select;
+            if n % 3 == 0 {
+                select = json!({"type": "array", "title": "Fruit", "items": {"anyOf": [{"const": "1", "title": "A"}]}});
+            }
+            properties.insert(format!("q{n}"), select);
+            properties.insert(format!("q{n}_other"), other);
+        }
+        let form = shown_form(form_params(Value::Object(properties), &[]));
+        assert_eq!(keys_of(&form), ["q1", "q2", "q3", "q4", "q5", "q6"]);
+        for field in &form.fields {
+            let other = match &field.kind {
+                FieldKind::Single { other, .. } | FieldKind::Multi { other, .. } => other.as_ref().map(|other| other.key.as_str()),
+                _ => None,
+            };
+            assert_eq!(other, Some(format!("{}_other", field.key).as_str()));
+        }
+    }
+
+    /// A field that only looks like an `Other` stays an ordinary field,
+    /// each condition of the rule broken in turn; one that keeps them is
+    /// folded whatever its words are (never by the title's wording alone).
+    #[test]
+    fn a_look_alike_stays_an_ordinary_field() {
+        let folds = |form: &Form| keys_of(form) == ["q"];
+        let plain = |other: Value| shown_form(form_params(unmarked_pair(other), &[]));
+        assert!(folds(&plain(json!({}))));
+        // No title or description at all is still plain.
+        assert!(folds(&shown_form(form_params(json!({
+            "q": {"type": "string", "oneOf": [{"const": "1", "title": "A"}]}, "q_other": {"type": "string"}}), &[]))));
+        for (why, other) in [
+            ("a bounded text", json!({"maxLength": 40})),
+            ("a text with a minimum", json!({"minLength": 1})),
+            ("a pattern", json!({"pattern": "^[a-z]+$"})),
+            ("a format", json!({"format": "email"})),
+            ("a default", json!({"default": "teal"})),
+            ("a choice list", json!({"enum": ["x", "y"]})),
+            ("a secret", json!({"_meta": {"codex": {"isSecret": true}}})),
+            ("a boolean", json!({"type": "boolean"})),
+            ("a number", json!({"type": "number"})),
+            ("a mark naming nothing", json!({"_meta": {"_askUserQuestionCustomAnswer": {"questionId": "nobody", "isCustomAnswer": true}}})),
+        ] {
+            let form = plain(other);
+            assert_eq!(keys_of(&form), ["q", "q_other"], "{why}");
+            assert!(matches!(&form.fields[0].kind, FieldKind::Single { other: None, .. }), "{why}");
+        }
+        // Required, by the form's own list.
+        let required = shown_form(form_params(unmarked_pair(json!({})), &["q_other"]));
+        assert_eq!(keys_of(&required), ["q", "q_other"], "a required text");
+        // Not the select's key and `_other`.
+        for key in ["q_Other", "q_note", "q_other2", "q-other", "other"] {
+            let pair = unmarked_pair(json!({}));
+            let properties = json!({"q": pair["q"], key: pair["q_other"]});
+            let form = shown_form(form_params(properties, &[]));
+            assert_eq!(form.fields.len(), 2, "{key}");
+        }
+        // Not directly after its select, and before it.
+        let mut apart = unmarked_pair(json!({}));
+        apart["between"] = json!({"type": "boolean"});
+        let mut properties = serde_json::Map::new();
+        for key in ["q", "between", "q_other"] {
+            properties.insert(key.to_owned(), apart[key].clone());
+        }
+        assert_eq!(keys_of(&shown_form(form_params(Value::Object(properties), &[]))), ["q", "between", "q_other"]);
+        let mut properties = serde_json::Map::new();
+        for key in ["q_other", "q"] {
+            properties.insert(key.to_owned(), unmarked_pair(json!({}))[key].clone());
+        }
+        assert_eq!(keys_of(&shown_form(form_params(Value::Object(properties), &[]))), ["q_other", "q"]);
+        // A text field after a field that isn't a select.
+        let form = shown_form(form_params(json!({"q": {"type": "string"}, "q_other": {"type": "string"}}), &[]));
+        assert_eq!(keys_of(&form), ["q", "q_other"]);
+    }
+
+    /// The person must be able to see what a field asks: a title that says
+    /// more than `Other`, or a description that says more than the
+    /// question it repeats, leaves it a field of its own, shown whole;
+    /// the question repeated (as Antigravity does) is folded.
+    #[test]
+    fn a_field_that_says_more_than_other_is_not_folded() {
+        let kept = |other: Value| keys_of(&shown_form(form_params(unmarked_pair(other), &[]))) == ["q", "q_other"];
+        assert!(kept(json!({"title": "Which citrus, exactly?"})));
+        assert!(kept(json!({"title": "Other", "description": "Name a fruit we don't stock; it may take a week"})));
+        assert!(kept(json!({"description": "Not the question's words"})));
+        // The question repeated, however it is introduced, or `Other` in
+        // any case, or no title.
+        for other in [
+            json!({}),
+            json!({"description": "Fruit"}),
+            json!({"description": "Optional free-form answer to: Fruit"}),
+            json!({"title": "other"}),
+            json!({"title": " Other "}),
+        ] {
+            assert!(!kept(other.clone()), "{other}");
+        }
+        let mut untitled = unmarked_pair(json!({"title": "Other", "description": "Optional free-form answer to: Fruit"}));
+        untitled["q"]["title"] = Value::Null;
+        assert_eq!(
+            keys_of(&shown_form(form_params(untitled, &[]))),
+            ["q", "q_other"],
+            "a select with no title has no question to repeat"
+        );
+    }
+
+    /// A mark always wins: the marked field is the select's `Other`, and an
+    /// unmarked `_other` beside it stays a field of its own, as does a
+    /// second `_other` for a select that already has one.
+    #[test]
+    fn a_marked_field_wins_over_an_unmarked_other() {
+        let mut properties = unmarked_pair(json!({}));
+        properties["q_custom"] = json!({"type": "string", "title": "Other",
+            "_meta": {"_askUserQuestionCustomAnswer": {"questionId": "q", "isCustomAnswer": true}}});
+        let form = shown_form(form_params(properties, &[]));
+        assert_eq!(keys_of(&form), ["q", "q_other"]);
+        assert!(matches!(&form.fields[0].kind, FieldKind::Single { other: Some(OtherAnswer { key, .. }), .. } if key == "q_custom"));
+        // Claude's own order and Codex's marked note are as they were.
+        let mut properties = serde_json::Map::new();
+        let pair = unmarked_pair(json!({}));
+        properties.insert("q".into(), pair["q"].clone());
+        properties.insert("q_custom".into(), json!({"type": "string", "title": "Other",
+            "_meta": {"_askUserQuestionCustomAnswer": {"questionId": "q", "isCustomAnswer": true}}}));
+        properties.insert("q_other".into(), pair["q_other"].clone());
+        assert_eq!(keys_of(&shown_form(form_params(Value::Object(properties), &[]))), ["q", "q_other"]);
+    }
+
+    /// The captured replies: picks alone, `Other` alone with no pick, a
+    /// pick beside the `Other` of a single choice and a multi-select's
+    /// picks beside its `Other`. `play` holds each reply the core sends
+    /// to the capture's own line, so what goes back is what Antigravity
+    /// took, under both fields' own keys.
+    #[test]
+    fn the_captured_antigravity_replies_are_sent_as_the_capture_has_them() {
+        let many = |values: &[&str]| FormValue::Many(values.iter().map(|value| (*value).to_owned()).collect());
+        let text = |value: &str| FormValue::Text(value.into());
+        for (name, first) in [
+            ("agy-picks", answered(&[("q1", text("1")), ("q2", many(&["1", "2"]))])),
+            (
+                "agy-other-alone",
+                answered(&[("q1_other", text("teal")), ("q2", many(&["1"])), ("q2_other", text("otter"))]),
+            ),
+            (
+                "agy-pick-and-other",
+                answered(&[("q1", text("1")), ("q1_other", text("teal")), ("q2", many(&["1"]))]),
+            ),
+        ] {
+            let (agent, played) = play(capture(name), |_, _| {});
+            assert_eq!(outcomes(&agent, &played), [first], "{name}");
+        }
+        // An empty `Other` is no answer.
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        let params = form_params(
+            json!({"q": unmarked_pair(json!({}))["q"], "q_other": unmarked_pair(json!({}))["q_other"]}),
+            &[],
+        );
+        let entry = ask_form(&mut agent, json!(1), params);
+        let out = agent.cmd(Command::Reply { entry, reply: submit(json!({"q": "1", "q_other": ""})) });
+        assert_eq!(out.reply, Some(Ok(())));
+        assert_eq!(
+            out.stdin,
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"action\":\"accept\",\"content\":{\"q\":\"1\"}}}\n"
+        );
+    }
+
     #[test]
     fn a_default_that_isnt_a_valid_value_is_dropped_and_a_valid_one_kept() {
         let form = shown_form(form_params(
@@ -1423,7 +1737,7 @@ mod tests {
 
     /// The elicitation captures (task 1.1), the decoder's list again: the
     /// reducer names no version's module (`ports R14`).
-    const CAPTURES: [(&str, &[u8]); 8] = [
+    const CAPTURES: [(&str, &[u8]); 11] = [
         ("single", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-single.log")),
         ("multi", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-multi.log")),
         ("two", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-two.log")),
@@ -1432,6 +1746,9 @@ mod tests {
         ("late-cancel", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-late-cancel.log")),
         ("late-prompt", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-late-prompt.log")),
         ("two-forms", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-two-forms.log")),
+        ("agy-picks", include_bytes!("../../../tests/fixtures/acp/antigravity-1.6.1-question-form-1.log")),
+        ("agy-other-alone", include_bytes!("../../../tests/fixtures/acp/antigravity-1.6.1-question-form-2.log")),
+        ("agy-pick-and-other", include_bytes!("../../../tests/fixtures/acp/antigravity-1.6.1-question-form-3.log")),
     ];
 
     /// The capture `elicitation-<name>`.

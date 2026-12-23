@@ -215,7 +215,7 @@ These check the fixes for the problems reported in round 2. Build the branch `fi
 
 ## 7. The agent's plan (agents-plans)
 
-Build the branch `feat/agents-plans`, then run the throwaway build as in Setup (`scripts/run-throwaway.sh` on Linux, `scripts/run-throwaway.ps1` on Windows). The e2e cases `agent-plan-*` cover the line, its items, the dismissal and its return, a relaunch and `plan_details` with a fake agent; these need a real pointer and real agents. The captures (design.md decision 13) show that only Claude and Copilot send a plan, and only when asked to keep a task list; Codex sends none, and Antigravity keeps its steps in its own `update_steps` tool row.
+Build the branch `feat/agents-plans`, then run the throwaway build as in Setup (`scripts/run-throwaway.sh` on Linux, `scripts/run-throwaway.ps1` on Windows). The e2e cases `agent-plan-*` cover the line, its items, the dismissal and its return, a relaunch and `plan_details` with a fake agent; these need a real pointer and real agents. The captures (design.md decision 13) show that only Claude and Copilot send a plan, and only when asked to keep a task list; Codex sends none, and Antigravity keeps its steps in its own `update_steps` tool call, which Brindle shows as the plan (`agents-antigravity-steps`).
 
 - [ ] **A real agent's plan.** Give Claude or Copilot a task of several steps (read a file, change two functions, run the tests) and ask it to keep a task list.
   - A line above the prompt input reads `N of M` and the step in progress, and moves from step to step as the agent works.

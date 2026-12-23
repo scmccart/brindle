@@ -632,6 +632,9 @@ impl Step<'_> {
     /// to say, and ignored.
     pub(super) fn child_update(&mut self, thread: ThreadId, update: Update) {
         let child = Thread::Child(thread);
+        if self.steps_update(child, &update) {
+            return;
+        }
         match update {
             // The person never writes to a subagent: its user-side text is
             // what its parent sent it, live or replayed (B7).
@@ -1754,6 +1757,28 @@ mod tests {
         }
         let log = agent.s.children.log(ThreadId(1)).expect("a log");
         assert!(log.book.outputs.len() <= MAX_CHILD_OPEN_OUTPUTS, "{:?}", log.book.outputs.keys());
+    }
+
+    /// `agents-antigravity-steps`: a subagent's `update_steps` is a plan
+    /// of its log, where its ACP plan would be, and has no row.
+    #[test]
+    fn a_subagents_update_steps_is_a_plan_of_its_log_and_has_no_row() {
+        let mut agent = Agent::antigravity();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "Planner", None)));
+        let call = |id: &str, list: Value| {
+            json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": "update_steps", "status": "in_progress",
+                "kind": "other", "title": "Run update_steps", "rawInput": {"steps": list}})
+        };
+        let two = json!([{"title": "Read it", "status": "in_progress"}, {"title": "Fix it", "status": "pending"}]);
+        agent.feed(&on("c1", call("t1", two)));
+        let log = child_log(&agent, 1);
+        assert_eq!(log.plans().len(), 1);
+        assert_eq!(log.plans()[0].id, super::super::plans::STEPS_PLAN);
+        assert!(log.entries().all(|(_, entry)| !matches!(entry, Entry::Tool { .. })));
+        assert!(agent.s.transcript.plans().is_empty(), "not the main log's");
+        agent.feed(&on("c1", call("t2", json!([]))));
+        assert!(child_log(&agent, 1).plans().is_empty());
     }
 
     #[test]
