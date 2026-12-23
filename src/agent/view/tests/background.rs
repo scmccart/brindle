@@ -483,6 +483,7 @@ fn ask_event(thread: u32, entry: u64, title: &str) -> Event {
             call: Some("call_x".into()),
             title: title.into(),
             description: None,
+            asks: None,
             options: vec![
                 PermissionOption { id: "reject-once".into(), name: "Reject".into(), kind: PermissionKind::RejectOnce },
                 PermissionOption { id: "allow-once".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce },

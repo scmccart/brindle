@@ -50,6 +50,7 @@ pub(crate) fn permission() -> Entry {
         call: Some("call_1".into()),
         title: "Write notes.md".into(),
         description: None,
+        asks: None,
         options: vec![
             PermissionOption {
                 id: "allow-once".into(),

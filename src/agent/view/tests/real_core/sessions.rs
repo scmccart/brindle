@@ -369,6 +369,49 @@ fn a_stop_holds_the_waiting_prompt_and_its_rows_buttons_send_or_discard_it() {
     real.stop();
 }
 
+/// The held row shows at the stop, before the agent has answered it (issue
+/// #346): a Send again pressed in between isn't undone by that answer, and
+/// the prompt goes once the turn has ended.
+#[test]
+fn a_held_prompt_sent_again_before_the_agent_answers_the_stop_is_sent_at_the_turns_end() {
+    let Some(mut real) = Real::new("stop-send", Some("one"), None, |files| {
+        let mut steps = ready_script(files);
+        steps.extend([
+            "expect session/prompt".into(),
+            "expect session/cancel".into(),
+            wait_file(&files.gate("cancelled")),
+            stop("cancelled"),
+            "expect session/prompt".into(),
+            wait_file(&files.gate("never")),
+        ]);
+        steps
+    }) else {
+        return;
+    };
+    real.until(&[WORKING]);
+    real.cx.simulate_input("two");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&["--- queued waiting \"two\""]);
+    real.cx.simulate_input("draft");
+    real.cx.simulate_keystrokes("escape");
+    real.until(&["turn=cancelling", "--- queued held reason=cancelled resend=yes \"two\""]);
+    real.cx.simulate_keystrokes("tab enter");
+    real.until_that("the held prompt taken again", |dump| !dump.contains("--- queued held"));
+    assert_eq!(real.prompts_sent(), ["one"], "not before the turn has ended");
+    real.open("cancelled");
+    // The prompt's row, since the zone reads as working while the turn stops
+    // too, and the agent can have the prompt before the zone hears of it.
+    let record = real.files.received();
+    let dump = real.until_that("the held prompt sent", |dump| {
+        dump.contains("user \"two\"") && dump.contains(WORKING) && prompts_in(&record).len() == 2
+    });
+    assert_eq!(entries(&dump), ["user \"one\"", "user \"two\""], "{dump}");
+    assert_eq!(real.prompts_sent(), ["one", "two"]);
+    assert_eq!(real.focused(), "prompt", "the row's button gave the focus back");
+    assert_eq!(real.draft(), "draft", "the input untouched");
+    real.stop();
+}
+
 /// `agent-queue`'s `restore` run, its client half (the relaunch's is held
 /// by `agent-quit-restore`): a prompt held by a stop reads held again when
 /// a second client attaches the session after the zone let it go as a

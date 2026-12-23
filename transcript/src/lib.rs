@@ -80,6 +80,7 @@ use std::collections::VecDeque;
 
 mod background;
 mod billing;
+mod blank;
 mod cut;
 mod event;
 mod fold;
@@ -94,8 +95,9 @@ mod fuzz;
 #[cfg(test)]
 mod harness;
 
+pub use blank::draws_blank;
 pub use event::{
-    AgentState, AgentTurn, StartStage, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
+    AgentState, AgentTurn, Asked, AskedCommand, AskedDir, AskedRun, StartStage, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
     MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
     CALL_LIMIT, Citation, MAX_CITATIONS, OptionDefault, ContentBudget, ContextUsage, Continuation, Conversation, Cost, DecodeError, DiffLine,
     ENTRY_FRAMING, Entry, EntryId, Event, Exit, FileChange, FileOp, HUNK_FRAMING, HoldReason, Hunk,

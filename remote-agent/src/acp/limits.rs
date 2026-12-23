@@ -31,7 +31,7 @@
 //! | `Suggested` | a [`MAX_SUGGESTION`] prediction | [`SUGGESTED_EVENT`] |
 //! | `ToolItems` | items of at most T of `wire_len` together, or one larger item alone (at most [`LARGEST_ITEM`]) | [`TOOL_ITEMS_EVENT`] |
 //! | `ToolOutput` | a piece or the filter's held line, a [`SIGNAL_RESERVE`] name | 2T + 128 + F |
-//! | `Added` of a permission | call, title, an AIR description of [`FIELD_LIMIT`], [`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
+//! | `Added` of a permission | call, title, an AIR description and a command of [`FIELD_LIMIT`], its [`MAX_PATH`] directory, a raw input of [`RAW_LIMIT`],[`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
 //! | `Answered` | an option id | 2 × [`MAX_PERMISSION_ID`] + F |
 //! | `Added` of a question (`agents-form-elicitation`, decision 6) | the entry measured within [`FORM_LIMIT`] (call, message of [`MAX_FORM_MESSAGE`], [`MAX_FORM_FIELDS`] fields of a [`MAX_FORM_KEY`] key, [`MAX_FORM_TITLE`] titles, [`MAX_FORM_DESCRIPTION`] descriptions, a [`MAX_FORM_PATTERN`] pattern, [`MAX_FORM_CHOICES`] options of a [`MAX_CHOICE_VALUE`] value and a [`MAX_FORM_PREVIEW`] preview), and in a replay its outcome: choice values within the form's encoding again, a [`MAX_ANSWER_TEXT`] typed value and its key a field | [`QUESTION_EVENT`] |
 //! | `Replied` | an outcome as above | [`REPLIED_EVENT`] |
@@ -438,10 +438,12 @@ pub const LARGEST_ITEM: usize = ITEM_LIMIT + FIELD_LIMIT + MAX_PATH + SIGNAL_RES
 pub const TOOL_ITEMS_EVENT: usize = 2 * LARGEST_ITEM + MAX_ITEMS * 192 + EVENT_FIELDS;
 
 /// The most a permission's `Added` encodes to: its call, title and AIR
-/// description, its options, and (in a replay) the option chosen.
+/// description, what it asked (a command with its directory and two marks,
+/// and a raw input), its options, and (in a replay) the option chosen.
 pub const PERMISSION_EVENT: usize = 2 * FIELD_LIMIT
     + 2 * FIELD_LIMIT
     + 2 * FIELD_LIMIT
+    + (2 * FIELD_LIMIT + 2 * MAX_PATH + 2 * RAW_LIMIT + 128)
     + MAX_PERMISSION_OPTIONS * (2 * MAX_PERMISSION_ID + 2 * MAX_PERMISSION_NAME + 48)
     + 2 * MAX_PERMISSION_ID
     + 48
@@ -1002,6 +1004,19 @@ mod tests {
         assert!(event.encoded_len() <= GOAL_EVENT, "{}", event.encoded_len());
     }
 
+    /// What a request asked, at every bound (`agents-permission-command`).
+    fn largest_asked() -> brindle_transcript::Asked {
+        use brindle_transcript::{Asked, AskedCommand, AskedDir, AskedRun};
+        Asked {
+            run: Some(AskedRun::Command(AskedCommand {
+                text: quotes(FIELD_LIMIT),
+                cwd: Some(AskedDir { path: quotes(MAX_PATH), session: true }),
+                cut: true,
+            })),
+            input: Some(quotes(RAW_LIMIT)),
+        }
+    }
+
     /// `agents-breadcrumb-menus`, decisions 4 and 5: a request at every
     /// bound with a call cut to [`ASKED_CALL`] is one event, and an entry
     /// cut to a full log's mark is one, whatever it was.
@@ -1012,6 +1027,7 @@ mod tests {
             call: Some(quotes(FIELD_LIMIT)),
             title: quotes(FIELD_LIMIT),
             description: Some(quotes(FIELD_LIMIT)),
+            asks: Some(largest_asked()),
             options: (0..MAX_PERMISSION_OPTIONS)
                 .map(|_| PermissionOption {
                     id: quotes(MAX_PERMISSION_ID),
@@ -1595,6 +1611,7 @@ mod tests {
                     call: Some(field.clone()),
                     title: field.clone(),
                     description: Some(field.clone()),
+                    asks: Some(largest_asked()),
                     options,
                     outcome: Some(PermissionOutcome::Selected { option: quotes(MAX_PERMISSION_ID) }),
                 },
@@ -1909,6 +1926,7 @@ mod tests {
                 call: None,
                 title: String::new(),
                 description: None,
+                asks: None,
                 options: Vec::new(),
                 outcome: Some(PermissionOutcome::Cancelled),
             },
@@ -2163,7 +2181,10 @@ mod tests {
                     })
                     .collect();
                 Move::Line(line(json!({"jsonrpc": "2.0", "id": format!("p{asked}"), "method": "session/request_permission",
-                    "params": {"sessionId": "s1", "toolCall": {"toolCallId": call, "title": rng.sized(100 * 1024)},
+                    "params": {"sessionId": "s1", "toolCall": {"toolCallId": call, "title": rng.sized(100 * 1024),
+                            // Past both bounds; no draw, which would move
+                            // every later one.
+                            "rawInput": {"command": quotes(FIELD_LIMIT + 100), "cwd": quotes(2 * MAX_PATH)}},
                         "options": options}})))
             }
             8 | 9 => match prompt {

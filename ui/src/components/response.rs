@@ -141,12 +141,15 @@ pub enum Task {
 /// text. Built once by [`Code::new`], which keeps the text as shown (without
 /// the one line break that ends its last line, which would draw an empty
 /// line) and whether that break was there, so a render clones the shown
-/// text and a copy gives the whole text back: the two can't disagree.
+/// text and a copy gives the whole text back: the two can't disagree, but
+/// where the owner says how the text is drawn ([`Code::drawn_as`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Code {
     label: Option<SharedString>,
     shown: SharedString,
     ends_in_break: bool,
+    /// The text copied, when it isn't the one drawn.
+    copied: Option<SharedString>,
 }
 
 impl Code {
@@ -155,7 +158,16 @@ impl Code {
         if ends_in_break {
             text.pop();
         }
-        Self { label, shown: text.into(), ends_in_break }
+        Self { label, shown: text.into(), ends_in_break, copied: None }
+    }
+
+    /// `text` drawn as `shown`, such as with its invisible characters
+    /// written out: a copy gives `text`.
+    pub fn drawn_as(label: Option<SharedString>, text: String, shown: String) -> Self {
+        if text == shown || text.strip_suffix('\n') == Some(shown.as_str()) {
+            return Self::new(label, text);
+        }
+        Self { copied: Some(text.into()), ..Self::new(label, shown) }
     }
 
     /// Its label, when it has one.
@@ -170,6 +182,9 @@ impl Code {
 
     /// The text copied: the whole text, its last line break included.
     pub fn copy_text(&self) -> String {
+        if let Some(copied) = &self.copied {
+            return copied.to_string();
+        }
         let mut text = String::with_capacity(self.shown.len() + 1);
         text.push_str(&self.shown);
         if self.ends_in_break {

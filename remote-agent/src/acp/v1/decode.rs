@@ -74,13 +74,13 @@ use agent_client_protocol_schema::v1 as acp;
 use brindle_remote_protocol::serde_json::{self, Map, Value};
 use brindle_transcript::{
     CompactionStatus, ContextUsage, Exit, Location, LoginKind, LoginMethod, OptionCategory, OptionChoice, OptionControl,
-    PermissionKind, RAW_LIMIT, SessionOption, SlashCommand, StopReason, ToolKind, ToolStatus, clean,
+    MAX_PATH, PermissionKind, RAW_LIMIT, SessionOption, SlashCommand, StopReason, ToolKind, ToolStatus, clean,
 };
 
 use crate::acp::air::{self, AgentAir, AirRecord, CommandAction};
 use brindle_transcript::SetsOption;
 use crate::acp::envelope::{BadParams, Id, RpcError};
-use crate::acp::limits::{MAX_CITATION_TEXT, MAX_CITATION_URI, MAX_CURSOR_ID};
+use crate::acp::limits::{FIELD_LIMIT, MAX_CITATION_TEXT, MAX_CITATION_URI, MAX_CURSOR_ID};
 use crate::acp::limits::{MAX_QUOTA, MAX_QUOTA_METERS, MAX_QUOTA_POOLS, MAX_QUOTA_TEXT};
 use crate::acp::forms::QuotaRead;
 use crate::usage::bounded;
@@ -108,6 +108,7 @@ use crate::acp::forms::PlanChange;
 use crate::acp::forms::{BackgroundKind, ProgressForm, SpawnForm, Steered, StopAnswer, TaskForm};
 use brindle_transcript::{ChildEnd, TaskKind, TaskState};
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
+use crate::acp::forms::{CommandForm, InputCommand};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
 
 pub fn request_kind(method: &str) -> RequestKind {
@@ -1948,6 +1949,7 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
     }
     let input = taken.remove("rawInput");
     detail.plan_file = input.as_ref().and_then(air::plan_file);
+    detail.command = input.as_ref().map_or(InputCommand::Absent, command);
     detail.steps = update_steps(taken.remove("name").as_ref(), input.as_ref());
     detail.input = raw(input);
     detail.result = raw(taken.remove("rawOutput"));
@@ -1961,6 +1963,59 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
         detail.parent = air::parent_tool_use(meta);
     }
     detail
+}
+
+/// The names agents give a command's text in `rawInput`: `command` is
+/// Codex's, Claude's and Copilot's, `CommandLine` Antigravity's (the
+/// captures of every agent's permission requests).
+const COMMAND_KEYS: [&str; 2] = ["command", "CommandLine"];
+
+/// The names that say a field is a command, in lower case without `_` or
+/// `-`: [`COMMAND_KEYS`], which are read, and others no captured agent
+/// uses, which only say that one is there.
+const COMMAND_LIKE: [&str; 6] = ["command", "commandline", "cmd", "argv", "script", "shellcommand"];
+
+/// What a `rawInput` says it runs (OpenSpec change
+/// `agents-permission-command`, decision 1): the string under one of
+/// [`COMMAND_KEYS`], when it isn't blank and no other field is like a
+/// command, with its `cwd`. A list of arguments isn't read: joining it
+/// would make up its quoting. Copilot's `commands` lists the programs its
+/// `command` runs, so it counts only alone.
+fn command(input: &Value) -> InputCommand {
+    let fields = match input {
+        Value::Null => return InputCommand::Absent,
+        Value::Object(fields) => fields,
+        Value::String(_) | Value::Array(_) | Value::Bool(_) | Value::Number(_) => return InputCommand::Unnamed,
+    };
+    let like = |key: &str| {
+        let key = key.to_lowercase().replace(['_', '-'], "");
+        COMMAND_LIKE.contains(&key.as_str())
+    };
+    let mut named = fields.iter().filter(|(key, _)| like(key));
+    let (key, value) = match (named.next(), named.next()) {
+        (Some(field), None) => field,
+        (Some(_), Some(_)) => return InputCommand::Unread,
+        (None, _) if fields.contains_key("commands") => return InputCommand::Unread,
+        (None, _) => return InputCommand::Absent,
+    };
+    // A little past the reducer's bounds, so it can tell one that was cut
+    // and a huge one costs no more (`agents-event-bounds` decision 5).
+    let text = |value: &Value, limit: usize| {
+        value.as_str().filter(|text| !text.trim().is_empty()).map(|text| within(text, limit + 4).to_owned())
+    };
+    match text(value, FIELD_LIMIT).filter(|_| COMMAND_KEYS.contains(&key.as_str())) {
+        Some(line) => InputCommand::Read(CommandForm {
+            text: line,
+            cwd: fields.get("cwd").and_then(|cwd| text(cwd, MAX_PATH)),
+        }),
+        None => InputCommand::Unread,
+    }
+}
+
+/// [`command`] of a raw input kept as text ([`raw`] made it from the
+/// `rawInput`). One that was a string, or was cut, no longer reads.
+pub fn command_in(input: &str) -> InputCommand {
+    serde_json::from_str(input).map_or(InputCommand::Unnamed, |input| command(&input))
 }
 
 /// Antigravity's `update_steps` (OpenSpec change
@@ -6247,6 +6302,7 @@ pub(crate) mod tests {
             kind: Patch::Set(ToolKind::Edit),
             status: Patch::Set(ToolStatus::InProgress),
             detail: ToolDetail {
+                command: InputCommand::Absent,
                 content: Patch::Set(vec![
                     ToolItemForm::Content(Content::Text("plan".into())),
                     ToolItemForm::RawDiff {
@@ -6353,6 +6409,97 @@ pub(crate) mod tests {
                 ],
                 presentation: AirRecord::Absent,
             })
+        );
+    }
+
+    // --- a request's command (`agents-permission-command`) ---------------
+
+    /// Each agent's captured requests: a command's is read from the field
+    /// that agent names it in, whatever its title, and an edit's, a read's
+    /// and a plan's have none.
+    #[test]
+    fn each_agents_captured_requests_name_their_command() {
+        let asked = |bytes: &[u8]| -> Vec<(String, InputCommand)> {
+            decode_capture(bytes)
+                .1
+                .into_iter()
+                .filter_map(|decoded| match decoded {
+                    Ok(Decoded::Permission(request)) => request.call,
+                    Ok(_) | Err(_) => None,
+                })
+                .map(|call| (call.title.value().cloned().unwrap_or_default(), call.detail.command))
+                .collect()
+        };
+        // Codex wraps the command in its shell, and names the directory.
+        let codex = asked(include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-goal-codex.log"));
+        assert_eq!(codex.len(), 4);
+        for (title, command) in &codex {
+            let InputCommand::Read(command) = command else { panic!("{title}: {command:?}") };
+            assert!(command.text.starts_with("\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command '"), "{command:?}");
+            assert!(command.cwd.as_deref().is_some_and(|cwd| cwd.starts_with("C:\\Users\\")), "{command:?}");
+        }
+        // The others' title is the command.
+        for (bytes, count) in [
+            (&include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.119.2-steering.log")[..], 1),
+            (include_bytes!("../../../tests/fixtures/acp/copilot-1.0.127-shared-cwd.log"), 1),
+            (include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-shared-cwd.log"), 2),
+        ] {
+            let requests = asked(bytes);
+            assert_eq!(requests.len(), count);
+            for (title, command) in requests {
+                assert_eq!(command, InputCommand::Read(CommandForm { text: title, cwd: None }));
+            }
+        }
+        // An edit, a read outside the workspace, and plans.
+        for bytes in [
+            &include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-shared-permission.log")[..],
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-plan-stream.log"),
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-plan.log"),
+            include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-attach-link-at-home.log"),
+            include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.16-reject.log"),
+        ] {
+            let requests = asked(bytes);
+            assert!(!requests.is_empty());
+            for (title, command) in requests {
+                assert_eq!(command, InputCommand::Absent, "{title}");
+            }
+        }
+    }
+
+    /// A raw input's command is one string field of a name agents use; one
+    /// that is there in any other form is unread, never joined or guessed;
+    /// and a raw input kept as text reads as it did.
+    #[test]
+    fn a_command_is_a_string_field_of_the_raw_input() {
+        for unnamed in [json!("rm -rf /"), json!(["ls"])] {
+            assert_eq!(command(&unnamed), InputCommand::Unnamed, "{unnamed}");
+        }
+        for unread in [
+            json!({"command": ["bash", "-lc", "ls"]}),
+            json!({"command": "  "}),
+            json!({"command": 7}),
+            json!({"cmd": "ls"}),
+            json!({"shell_command": "ls"}),
+            json!({"argv": ["ls"]}),
+            json!({"commands": ["ls", "rm"]}),
+            json!({"command": "ls", "CommandLine": "rm"}),
+            json!({"command": "ls", "Command": "rm"}),
+        ] {
+            assert_eq!(command(&unread), InputCommand::Unread, "{unread}");
+        }
+        for absent in [json!(null), json!({}), json!({"file_path": "/w/a"}), json!({"timeout": 5})] {
+            assert_eq!(command(&absent), InputCommand::Absent, "{absent}");
+        }
+        let whole = json!({"command": "ls", "cwd": "/w"});
+        let form = CommandForm { text: "ls".into(), cwd: Some("/w".into()) };
+        assert_eq!(command(&whole), InputCommand::Read(form.clone()));
+        assert_eq!(command_in(&pretty_capped(&whole, RAW_CAP).text()), InputCommand::Read(form.clone()));
+        assert_eq!(command_in("{\n  \"command\": \"ls…"), InputCommand::Unnamed, "one that was cut");
+        assert_eq!(command(&json!({"command": "ls", "cwd": 1})), InputCommand::Read(CommandForm { cwd: None, ..form.clone() }));
+        // Copilot's list of the programs beside the command.
+        assert_eq!(
+            command(&json!({"command": "ls", "commands": ["ls"]})),
+            InputCommand::Read(CommandForm { cwd: None, ..form })
         );
     }
 
