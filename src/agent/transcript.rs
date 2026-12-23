@@ -46,7 +46,7 @@ pub use brindle_transcript::PointUse;
 /// conversations, background tasks and the goal (OpenSpec change
 /// `agents-air-background-work`).
 pub use brindle_transcript::{
-    BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
+    Ask, BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
 };
 /// The tests' points; the app reads them inside an [`Entry`].
 #[cfg(test)]

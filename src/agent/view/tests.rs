@@ -2825,9 +2825,13 @@ fn the_breadcrumb_above_the_prompt_says_where_the_session_works() {
     assert_eq!((root.0.as_ref(), root.1.as_ref()), ("~/src/api", full.as_str()));
     assert!(f.cx.debug_bounds("breadcrumb-item-0").is_some(), "drawn while starting");
     f.feed(&[ready()]);
+    // The directory, then the conversation: a page until a subagent starts
+    // (`agents-breadcrumb-menus`, decision 1).
     assert!(f.cx.debug_bounds("breadcrumb-item-0").is_some(), "the directory");
-    assert!(f.cx.debug_bounds("breadcrumb-item-1").is_none(), "the only item");
-    assert!(f.cx.debug_bounds("breadcrumb-separator-0").is_none(), "no separator");
+    assert!(f.cx.debug_bounds("breadcrumb-item-1").is_some(), "the main conversation");
+    assert!(f.cx.debug_bounds("breadcrumb-item-2").is_none(), "no tasks button without a task");
+    assert!(f.cx.debug_bounds("breadcrumb-separator-0").is_some(), "one separator between them");
+    assert!(f.cx.debug_bounds("breadcrumb-separator-1").is_none());
     assert!(f.cx.debug_bounds("prompt-place-text").is_none(), "nothing in the prompt input");
     let (trail, prompt) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-prompt-drop"));
     assert!(trail.bottom() <= prompt.top(), "above the input: {trail:?} {prompt:?}");

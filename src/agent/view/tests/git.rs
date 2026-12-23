@@ -278,10 +278,13 @@ fn the_row_shows_below_the_breadcrumb_with_the_repositorys_name_in_a_subdirector
     assert_eq!(labels.first(), Some(&"brindle"), "{labels:?}");
     assert!(labels.contains(&"main"), "{labels:?}");
     assert_eq!(view.name, "Repository brindle: main, 2 ahead, 5 changed files");
+    // The git badges end the dock's one line (`agents-breadcrumb-menus`).
     let (trail, git, prompt) =
         (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-git"), bounds_of(&mut f, "agent-prompt-drop"));
-    assert!(trail.bottom() <= git.top(), "{trail:?} above {git:?}");
-    assert!(git.bottom() <= prompt.top(), "{git:?} above {prompt:?}");
+    let crumbs = bounds_of(&mut f, "breadcrumb");
+    assert!(trail.top() <= git.top() && git.bottom() <= trail.bottom(), "{git:?} on the line {trail:?}");
+    assert!(crumbs.right() <= git.left(), "after the crumbs: {crumbs:?} {git:?}");
+    assert!(trail.bottom() <= prompt.top(), "{trail:?} above {prompt:?}");
     assert!(f.hit_names().iter().any(|name| name == "git"), "the row is @git");
 }
 
@@ -370,19 +373,19 @@ fn a_narrowed_row_stays_one_line_and_keeps_the_branch() {
     let kept = |f: &mut Fixture| {
         f.settle();
         f.settle();
-        f.view.read_with(f.cx, |view, _| view.git_kept.borrow().clone()).expect("measured")
+        f.view.read_with(f.cx, |view, _| view.line_kept.borrow().clone()).expect("measured").fit.git
     };
     f.cx.simulate_resize(gpui::size(px(640.), px(480.)));
     let wide = kept(&mut f);
-    assert!(wide.kept.iter().all(|kept| *kept), "every badge with room: {wide:?}");
+    assert!(wide.iter().all(|kept| *kept), "every badge with room: {wide:?}");
     let one_line = bounds_of(&mut f, "agent-git").size.height;
 
     f.cx.simulate_resize(gpui::size(px(90.), px(480.)));
     let narrow = kept(&mut f);
     let view = shown(&mut f).expect("a row");
     let branch = view.badges.iter().position(|badge| badge.label == "main").expect("a branch badge");
-    assert!(narrow.kept[branch], "the branch stays: {narrow:?}");
-    assert!(narrow.kept.iter().any(|kept| !kept), "some dropped: {narrow:?}");
+    assert!(narrow[branch], "the branch stays: {narrow:?}");
+    assert!(narrow.iter().any(|kept| !kept), "some dropped: {narrow:?}");
     assert_eq!(bounds_of(&mut f, "agent-git").size.height, one_line, "one line");
 
     f.cx.simulate_resize(gpui::size(px(640.), px(480.)));
@@ -442,7 +445,7 @@ fn a_shown_subagent_keeps_the_same_row_as_the_docks_last() {
     assert!(f.cx.debug_bounds("agent-prompt-drop").is_none(), "no prompt input");
     assert_eq!(shown(&mut f), Some(before), "the same row");
     let (trail, git) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-git"));
-    assert!(trail.bottom() <= git.top(), "{trail:?} above {git:?}");
+    assert!(trail.top() <= git.top() && git.bottom() <= trail.bottom(), "{git:?} on the line {trail:?}");
     let git = git_focus(&mut f);
     assert_eq!(f.view.read_with(f.cx, |view, cx| view.stops(cx)).last(), Some(&git), "the last stop");
 }
@@ -460,13 +463,17 @@ fn the_git_row_appearing_keeps_the_conversations_end_in_view() {
     f.settle();
     assert!(f.cx.debug_bounds("agent-git").is_none(), "no row before the answer");
     let last = bounds_of(&mut f, "agent-part 12-0");
-    assert!(last.bottom() <= bounds_of(&mut f, "agent-trail").top(), "at the end before: {last:?}");
+    let before = bounds_of(&mut f, "agent-trail");
+    assert!(last.bottom() <= before.top(), "at the end before: {last:?}");
 
     answer(&mut f, true, BRINDLE, repo(BRINDLE, "", 5));
     f.settle();
     let (trail, git) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-git"));
     let last = bounds_of(&mut f, "agent-part 12-0");
-    assert!(trail.bottom() <= git.top(), "the row came: {trail:?} above {git:?}");
+    assert!(trail.top() <= git.top() && git.bottom() <= trail.bottom(), "the row came on the line: {git:?} in {trail:?}");
+    // The line is one row whether or not git has badges: nothing above it
+    // moves, and the conversation never jumps when they arrive.
+    assert_eq!(trail, before, "the line didn't move or change size");
     assert!(last.bottom() <= trail.top(), "the end still in view: {last:?} above the dock at {trail:?}");
 }
 

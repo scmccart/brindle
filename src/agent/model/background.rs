@@ -1,27 +1,36 @@
-//! The background-work menu at the end of an agent zone's breadcrumb row
-//! (OpenSpec change `agents-air-background-work`, decision 9): one
-//! dropdown, a group for the conversations (the main one and each
-//! subagent) and one for the background tasks, each conversation that
-//! waits on the person marked, and the trigger saying what runs. No item
-//! stops all background work (the user's answer to open question 5).
+//! The conversation and tasks items of an agent zone's one dock line, and
+//! their two menus (OpenSpec change `agents-breadcrumb-menus`, decisions 1
+//! and 2): [`dock_line`] says what the line holds after the directory,
+//! [`conversation_menu`] lists the conversations (the main one and each
+//! subagent under its parent), [`tasks_menu`] the tasks under a heading per
+//! owning conversation, each conversation that waits on the person marked.
+//! No item stops all background work (the user's answer to open question 5
+//! of `agents-air-background-work`).
 //!
 //! A whole pure module (`fcis R1`–`R3`): plain values in and out.
 
 use brindle_ui::{ItemKey, MenuEntry, MenuItem};
 
-use crate::agent::transcript::{BackgroundTask, Child, ChildEnd, ChildState, TaskKind, TaskState, ThreadId};
+use crate::agent::transcript::{Ask, BackgroundTask, Child, ChildEnd, ChildState, TaskKind, ThreadId};
 
-use super::children::{Shown, depth, waits};
+use super::children::{Shown, tree, waits};
 
 /// The mark of a conversation that waits on the person (G21's slot).
 pub const WAITING_MARK: &str = "Waiting for approval";
 
-/// The main conversation's row in the menu, and the trail's first crumb in
-/// a zone with no directory.
+/// The conversation item's words for the main conversation, and its row in
+/// both menus.
 pub const MAIN_CONVERSATION: &str = "Main conversation";
 
-/// The trigger's words when nothing runs or waits.
-pub const NOTHING_RUNS: &str = "Background work";
+/// The conversation menu's heading over the subagents.
+pub const SUBAGENTS: &str = "Subagents";
+
+/// The badge on the conversation item while a request waits that the shown
+/// conversation doesn't show (gap G26).
+pub const WAITING_BADGE: &str = "waiting";
+
+/// The tasks item's words when every task held has ended.
+pub const TASKS: &str = "Tasks";
 
 /// What choosing a menu item does: show a conversation, or open a task's
 /// sheet (decision 10).
@@ -54,12 +63,38 @@ impl BackgroundChoice {
     }
 }
 
-/// One row of the menu, and how deep it sits: a subagent one more than the
-/// subagent it was started under; everything else 0.
+/// The conversation item of the dock's line (decision 1): always there.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackgroundRow {
-    pub entry: MenuEntry,
-    pub depth: usize,
+pub struct ConversationItem {
+    /// `Main conversation`, or the shown subagent's name.
+    pub label: String,
+    /// Whether it opens a menu: while the session holds a subagent.
+    pub menu: bool,
+    /// Whether a permission request is pending that the shown conversation
+    /// doesn't show: the `waiting` badge (decision 4). With the main
+    /// conversation shown it never is, since every request shows there.
+    pub waiting: bool,
+}
+
+/// The tasks item of the dock's line (decision 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TasksItem {
+    /// How many tasks run or are paused.
+    pub running: usize,
+    /// `1 task`, `2 tasks`, or `Tasks` when every held one has ended.
+    pub words: String,
+    /// The words in a narrow zone: `2`, and `Tasks` as it was.
+    pub short: String,
+}
+
+/// What the dock's line holds after the directory and before the git
+/// badges (decision 1), in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockLine {
+    pub conversation: ConversationItem,
+    /// None while the session has never had a task but the agent's own
+    /// turn.
+    pub tasks: Option<TasksItem>,
 }
 
 /// A subagent's state, as its row says it.
@@ -86,88 +121,120 @@ pub fn listed(task: &BackgroundTask) -> bool {
     }
 }
 
-/// The menu (decision 9): under `Conversations`, the main conversation and
-/// each subagent in the order they started, the shown one checked, a
-/// nested one's parent named; under `Background tasks`, each task but the
-/// agent's own turn, its state and kind, then its summary or description.
-/// A conversation not shown that holds a pending permission request is
-/// marked `Waiting for approval` (`main_waits` for the main one). A group
-/// with nothing in it isn't drawn, nor the conversations with no subagent.
-pub fn background_menu(children: &[Child], tasks: &[BackgroundTask], shown: Shown, main_waits: bool) -> Vec<BackgroundRow> {
-    let mut rows = Vec::new();
-    let row = |entry| BackgroundRow { entry, depth: 0 };
-    if !children.is_empty() {
-        rows.push(row(MenuEntry::Label("Conversations".into())));
-        let mut main =
-            MenuItem::new(MAIN_CONVERSATION).key(BackgroundChoice::Conversation(Shown::Main).key()).checked(shown == Shown::Main);
-        if main_waits && shown != Shown::Main {
-            main = main.mark(WAITING_MARK);
+/// The subagents whose conversation holds a pending permission request: the
+/// ones the server says are blocked, and the ones a request in the main
+/// conversation names (decision 4), each once, in the order they are held.
+pub fn waiting_threads(children: &[Child], asks: &[Ask]) -> Vec<ThreadId> {
+    children.iter().filter(|child| waits(child) || asks.iter().any(|ask| ask.thread == child.thread)).map(|child| child.thread).collect()
+}
+
+/// `N task` or `N tasks`.
+fn counted(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "task" } else { "tasks" })
+}
+
+/// What the dock's line holds after the directory (decision 1), `shown` the
+/// conversation on screen, `main_waits` whether the main conversation holds
+/// a pending request of its own, and `waiting` the subagents that do
+/// ([`waiting_threads`]).
+///
+/// The conversation item always is: `Main conversation` or the shown
+/// subagent's name, a menu while the session holds a subagent, badged while
+/// a request waits that isn't on screen. The tasks item reads how many run
+/// or are paused, or `Tasks` when none does, and is absent with no task but
+/// the agent's own turn.
+pub fn dock_line(
+    children: &[Child],
+    tasks: &[BackgroundTask],
+    shown: Shown,
+    main_waits: bool,
+    waiting: &[ThreadId],
+) -> DockLine {
+    let label = match shown {
+        Shown::Main => MAIN_CONVERSATION.to_string(),
+        Shown::Child(thread) => {
+            children.iter().find(|child| child.thread == thread).map_or_else(|| MAIN_CONVERSATION.to_string(), |child| child.name.clone())
         }
-        rows.push(row(MenuEntry::Item(main)));
-        for child in children {
-            let own = Shown::Child(child.thread);
-            let mut description = child_state_word(&child.state).to_string();
-            if let Some(parent) = child.parent.and_then(|parent| children.iter().find(|other| other.thread == parent)) {
-                description.push_str(&format!(" · from {}", parent.name));
-            }
-            let mut item = MenuItem::new(child.name.clone())
-                .key(BackgroundChoice::Conversation(own).key())
-                .description(description)
-                .checked(shown == own);
-            if waits(child) && shown != own {
-                item = item.mark(WAITING_MARK);
-            }
-            rows.push(BackgroundRow { entry: MenuEntry::Item(item), depth: depth(children, child.thread) });
-        }
-    }
+    };
+    // With the main conversation on screen, every request shows there: a
+    // subagent's as well.
+    let elsewhere = match shown {
+        Shown::Main => false,
+        Shown::Child(shown) => main_waits || waiting.iter().any(|thread| *thread != shown),
+    };
     let listed: Vec<&BackgroundTask> = tasks.iter().filter(|task| listed(task)).collect();
-    if !listed.is_empty() {
-        if !rows.is_empty() {
-            rows.push(row(MenuEntry::Separator));
+    let running = listed.iter().filter(|task| task.state.is_live()).count();
+    let tasks = (!listed.is_empty()).then(|| match running {
+        0 => TasksItem { running, words: TASKS.to_string(), short: TASKS.to_string() },
+        running => TasksItem { running, words: counted(running), short: running.to_string() },
+    });
+    DockLine { conversation: ConversationItem { label, menu: !children.is_empty(), waiting: elsewhere }, tasks }
+}
+
+/// The conversation menu (decision 2): `Main conversation`, then under
+/// `Subagents` each subagent below its parent in the order they started,
+/// indented by depth, each with its state, the shown one checked. A
+/// conversation not shown that holds a pending request says `Waiting for
+/// approval` (`main_waits` for the main one, `waiting` for the subagents).
+pub fn conversation_menu(children: &[Child], shown: Shown, main_waits: bool, waiting: &[ThreadId]) -> Vec<MenuEntry> {
+    let mut main = MenuItem::new(MAIN_CONVERSATION).key(BackgroundChoice::Conversation(Shown::Main).key()).checked(shown == Shown::Main);
+    if main_waits && shown != Shown::Main {
+        main = main.mark(WAITING_MARK);
+    }
+    let mut rows = vec![MenuEntry::Item(main)];
+    if children.is_empty() {
+        return rows;
+    }
+    rows.push(MenuEntry::Label(SUBAGENTS.into()));
+    for (child, depth) in tree(children) {
+        let own = Shown::Child(child.thread);
+        let mut item = MenuItem::new(child.name.clone())
+            .key(BackgroundChoice::Conversation(own).key())
+            .description(child_state_word(&child.state).to_string())
+            .indent(depth)
+            .checked(shown == own);
+        if waiting.contains(&child.thread) && shown != own {
+            item = item.mark(WAITING_MARK);
         }
-        rows.push(row(MenuEntry::Label("Background tasks".into())));
-        for task in listed {
+        rows.push(MenuEntry::Item(item));
+    }
+    rows
+}
+
+/// The tasks menu (decision 2): a heading per owning conversation, the main
+/// one first and then each subagent in the conversation menu's order, over
+/// its tasks in the order the agent published them, each with its state and
+/// kind, then its summary or description. A task whose owner isn't held
+/// goes under `Main conversation`; the agent's own turn isn't listed; a
+/// conversation with no task has no heading.
+pub fn tasks_menu(children: &[Child], tasks: &[BackgroundTask]) -> Vec<MenuEntry> {
+    let owner = |task: &BackgroundTask| match task.thread {
+        Some(thread) if children.iter().any(|child| child.thread == thread) => Shown::Child(thread),
+        Some(_) | None => Shown::Main,
+    };
+    let listed: Vec<&BackgroundTask> = tasks.iter().filter(|task| listed(task)).collect();
+    let mut owners: Vec<(Shown, &str)> = vec![(Shown::Main, MAIN_CONVERSATION)];
+    owners.extend(tree(children).into_iter().map(|(child, _)| (Shown::Child(child.thread), child.name.as_str())));
+    let mut rows: Vec<MenuEntry> = Vec::new();
+    for (own, name) in owners {
+        let held: Vec<&&BackgroundTask> = listed.iter().filter(|task| owner(task) == own).collect();
+        if held.is_empty() {
+            continue;
+        }
+        if !rows.is_empty() {
+            rows.push(MenuEntry::Separator);
+        }
+        rows.push(MenuEntry::Label(name.to_string().into()));
+        for task in held {
             let mut description = format!("{} · {}", task.state.name(), task.kind.name());
             if let Some(more) = task.summary.as_ref().or(task.description.as_ref()).filter(|more| !more.trim().is_empty()) {
                 description.push_str(&format!(" · {more}"));
             }
             let item = MenuItem::new(task.name.clone()).key(BackgroundChoice::Task(task.id.clone()).key()).description(description);
-            rows.push(row(MenuEntry::Item(item)));
+            rows.push(MenuEntry::Item(item));
         }
     }
     rows
-}
-
-/// `N thing` or `N things`.
-fn counted(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
-
-/// The menu's trigger (decision 9), or `None` while the session holds no
-/// subagent and no task but the agent's own turn, when the row has no
-/// menu: first how many conversations not shown wait on the person (`1
-/// waiting for approval`); else what runs (`2 subagents running`, `1 task
-/// running`, `1 subagent, 2 tasks running`); else `Background work`.
-pub fn background_trigger(children: &[Child], tasks: &[BackgroundTask], shown: Shown, main_waits: bool) -> Option<String> {
-    let listed: Vec<&BackgroundTask> = tasks.iter().filter(|task| listed(task)).collect();
-    if children.is_empty() && listed.is_empty() {
-        return None;
-    }
-    let waiting = usize::from(main_waits && shown != Shown::Main)
-        + children.iter().filter(|child| waits(child) && shown != Shown::Child(child.thread)).count();
-    if waiting > 0 {
-        return Some(format!("{waiting} waiting for approval"));
-    }
-    let subagents = children.iter().filter(|child| child.state.is_live()).count();
-    let running = listed.iter().filter(|task| task.state == TaskState::Running).count();
-    Some(match (subagents, running) {
-        (0, 0) => NOTHING_RUNS.to_string(),
-        (subagents, 0) => format!("{} running", counted(subagents, "subagent", "subagents")),
-        (0, running) => format!("{} running", counted(running, "task", "tasks")),
-        (subagents, running) => {
-            format!("{}, {} running", counted(subagents, "subagent", "subagents"), counted(running, "task", "tasks"))
-        }
-    })
 }
 
 /// The Stop Background Task… palette's title (decision 10).
@@ -210,9 +277,74 @@ pub struct BackgroundActions {
     pub clear_goal: bool,
 }
 
+/// The directory's label cut to its last part, `…/last` (decision 3, step
+/// 6): `~/src/brindle` is `…/brindle`, `host:~/src/api` is `…/api`, a label
+/// of one part is itself, and the root is itself.
+pub fn short_dir(label: &str) -> String {
+    let trimmed = label.trim_end_matches(['/', '\\']);
+    match trimmed.rsplit_once(['/', '\\']) {
+        Some((_, last)) if !last.is_empty() => format!("…/{last}"),
+        Some(_) | None => label.to_string(),
+    }
+}
+
+/// `text` cut to the longest prefix, in characters, that with an ellipsis
+/// after it `fits` (decision 3, steps 8 and 9): the text itself while it
+/// fits, and the ellipsis alone when no prefix does. `fits` is asked of
+/// the whole candidate, so a width measured by the text system is exact for
+/// right-to-left and combined text; the search asks it about
+/// `log2(characters)` candidates.
+pub fn ellipsize(text: &str, mut fits: impl FnMut(&str) -> bool) -> String {
+    if fits(text) {
+        return text.to_string();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let candidate = |count: usize| format!("{}…", &text[..ends.get(count).copied().unwrap_or(text.len())]);
+    let (mut low, mut high) = (0, ends.len());
+    // The most characters kept whose candidate fits (0 if none).
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        if fits(&candidate(middle)) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    candidate(low)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::transcript::TaskState;
+
+    /// The short directory keeps the last part after an ellipsis; a label
+    /// of one part, the root and a trailing separator are handled.
+    #[test]
+    fn a_short_directory_is_its_last_part() {
+        assert_eq!(short_dir("~/src/brindle"), "…/brindle");
+        assert_eq!(short_dir("host:~/src/api/"), "…/api");
+        assert_eq!(short_dir("C:\\src\\api"), "…/api");
+        assert_eq!(short_dir("~"), "~");
+        assert_eq!(short_dir("/"), "/");
+        assert_eq!(short_dir("api"), "api");
+    }
+
+    /// A label is cut at a character with an ellipsis, as far as it fits,
+    /// whatever its script: whole while it fits, the ellipsis alone at the
+    /// least.
+    #[test]
+    fn a_label_is_cut_to_the_longest_prefix_that_fits() {
+        let width = |text: &str| text.chars().count();
+        let fits = |limit: usize| move |text: &str| width(text) <= limit;
+        assert_eq!(ellipsize("Explore", fits(7)), "Explore");
+        assert_eq!(ellipsize("Explore the code", fits(8)), "Explore…");
+        assert_eq!(ellipsize("Explore the code", fits(1)), "…");
+        assert_eq!(ellipsize("Explore the code", fits(0)), "…", "never fewer than the ellipsis");
+        assert_eq!(ellipsize("", fits(0)), "");
+        assert_eq!(ellipsize("שלום עולם", fits(5)), "שלום…", "right-to-left text is cut in its logical order");
+        assert_eq!(ellipsize("日本語のテキスト", fits(4)), "日本語…");
+    }
 
     /// The Stop Background Task… palette's rows: each stoppable task by
     /// name, its state and kind beside it, in the order given.
@@ -253,16 +385,20 @@ mod tests {
         }
     }
 
+    fn owned(id: &str, thread: u32, state: TaskState) -> BackgroundTask {
+        BackgroundTask { thread: Some(ThreadId(thread)), ..task(id, TaskKind::Shell, state) }
+    }
+
     /// Each row as a line: a label in brackets, a separator as `--`, an
     /// item's label, description, `*` when checked and its mark, indented
     /// by its depth.
-    fn lines(rows: &[BackgroundRow]) -> Vec<String> {
+    fn lines(rows: &[MenuEntry]) -> Vec<String> {
         rows.iter()
-            .map(|row| match &row.entry {
+            .map(|entry| match entry {
                 MenuEntry::Label(label) => format!("[{label}]"),
                 MenuEntry::Separator => "--".into(),
                 MenuEntry::Item(item) => {
-                    let mut line = format!("{}{}", "  ".repeat(row.depth), item.label);
+                    let mut line = format!("{}{}", "  ".repeat(item.indent), item.label);
                     if let Some(description) = &item.description {
                         line.push_str(&format!(" ({description})"));
                     }
@@ -278,93 +414,178 @@ mod tests {
             .collect()
     }
 
-    /// The spec's two subagents: the main conversation checked, each
-    /// subagent with its state, a nested one under its parent's name.
+    fn running(thread: u32, name: &str) -> Child {
+        child(thread, None, name, ChildState::Running)
+    }
+
+    /// No subagent: the conversation item reads `Main conversation` with no
+    /// menu, and the tasks item is absent without a task.
     #[test]
-    fn the_conversations_group_lists_main_and_each_subagent_in_start_order() {
+    fn a_session_with_no_subagents_has_a_plain_conversation_and_no_tasks() {
+        let line = dock_line(&[], &[], Shown::Main, false, &[]);
+        assert_eq!(line.conversation, ConversationItem { label: "Main conversation".into(), menu: false, waiting: false });
+        assert_eq!(line.tasks, None);
+        assert_eq!(lines(&conversation_menu(&[], Shown::Main, false, &[])), ["Main conversation *"]);
+        assert!(tasks_menu(&[], &[]).is_empty());
+    }
+
+    /// With a subagent the item is a menu, naming the shown conversation.
+    #[test]
+    fn the_conversation_item_names_what_is_shown() {
+        let children = [running(1, "Explore")];
+        let main = dock_line(&children, &[], Shown::Main, false, &[]);
+        assert_eq!((main.conversation.label.as_str(), main.conversation.menu), ("Main conversation", true));
+        let own = dock_line(&children, &[], Shown::Child(ThreadId(1)), false, &[]);
+        assert_eq!(own.conversation.label, "Explore");
+    }
+
+    /// The tasks item counts those that run or are paused, and reads `Tasks`
+    /// once every one has ended; the agent's own turn isn't a task here.
+    #[test]
+    fn the_tasks_item_counts_what_runs_or_is_paused() {
+        let shell = |id: &str, state| task(id, TaskKind::Shell, state);
+        let one = dock_line(&[], &[shell("a", TaskState::Running)], Shown::Main, false, &[]);
+        let item = one.tasks.unwrap();
+        assert_eq!((item.words.as_str(), item.short.as_str(), item.running), ("1 task", "1", 1));
+        let two = [shell("a", TaskState::Running), shell("b", TaskState::Paused), shell("c", TaskState::Completed)];
+        let item = dock_line(&[], &two, Shown::Main, false, &[]).tasks.unwrap();
+        assert_eq!((item.words.as_str(), item.short.as_str()), ("2 tasks", "2"), "a paused one counts, an ended one doesn't");
+        let ended = [shell("a", TaskState::Stopped)];
+        let item = dock_line(&[], &ended, Shown::Main, false, &[]).tasks.unwrap();
+        assert_eq!((item.words.as_str(), item.short.as_str(), item.running), ("Tasks", "Tasks", 0));
+        let turn = [task("autonomous-turn-1", TaskKind::Turn, TaskState::Running)];
+        assert_eq!(dock_line(&[], &turn, Shown::Main, true, &[]).tasks, None, "the agent's own turn isn't listed");
+    }
+
+    /// The spec's nesting: a subagent started by another sits under it,
+    /// indented, whatever started in between.
+    #[test]
+    fn the_conversation_menu_lists_each_subagent_under_its_parent() {
         let children = [
-            child(1, None, "Explore", ChildState::Running),
+            running(1, "Explore"),
             child(2, None, "Plan", ChildState::Ended { end: ChildEnd::Completed }),
             child(3, Some(1), "code-reviewer", ChildState::Running),
+            child(4, Some(3), "linter", ChildState::Running),
         ];
         assert_eq!(
-            lines(&background_menu(&children, &[], Shown::Main, false)),
+            lines(&conversation_menu(&children, Shown::Main, false, &[])),
             [
-                "[Conversations]",
                 "Main conversation *",
+                "[Subagents]",
                 "Explore (running)",
+                "  code-reviewer (running)",
+                "    linter (running)",
                 "Plan (completed)",
-                "  code-reviewer (running · from Explore)",
             ]
         );
-        let shown = lines(&background_menu(&children, &[], Shown::Child(ThreadId(3)), false));
-        assert_eq!(shown[1], "Main conversation");
-        assert_eq!(shown[4], "  code-reviewer (running · from Explore) *");
+        let shown = lines(&conversation_menu(&children, Shown::Child(ThreadId(3)), false, &[]));
+        assert_eq!(shown[0], "Main conversation");
+        assert_eq!(shown[3], "  code-reviewer (running) *");
     }
 
-    /// The tasks group: every task but the agent's own turn, its state and
-    /// kind, then its summary or description; after a separator when
-    /// conversations are listed too; and no item stops them all.
+    /// Sixty-four subagents, each started by the one before, are 64 rows:
+    /// none lost, in order, each one deeper.
     #[test]
-    fn the_tasks_group_lists_every_task_but_the_agents_turn() {
-        let mut ping = task("ping", TaskKind::Shell, TaskState::Running);
-        ping.description = Some("ping 127.0.0.1".into());
-        let mut build = task("build", TaskKind::Other { name: "cron".into() }, TaskState::Stopped);
-        build.summary = Some("stopped by user".into());
-        let turn = task("autonomous-turn-1", TaskKind::Turn, TaskState::Running);
-        let tasks = [ping, turn, build];
-        assert_eq!(
-            lines(&background_menu(&[], &tasks, Shown::Main, false)),
-            ["[Background tasks]", "ping (running · shell · ping 127.0.0.1)", "build (stopped · cron · stopped by user)"]
-        );
-        let children = [child(1, None, "Explore", ChildState::Running)];
-        let both = lines(&background_menu(&children, &tasks, Shown::Main, false));
-        assert_eq!(both[3..5], ["--".to_string(), "[Background tasks]".to_string()]);
-        assert!(!both.iter().any(|line| line.contains("Stop")), "no stop of all background work: {both:?}");
-        assert!(background_menu(&[], &[], Shown::Main, false).is_empty());
+    fn a_deep_chain_of_sixty_four_subagents_keeps_every_row() {
+        let children: Vec<Child> =
+            (1..=64).map(|n| child(n, n.checked_sub(1).filter(|parent| *parent > 0), &format!("s{n}"), ChildState::Running)).collect();
+        let rows = conversation_menu(&children, Shown::Main, false, &[]);
+        let items: Vec<&MenuItem> = rows.iter().filter_map(MenuEntry::item).collect();
+        assert_eq!(items.len(), 65);
+        assert_eq!(items[64].label.as_ref() as &str, "s64");
+        assert_eq!(items[64].indent, 63);
     }
 
-    /// Attention: a conversation not shown that waits is marked; the shown
-    /// one isn't, the main conversation included.
+    /// A conversation not shown that waits says so; the shown one doesn't,
+    /// the main conversation included.
     #[test]
     fn a_waiting_conversation_not_shown_is_marked() {
-        let children = [child(1, None, "Explore", ChildState::Blocked), child(2, None, "Plan", ChildState::Running)];
-        let main = lines(&background_menu(&children, &[], Shown::Main, false));
+        let children = [child(1, None, "Explore", ChildState::Blocked), running(2, "Plan")];
+        let waiting = waiting_threads(&children, &[]);
+        assert_eq!(waiting, [ThreadId(1)]);
+        let main = lines(&conversation_menu(&children, Shown::Main, false, &waiting));
         assert_eq!(main[2], "Explore (waiting) !Waiting for approval");
-        let explore = lines(&background_menu(&children, &[], Shown::Child(ThreadId(1)), true));
-        assert_eq!(explore[1], "Main conversation !Waiting for approval");
+        let explore = lines(&conversation_menu(&children, Shown::Child(ThreadId(1)), true, &waiting));
+        assert_eq!(explore[0], "Main conversation !Waiting for approval");
         assert_eq!(explore[2], "Explore (waiting) *", "the shown one isn't marked");
     }
 
-    /// The trigger's words: waiting first, counted; else what runs; else
-    /// `Background work`; and no menu without a subagent or a listed task.
+    /// A request in the main conversation names its subagent, whatever its
+    /// record's state says.
     #[test]
-    fn the_trigger_says_what_waits_first_then_what_runs() {
-        let running = |thread, name| child(thread, None, name, ChildState::Running);
-        let two = [running(1, "Explore"), running(2, "Plan")];
-        assert_eq!(background_trigger(&two, &[], Shown::Main, false).as_deref(), Some("2 subagents running"));
-        let shell = [task("ping", TaskKind::Shell, TaskState::Running)];
-        assert_eq!(background_trigger(&[], &shell, Shown::Main, false).as_deref(), Some("1 task running"));
-        let tasks = [task("a", TaskKind::Shell, TaskState::Running), task("b", TaskKind::Monitor, TaskState::Running)];
-        assert_eq!(background_trigger(&two[..1], &tasks, Shown::Main, false).as_deref(), Some("1 subagent, 2 tasks running"));
-        let ended = [child(1, None, "Explore", ChildState::Ended { end: ChildEnd::Completed })];
-        let paused = [task("p", TaskKind::Shell, TaskState::Paused)];
-        assert_eq!(background_trigger(&ended, &paused, Shown::Main, false).as_deref(), Some(NOTHING_RUNS));
-        let turn = [task("autonomous-turn-1", TaskKind::Turn, TaskState::Running)];
-        assert_eq!(background_trigger(&[], &turn, Shown::Main, true), None, "the agent's own turn isn't listed");
-        assert_eq!(background_trigger(&[], &[], Shown::Main, false), None);
+    fn a_subagent_with_a_request_in_main_waits() {
+        use crate::agent::transcript::{Entry, EntryId};
+        let children = [running(1, "Explore")];
+        let ask = Ask {
+            thread: ThreadId(1),
+            entry: EntryId(4),
+            request: Entry::Permission { call: None, title: "t".into(), options: Vec::new(), outcome: None, description: None },
+            call: None,
+        };
+        assert_eq!(waiting_threads(&children, &[ask]), [ThreadId(1)]);
+        assert_eq!(waiting_threads(&children, &[]), []);
+    }
 
-        // Attention comes first: the main conversation while a subagent
-        // shows, and each waiting subagent not shown.
-        let waiting = [child(1, None, "Explore", ChildState::Blocked), running(2, "Plan")];
-        assert_eq!(background_trigger(&waiting, &[], Shown::Main, false).as_deref(), Some("1 waiting for approval"));
-        assert_eq!(background_trigger(&waiting, &[], Shown::Child(ThreadId(2)), true).as_deref(), Some("2 waiting for approval"));
+    /// The `waiting` badge: only while a request waits that the conversation
+    /// on screen doesn't show, and never with the main conversation on
+    /// screen.
+    #[test]
+    fn the_waiting_badge_follows_what_is_not_on_screen() {
+        let children = [child(1, None, "Explore", ChildState::Blocked), running(2, "Plan")];
+        let waiting = waiting_threads(&children, &[]);
+        let badge = |shown, main_waits, waiting: &[ThreadId]| dock_line(&children, &[], shown, main_waits, waiting).conversation.waiting;
+        assert!(!badge(Shown::Main, true, &waiting), "main is on screen: every request shows there");
+        assert!(badge(Shown::Child(ThreadId(2)), false, &waiting), "another subagent waits");
+        assert!(badge(Shown::Child(ThreadId(2)), true, &[]), "the main conversation waits");
+        assert!(!badge(Shown::Child(ThreadId(1)), false, &waiting), "the shown one's own request shows in it");
+        assert!(badge(Shown::Child(ThreadId(1)), true, &waiting), "its own, and main's");
+        assert!(!badge(Shown::Child(ThreadId(2)), false, &[]), "answered: gone");
+    }
+
+    /// The tasks menu: a heading per owning conversation, main first, then
+    /// in the conversation menu's order; a task whose owner isn't held goes
+    /// under main; the agent's own turn isn't listed.
+    #[test]
+    fn the_tasks_menu_groups_tasks_by_owner() {
+        let children = [running(1, "Explore"), child(2, None, "Plan", ChildState::Running), child(3, Some(1), "Review", ChildState::Running)];
+        let mut ping = task("ping", TaskKind::Shell, TaskState::Running);
+        ping.description = Some("ping 127.0.0.1".into());
+        let mut tasks = vec![
+            owned("watch", 1, TaskState::Running),
+            ping,
+            owned("review-build", 3, TaskState::Paused),
+            owned("orphan", 99, TaskState::Completed),
+            task("autonomous-turn-1", TaskKind::Turn, TaskState::Running),
+            owned("plan-lint", 2, TaskState::Running),
+        ];
+        tasks[2].summary = Some("waiting for CI".into());
         assert_eq!(
-            background_trigger(&waiting, &[], Shown::Child(ThreadId(1)), false).as_deref(),
-            Some("2 subagents running"),
-            "the shown subagent's request is in view"
+            lines(&tasks_menu(&children, &tasks)),
+            [
+                "[Main conversation]",
+                "ping (running · shell · ping 127.0.0.1)",
+                "orphan (completed · shell)",
+                "--",
+                "[Explore]",
+                "watch (running · shell)",
+                "--",
+                "[Review]",
+                "review-build (paused · shell · waiting for CI)",
+                "--",
+                "[Plan]",
+                "plan-lint (running · shell)",
+            ]
         );
-        assert_eq!(background_trigger(&waiting, &[], Shown::Main, true).as_deref(), Some("1 waiting for approval"), "main is shown");
+        assert!(tasks_menu(&children, &[]).is_empty());
+    }
+
+    /// A conversation with no task has no heading, and an ended task is
+    /// listed as ended.
+    #[test]
+    fn an_ended_task_is_listed_and_a_conversation_without_one_has_no_heading() {
+        let children = [running(1, "Explore")];
+        let tasks = [task("done", TaskKind::Shell, TaskState::Completed)];
+        assert_eq!(lines(&tasks_menu(&children, &tasks)), ["[Main conversation]", "done (completed · shell)"]);
     }
 
     /// Each choice's key names it again.

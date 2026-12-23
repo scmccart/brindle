@@ -437,6 +437,157 @@ impl GitView {
     }
 }
 
+/// How much of the directory the line shows (decision 3, steps 6 and 10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirFit {
+    Full,
+    /// `…/last`.
+    Short,
+    Gone,
+}
+
+/// The widths of the dock line's parts, in pixels, measured in prepaint
+/// (`agents-breadcrumb-menus`, decision 3). A part's gap or separator to
+/// the one before it is counted in `join`; the git row's in `git_gap`; each
+/// git badge's width has its own gap in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineWidths {
+    /// The directory's full and short widths, `None` without a directory.
+    pub dir: Option<(f32, f32)>,
+    /// The conversation button at its full label, and with the label cut to
+    /// its least.
+    pub conversation: f32,
+    pub conversation_least: f32,
+    /// The tasks button at its full words and its short ones, `None`
+    /// without one.
+    pub tasks: Option<(f32, f32)>,
+    /// The space between two items of the breadcrumb.
+    pub join: f32,
+    /// The space between the breadcrumb and the git row.
+    pub git_gap: f32,
+    /// The git badges' widths, in order, and the branch's with its label cut
+    /// to its least.
+    pub git: Vec<f32>,
+    pub branch_least: f32,
+}
+
+/// What the dock line keeps at a width (decision 3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineFit {
+    /// Each git badge kept or not.
+    pub git: Vec<bool>,
+    pub dir: DirFit,
+    /// The tasks button reads `2` for `2 tasks`.
+    pub tasks_short: bool,
+    /// The branch's label ends in an ellipsis.
+    pub branch_cut: bool,
+    /// The conversation's label ends in an ellipsis at most this wide.
+    pub conversation_max: Option<f32>,
+    /// What the git row may take of the line, when it has badges.
+    pub git_room: f32,
+}
+
+/// Which parts of the dock line a row `room` wide keeps (decision 3), the
+/// steps in order, each taken only while the line is too wide: the git
+/// row's changed-files mark, lines, ahead and behind, worktree and
+/// repository name ([`GitView::fit`]'s order), then the directory is
+/// shortened, `2 tasks` becomes `2`, the branch ends in an ellipsis, the
+/// conversation's label ends in an ellipsis, and the directory goes. The
+/// conversation button and the tasks button never go.
+pub fn fit_line(view: Option<&GitView>, widths: &LineWidths, room: f32) -> LineFit {
+    let git_widths: &[f32] = if view.is_some() { &widths.git } else { &[] };
+    let branch = view.and_then(|view| view.badges.iter().position(|badge| matches!(badge.kind, BadgeKind::Branch | BadgeKind::Muted)));
+    let mut fit = LineFit {
+        git: vec![true; git_widths.len()],
+        dir: if widths.dir.is_some() { DirFit::Full } else { DirFit::Gone },
+        tasks_short: false,
+        branch_cut: false,
+        conversation_max: None,
+        git_room: 0.,
+    };
+    let total = |fit: &LineFit| -> f32 {
+        let mut items = 0;
+        let mut sum = 0.;
+        if let Some((full, short)) = widths.dir {
+            match fit.dir {
+                DirFit::Full => (items, sum) = (items + 1, sum + full),
+                DirFit::Short => (items, sum) = (items + 1, sum + short),
+                DirFit::Gone => {}
+            }
+        }
+        sum += fit.conversation_max.unwrap_or(widths.conversation);
+        items += 1;
+        if let Some((full, short)) = widths.tasks {
+            sum += if fit.tasks_short { short } else { full };
+            items += 1;
+        }
+        sum += widths.join * (items - 1) as f32;
+        let git: f32 = git_widths
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| fit.git[*ix])
+            .map(|(ix, width)| if fit.branch_cut && Some(ix) == branch { widths.branch_least } else { *width })
+            .sum();
+        if fit.git.iter().any(|kept| *kept) { sum + widths.git_gap + git } else { sum }
+    };
+    let done = |fit: &mut LineFit| {
+        let others = {
+            let mut without = fit.clone();
+            without.git = vec![false; without.git.len()];
+            total(&without)
+        };
+        fit.git_room = (room - others - widths.git_gap).max(0.);
+        total(fit) <= room
+    };
+    if done(&mut fit) {
+        return fit;
+    }
+    if let Some(view) = view {
+        for kind in [BadgeKind::Changed, BadgeKind::Lines, BadgeKind::AheadBehind, BadgeKind::Worktree, BadgeKind::Repo] {
+            if let Some(ix) = view.badges.iter().position(|badge| badge.kind == kind) {
+                fit.git[ix] = false;
+                if done(&mut fit) {
+                    return fit;
+                }
+            }
+        }
+    }
+    if widths.dir.is_some() {
+        fit.dir = DirFit::Short;
+        if done(&mut fit) {
+            return fit;
+        }
+    }
+    if widths.tasks.is_some() {
+        fit.tasks_short = true;
+        if done(&mut fit) {
+            return fit;
+        }
+    }
+    if branch.is_some() {
+        fit.branch_cut = true;
+        if done(&mut fit) {
+            return fit;
+        }
+    }
+    // The conversation's label takes what the others leave, at least its
+    // least.
+    let mut others = fit.clone();
+    others.conversation_max = Some(0.);
+    fit.conversation_max = Some((room - total(&others)).max(widths.conversation_least).min(widths.conversation));
+    if done(&mut fit) {
+        return fit;
+    }
+    if widths.dir.is_some() {
+        fit.dir = DirFit::Gone;
+        let mut others = fit.clone();
+        others.conversation_max = Some(0.);
+        fit.conversation_max = Some((room - total(&others)).max(widths.conversation_least).min(widths.conversation));
+        done(&mut fit);
+    }
+    fit
+}
+
 /// A commit's first 7 hex digits.
 fn short(oid: &str) -> &str {
     oid.get(..7).unwrap_or(oid)
@@ -854,6 +1005,82 @@ mod tests {
         assert_eq!(view.fit(&widths, 25.), [true, true, false, false, false, false], "then the worktree");
         assert_eq!(view.fit(&widths, 15.), [false, true, false, false, false, false], "then the name");
         assert_eq!(view.fit(&widths, 2.), [false, true, false, false, false, false], "never the branch");
+    }
+
+    /// A row of six badges and the line's other parts, each 10 wide, a join
+    /// of 2 between breadcrumb items and a gap of 4 before the git row.
+    fn line_view() -> GitView {
+        let mut found = repo("/home/u/src/brindle", "ui");
+        found.worktree = Some(Worktree { name: "fx".into(), path: "/home/u/src/brindle".into(), main: "/srv".into() });
+        GitView::of(&GitShown::Known { state: repo_state(found), at: NOW }, None, "/home/u/src/brindle/ui", POSIX).unwrap()
+    }
+
+    fn line_widths() -> LineWidths {
+        LineWidths {
+            dir: Some((40., 20.)),
+            conversation: 60.,
+            conversation_least: 20.,
+            tasks: Some((30., 10.)),
+            join: 2.,
+            git_gap: 4.,
+            git: vec![10.; 6],
+            branch_least: 5.,
+        }
+    }
+
+    /// Decision 3: each step is taken only while the line is too wide, in
+    /// the design's order: the changed-files mark, the lines, ahead and
+    /// behind, the worktree, the repository's name, the directory shortened,
+    /// `2 tasks` as `2`, the branch ending in an ellipsis, the conversation
+    /// ending in an ellipsis, and last the directory.
+    #[test]
+    fn the_line_gives_up_its_parts_in_the_designs_order() {
+        let (view, widths) = (line_view(), line_widths());
+        // 40 + 60 + 30 + two joins (4) + gap 4 + 60 of badges.
+        let fit = |room: f32| fit_line(Some(&view), &widths, room);
+        let kept = |fit: &LineFit| fit.git.iter().filter(|kept| **kept).count();
+        let wide = fit(198.);
+        assert_eq!((kept(&wide), wide.dir, wide.tasks_short, wide.branch_cut, wide.conversation_max), (6, DirFit::Full, false, false, None));
+        assert_eq!(fit(197.).git, [true, true, true, true, true, false], "the changed-files mark first");
+        assert_eq!(fit(187.).git, [true, true, true, true, false, false], "then the lines");
+        assert_eq!(fit(177.).git, [true, true, true, false, false, false], "then ahead and behind");
+        assert_eq!(fit(167.).git, [true, true, false, false, false, false], "then the worktree");
+        let name = fit(157.);
+        assert_eq!((name.git.clone(), name.dir), (vec![false, true, false, false, false, false], DirFit::Full), "then the name");
+        let short = fit(137.);
+        assert_eq!((short.dir, short.tasks_short, short.branch_cut), (DirFit::Short, false, false), "then the directory");
+        let tasks = fit(117.);
+        assert_eq!((tasks.dir, tasks.tasks_short, tasks.branch_cut), (DirFit::Short, true, false), "then the tasks' words");
+        let branch = fit(105.);
+        assert_eq!((tasks.git.clone(), branch.branch_cut, branch.conversation_max), (vec![false, true, false, false, false, false], true, None), "then the branch");
+        let label = fit(80.);
+        assert!(label.branch_cut && label.conversation_max.is_some_and(|max| (20. ..60.).contains(&max)), "{label:?}");
+        let last = fit(30.);
+        assert_eq!((last.dir, last.conversation_max), (DirFit::Gone, Some(20.)), "the directory last, the label at its least");
+    }
+
+    /// No width takes the conversation button or the tasks button away: the
+    /// fit has nothing that removes them, and the label never goes below its
+    /// least. Without a git row or a directory the same holds.
+    #[test]
+    fn no_width_takes_the_two_buttons_away() {
+        let view = line_view();
+        let mut widths = line_widths();
+        for room in 0..260 {
+            let room = room as f32;
+            for (view, widths) in [(Some(&view), widths.clone()), (None, LineWidths { dir: None, tasks: None, ..widths.clone() })] {
+                let fit = fit_line(view, &widths, room);
+                if let Some(max) = fit.conversation_max {
+                    assert!(max >= widths.conversation_least, "{room}: {fit:?}");
+                }
+                assert_eq!(fit.git.len(), if view.is_some() { 6 } else { 0 });
+                if view.is_some() {
+                    assert!(fit.git[1], "{room}: the branch stays");
+                }
+            }
+        }
+        widths.git = Vec::new();
+        assert!(fit_line(None, &widths, 0.).git.is_empty());
     }
 
     #[test]

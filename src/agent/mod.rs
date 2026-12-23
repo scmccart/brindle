@@ -2565,6 +2565,17 @@ impl Agent {
         }
     }
 
+    /// Chooses `option` for subagent `thread`'s pending request `entry`, as
+    /// the main conversation draws it (OpenSpec change
+    /// `agents-breadcrumb-menus`, decision 4): sent naming its thread, to
+    /// the conversation that asked, once. Only a person's press comes here.
+    pub fn answer_ask(&mut self, thread: ThreadId, entry: EntryId, option: &str, cx: &mut Context<Self>) {
+        if self.model.answer_ask(thread, entry, option) {
+            let option = option.to_string();
+            self.send(Sent::AnswerIn, |requests| requests.answer_in(thread.0, entry.0, Some(option)), cx);
+        }
+    }
+
     /// Asks the agent to stop background task `id` (`AGENT_STOP_TASK`,
     /// decision 10), when it can be stopped; a refusal goes to the
     /// window's notice line.

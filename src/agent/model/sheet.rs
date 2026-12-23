@@ -80,9 +80,14 @@ pub fn can_stop(task: &BackgroundTask) -> bool {
     task.stoppable && task.state.is_live()
 }
 
-/// [`TaskSheet`] of `task`.
-pub fn task_sheet(task: &BackgroundTask) -> TaskSheet {
-    let mut rows = vec![("Kind", task.kind.name().to_string()), ("State", task.state.name().to_string())];
+/// [`TaskSheet`] of `task`, which the conversation `owner` started (the
+/// breadcrumb's `Main conversation` or a subagent's name), named first.
+pub fn task_sheet(task: &BackgroundTask, owner: &str) -> TaskSheet {
+    let mut rows = vec![
+        ("Conversation", owner.to_string()),
+        ("Kind", task.kind.name().to_string()),
+        ("State", task.state.name().to_string()),
+    ];
     let texts = [("Description", &task.description), ("Summary", &task.summary), ("Output", &task.output)];
     rows.extend(texts.into_iter().filter_map(|(label, text)| text.as_ref().map(|text| (label, text.clone()))));
     TaskSheet { title: task.name.clone(), rows, stop: can_stop(task) }
@@ -243,19 +248,22 @@ mod tests {
             state: TaskState::Running,
             stoppable: true,
         };
-        let sheet = task_sheet(&task);
+        let sheet = task_sheet(&task, "Explore");
         assert_eq!(sheet.title, "nightly");
         let rows = |sheet: &TaskSheet| sheet.rows.iter().map(|(label, text)| format!("{label}: {text}")).collect::<Vec<_>>();
-        assert_eq!(rows(&sheet), ["Kind: workflow", "State: running", "Description: Runs the checks", "Output: /tmp/w1.out"]);
+        assert_eq!(
+            rows(&sheet),
+            ["Conversation: Explore", "Kind: workflow", "State: running", "Description: Runs the checks", "Output: /tmp/w1.out"]
+        );
         assert!(sheet.stop);
         task.state = TaskState::Paused;
-        assert!(task_sheet(&task).stop, "paused");
+        assert!(task_sheet(&task, "Explore").stop, "paused");
         task.stoppable = false;
-        assert!(!task_sheet(&task).stop, "the agent can't stop it");
+        assert!(!task_sheet(&task, "Explore").stop, "the agent can't stop it");
         task.stoppable = true;
         task.state = TaskState::Completed;
         task.summary = Some("done".into());
-        let sheet = task_sheet(&task);
+        let sheet = task_sheet(&task, "Explore");
         assert!(!sheet.stop, "ended");
         assert!(rows(&sheet).contains(&"Summary: done".to_string()));
     }

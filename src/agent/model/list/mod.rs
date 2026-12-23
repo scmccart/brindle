@@ -16,6 +16,7 @@ use crate::agent::markdown::{self, Part};
 use crate::agent::transcript::{BackgroundTask, Child, ChildState, Entry, EntryId, ThreadId};
 use crate::config::Transcript;
 
+use super::asks::AskRow;
 use super::attach::{AttachedState, Bytes};
 use super::attention::{WorkingRow, working_row};
 use super::failure::ZoneNow;
@@ -113,6 +114,10 @@ pub(super) struct Context<'a> {
     pub children: &'a [Child],
     pub tasks: &'a [BackgroundTask],
     pub thread: Option<ThreadId>,
+    /// The subagents' pending requests the main conversation draws after
+    /// its last entry, oldest first (`agents-breadcrumb-menus`, decision
+    /// 4); none in a subagent's own list, which shows its own.
+    pub asked: &'a [AskRow],
 }
 
 impl<'a> Context<'a> {
@@ -124,9 +129,9 @@ impl<'a> Context<'a> {
         profile: &'a str,
         start: Option<&'a Start>,
         (transcript, details): (Transcript, Details),
-        (children, tasks): (&'a [Child], &'a [BackgroundTask]),
+        (children, tasks, asked): (&'a [Child], &'a [BackgroundTask], &'a [AskRow]),
     ) -> Self {
-        Self { session, profile, start, transcript, details, children, tasks, thread: None }
+        Self { session, profile, start, transcript, details, children, tasks, thread: None, asked }
     }
 
     /// Whether tool entry `id` of this list started a subagent that still
@@ -149,7 +154,9 @@ impl Context<'_> {
     /// `agents-air-background-work`).
     pub fn working(&self, asks: usize) -> Option<WorkingRow> {
         match self.thread {
-            None => working_row(self.session, self.profile, asks, self.tasks),
+            // A subagent's request in the main conversation waits on the
+            // person as the main one's own do.
+            None => working_row(self.session, self.profile, asks + self.asked.len(), self.tasks),
             Some(thread) => {
                 let child = self.children.iter().find(|child| child.thread == thread)?;
                 (child.state == ChildState::Running && asks == 0).then_some(WorkingRow::Working)
@@ -420,13 +427,13 @@ impl ChatList {
 impl ChatModel {
     /// What the list reads of the zone now.
     pub(super) fn list_context(&self) -> Context<'_> {
-        let background = (self.threads.children(), self.threads.tasks());
+        let background = (self.threads.children(), self.threads.tasks(), self.threads.ask_rows());
         Context::of(&self.session, &self.profile, self.start.as_ref(), (self.transcript, self.details), background)
     }
 
     /// The list, to change, with what it reads of the zone.
     pub(super) fn list_in_context(&mut self) -> (&mut ChatList, Context<'_>) {
-        let background = (self.threads.children(), self.threads.tasks());
+        let background = (self.threads.children(), self.threads.tasks(), self.threads.ask_rows());
         let context = Context::of(&self.session, &self.profile, self.start.as_ref(), (self.transcript, self.details), background);
         (&mut self.list, context)
     }
@@ -682,7 +689,7 @@ mod tests {
 
     /// What an unstarted zone gives the list.
     fn quiet(session: &Session) -> Context<'_> {
-        Context::of(session, "Claude", None, (Transcript::Normal, Details::AsSetting), (&[], &[]))
+        Context::of(session, "Claude", None, (Transcript::Normal, Details::AsSetting), (&[], &[], &[]))
     }
 
     fn with_image(text: &str) -> Entry {

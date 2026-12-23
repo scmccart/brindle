@@ -209,33 +209,42 @@ fn a_backgrounded_line_with_no_output_opens_its_tasks_sheet() {
     assert_eq!(f.calls(), [Call::StopTask("t1".into())]);
 }
 
-/// 6.2 (decision 9): the trigger says what runs, and the menu lists the
-/// conversations and the tasks under their labels, the shown one checked;
-/// choosing a subagent's row shows it.
-#[test]
-fn the_background_menu_lists_the_conversations_and_the_tasks() {
-    let mut f = Fixture::new();
-    f.feed(&[ready(), added(1, user("go"))]);
-    assert!(f.cx.debug_bounds("agent-background").is_none(), "no menu without background work");
-    f.feed(&[child(1, None, ChildState::Running), Event::Task { task: task("t1", None, TaskState::Running) }]);
-    f.cx.run_until_parked();
-    assert!(f.cx.debug_bounds("agent-background").is_some(), "the menu at the row's end");
-    let label = f.view.read_with(f.cx, |view, _| view.background_label.borrow().clone());
-    assert_eq!(label.as_deref(), Some("1 subagent, 1 task running"));
-    let entries = f.view.read_with(f.cx, |view, cx| view.background_menu().read(cx).entries().to_vec());
-    let words: Vec<String> = entries
+/// The words of a menu's entries: labels in brackets, a separator a dash.
+fn menu_words(entries: &[MenuEntry]) -> Vec<String> {
+    entries
         .iter()
         .map(|entry| match entry {
             MenuEntry::Label(text) => format!("[{text}]"),
-            MenuEntry::Item(item) => item.label.to_string(),
+            MenuEntry::Item(item) => format!("{}{}", " ".repeat(item.indent), item.label),
             MenuEntry::Separator => "-".into(),
         })
-        .collect();
-    assert_eq!(words, ["[Conversations]", "Main conversation", "explorer 1", "-", "[Background tasks]", "task t1"]);
+        .collect()
+}
+
+/// `agents-breadcrumb-menus`, decisions 1 and 2: the line always has the
+/// conversation button, a plain page until the session holds a subagent,
+/// then a menu; the tasks button appears with the first task and says how
+/// many run; each menu lists its rows, and choosing a subagent's shows it.
+#[test]
+fn the_line_has_a_conversation_menu_and_a_tasks_menu() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go"))]);
+    assert!(f.cx.debug_bounds("agent-trail").is_some(), "the line is always there");
+    assert!(f.cx.debug_bounds("agent-crumb-conversation").is_none(), "a page until there is a subagent");
+    assert!(f.cx.debug_bounds("agent-crumb-tasks").is_none(), "no tasks button without a task");
+    f.feed(&[child(1, None, ChildState::Running), Event::Task { task: task("t1", None, TaskState::Running) }]);
+    f.cx.run_until_parked();
+    let conversation = f.view.read_with(f.cx, |view, _| view.crumb_words.borrow().clone());
+    assert_eq!(conversation.conversation.as_ref(), "Main conversation");
+    assert_eq!(conversation.tasks.map(|(words, short)| (words.to_string(), short.to_string())), Some(("1 task".to_string(), "1".to_string())));
+    let entries = f.view.read_with(f.cx, |view, cx| view.conversation_menu().read(cx).entries().to_vec());
+    assert_eq!(menu_words(&entries), ["Main conversation", "[Subagents]", "explorer 1"]);
+    let entries = f.view.read_with(f.cx, |view, cx| view.tasks_menu().read(cx).entries().to_vec());
+    assert_eq!(menu_words(&entries), ["[Main conversation]", "task t1"]);
 
     f.calls();
-    f.press("background");
-    f.press("background-item:2");
+    f.press("breadcrumb-conversation");
+    f.press("breadcrumb-conversation-item:2");
     assert_eq!(f.calls(), [Call::Watch(Some(1))], "the subagent's row shows it");
     assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
 }
@@ -248,13 +257,13 @@ fn a_tasks_sheet_stops_it_from_its_footer() {
     let mut f = Fixture::new();
     f.feed(&[ready(), added(1, user("go")), Event::Task { task: task("t1", None, TaskState::Running) }]);
     f.calls();
-    // The menu's task row: its sheet, focus in it.
-    f.press("background");
-    f.press("background-item:1");
+    // The tasks menu's task row: its sheet, focus in it.
+    f.press("breadcrumb-tasks");
+    f.press("breadcrumb-tasks-item:1");
     f.cx.run_until_parked();
     assert!(f.cx.debug_bounds("ui-sheet-footer").is_some(), "the footer holds Stop");
     let lines = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).item_count());
-    assert_eq!(lines, 3, "its kind, state and description");
+    assert_eq!(lines, 4, "its conversation, kind, state and description");
     // The sheet's stops: its close, then its Stop.
     let (stops, expected) = f.view.read_with(f.cx, |view, cx| {
         (view.stops(cx), vec![view.sheet_close.clone(), view.sheet_stop_handle().clone()])
@@ -354,22 +363,24 @@ fn a_shown_subagent_hides_the_suggestion() {
     assert!(f.cx.debug_bounds("prompt-ghost").is_some(), "the ghost text back on main");
 }
 
-/// 6.6 (G26, decision 9): while a subagent shows, the directory's crumb
-/// carries a destructive `waiting` badge when the main conversation waits
-/// on a permission; none once it is answered.
+/// 6.6 (G26, decision 4 of `agents-breadcrumb-menus`): while a subagent
+/// shows, the conversation button carries a destructive `waiting` badge
+/// when the main conversation waits on a permission, and its accessible name
+/// says so; none once it is answered.
 #[test]
-fn a_waiting_conversations_crumb_carries_a_badge() {
+fn a_waiting_conversations_button_carries_a_badge() {
     let mut f = Fixture::new();
     f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running)]);
     f.zone.agent.update(f.cx, |agent, cx| agent.show(Shown::Child(ThreadId(1)), cx));
     f.settle();
     f.cx.run_until_parked();
-    assert!(f.cx.debug_bounds("breadcrumb-item-1").is_some(), "the subagent's crumb");
+    assert!(f.cx.debug_bounds("breadcrumb-item-0").is_some(), "the subagent's button");
     assert!(f.cx.debug_bounds("breadcrumb-badge-0").is_none(), "main doesn't wait");
     f.feed(&[Event::Turn { state: TurnState::Blocked }, added(2, permission())]);
     f.cx.run_until_parked();
-    assert!(f.cx.debug_bounds("breadcrumb-badge-0").is_some(), "main waits: its crumb has the badge");
-    assert!(f.outline().contains(WAITING_BADGE), "{}", f.outline());
+    assert!(f.cx.debug_bounds("breadcrumb-badge-0").is_some(), "main waits: the button has the badge");
+    let outline = f.outline();
+    assert!(outline.contains(&format!("explorer 1, {WAITING_BADGE} for approval")), "{outline}");
     f.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Selected { option: "reject-once".into() } }]);
     f.cx.run_until_parked();
     assert!(f.cx.debug_bounds("breadcrumb-badge-0").is_none(), "answered, no badge");
@@ -453,3 +464,138 @@ fn a_subagents_table_copies_its_own_table() {
     assert!(clipboard_text(&mut f).is_some_and(|html| html.contains("<th>SUB2</th>")), "a table main has no entry for");
 }
 
+
+/// A subagent's pending request: its title names the subagent, and the
+/// request asks for one allow button (`agents-breadcrumb-menus`).
+fn ask_event(thread: u32, entry: u64, title: &str) -> Event {
+    use crate::agent::transcript::Ask;
+    Event::Asked(Box::new(Ask {
+        thread: ThreadId(thread),
+        entry: EntryId(entry),
+        request: Entry::Permission {
+            call: Some("call_x".into()),
+            title: title.into(),
+            description: None,
+            options: vec![
+                PermissionOption { id: "reject-once".into(), name: "Reject".into(), kind: PermissionKind::RejectOnce },
+                PermissionOption { id: "allow-once".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce },
+            ],
+            outcome: None,
+        },
+        call: None,
+    }))
+}
+
+/// Decision 4: a subagent's request is a `Confirmation` at the end of the
+/// main conversation, titled with the subagent, its buttons stops after the
+/// main requests'; a press answers it naming its thread, and the request
+/// going (answered, or cancelled) takes its row and stops with it.
+#[test]
+fn a_subagents_request_is_answered_from_the_main_conversation() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running), child(2, None, ChildState::Running)]);
+    f.feed(&[ask_event(1, 3, "npm test")]);
+    f.cx.run_until_parked();
+    assert!(f.cx.debug_bounds("agent-ask").is_some(), "the request is drawn in the main conversation");
+    let dump = f.view.read_with(f.cx, |view, cx| {
+        view.agent.read(cx).model().ask_rows().iter().map(|row| format!("{:?}", row.block.body)).collect::<Vec<_>>().join("\n")
+    });
+    assert!(dump.contains("explorer 1 asks: npm test"), "{dump}");
+    let (reject, allow) = f.view.read_with(f.cx, |view, _| {
+        (view.ask_handle(ThreadId(1), EntryId(3), "reject-once").cloned(), view.ask_handle(ThreadId(1), EntryId(3), "allow-once").cloned())
+    });
+    let (reject, allow) = (reject.expect("a button"), allow.expect("a button"));
+    let stops = f.view.read_with(f.cx, |view, cx| view.stops(cx));
+    let at = stops.iter().position(|stop| *stop == reject).expect("a stop");
+    assert_eq!(stops.get(at + 1), Some(&allow), "its buttons in order: {stops:?}");
+
+    f.calls();
+    f.press("ask:1:3:allow-once");
+    assert_eq!(f.calls(), [Call::AnswerIn(1, 3, Some("allow-once".into()))], "naming its thread, to the conversation that asked");
+    f.feed(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(3) }]);
+    f.cx.run_until_parked();
+    assert!(f.cx.debug_bounds("agent-ask").is_none(), "settled, it goes");
+    assert!(f.view.read_with(f.cx, |view, _| view.ask_handle(ThreadId(1), EntryId(3), "allow-once").is_none()), "and its stops");
+}
+
+/// Two subagents' requests with one entry number are two rows with their
+/// own buttons; answering one leaves the other, and focus on a button that
+/// goes lands on the prompt, never on the other request's button.
+#[test]
+fn two_requests_keep_their_own_buttons_and_focus_goes_home() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running), child(2, None, ChildState::Running)]);
+    f.feed(&[ask_event(1, 3, "npm test"), ask_event(2, 3, "rm -r build")]);
+    f.cx.run_until_parked();
+    let first = f.view.read_with(f.cx, |view, _| view.ask_handle(ThreadId(1), EntryId(3), "allow-once").cloned()).expect("a button");
+    f.focus(&first);
+    assert_eq!(f.focused(), Some(first.clone()));
+    f.calls();
+    f.press("ask:2:3:allow-once");
+    assert_eq!(f.calls(), [Call::AnswerIn(2, 3, Some("allow-once".into()))], "the second's own");
+    // The press focused the second's button; it goes with its request, and
+    // focus goes to the prompt, not to the first request's button.
+    let prompt = f.prompt_handle();
+    f.feed(&[Event::AskSettled { thread: ThreadId(2), entry: EntryId(3) }]);
+    f.cx.run_until_parked();
+    assert_eq!(f.focused(), Some(prompt), "the answered request's button went: focus is home");
+    f.focus(&first);
+    assert_eq!(f.focused(), Some(first.clone()), "the first's is still a stop");
+    f.feed(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(3) }]);
+    f.cx.run_until_parked();
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt), "the button went: focus is on the prompt");
+}
+
+/// The line's stops (the spec's order): the conversation button, the tasks
+/// button, then the git row's, after the prompt's controls, just before
+/// focus goes round to the prompt; shift-tab from the prompt goes back
+/// through them.
+#[test]
+fn the_lines_buttons_are_stops_before_the_git_row() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running), Event::Task { task: task("t1", None, TaskState::Running) }]);
+    f.cx.run_until_parked();
+    let (conversation, tasks, stops) = f.view.read_with(f.cx, |view, cx| {
+        (view.conversation_button().clone(), view.tasks_button().clone(), view.stops(cx))
+    });
+    let at = stops.iter().position(|stop| *stop == conversation).expect("the conversation button is a stop");
+    assert_eq!(stops.get(at + 1), Some(&tasks), "then the tasks button: {stops:?}");
+    assert_eq!(stops.get(at + 2), None, "nothing after them but the git row's, which this zone has none of");
+    // Without a task, only the conversation button; without a subagent,
+    // neither: the conversation is then a page.
+    f.feed(&[Event::TaskRemoved { id: "t1".into() }]);
+    f.cx.run_until_parked();
+    let (tasks_stop, stops) = f.view.read_with(f.cx, |view, cx| (view.tasks_button().clone(), view.stops(cx)));
+    assert!(!stops.contains(&tasks_stop) && stops.contains(&conversation), "{stops:?}");
+}
+
+/// The conversation button opens its menu with enter, a choice with enter
+/// shows the subagent, escape closes it with focus back on the button, and
+/// typing a name's first letters highlights it.
+#[test]
+fn the_conversation_menu_works_from_the_keyboard() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running)]);
+    f.cx.run_until_parked();
+    let button = f.view.read_with(f.cx, |view, _| view.conversation_button().clone());
+    f.focus(&button);
+    f.cx.simulate_keystrokes("enter");
+    f.cx.run_until_parked();
+    assert!(f.view.read_with(f.cx, |view, cx| view.conversation_menu().read(cx).is_open()), "enter opens it");
+    f.cx.simulate_keystrokes("escape");
+    f.cx.run_until_parked();
+    assert!(!f.view.read_with(f.cx, |view, cx| view.conversation_menu().read(cx).is_open()), "escape closes it");
+    assert_eq!(f.focused(), Some(button.clone()), "focus back on the button");
+
+    f.cx.simulate_keystrokes("space");
+    f.cx.run_until_parked();
+    assert!(f.view.read_with(f.cx, |view, cx| view.conversation_menu().read(cx).is_open()), "space opens it");
+    f.calls();
+    // Typing the name's first letters highlights the subagent; enter shows it.
+    f.cx.simulate_keystrokes("e x p");
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(f.calls(), [Call::Watch(Some(1))]);
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+}

@@ -1,9 +1,10 @@
 //! Subagent conversations in an agent zone (OpenSpec change
 //! `agents-air-background-work`, decision 13): which conversation the zone
-//! shows, the breadcrumb's trail to it with each item's attention (gap
-//! G26), Next and Previous Subagent, the way back to the main conversation
-//! when a shown subagent's record or log goes. The [`Threads`] part holds
-//! the session's subagents, background tasks and goal as the main
+//! shows, the dock line's items and menus over it (`agents-breadcrumb-menus`),
+//! Next and Previous Subagent, the way back to the main conversation
+//! when a shown subagent's record goes. The [`Threads`] part holds
+//! the session's subagents, background tasks, goal and the subagents'
+//! pending requests as the main
 //! transcript last had them, the shown conversation, and the shown
 //! subagent's copy with its paging; the view reads the shown subagent's
 //! list through [`Which`].
@@ -16,10 +17,11 @@ use crate::agent::markdown::PartPlace;
 use crate::agent::shared::Changes;
 use crate::agent::tool::{self, BackgroundLine, SubagentLine};
 use crate::agent::transcript::{
-    BackgroundTask, Child, ChildState, Entry, EntryId, Goal, GoalAction, PAGE_BYTES, ThreadId, ToolStatus, Transcript,
+    Ask, BackgroundTask, Child, ChildState, Entry, EntryId, Goal, GoalAction, PAGE_BYTES, ThreadId, ToolStatus, Transcript,
     Window,
 };
 
+use super::asks::{AskRow, ask_rows};
 use super::attention::WorkingRow;
 use super::list::change::{Copied, Due};
 use super::list::{ChatList, Context};
@@ -46,21 +48,6 @@ impl Shown {
     }
 }
 
-/// One item of the breadcrumb's trail.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Crumb {
-    /// A conversation the trail shows on a press: the directory, standing
-    /// for the main conversation, or an ancestor of the shown subagent.
-    /// `waiting` while that conversation holds a pending permission request
-    /// (gap G26), which it can only while it isn't shown.
-    Link { label: String, shows: Shown, waiting: bool },
-    /// The ancestors between the directory and the shown subagent's parent,
-    /// past three items.
-    Ellipsis,
-    /// The shown conversation.
-    Page { label: String },
-}
-
 /// Subagent `thread`'s record, if the session holds one.
 fn record(children: &[Child], thread: ThreadId) -> Option<&Child> {
     children.iter().find(|child| child.thread == thread)
@@ -75,55 +62,51 @@ pub fn waits(child: &Child) -> bool {
     }
 }
 
-/// Subagent `thread` and the subagents it was started under, outermost
-/// first; empty when the session holds no record of it. A parent the
-/// session doesn't hold ends the line there, and so does a loop, which a
-/// correct server never sends.
-fn ancestry(children: &[Child], thread: ThreadId) -> Vec<&Child> {
-    let mut line = Vec::new();
-    let mut next = Some(thread);
-    while let Some(thread) = next {
-        let Some(child) = record(children, thread) else { break };
-        if line.len() >= children.len() || line.iter().any(|seen: &&Child| seen.thread == thread) {
-            break;
-        }
-        line.push(child);
-        next = child.parent;
-    }
-    line.reverse();
-    line
+/// How many entries a trim marker says were trimmed (decision 7): the
+/// log's drops, when the copy's window has no entry before it that can be
+/// fetched (a window with earlier entries shows the Earlier row instead),
+/// and some were dropped.
+pub fn trim_marker(window: Option<Window>, dropped: u64) -> Option<u64> {
+    (window.is_none() && dropped > 0).then_some(dropped)
 }
 
-/// How deep subagent `thread` is: 0 when the main conversation started it,
-/// one more for each subagent it was started under.
-pub fn depth(children: &[Child], thread: ThreadId) -> usize {
-    ancestry(children, thread).len().saturating_sub(1)
-}
-
-/// The breadcrumb's trail (decision 13): the directory alone while the main
-/// conversation shows; else the directory, the shown subagent's ancestors
-/// as links and the subagent as the current page, with the items between
-/// the directory and the subagent's parent one ellipsis past three items.
-/// `main_waits`: the main conversation holds a pending permission request.
-pub fn trail(directory: &str, children: &[Child], shown: Shown, main_waits: bool) -> Vec<Crumb> {
-    let line = match shown {
-        Shown::Main => Vec::new(),
-        Shown::Child(thread) => ancestry(children, thread),
-    };
-    let Some((own, ancestors)) = line.split_last() else {
-        return vec![Crumb::Page { label: directory.to_string() }];
-    };
-    let mut crumbs = vec![Crumb::Link { label: directory.to_string(), shows: Shown::Main, waiting: main_waits }];
-    let link = |child: &Child| Crumb::Link { label: child.name.clone(), shows: Shown::Child(child.thread), waiting: waits(child) };
-    match ancestors.split_last() {
-        Some((parent, _)) if ancestors.len() > 1 => {
-            crumbs.push(Crumb::Ellipsis);
-            crumbs.push(link(parent));
+/// The subagents in the order a menu lists them (OpenSpec change
+/// `agents-breadcrumb-menus`, decision 2): each below the subagent that
+/// started it, the ones the main conversation started and the children of
+/// each in the order they started, with how deep each sits. A subagent whose
+/// parent the session doesn't hold is listed as one of main's. Every record
+/// appears once, a loop (which a correct server never sends) included.
+pub fn tree(children: &[Child]) -> Vec<(&Child, usize)> {
+    let held = |thread: Option<ThreadId>| thread.is_some_and(|thread| children.iter().any(|child| child.thread == thread));
+    let mut out: Vec<(&Child, usize)> = Vec::with_capacity(children.len());
+    let mut seen = vec![false; children.len()];
+    // Depth first with a stack, so a chain of 64 can't run the stack out.
+    for (at, root) in children.iter().enumerate() {
+        if held(root.parent) {
+            continue;
         }
-        Some(_) | None => crumbs.extend(ancestors.iter().map(|child| link(child))),
+        let mut stack = vec![(at, 0_usize)];
+        while let Some((index, depth)) = stack.pop() {
+            if std::mem::replace(&mut seen[index], true) {
+                continue;
+            }
+            let child = &children[index];
+            out.push((child, depth));
+            for (next, own) in children.iter().enumerate().rev() {
+                if own.parent == Some(child.thread) && own.thread != child.thread && !seen[next] {
+                    stack.push((next, depth + 1));
+                }
+            }
+        }
     }
-    crumbs.push(Crumb::Page { label: own.name.clone() });
-    crumbs
+    // A loop has no root: its members come last, in the order held.
+    for (at, child) in children.iter().enumerate() {
+        if !seen[at] {
+            out.push((child, 0));
+            seen[at] = true;
+        }
+    }
+    out
 }
 
 /// Which way Next and Previous Subagent step.
@@ -176,12 +159,20 @@ pub struct BackgroundCopy {
     pub children: Vec<Child>,
     pub tasks: Vec<BackgroundTask>,
     pub goal: Option<Goal>,
+    /// The subagents' pending requests, oldest first: at most the core's 16
+    /// (`MAX_WAITING`), each within one event's size.
+    pub asks: Vec<Ask>,
 }
 
 impl BackgroundCopy {
     /// The copy of `transcript`'s.
     pub fn of(transcript: &Transcript) -> Self {
-        Self { children: transcript.children().to_vec(), tasks: transcript.tasks().to_vec(), goal: transcript.goal().cloned() }
+        Self {
+            children: transcript.children().to_vec(),
+            tasks: transcript.tasks().to_vec(),
+            goal: transcript.goal().cloned(),
+            asks: transcript.asks().to_vec(),
+        }
     }
 }
 
@@ -193,6 +184,9 @@ pub struct ThreadCopy {
     entries: Vec<(EntryId, Copied)>,
     /// Where the watched copy starts, for its Earlier row.
     window: Option<Window>,
+    /// How many entries the subagent's log lost to a trim in all, for the
+    /// trim marker (`agents-breadcrumb-menus`, decision 7).
+    dropped: u64,
 }
 
 /// Which of the zone's lists a view call reads: the main conversation's,
@@ -254,12 +248,20 @@ pub(super) struct Threads {
     children: Vec<Child>,
     tasks: Vec<BackgroundTask>,
     goal: Option<Goal>,
+    /// The subagents' pending requests the main conversation shows
+    /// (`agents-breadcrumb-menus`, decision 4), oldest first.
+    asks: Vec<Ask>,
+    /// Each ask as the main conversation draws it, built when the asks are
+    /// absorbed.
+    rows: Vec<AskRow>,
     shown: Shown,
     /// The shown subagent's conversation, as a list of its own: its
     /// number, so a page of another one never lands in it.
     copy: Option<(ThreadId, ChatList)>,
     /// The shown subagent's Earlier row, as its copy's window says.
     pages: Pages,
+    /// How many entries the shown subagent's log lost to trims in all.
+    dropped: u64,
     /// What the view reads while the shown subagent's page hasn't come.
     blank: ChatList,
     /// How many times the copy was dropped ([`ChatModel::subagent_epoch`]).
@@ -277,6 +279,14 @@ impl Threads {
 
     pub(super) fn goal(&self) -> Option<&Goal> {
         self.goal.as_ref()
+    }
+
+    pub(super) fn asks(&self) -> &[Ask] {
+        &self.asks
+    }
+
+    pub(super) fn ask_rows(&self) -> &[AskRow] {
+        &self.rows
     }
 
     /// Task `id`, while the session holds it.
@@ -300,10 +310,12 @@ impl Threads {
     /// goes back to the main conversation when [`shown_went`] says so, and
     /// this says it did.
     fn set(&mut self, copy: BackgroundCopy) -> bool {
-        let BackgroundCopy { children, tasks, goal } = copy;
+        let BackgroundCopy { children, tasks, goal, asks } = copy;
         self.children = children;
         self.tasks = tasks;
         self.goal = goal;
+        self.rows = ask_rows(&self.children, &asks, &self.rows);
+        self.asks = asks;
         let back = shown_went(&self.children, self.shown);
         if back {
             self.go_main();
@@ -327,6 +339,7 @@ impl Threads {
         self.epoch += 1;
         self.copy = None;
         self.pages = Pages::default();
+        self.dropped = 0;
     }
 
     /// The shown subagent's list, or a blank one until its page comes.
@@ -372,9 +385,33 @@ impl ChatModel {
         !self.list.facts().pending.is_empty()
     }
 
-    /// The breadcrumb's trail, its root labelled `directory`.
-    pub fn trail(&self, directory: &str) -> Vec<Crumb> {
-        trail(directory, self.threads.children(), self.threads.shown(), self.main_waits())
+    /// What the dock's line holds after the directory (OpenSpec change
+    /// `agents-breadcrumb-menus`, decision 1).
+    pub fn dock_line(&self) -> super::background::DockLine {
+        let waiting = self.waiting_threads();
+        super::background::dock_line(self.threads.children(), self.threads.tasks(), self.threads.shown(), self.main_waits(), &waiting)
+    }
+
+    /// The subagents whose conversation holds a pending request.
+    fn waiting_threads(&self) -> Vec<ThreadId> {
+        super::background::waiting_threads(self.threads.children(), self.threads.asks())
+    }
+
+    /// The conversation menu's entries.
+    pub fn conversation_menu(&self) -> Vec<brindle_ui::MenuEntry> {
+        let waiting = self.waiting_threads();
+        super::background::conversation_menu(self.threads.children(), self.threads.shown(), self.main_waits(), &waiting)
+    }
+
+    /// The tasks menu's entries.
+    pub fn tasks_menu(&self) -> Vec<brindle_ui::MenuEntry> {
+        super::background::tasks_menu(self.threads.children(), self.threads.tasks())
+    }
+
+    /// The subagents' pending requests the main conversation shows, oldest
+    /// first (decision 4).
+    pub fn asks(&self) -> &[Ask] {
+        self.threads.asks()
     }
 
     /// Shows `target` when it can show ([`can_show`]): the watch to send,
@@ -452,18 +489,24 @@ impl ChatModel {
     /// a subagent's whose log can't show (the notice line says why).
     pub fn open_task(&mut self, id: &str) -> Option<ShowStep> {
         let task = self.threads.task(id)?;
-        let Some(call) = task.call else {
-            self.list.close_rows();
-            self.set_sheet(ZoneSheet::Task { id: id.to_string() });
-            return Some(ShowStep::Stay);
+        // The owner shows, as the spec has it ("Choosing a task shows the
+        // conversation that owns it"): the subagent's while its record is
+        // held, else main. A call names an entry of its owner's own log, so
+        // a task whose owner isn't held opens its own sheet.
+        let (target, call) = match task.thread {
+            Some(thread) if can_show(self.threads.children(), Shown::Child(thread)) => (Shown::Child(thread), task.call),
+            Some(_) => (Shown::Main, None),
+            None => (Shown::Main, task.call),
         };
-        let target = task.thread.map_or(Shown::Main, Shown::Child);
         let step = self.show(target);
         if self.threads.shown() != target {
             return None;
         }
         self.list.close_rows();
-        self.set_sheet(ZoneSheet::Tool { entry: call });
+        self.set_sheet(match call {
+            Some(entry) => ZoneSheet::Tool { entry },
+            None => ZoneSheet::Task { id: id.to_string() },
+        });
         Some(step)
     }
 
@@ -505,14 +548,14 @@ impl ChatModel {
             Some(_) | None => &empty,
         };
         let entries = list.copy_entries(transcript, &changes);
-        Some(ThreadCopy { thread, changes, entries, window: transcript.window() })
+        Some(ThreadCopy { thread, changes, entries, window: transcript.window(), dropped: transcript.dropped() })
     }
 
     /// The second half, outside the lock: the shown subagent's list takes
     /// the copy, and its Earlier row follows the copy's window. Drawn by
     /// the next [`ChatModel::draw_subagent`].
     pub fn absorb_thread(&mut self, copy: ThreadCopy) {
-        let ThreadCopy { thread, changes, entries, window } = copy;
+        let ThreadCopy { thread, changes, entries, window, dropped } = copy;
         if self.threads.shown() != Shown::Child(thread) {
             return;
         }
@@ -524,6 +567,7 @@ impl ChatModel {
             list.absorb(&changes, entries);
         }
         self.threads.pages.follow(window, changes.reset, changes.prepended.is_some());
+        self.threads.dropped = dropped;
         // The sheet closes with its entry gone.
         self.sheet_follows();
     }
@@ -565,7 +609,7 @@ impl ChatModel {
     /// What the shown subagent's list reads of the zone: the main list's
     /// context, as the list of the subagent's conversation, with no start.
     fn subagent_context(&self) -> Context<'_> {
-        Context { start: None, thread: self.threads.shown().thread(), ..self.list_context() }
+        Context { start: None, thread: self.threads.shown().thread(), asked: &[], ..self.list_context() }
     }
 
     /// The shown subagent's list, to change, with what it reads; `None`
@@ -586,6 +630,7 @@ impl ChatModel {
             children,
             tasks,
             thread,
+            asked: &[],
         };
         Some((list, context))
     }
@@ -703,6 +748,14 @@ impl ChatModel {
         self.threads.pages.earlier(fetching)
     }
 
+    /// The trim marker's count (`agents-breadcrumb-menus`, decision 7): how
+    /// many entries the shown subagent's log lost to trims, once no earlier
+    /// entry can be fetched (the first held entry's number less one); while
+    /// some can, the Earlier row says so and no marker shows.
+    pub fn subagent_trimmed(&self) -> Option<u64> {
+        trim_marker(self.threads.pages.window(), self.threads.dropped)
+    }
+
     /// The fetch of the shown subagent's older entries the row in view
     /// asks for, as [`ChatModel::fetch_due`] decides it for main's: its
     /// thread and where it starts.
@@ -765,6 +818,31 @@ impl ChatModel {
         }
     }
 
+    /// Whether choosing `option` answers subagent `thread`'s pending request
+    /// `entry`, as the main conversation draws it (decision 4): the request
+    /// is held, offers the option, and a request can be sent.
+    pub fn answer_ask(&self, thread: ThreadId, entry: EntryId, option: &str) -> bool {
+        let offered = self.threads.ask_rows().iter().any(|row| {
+            row.thread == thread
+                && row.entry == entry
+                && matches!(&row.block.body, super::blocks::BlockBody::Permission { options, .. } if options.iter().any(|o| o.id.as_ref() == option))
+        });
+        offered && self.can_send()
+    }
+
+    /// What the copy button of item `item` of subagent `thread`'s request
+    /// `entry`'s call detail copies (decision 4).
+    pub fn ask_copy_text(&self, thread: ThreadId, entry: EntryId, item: usize) -> Option<String> {
+        let row = self.threads.ask_rows().iter().find(|row| row.thread == thread && row.entry == entry)?;
+        row.copy_text(item).map(str::to_string)
+    }
+
+    /// The subagents' pending requests as the main conversation draws them,
+    /// oldest first.
+    pub fn ask_rows(&self) -> &[AskRow] {
+        self.threads.ask_rows()
+    }
+
     /// The tasks Stop Background Task… lists: each the agent can stop now,
     /// running or paused, in the agent's order.
     pub fn stoppable_tasks(&self) -> Vec<&BackgroundTask> {
@@ -798,7 +876,12 @@ impl ChatModel {
 
     /// Task `id`'s own sheet, while the session holds the task.
     pub fn task_sheet(&self, id: &str) -> Option<super::sheet::TaskSheet> {
-        self.threads.task(id).map(super::sheet::task_sheet)
+        let task = self.threads.task(id)?;
+        let owner = task
+            .thread
+            .and_then(|thread| record(self.threads.children(), thread))
+            .map_or(super::background::MAIN_CONVERSATION, |child| child.name.as_str());
+        Some(super::sheet::task_sheet(task, owner))
     }
 }
 
@@ -823,66 +906,41 @@ mod tests {
         child
     }
 
-    fn link(label: &str, shows: Shown, waiting: bool) -> Crumb {
-        Crumb::Link { label: label.into(), shows, waiting }
-    }
-
-    fn page(label: &str) -> Crumb {
-        Crumb::Page { label: label.into() }
-    }
-
-    /// The main conversation's trail is the directory alone, as before
-    /// this change.
+    /// The menu's order: each subagent below its parent, children in the
+    /// order they started; a parent the session doesn't hold, or a loop,
+    /// loses no record.
     #[test]
-    fn the_main_conversations_trail_is_the_directory() {
-        assert_eq!(trail("api", &[child(1, None, "Explore")], Shown::Main, true), [page("api")]);
-        // A subagent the session no longer holds reads as main.
-        assert_eq!(trail("api", &[], Shown::Child(ThreadId(1)), false), [page("api")]);
-    }
-
-    /// A subagent's trail: the directory a link to main, the ancestors
-    /// links, the subagent the page; past three items an ellipsis stands
-    /// for the ancestors before the parent.
-    #[test]
-    fn a_subagents_trail_names_its_ancestors_and_cuts_past_three() {
-        let children = [child(1, None, "a"), child(2, Some(1), "b"), child(3, Some(2), "c"), child(4, Some(3), "d")];
-        let main = |waiting| link("api", Shown::Main, waiting);
-        assert_eq!(trail("api", &children, Shown::Child(ThreadId(1)), false), [main(false), page("a")]);
-        assert_eq!(
-            trail("api", &children, Shown::Child(ThreadId(2)), false),
-            [main(false), link("a", Shown::Child(ThreadId(1)), false), page("b")]
-        );
-        assert_eq!(
-            trail("api", &children, Shown::Child(ThreadId(3)), false),
-            [main(false), Crumb::Ellipsis, link("b", Shown::Child(ThreadId(2)), false), page("c")],
-            "the spec's deep scenario: dir, …, b, c"
-        );
-        assert_eq!(
-            trail("api", &children, Shown::Child(ThreadId(4)), false),
-            [main(false), Crumb::Ellipsis, link("c", Shown::Child(ThreadId(3)), false), page("d")]
-        );
-    }
-
-    /// G26: each item whose conversation waits and isn't shown says so; the
-    /// shown one never does.
-    #[test]
-    fn a_waiting_ancestor_and_a_waiting_main_say_so() {
-        let children = [blocked(child(1, None, "a")), blocked(child(2, Some(1), "b"))];
-        assert_eq!(
-            trail("api", &children, Shown::Child(ThreadId(2)), true),
-            [link("api", Shown::Main, true), link("a", Shown::Child(ThreadId(1)), true), page("b")]
-        );
-    }
-
-    /// A parent the session doesn't hold, or a loop, ends the line.
-    #[test]
-    fn a_missing_parent_or_a_loop_ends_the_line() {
+    fn the_tree_puts_each_subagent_under_its_parent_and_loses_none() {
+        let named = |rows: Vec<(&Child, usize)>| rows.into_iter().map(|(child, depth)| format!("{depth}{}", child.name)).collect::<Vec<_>>();
+        let children = [child(1, None, "a"), child(2, None, "b"), child(3, Some(1), "c"), child(4, Some(3), "d"), child(5, Some(1), "e")];
+        assert_eq!(named(tree(&children)), ["0a", "1c", "2d", "1e", "0b"]);
         let orphan = [child(2, Some(9), "b")];
-        assert_eq!(trail("api", &orphan, Shown::Child(ThreadId(2)), false), [link("api", Shown::Main, false), page("b")]);
-        assert_eq!(depth(&orphan, ThreadId(2)), 0);
-        let looped = [child(1, Some(2), "a"), child(2, Some(1), "b")];
-        assert_eq!(depth(&looped, ThreadId(1)), 1);
-        assert_eq!(depth(&[child(1, None, "a"), child(2, Some(1), "b")], ThreadId(2)), 1);
+        assert_eq!(named(tree(&orphan)), ["0b"], "a parent the session doesn't hold: one of main's");
+        let looped = [child(1, Some(2), "a"), child(2, Some(1), "b"), child(3, Some(3), "c")];
+        assert_eq!(named(tree(&looped)), ["0a", "0b", "0c"], "a loop loses none");
+        assert!(tree(&[]).is_empty());
+    }
+
+    /// The trim marker (decision 7) counts the log's drops, and only while
+    /// nothing earlier can be fetched.
+    #[test]
+    fn the_trim_marker_counts_the_drops_only_when_nothing_earlier_can_be_fetched() {
+        let window = Some(Window { from: EntryId(143), earlier: 4 });
+        assert_eq!(trim_marker(None, 142), Some(142));
+        assert_eq!(trim_marker(None, 1), Some(1));
+        assert_eq!(trim_marker(None, 0), None, "nothing was trimmed");
+        assert_eq!(trim_marker(window, 142), None, "earlier entries can still be fetched: the Earlier row says so");
+    }
+
+    /// Sixty-four subagents in one chain and 64 in one fan are each 64
+    /// rows, without running a stack out.
+    #[test]
+    fn the_tree_of_sixty_four_is_sixty_four() {
+        let chain: Vec<Child> = (1..=64).map(|n| child(n, (n > 1).then(|| n - 1), "s")).collect();
+        let rows = tree(&chain);
+        assert_eq!((rows.len(), rows[63].1), (64, 63));
+        let fan: Vec<Child> = (1..=64).map(|n| child(n, (n > 1).then_some(1), "s")).collect();
+        assert_eq!(tree(&fan).len(), 64);
     }
 
     /// The spec's stepping: from main Next the first, then the next, then
@@ -1070,12 +1128,16 @@ mod tests {
             "--- child thread=2 parent=1 name=\"code-reviewer\" state=other:merged call=4\n",
             "--- task id=\"ping\" kind=shell state=paused thread=1 call=6\n",
             "--- goal status=active tokens=6149 seconds=17 objective=\"Ship it\"\n",
-            // The menu, by `background-item:N`'s index: 0 is the label.
-            "--- background trigger=\"1 waiting for approval\"\n",
-            "--- background-item 1 \"Main conversation\" checked\n",
-            "--- background-item 2 \"Explore\" description=\"waiting\" mark=\"Waiting for approval\"\n",
-            "--- background-item 3 \"code-reviewer\" description=\"merged · from Explore\"\n",
-            "--- background-item 6 \"ping\" description=\"paused · shell\"\n",
+            // The line and its menus, by `breadcrumb-conversation-item:N`'s
+            // and `breadcrumb-tasks-item:N`'s index among the entries: 1 is
+            // the `Subagents` label, 0 the tasks' `Explore` heading.
+            "--- line conversation=\"Main conversation\" menu tasks=\"1 task\"\n",
+            "--- menu conversation\n",
+            "--- menu-item conversation 0 \"Main conversation\" checked\n",
+            "--- menu-item conversation 2 \"Explore\" description=\"waiting\" mark=\"Waiting for approval\"\n",
+            "--- menu-item conversation 3 \"code-reviewer\" indent=1 description=\"merged\"\n",
+            "--- menu tasks\n",
+            "--- menu-item tasks 1 \"ping\" description=\"paused · shell\"\n",
         ];
         for line in wanted {
             assert!(dump.contains(line), "{line:?} in {dump}");

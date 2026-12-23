@@ -172,6 +172,9 @@ pub enum AgentStop {
     LoginCancel,
     /// `permission:N:OPTION`: entry N's pending permission's option.
     Permission(u64, String),
+    /// `ask:T:N:OPTION`: subagent T's entry N's pending permission's option,
+    /// as the main conversation draws it (`agents-breadcrumb-menus`).
+    Ask(u32, u64, String),
     /// `failure:N:ACTION`: entry N's failure alert's action.
     Failure(u64, FailureWord),
     /// `git`: the git row's trigger below the breadcrumb row (OpenSpec
@@ -297,6 +300,7 @@ impl fmt::Display for AgentStop {
             AgentStop::LoginSubmit => f.write_str("login:submit"),
             AgentStop::LoginCancel => f.write_str("login:cancel"),
             AgentStop::Permission(entry, option) => write!(f, "permission:{}:{option}", entry),
+            AgentStop::Ask(thread, entry, option) => write!(f, "ask:{thread}:{entry}:{option}"),
             AgentStop::Failure(entry, action) => write!(f, "failure:{}:{}", entry, action.word()),
             AgentStop::Git => f.write_str("git"),
             AgentStop::Sheet => f.write_str("sheet"),
@@ -364,12 +368,16 @@ pub enum AgentHit {
     /// `option:ID`: the prompt input's option button, ID as the
     /// `--- option id=` lines print it.
     Option(String),
-    /// `background`: the background-work dropdown's button (OpenSpec
-    /// change `agents-air-background-work`).
-    Background,
-    /// `background-item:N`: the open background-work menu's entry N,
-    /// labels and separators counted.
-    BackgroundItem(usize),
+    /// `breadcrumb-conversation`: the line's conversation button (OpenSpec
+    /// change `agents-breadcrumb-menus`).
+    ConversationMenu,
+    /// `breadcrumb-conversation-item:N`: the open conversation menu's
+    /// entry N, labels and separators counted.
+    ConversationItem(usize),
+    /// `breadcrumb-tasks`: the line's tasks button.
+    TasksMenu,
+    /// `breadcrumb-tasks-item:N`: the open tasks menu's entry N.
+    TasksItem(usize),
 }
 
 impl fmt::Display for AgentHit {
@@ -395,8 +403,10 @@ impl fmt::Display for AgentHit {
             AgentHit::PromptAdd => f.write_str("prompt-add"),
             AgentHit::Submit => f.write_str("submit"),
             AgentHit::Option(id) => write!(f, "option:{id}"),
-            AgentHit::Background => f.write_str("background"),
-            AgentHit::BackgroundItem(n) => write!(f, "background-item:{n}"),
+            AgentHit::ConversationMenu => f.write_str("breadcrumb-conversation"),
+            AgentHit::ConversationItem(n) => write!(f, "breadcrumb-conversation-item:{n}"),
+            AgentHit::TasksMenu => f.write_str("breadcrumb-tasks"),
+            AgentHit::TasksItem(n) => write!(f, "breadcrumb-tasks-item:{n}"),
         }
     }
 }
@@ -644,8 +654,20 @@ impl FromStr for HitName {
             "submit" => none(agent(AgentHit::Submit)),
             "option" => Ok(agent(AgentHit::Option(text_arg("an id")?))),
             "conversation" => none(stop(AgentStop::Conversation)),
-            "background" => none(agent(AgentHit::Background)),
-            "background-item" => Ok(agent(AgentHit::BackgroundItem(number(with("n")?)?))),
+            "breadcrumb-conversation" => none(agent(AgentHit::ConversationMenu)),
+            "breadcrumb-conversation-item" => Ok(agent(AgentHit::ConversationItem(number(with("n")?)?))),
+            "breadcrumb-tasks" => none(agent(AgentHit::TasksMenu)),
+            "breadcrumb-tasks-item" => Ok(agent(AgentHit::TasksItem(number(with("n")?)?))),
+            "ask" => {
+                let mut parts = with("t:n:option")?.splitn(3, ':');
+                let (thread, entry, option) = (parts.next(), parts.next(), parts.next());
+                match (thread, entry, option) {
+                    (Some(thread), Some(entry), Some(option)) if !option.is_empty() => {
+                        Ok(stop(AgentStop::Ask(number(thread)?, number(entry)?, option.to_string())))
+                    }
+                    (_, _, _) => Err("ask needs THREAD:N:OPTION".to_string()),
+                }
+            }
             "confirm" => match with("cancel, close or open")? {
                 "cancel" => Ok(HitName::ConfirmCancel),
                 "close" => Ok(HitName::ConfirmClose),
@@ -1098,8 +1120,11 @@ mod tests {
             (stop(AgentStop::SheetStop), "sheet:stop"),
             (stop(AgentStop::SheetCopy), "sheet:copy"),
             (stop(AgentStop::Conversation), "conversation"),
-            (agent(AgentHit::Background), "background"),
-            (agent(AgentHit::BackgroundItem(3)), "background-item:3"),
+            (agent(AgentHit::ConversationMenu), "breadcrumb-conversation"),
+            (agent(AgentHit::ConversationItem(3)), "breadcrumb-conversation-item:3"),
+            (agent(AgentHit::TasksMenu), "breadcrumb-tasks"),
+            (agent(AgentHit::TasksItem(2)), "breadcrumb-tasks-item:2"),
+            (stop(AgentStop::Ask(2, 4, "allow-once".into())), "ask:2:4:allow-once"),
             (HitName::ConfirmCancel, "confirm:cancel"),
             (HitName::ConfirmClose, "confirm:close"),
             (HitName::ConfirmOpen, "confirm:open"),

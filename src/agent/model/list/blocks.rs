@@ -14,7 +14,7 @@ use crate::agent::table_copy;
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
-    PermissionOption, PermissionOutcome, Severity, ToolKind, ToolStatus,
+    PermissionOption, PermissionOutcome, Severity, ThreadId, ToolKind, ToolStatus,
 };
 
 use super::super::attach::AttachedState;
@@ -448,6 +448,11 @@ pub struct Splice {
 pub enum TailItem {
     Working,
     Step(Step, StepState),
+    /// A subagent's pending request, after the main conversation's last
+    /// entry (OpenSpec change `agents-breadcrumb-menus`, decision 4): its
+    /// subagent and entry, and how many times it changed, so a changed one
+    /// is drawn again.
+    Ask { thread: ThreadId, entry: EntryId, rev: u32 },
 }
 
 /// The list's change for the items after the model's `len` blocks (the
@@ -654,12 +659,20 @@ impl ChatList {
     /// The items after the blocks as they should be now: the working row,
     /// or the startup block's steps.
     pub(in crate::agent::model) fn tail_now(&self, context: &Context) -> Vec<TailItem> {
+        // The subagents' requests come first, oldest first (decision 4);
+        // while any waits, no working row does.
+        let mut tail: Vec<TailItem> =
+            context.asked.iter().map(|row| TailItem::Ask { thread: row.thread, entry: row.entry, rev: row.rev }).collect();
         // A live step group's summary stands for the working row (OpenSpec
         // change `agents-tool-steps`, decision 3).
         if context.working(self.facts.asks()).is_some() {
-            return if self.steps_live { Vec::new() } else { vec![TailItem::Working] };
+            if !self.steps_live {
+                tail.push(TailItem::Working);
+            }
+            return tail;
         }
-        context.startup().iter().map(|row| TailItem::Step(row.step, row.state)).collect()
+        tail.extend(context.startup().iter().map(|row| TailItem::Step(row.step, row.state)));
+        tail
     }
 
     /// Draws entry `id` again, splicing only the blocks that differ (a
