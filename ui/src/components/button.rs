@@ -13,6 +13,10 @@
 //! ([`interaction`]). The ring shows when the button is focused from the
 //! keyboard ([`shows_ring`]). A tooltip (`.tooltip_for(..)`, [`TooltipFor`])
 //! shows only while the button is enabled.
+//!
+//! Brindle addition (G43): `Button::wrap`, a label that wraps on up to a
+//! number of lines (shadcn's button is `whitespace-nowrap`), for the long
+//! options of a permission request.
 
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -61,6 +65,8 @@ pub struct Button {
     /// Whether it is the nearest collapsible's trigger
     /// ([`Button::collapsible_trigger`]).
     collapsible_trigger: bool,
+    /// The most lines the label wraps on ([`Button::wrap`]).
+    wrap: Option<usize>,
     style: StyleRefinement,
 }
 
@@ -87,6 +93,7 @@ impl Button {
             name: None,
             dropdown: None,
             collapsible_trigger: false,
+            wrap: None,
             style: StyleRefinement::default(),
         }
     }
@@ -125,6 +132,16 @@ impl Button {
     /// [`Collapsible`]: crate::components::Collapsible
     pub fn collapsible_trigger(mut self) -> Self {
         self.collapsible_trigger = true;
+        self
+    }
+
+    /// Lets the label wrap on up to `lines` lines, the last cut with an
+    /// ellipsis, instead of staying on one line (G43): the button is as wide
+    /// as its text up to its row's width, as tall as its lines, and its
+    /// text starts at the left. A label that fits on one line looks as it
+    /// does without this.
+    pub fn wrap(mut self, lines: usize) -> Self {
+        self.wrap = Some(lines.max(1));
         self
     }
 
@@ -286,6 +303,7 @@ impl RenderOnce for Button {
         // shadcn's `has-[>svg]:px-*`: tighter padding beside an icon.
         let padding_x =
             if self.icon.is_some() || self.trailing_icon.is_some() { style.padding_x_with_icon } else { style.padding_x };
+        let wrap = self.wrap;
         let mut button = div()
             .id(self.id)
             .semantics(&semantics)
@@ -301,6 +319,12 @@ impl RenderOnce for Button {
             .text_size(style.text_size)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
+            // G43: a label that wraps. As tall as its lines and no shorter
+            // than the size's height, never wider than the row, its text at
+            // the left.
+            .when(wrap.is_some(), |d| {
+                d.whitespace_normal().h_auto().min_h(style.height).max_w_full().min_w_0().justify_start().text_left()
+            })
             .text_color(style.foreground)
             .when_some(style.background, |d, background| d.bg(background))
             .when_some(style.border, |d, border| d.border_1().border_color(border))
@@ -362,7 +386,10 @@ impl RenderOnce for Button {
                     .text_color(cx.ui_theme().destructive)
                     .child(label)
                     .into_any_element(),
-                false => label.into_any_element(),
+                false => match wrap {
+                    Some(lines) => div().min_w_0().py(gpui::px(3.)).line_clamp(lines).text_ellipsis().child(label).into_any_element(),
+                    None => label.into_any_element(),
+                },
             }))
             .children(self.trailing_icon.map(|icon| icon.size(style.icon_size)));
         if let Some(collapsible) = collapsible.filter(|_| !disabled) {

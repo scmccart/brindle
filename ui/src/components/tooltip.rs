@@ -27,6 +27,11 @@
 //! and has no listeners, so it gets no hitbox and the pointer goes through
 //! it. It stays on one line.
 //!
+//! Brindle addition (G43): `Tooltip::wide`, a tooltip of a long text, drawn
+//! at a fixed width (shadcn's `max-w-xs`) with its text wrapped on as many
+//! lines as it takes; gpui lays a tooltip out at its smallest size, so the
+//! width can't be left to its text.
+//!
 //! [`Button`]: crate::components::Button
 //! [`Toggle`]: crate::components::Toggle
 
@@ -48,6 +53,8 @@ use crate::theme::{ActiveFont, ActiveTheme, Tokens};
 pub struct Tooltip {
     label: SharedString,
     shortcut: Option<SharedString>,
+    /// Drawn at a fixed width, its text wrapped ([`Tooltip::wide`]).
+    wide: bool,
     /// The token set it is drawn in, inside a [`ThemeScope`]: the one in
     /// effect where its control was drawn, since gpui draws the tooltip
     /// outside the window's tree, after any scope has ended. `None`: the
@@ -57,7 +64,14 @@ pub struct Tooltip {
 
 impl Tooltip {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), shortcut: None, tokens: None }
+        Self { label: label.into(), shortcut: None, wide: false, tokens: None }
+    }
+
+    /// Draws a long text at a fixed width (20rem, shadcn's `max-w-xs`), on as
+    /// many lines as it takes, instead of on one line (G43).
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
     }
 
     /// Draws the tooltip in `tokens` rather than the window's set.
@@ -220,6 +234,7 @@ impl RenderOnce for Tooltip {
         }
         let style = tooltip_style(&cx.ui_theme());
         let shortcut = self.shortcut;
+        let wide = self.wide;
         // gpui lays a tooltip out at its smallest size, so text that may
         // wrap would break at every word.
         div()
@@ -238,7 +253,8 @@ impl RenderOnce for Tooltip {
             // family.
             .font_family(cx.ui_font())
             .font_weight(FontWeight::NORMAL)
-            .whitespace_nowrap()
+            .when(wide, |d| d.w(gpui::rems(20.)).whitespace_normal())
+            .when(!wide, |d| d.whitespace_nowrap())
             .child(self.label)
             .children(shortcut.map(|keys| Kbd::new(keys).colors(style.kbd_background, style.kbd_foreground)))
             .into_any_element()

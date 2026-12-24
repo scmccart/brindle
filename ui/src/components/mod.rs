@@ -113,7 +113,7 @@ pub use attachment::{Attachment, AttachmentSize, AttachmentState};
 pub use breadcrumb::{Breadcrumb, BreadcrumbItem, join_width as breadcrumb_join_width, text_width as breadcrumb_text_width};
 pub use badge::{Badge, BadgeContent, TITLE_KEEPS, kept_title};
 pub use confirmation::{
-    Confirmation, ConfirmationAction, ConfirmationFrame, ConfirmationState, ConfirmationTone, confirmation_frame,
+    ACTION_LINES, Confirmation, ConfirmationAction, ConfirmationFrame, ConfirmationState, ConfirmationTone, confirmation_frame,
 };
 pub use shimmer::Shimmer;
 pub use spinner::{SPINNER_STEPS, Spinner};

@@ -153,6 +153,7 @@ fn shown(id: EntryId, call: Option<&Entry>, parts: Vec<DetailPart>) -> Vec<Shown
                 | DetailPart::Raw { .. }
                 | DetailPart::Input { .. }
                 | DetailPart::InputLength { .. }
+                | DetailPart::FromRequest { .. }
                 | DetailPart::Mark { .. } => Arc::from([]),
             };
             ShownPart { entry: id, part, text }
@@ -280,7 +281,7 @@ mod tests {
         *asks = Some(Asked { run, input: None });
         let rows = ask_rows(&[child(1, "Explore")], &[asked], (&[], Vec::new()));
         let BlockBody::Permission { spoken, .. } = &rows[0].block.body else { panic!() };
-        assert_eq!(spoken.as_deref(), Some(format!("{CALL_GONE}\nnpm publish").as_str()));
+        assert_eq!(spoken.as_deref(), Some(format!("{CALL_GONE}\nFrom the request:\nnpm publish").as_str()));
     }
 
     /// OpenSpec change `agents-permission-row-order`: a subagent's command
@@ -301,7 +302,7 @@ mod tests {
         };
         assert_eq!(read(&own), ("npm test".into(), 0, Says::Shown, None));
         let command = Says::Command { text: "npm test".into(), cut: false };
-        assert_eq!(read(&main), ("Explore asks to run a command".into(), 1, command, Some("npm test".into())));
+        assert_eq!(read(&main), ("Explore asks to run a command".into(), 2, command, Some("From the request:\nnpm test".into())));
     }
 
     /// An answered request, and one whose subagent the session doesn't hold,

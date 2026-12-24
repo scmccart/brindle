@@ -29,6 +29,14 @@
 //! ([`Confirmation::holds_back`]) goes nowhere (OpenSpec change
 //! `agents-moved-request-guard`).
 //!
+//! An action's label wraps (G43, OpenSpec change `agents-permission-looks`):
+//! on as many lines as it takes up to [`ACTION_LINES`], never wider than the
+//! row, short ones side by side as before. shadcn's `Button` is
+//! `whitespace-nowrap`, so a long one ran out of its border at both ends. A
+//! label cut at the last line says whole what it says in its tooltip, past
+//! [`TIP_FROM`] characters (cut at [`TIP_LEN`]), and a screen reader reads it
+//! whole, since the button is named by its text.
+//!
 //! An action may be disabled (drawn muted, no stop, asking nothing). The
 //! described, stacked actions the login row used are gone: the login is a
 //! questionnaire on [`RadioGroup`](crate::RadioGroup) (G1).
@@ -44,6 +52,7 @@ use gpui::{
 use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::item::{Item, ItemSize, ItemVariant};
 use crate::components::trace::{TraceIcon, TraceLine};
+use crate::components::tooltip::{Tooltip, TooltipFor as _};
 use crate::components::{Button, ItemKey};
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
@@ -163,6 +172,32 @@ impl ConfirmationAction {
         self.focus = Some(handle.clone());
         self
     }
+}
+
+/// The most lines an action's label shows; the last is cut with an
+/// ellipsis. Codex's longest, of 198 characters, shows whole at the width of
+/// a small window.
+pub const ACTION_LINES: usize = 6;
+
+/// A label of more characters than this has a tooltip with its text, since a
+/// label that long may be cut.
+pub const TIP_FROM: usize = 100;
+
+/// The most characters of a label its tooltip holds (cut with an ellipsis);
+/// the button's name, read by a screen reader, is whole.
+pub const TIP_LEN: usize = 800;
+
+/// The tooltip of an action reading `label`: the label, up to [`TIP_LEN`]
+/// characters, when it is long enough to be cut ([`TIP_FROM`]).
+pub fn action_tip(label: &str) -> Option<SharedString> {
+    if label.chars().count() <= TIP_FROM {
+        return None;
+    }
+    let tip: String = match label.char_indices().nth(TIP_LEN) {
+        Some((end, _)) => label[..end].chars().chain(['\u{2026}']).collect(),
+        None => label.to_string(),
+    };
+    Some(tip.into())
 }
 
 type OnAction = Rc<dyn Fn(&ItemKey, &mut Window, &mut App) + 'static>;
@@ -324,8 +359,12 @@ impl RenderOnce for Confirmation {
                 canvas(|_, _, _| (), move |bounds, _, _, _| on_placed(&key, bounds)).absolute().top_0().left_0().size_full()
             });
             let holds_back = holds_back.clone();
+            let tip = action_tip(&action.label);
             let mut button =
-                Button::new(id, action.label).variant(action.variant).size(ButtonSize::Sm).disabled(action.disabled);
+                Button::new(id, action.label).variant(action.variant).size(ButtonSize::Sm).disabled(action.disabled).wrap(ACTION_LINES);
+            if let Some(tip) = tip {
+                button = button.tooltip_with(move |_, _| Tooltip::new(tip.clone()).wide());
+            }
             if let Some(handle) = action.focus.as_ref().filter(|_| !action.disabled) {
                 button = button.focus(handle);
             }
@@ -587,6 +626,89 @@ mod tests {
             cx.simulate_keystrokes(key);
             assert_eq!(asked.borrow().len(), want, "{key}");
         }
+    }
+
+    /// A confirmation 400 pixels wide with the options of a request: two
+    /// short ones, Codex's long one of 198 characters, and one of 5,000.
+    struct Long {
+        labels: Vec<String>,
+    }
+
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut confirmation = Confirmation::new("permission", "Run?", ConfirmationState::Requested);
+            for (ix, label) in self.labels.iter().enumerate() {
+                confirmation = confirmation.action(ConfirmationAction::new(label.clone()).key(format!("option-{ix}")));
+            }
+            // With a detail, as a request has, the buttons sit in the footer.
+            div().w(px(400.)).child(confirmation.child(div().h(px(10.))))
+        }
+    }
+
+    /// OpenSpec change `agents-permission-looks`: a long label wraps inside
+    /// its button, which is never wider than the row; short ones stay side
+    /// by side; a label of thousands of characters is cut at its last line,
+    /// so the buttons after it stay in reach.
+    #[test]
+    fn a_long_action_wraps_and_stays_in_its_row() {
+        let codex = "Yes, and don't ask again for commands that start with `Get-Content -LiteralPath \"C:\\\\Users\\\\user\\\\AppData\\\\Local\\\\brindle-capture-33aa3211\\\\cache\\\\attachments\\\\20261128-18ec3b74e239dba8\\\\1\" -Tail 5`";
+        let hostile = "word ".repeat(1000);
+        let mut app = test_support::app();
+        let labels = vec!["No".to_string(), codex.to_string(), "Yes".to_string(), hostile.clone(), "Last".to_string()];
+        let (_, cx) = app.add_window_view(move |_, _| Long { labels });
+        cx.simulate_resize(gpui::size(px(800.), px(2000.)));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("item-actions").expect("the buttons");
+        let at = |cx: &mut gpui::VisualTestContext, ix: usize| button_at(cx, ix);
+        let bounds: Vec<Bounds<Pixels>> = (0..5).map(|ix| at(cx, ix)).collect();
+        for (ix, button) in bounds.iter().enumerate() {
+            assert!(button.left() >= row.left() && button.right() <= row.right(), "button {ix} at {button:?} runs out of its row {row:?}");
+        }
+        let short = bounds[0].size.height;
+        assert!(bounds[1].size.height > short, "Codex's option wraps: {:?} against {short:?}", bounds[1].size.height);
+        assert!(bounds[1].size.height < short * 7., "and shows in a few lines: {:?}", bounds[1].size.height);
+        assert!(bounds[3].size.height < short * 7., "the 5,000 characters are cut: {:?} against {short:?}", bounds[3].size.height);
+        assert!(bounds[3].size.height > bounds[1].size.height || bounds[3].size.height >= short * 3., "the hostile one fills its lines: {:?}", bounds[3].size.height);
+        // The one after the hostile option is in reach: below it, inside the row.
+        assert!(bounds[4].top() >= bounds[3].bottom() - px(1.) && bounds[4].bottom() <= row.bottom() + px(1.), "{:?} after {:?}", bounds[4], bounds[3]);
+        assert!(row.size.height < short * 20., "the whole row is bounded: {row:?}");
+        // Short ones sit side by side as before.
+        let side_by_side = |a: Bounds<Pixels>, b: Bounds<Pixels>| a.top() == b.top() && a.right() < b.left();
+        let (no, yes) = (at(cx, 0), at(cx, 2));
+        assert!(!side_by_side(no, bounds[1]), "the long one has a line of its own");
+        assert!(no.size.height == yes.size.height, "short buttons keep the size's height");
+    }
+
+    fn button_at(cx: &mut gpui::VisualTestContext, ix: usize) -> Bounds<Pixels> {
+        let name = ["confirmation-button-0", "confirmation-button-1", "confirmation-button-2", "confirmation-button-3", "confirmation-button-4"][ix];
+        cx.debug_bounds(name).expect("a button")
+    }
+
+    /// Short labels keep the size's height, side by side.
+    #[test]
+    fn short_actions_are_as_they_were() {
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(|_, _| Long { labels: vec!["No".into(), "Yes".into()] });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.run_until_parked();
+        let (a, b) = (button_at(cx, 0), button_at(cx, 1));
+        assert!(a.top() == b.top() && a.right() < b.left(), "{a:?} {b:?}");
+        let rem = f32::from(cx.update(|window, _| window.rem_size()));
+        assert_eq!(f32::from(a.size.height), 2. * rem, "the small size's h-8");
+    }
+
+    /// A tooltip for a label long enough to be cut, with its text up to a
+    /// bound; none for a short one.
+    #[test]
+    fn a_long_label_has_a_tooltip() {
+        assert_eq!(action_tip("Allow once"), None);
+        assert_eq!(action_tip(&"a".repeat(TIP_FROM)), None);
+        let codex = "x".repeat(198);
+        assert_eq!(action_tip(&codex).as_deref(), Some(codex.as_str()));
+        let hostile = "é".repeat(5000);
+        let tip = action_tip(&hostile).expect("a tip");
+        assert_eq!(tip.chars().count(), TIP_LEN + 1);
+        assert!(tip.ends_with('\u{2026}'));
     }
 
     type Places = Vec<(ItemKey, Bounds<Pixels>)>;

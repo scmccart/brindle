@@ -38,6 +38,16 @@ impl Gallery {
             ConfirmationState::Accepted { label: "Allow once".into() },
         )
         .tone(ConfirmationTone::Destructive);
+        // A request's long options (OpenSpec change `agents-permission-looks`,
+        // G43): Codex's of 198 characters and one of 4,096, in a row 480
+        // pixels wide, with a detail so that the buttons sit in the footer.
+        let long = Confirmation::new("demo-permission-long", "Run `Get-Content`?", ConfirmationState::Requested)
+            .tone(ConfirmationTone::Destructive)
+            .action(ConfirmationAction::new(SHORT_OPTION).key("no"))
+            .action(ConfirmationAction::new(CODEX_OPTION).key("allow-always").variant(ButtonVariant::Destructive))
+            .action(ConfirmationAction::new("word ".repeat(819)).key("allow-hostile").variant(ButtonVariant::Destructive))
+            .hit_targets(|key| format!("long:{}", key.as_str()).into())
+            .child(div().h(px(8.)));
         div()
             .flex()
             .flex_col()
@@ -45,7 +55,67 @@ impl Gallery {
             .child(heading("Confirmation", cx))
             .child(permission)
             .child(recorded(answered, "permission-answered", &self.records))
+            .child(recorded(div().w(px(480.)).child(long), "long-row", &self.records))
     }
+}
+
+/// The options of the long request: a short one, and Codex's longest from
+/// its captures.
+const SHORT_OPTION: &str = "No, and tell Codex what to do differently";
+const CODEX_OPTION: &str = "Yes, and don't ask again for commands that start with `Get-Content -LiteralPath \"C:\\Users\\user\\AppData\\Local\\brindle-capture-33aa3211\\cache\\attachments\\20261128-18ec3b74e239dba8\\1\" -Tail 5`";
+
+/// How many lines `text` takes in `width`, shaped in the font the buttons
+/// are drawn in: the window's own, in the chrome's medium weight and a
+/// button's text size.
+fn lines_in(text: &str, width: Pixels, window: &mut Window, cx: &App) -> usize {
+    use brindle_ui::ActiveFont as _;
+    let style = brindle_ui::button_style(ButtonVariant::Outline, ButtonSize::Sm, &cx.ui_theme());
+    let size = style.text_size.to_pixels(window.rem_size());
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::Font { weight: gpui::FontWeight::MEDIUM, ..gpui::font(cx.ui_font()) },
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window.text_system().shape_text(text.to_string().into(), size, &[run], Some(width), None);
+    shaped.map(|lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum()).unwrap_or(0)
+}
+
+/// OpenSpec change `agents-permission-looks`: a long option wraps inside its
+/// button, which is never wider than the row; with the font in use, Codex's
+/// 198 characters show whole, in the lines the font needs, and a text of
+/// thousands is cut at [`ACTION_LINES`](brindle_ui::ACTION_LINES) lines, so
+/// no option is pushed out of reach.
+pub(crate) async fn confirmation_long_options_wrap(c: &mut Checker) -> Check {
+    use brindle_ui::ACTION_LINES;
+    let row = c.reveal("long-row").await?;
+    let (short, codex, hostile) = (c.hit_target("long:no")?, c.hit_target("long:allow-always")?, c.hit_target("long:allow-hostile")?);
+    for (name, button) in [("short", short), ("Codex's", codex), ("the hostile one", hostile)] {
+        ensure!(button.left() >= row.left() - HALF && button.right() <= row.right() + HALF, "{name} option {button:?} runs out of its row {row:?}");
+    }
+    // What a button's text has room for: its width less the padding and
+    // the border of the outline and destructive variants.
+    let (needed, cut, line, pad) = c.with(move |_, window, cx| {
+        let rem = window.rem_size();
+        let inner = |button: Bounds<Pixels>, variant| {
+            let style = brindle_ui::button_style(variant, ButtonSize::Sm, &cx.ui_theme());
+            button.size.width - style.padding_x.to_pixels(rem) * 2. - if style.border.is_some() { px(2.) } else { px(0.) }
+        };
+        let needed = lines_in(CODEX_OPTION, inner(codex, ButtonVariant::Destructive), window, cx);
+        let cut = lines_in(&"word ".repeat(819), inner(hostile, ButtonVariant::Destructive), window, cx);
+        let size = brindle_ui::button_style(ButtonVariant::Outline, ButtonSize::Sm, &cx.ui_theme()).text_size.to_pixels(rem);
+        let line = window.text_style().line_height.to_pixels(size.into(), rem);
+        (needed, cut, line, px(6.))
+    })?;
+    ensure!(needed > 1, "Codex's option fits on one line ({needed}) in a button {codex:?} wide: nothing wrapped");
+    ensure!(needed <= ACTION_LINES, "Codex's option needs {needed} lines in the font in use, past the {ACTION_LINES} a button shows");
+    let tall = |lines: usize| (line * lines as f32 + pad).max(short.size.height);
+    ensure!((codex.size.height - tall(needed)).abs() <= line / 2., "Codex's button is {:?} tall, not {:?} for {needed} lines", codex.size.height, tall(needed));
+    ensure!(cut > ACTION_LINES, "the 4,096 characters need only {cut} lines, so nothing is cut");
+    ensure!((hostile.size.height - tall(ACTION_LINES)).abs() <= line / 2., "the long option's button is {:?} tall, not {:?} for {ACTION_LINES} lines", hostile.size.height, tall(ACTION_LINES));
+    Ok(())
 }
 
 /// The spec's "Requested" and "Answered": space on the focused Reject

@@ -1078,7 +1078,7 @@ mod tests {
         let line = dump.lines().find(|line| line.starts_with("--- ask ")).expect("its line");
         assert_eq!(
             line,
-            "--- ask thread=1 entry=3 title=\"Explore asks: Run command?\" options=[\"Allow\"] detail=3 \
+            "--- ask thread=1 entry=3 title=\"Explore asks: Run command?\" options=[\"Allow\"] detail=4 \
              command=\"npm publish\" cwd=\"/srv/app\" parameters=yes"
         );
     }

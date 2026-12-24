@@ -49,6 +49,7 @@ use brindle_ui::a11y::Semantic as _;
 use gpui::{AnyElement, px};
 use brindle_ui::{LinkKey, SelectableText, SelectionFrame, TextPress};
 use brindle_ui::ScrollAreaState;
+use crate::agent::asked;
 use crate::agent::tool::InputOf;
 use std::cell::RefCell;
 use brindle_ui::{
@@ -3983,7 +3984,7 @@ struct InputBox {
 }
 
 /// The parts of a pending request's `detail`, each under `id` of its place:
-/// a raw input longer than [`tool::DETAIL_LINES`] lines, as they wrap, in
+/// a raw input longer than [`tool::INPUT_LINES`] lines, as they wrap, in
 /// its own of `boxes`, which scrolls (OpenSpec change
 /// `agents-permission-input-scroll`), and the line of its length by the
 /// buttons only while that box does; the rest as [`detail_element`] draws
@@ -4013,7 +4014,7 @@ fn request_parts(
                     Some(InputBox { area, stop, .. }) => {
                         let title = format!("{}, {length}", code.label().cloned().unwrap_or_default());
                         let name = area.scrolls().then(|| hit_name(stop.clone()));
-                        div().child(block.scroll_area(area, tool::DETAIL_LINES, title)).maybe_hit_target(name).into_any_element()
+                        div().child(block.scroll_area(area, tool::INPUT_LINES, title)).maybe_hit_target(name).into_any_element()
                     }
                     None => block.into_any_element(),
                 })
@@ -4023,6 +4024,16 @@ fn request_parts(
                 boxes.iter().any(|input| input.of == *of && input.area.scrolls()).then(|| {
                     div().debug_selector(move || format!("agent-input-length-{n}")).child(TraceText::new(text.clone())).into_any_element()
                 })
+            }
+            // The muted line above the command, with the length of each
+            // input above it whose box scrolls (`agents-permission-looks`).
+            DetailPart::FromRequest { inputs } => {
+                let scrolls = |of| boxes.iter().any(|input| input.of == of && input.area.scrolls());
+                let long = inputs.iter().any(|(of, _)| scrolls(*of));
+                let words = div()
+                    .when(long, |d| d.debug_selector(|| "agent-from-request-long".into()))
+                    .child(TraceText::new(asked::from_request_words(inputs, scrolls)));
+                Some(div().debug_selector(|| "agent-from-request".into()).child(words).into_any_element())
             }
             DetailPart::Text { .. }
             | DetailPart::Diff { .. }
@@ -4110,7 +4121,12 @@ fn detail_element(
             .flex_col()
             .children(lines.iter().map(|line| TraceText::new(line.clone()).font(code_font.clone())))
             .into_any_element(),
-        DetailPart::Mark { text } | DetailPart::InputLength { text, .. } =>TraceText::new(text.clone()).into_any_element(),
+        DetailPart::Mark { text } => div().debug_selector(|| "agent-detail-mark".into()).child(TraceText::new(text.clone())).into_any_element(),
+        DetailPart::InputLength { text, .. } => TraceText::new(text.clone()).into_any_element(),
+        // `request_parts` draws it, since its words follow the boxes.
+        DetailPart::FromRequest { inputs } => {
+            TraceText::new(asked::from_request_words(inputs, |_| false)).into_any_element()
+        }
     }
 }
 

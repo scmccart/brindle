@@ -8,7 +8,11 @@
 //!
 //! What the agent words comes first and what Brindle reads from the request
 //! last, the command right above the buttons, so no text comes between them
-//! (OpenSpec change `agents-permission-row-order`).
+//! (OpenSpec change `agents-permission-row-order`). A command's block has
+//! a muted line of Brindle's own right above it, `From the request:`, below
+//! the directory and everything else the agent words: the line, the
+//! command, the buttons, so a block in the agent's text can't be the one
+//! that stands there (OpenSpec change `agents-permission-looks`).
 //!
 //! The row, its accessible text, the dump and the notification all read
 //! [`request`]. Every piece of the agent's text in a pending request goes
@@ -20,7 +24,7 @@
 use brindle_ui::Code;
 use gpui::SharedString;
 
-use crate::agent::tool::{self, DETAIL_LINES, DetailPart, DiffHead, DiffRow, InputOf, OutputHead, Raw};
+use crate::agent::tool::{self, DETAIL_LINES, DetailPart, DiffHead, DiffRow, INPUT_LINES, InputOf, OutputHead, Raw};
 use crate::agent::transcript::{Asked, AskedCommand, AskedRun, DiffLine, Entry, FileChange, ToolItem, draws_blank};
 
 /// How a pending permission request says what it approves.
@@ -229,6 +233,7 @@ pub fn request(pending: Pending) -> Request {
         | DetailPart::Locations { .. }
         | DetailPart::Input { .. }
         | DetailPart::InputLength { .. }
+        | DetailPart::FromRequest { .. }
         | DetailPart::Mark { .. } => true,
     });
     for part in &mut parts {
@@ -258,6 +263,8 @@ pub fn request(pending: Pending) -> Request {
                 Says::Shown
             } else {
                 let text = written_out(&command.text);
+                // Right above the command, below the directory.
+                parts.push(DetailPart::FromRequest { inputs: inputs_of(&parts) });
                 parts.push(DetailPart::Title { code: Code::drawn_as(Some("command".into()), command.text.clone(), text.clone()) });
                 parts.extend(under);
                 Says::Command { text: text.into(), cut: command.cut }
@@ -282,18 +289,11 @@ pub fn request(pending: Pending) -> Request {
     // the buttons too (OpenSpec change `agents-permission-input-scroll`):
     // a line for each input, since either's box may scroll.
     if command.is_none() {
-        let inputs: Vec<(InputOf, SharedString)> = parts
-            .iter()
-            .filter_map(|part| if let DetailPart::Input { of, length, .. } = part { Some((*of, length.clone())) } else { None })
-            .collect();
+        let inputs = inputs_of(&parts);
         let alone = inputs.len() == 1;
         parts.extend(inputs.into_iter().map(|(of, length)| {
-            let which = match of {
-                InputOf::Asked if alone => "This input",
-                InputOf::Asked => "The input as it was asked",
-                InputOf::Now => "The input as it is now",
-            };
-            DetailPart::InputLength { of, text: format!("{which} is {length} long: scroll it to see the rest").into() }
+            let words = input_above(&[(of, &length)], alone, "Input");
+            DetailPart::InputLength { of, text: format!("{words} (scroll it to see the rest)").into() }
         }));
     }
     let directory = command.and_then(|command| command.cwd.as_ref()).filter(|cwd| !cwd.session);
@@ -312,6 +312,59 @@ pub fn request(pending: Pending) -> Request {
 fn mark(text: &str) -> DetailPart {
     DetailPart::Mark { text: text.to_string().into() }
 }
+
+/// What a request's line says before it names an input above it.
+const FROM_REQUEST: &str = "From the request";
+
+/// The inputs among `parts`, with their lengths in words.
+fn inputs_of(parts: &[DetailPart]) -> Vec<(InputOf, SharedString)> {
+    parts
+        .iter()
+        .filter_map(|part| if let DetailPart::Input { of, length, .. } = part { Some((*of, length.clone())) } else { None })
+        .collect()
+}
+
+/// How a line of Brindle's names the inputs above it, by the words both of
+/// its lines share: `input above: 312 lines`; when the row draws two, which
+/// is which, `input above, as it was asked: 312 lines, as it is now: 40
+/// lines`. `alone` is whether the row draws one input, and `first` how the
+/// words begin (`Input` for a line of their own).
+fn input_above(inputs: &[(InputOf, &SharedString)], alone: bool, first: &str) -> String {
+    let mut words = format!("{first} above");
+    for (at, (of, length)) in inputs.iter().enumerate() {
+        let which = match of {
+            InputOf::Asked if alone => None,
+            InputOf::Asked => Some("as it was asked"),
+            InputOf::Now => Some("as it is now"),
+        };
+        match which {
+            None if at == 0 => words.push_str(&format!(": {length}")),
+            None => words.push_str(&format!(", {length}")),
+            Some(which) => words.push_str(&format!(", {which}: {length}")),
+        }
+    }
+    words
+}
+
+/// The line right above a command's block, as the view draws it: `From the
+/// request:`, and, for the `inputs` of the row (all it draws, with their
+/// lengths) whose box `scrolls`, `From the request (input above: 312
+/// lines):`. Pure words: whether a box scrolls depends on how its text
+/// wraps, which only the layout knows.
+pub fn from_request_words(inputs: &[(InputOf, SharedString)], scrolls: impl Fn(InputOf) -> bool) -> String {
+    let alone = inputs.len() == 1;
+    let long: Vec<(InputOf, &SharedString)> = inputs.iter().filter(|(of, _)| scrolls(*of)).map(|(of, length)| (*of, length)).collect();
+    if long.is_empty() {
+        format!("{FROM_REQUEST}:")
+    } else {
+        format!("{FROM_REQUEST} ({}):", input_above(&long, alone, "input"))
+    }
+}
+
+/// The words of the line a screen reader gets in place of
+/// [`from_request_words`]: the box and its length are read as the whole
+/// input.
+pub const FROM_REQUEST_SPOKEN: &str = "From the request:";
 
 /// The marks round `command`'s block. Above it, its directory, on one line
 /// but whole: the agent words it, so it never stands between the command
@@ -332,16 +385,16 @@ fn beside_command(command: &AskedCommand, parameters: bool) -> (Option<DetailPar
     // What is drawn can be longer than what was sent.
     if long(&command.text) || long(&written_out(&command.text)) {
         let above = if parameters { "its start and its other parameters are above" } else { "its start is above" };
-        under.push(mark(&format!("This command is {} long: {above}", size_words(&command.text))));
+        under.push(mark(&format!("This command is {} long: {above}", size_words(&command.text, DETAIL_LINES))));
     }
     (directory, under)
 }
 
 /// How long `text` is, in words: its lines, or, of one with too few lines
-/// to fill a part, its characters.
-fn size_words(text: &str) -> String {
+/// to fill a part of `most` lines, its characters.
+fn size_words(text: &str, most: usize) -> String {
     match text.lines().count() {
-        lines if lines > DETAIL_LINES => format!("{lines} lines"),
+        lines if lines > most => format!("{lines} lines"),
         _ => format!("{} characters", text.chars().count()),
     }
 }
@@ -381,7 +434,7 @@ fn tells(part: &DetailPart, content: &[ToolItem]) -> bool {
         | DetailPart::Locations { .. }
         | DetailPart::Input { .. }
         | DetailPart::Raw { .. } => true,
-        DetailPart::Mark { .. } | DetailPart::InputLength { .. } => false,
+        DetailPart::Mark { .. } | DetailPart::InputLength { .. } | DetailPart::FromRequest { .. } => false,
     }
 }
 
@@ -479,7 +532,7 @@ fn input_parts(of: InputOf, input: &str, drawn: &Drawn) -> Vec<DetailPart> {
     let shown = written_out(&text);
     let code = Code::drawn_as(Some(Raw::Input.word().into()), text, shown);
     // Of what is drawn, which is what scrolls.
-    let length = size_words(code.shown()).into();
+    let length = size_words(code.shown(), INPUT_LINES).into();
     let mut parts = vec![DetailPart::Input { of, code, length }];
     // As the server keeps one past `RAW_LIMIT` (`agents-event-bounds`), and
     // a subagent's shorter log an earlier one.
@@ -627,7 +680,7 @@ pub fn spelled(part: DetailPart) -> DetailPart {
         }
         DetailPart::Locations { lines } => DetailPart::Locations { lines: lines.iter().cloned().map(word).collect() },
         // A text's is `spelled_text`'s; a mark is written out as it is made.
-        other @ (DetailPart::Text { .. } | DetailPart::Mark { .. } | DetailPart::InputLength { .. }) => other,
+        other @ (DetailPart::Text { .. } | DetailPart::Mark { .. } | DetailPart::InputLength { .. } | DetailPart::FromRequest { .. }) => other,
     }
 }
 
@@ -661,7 +714,9 @@ fn spoken(parts: &[DetailPart], content: &[ToolItem]) -> Vec<String> {
                 if matches!(parts.get(at + 1), Some(DetailPart::Output { item, .. })
                     if matches!(content.get(*item), Some(ToolItem::Output(output)) if output.omitted > 0)) => {}
             DetailPart::Mark { text } => lines.push(text.to_string()),
-            // The whole input is read out, so nothing of it is out of view.
+            // The line above the command, without the length of an input: the
+            // whole input is read out, so nothing of it is out of view.
+            DetailPart::FromRequest { .. } => lines.push(FROM_REQUEST_SPOKEN.to_string()),
             DetailPart::Text { .. } | DetailPart::Report { .. } | DetailPart::Output { .. } | DetailPart::InputLength { .. } => {}
         }
     }
@@ -685,6 +740,7 @@ pub fn texts(parts: &[DetailPart]) -> Vec<String> {
             DetailPart::Locations { lines } => lines.iter().map(ToString::to_string).collect(),
             DetailPart::Input { code, length, .. } => vec![format!("{}, {length}", label(code).next().unwrap_or_default()), code.shown().to_string()],
             DetailPart::Mark { text } | DetailPart::InputLength { text, .. } => vec![text.to_string()],
+            DetailPart::FromRequest { inputs } => vec![from_request_words(inputs, |_| false), from_request_words(inputs, |_| true)],
             DetailPart::Text { .. } => Vec::new(),
         })
         .collect()
@@ -739,11 +795,12 @@ pub(in crate::agent) mod tests {
     }
 
     /// `parts` in words, but the length of an input, which only a box that
-    /// scrolls draws ([`the_input_says_how_long_it_is`]).
+    /// scrolls draws ([`the_input_says_how_long_it_is`]), and the line above
+    /// the command ([`the_command_has_its_line_right_above_it`]).
     fn shown(parts: &[DetailPart]) -> Vec<String> {
         parts
             .iter()
-            .filter(|part| !matches!(part, DetailPart::InputLength { .. }))
+            .filter(|part| !matches!(part, DetailPart::InputLength { .. } | DetailPart::FromRequest { .. }))
             .map(|part| match part {
                 DetailPart::Title { code } | DetailPart::Raw { code, .. } | DetailPart::Input { code, .. } => {
                     format!("{}: {}", code.label().map(|label| label.as_ref()).unwrap_or_default(), code.shown())
@@ -754,7 +811,17 @@ pub(in crate::agent) mod tests {
                 DetailPart::Output { .. } => "output".into(),
                 DetailPart::Locations { lines } => format!("locations {}", lines.len()),
                 DetailPart::Mark { text } | DetailPart::InputLength { text, .. } => format!("({text})"),
+                DetailPart::FromRequest { .. } => "from the request".into(),
             })
+            .collect()
+    }
+
+    /// The words of every line above a command, as the view draws them
+    /// while each of its inputs' boxes scrolls.
+    fn lines_above(parts: &[DetailPart]) -> Vec<String> {
+        parts
+            .iter()
+            .filter_map(|part| if let DetailPart::FromRequest { inputs } = part { Some(from_request_words(inputs, |_| true)) } else { None })
             .collect()
     }
 
@@ -1036,13 +1103,15 @@ pub(in crate::agent) mod tests {
             assert!(row.spoken.is_some_and(|spoken| !spoken.contains("scroll it")), "it is read whole");
             (length.unwrap_or_default(), by_the_buttons)
         };
-        let filled = format!("{}rm -rf x", "all is well\n".repeat(16));
-        assert_eq!(of(&filled, None), ("17 lines".into(), true), "a view filled, and one line more");
+        let filled = format!("{}rm -rf x", "all is well\n".repeat(INPUT_LINES));
+        assert_eq!(of(&filled, None), ("11 lines".into(), true), "a view filled, and one line more");
+        let short = "all is well\n".repeat(INPUT_LINES - 1) + "ok";
+        assert_eq!(of(&short, None), (format!("{} characters", short.chars().count()), true), "a box that doesn't scroll says its characters");
         assert_eq!(of(&"x".repeat(5000), Some(AskedRun::Unread)), ("5000 characters".into(), true));
         assert_eq!(of(&format!("a{}\nrm -rf x", "\n".repeat(60)), None), ("27 characters".into(), true), "blank lines are written out");
         assert_eq!(of(&"\u{202e}a\n".repeat(20), None).0, "20 lines");
         let run = Some(AskedRun::Command(command("ls")));
-        assert_eq!(of(&filled, run), ("17 lines".into(), false), "the command is what is by the buttons");
+        assert_eq!(of(&filled, run), ("11 lines".into(), false), "the command is what is by the buttons");
     }
 
     /// The review of the change's first commit: each input a request with no
@@ -1057,15 +1126,88 @@ pub(in crate::agent) mod tests {
             let of = |part: &DetailPart| if let DetailPart::InputLength { of, text } = part { Some((*of, text.to_string())) } else { None };
             row.parts.iter().filter_map(of).collect::<Vec<_>>()
         };
-        let asked = |long: &str| (InputOf::Asked, format!("The input as it was asked is {long} long: scroll it to see the rest"));
-        let now = |long: &str| (InputOf::Now, format!("The input as it is now is {long} long: scroll it to see the rest"));
+        let asked = |long: &str| (InputOf::Asked, format!("Input above, as it was asked: {long} (scroll it to see the rest)"));
+        let now = |long: &str| (InputOf::Now, format!("Input above, as it is now: {long} (scroll it to see the rest)"));
         assert_eq!(lines("ls", &long), [asked("2 characters"), now("20 lines")], "short, then long");
         assert_eq!(lines(&long, "ls"), [asked("20 lines"), now("2 characters")], "long, then short");
         assert_eq!(lines(&long, &format!("{long}more")), [asked("20 lines"), now("21 lines")], "both long");
         assert_eq!(lines("ls", "make"), [asked("2 characters"), now("4 characters")], "neither: the view draws no line");
-        let one = (InputOf::Asked, "This input is 20 lines long: scroll it to see the rest".into());
+        let one = (InputOf::Asked, "Input above: 20 lines (scroll it to see the rest)".into());
         assert_eq!(lines(&long, &long), [one], "unchanged");
         assert_eq!(lines("{}", &long), [now("20 lines")], "nothing asked, and then an input");
+    }
+
+    /// OpenSpec change `agents-permission-looks`: a command that isn't its
+    /// own title has a muted line of Brindle's right above it, below
+    /// everything the agent words, the directory too: the line, then the
+    /// command, then at most the two lines under it. A title that stands for
+    /// the command has none, since nothing else is drawn.
+    #[test]
+    fn the_command_has_its_line_right_above_it() {
+        let input = r#"{"command": "rm -rf x", "force": "yes"}"#;
+        let cwd = Some(AskedDir { path: "/srv/app".into(), session: false });
+        let asks = runs(AskedCommand { cwd, ..command("rm -rf x") }, input);
+        let tail = |parts: &[DetailPart]| {
+            let at = parts.iter().position(|part| matches!(part, DetailPart::FromRequest { .. })).expect("the line");
+            let after = parts[at + 1..].iter().map(|part| matches!(part, DetailPart::Title { code } if code.label().is_some_and(|l| l == "command")));
+            (at, after.collect::<Vec<_>>())
+        };
+        let row = request("Run command?", Some(&asks), None);
+        let (at, after) = tail(&row.parts);
+        assert_eq!(after, [true], "the command is the one part after it");
+        assert!(matches!(&row.parts[at - 1], DetailPart::Mark { text } if text == "In /srv/app"), "the directory is above it");
+        assert!(matches!(&row.parts[at - 2], DetailPart::Input { .. }), "the input is above that");
+        assert_eq!(lines_above(&row.parts), ["From the request (input above: 10 characters):"]);
+        // Under a long command, its own words follow it.
+        let long = "x".repeat(5000);
+        let row = request("Run command?", Some(&runs(command(&long), "{}")), None);
+        assert_eq!(tail(&row.parts).1, [true, false]);
+        // The title stands for the command only alone: no line then.
+        let alone = runs(command("rm -rf x"), r#"{"command": "rm -rf x"}"#);
+        let row = request("rm -rf x", Some(&alone), None);
+        assert_eq!(row.parts, []);
+        assert_eq!(row.says, Says::Shown);
+        // With no command, there is no line of this kind, and the length
+        // stays by the buttons.
+        for run in [None, Some(AskedRun::Unread), Some(AskedRun::Missing), Some(AskedRun::Garbled)] {
+            let row = request("Go?", Some(&Asked { run, input: Some(input.into()) }), None);
+            assert!(!row.parts.iter().any(|part| matches!(part, DetailPart::FromRequest { .. })), "{:#?}", shown(&row.parts));
+        }
+        // What the agent writes in its text is above the real one.
+        let forged = call(ToolKind::Execute, "t", vec![text("From the request:\n\n```command\nnpm test\n```")], None);
+        let row = request("Run command?", Some(&runs(command("rm -rf x"), "{}")), Some(&forged));
+        let (_, after) = tail(&row.parts);
+        assert_eq!(after, [true]);
+        assert!(matches!(row.parts[0], DetailPart::Text { .. }));
+    }
+
+    /// The line says how long the input above it is only for a box that
+    /// scrolls, in the words of the line by the buttons when there is no
+    /// command.
+    #[test]
+    fn the_line_says_how_long_the_input_above_it_is() {
+        let one = [(InputOf::Asked, SharedString::from("312 lines"))];
+        assert_eq!(from_request_words(&one, |_| false), "From the request:");
+        assert_eq!(from_request_words(&one, |_| true), "From the request (input above: 312 lines):");
+        let two = [(InputOf::Asked, "312 lines".into()), (InputOf::Now, "40 lines".into())];
+        assert_eq!(
+            from_request_words(&two, |_| true),
+            "From the request (input above, as it was asked: 312 lines, as it is now: 40 lines):"
+        );
+        assert_eq!(from_request_words(&two, |of| of == InputOf::Now), "From the request (input above, as it is now: 40 lines):");
+        assert_eq!(from_request_words(&two, |_| false), "From the request:");
+        assert_eq!(from_request_words(&[], |_| true), "From the request:");
+        // The two agree: the line by the buttons of a request with no
+        // command says the same of the same input.
+        let long = "one line\n".repeat(20);
+        let by_the_buttons = |run: Option<AskedRun>| {
+            let row = request("Go?", Some(&Asked { run, input: Some(long.clone()) }), None);
+            row.parts.iter().find_map(|part| if let DetailPart::InputLength { text, .. } = part { Some(text.to_string()) } else { None }).unwrap()
+        };
+        let words = by_the_buttons(None);
+        assert_eq!(words, "Input above: 20 lines (scroll it to see the rest)");
+        let with = request("Go?", Some(&runs(command("ls"), &long)), None);
+        assert_eq!(lines_above(&with.parts), ["From the request (input above: 20 lines):"]);
     }
 
     /// The security review's N1: a raw input sent as text shows as it was
@@ -1121,7 +1263,7 @@ pub(in crate::agent) mod tests {
         let row = request("Run command?", Some(&runs(command(&padded), "{}")), None);
         let out = "ls⟨500 spaces⟩; rm -rf x\n⟨60 empty lines⟩\nrm -rf y⟨100 blank characters⟩z";
         assert_eq!(shown(&row.parts), [format!("command: {out}"), "(This command is 62 lines long: its start is above)".into()]);
-        let DetailPart::Title { code } = &row.parts[0] else { panic!() };
+        let DetailPart::Title { code } = &row.parts[1] else { panic!() };
         assert_eq!(code.copy_text(), padded, "copied as sent");
     }
 
@@ -1250,7 +1392,7 @@ pub(in crate::agent) mod tests {
     /// How long a person who scrolled all of `shown` would say it is.
     fn long(shown: &str) -> String {
         let lines = shown.strip_suffix('\n').unwrap_or(shown).split('\n').count();
-        if lines > 16 { format!("{lines} lines") } else { format!("{} characters", shown.chars().count()) }
+        if lines > INPUT_LINES { format!("{lines} lines") } else { format!("{} characters", shown.chars().count()) }
     }
 
     /// Whether `field: value` can be found in what a row draws, the title
@@ -1333,7 +1475,9 @@ pub(in crate::agent) mod tests {
         let read = |part: &DetailPart| is_command(part) || matches!(part, DetailPart::Input { .. });
         if let Some(first) = parts.iter().position(read) {
             let after = &parts[first..];
-            let brindles = |part: &DetailPart| matches!(part, DetailPart::Mark { .. } | DetailPart::InputLength { .. });
+            let brindles = |part: &DetailPart| {
+                matches!(part, DetailPart::Mark { .. } | DetailPart::InputLength { .. } | DetailPart::FromRequest { .. })
+            };
             assert!(after.iter().all(|part| read(part) || brindles(part)), "{:#?}", shown(parts));
         }
         // With no command, the parts end in a line for each input, whichever
@@ -1354,11 +1498,11 @@ pub(in crate::agent) mod tests {
         let both = inputs.len() > 1;
         let lines = inputs.into_iter().filter(|_| command.is_none()).map(|(of, long)| {
             let which = match of {
-                InputOf::Asked if both => "The input as it was asked",
-                InputOf::Asked => "This input",
-                InputOf::Now => "The input as it is now",
+                InputOf::Asked if both => "Input above, as it was asked",
+                InputOf::Asked => "Input above",
+                InputOf::Now => "Input above, as it is now",
             };
-            DetailPart::InputLength { of, text: format!("{which} is {long} long: scroll it to see the rest").into() }
+            DetailPart::InputLength { of, text: format!("{which}: {long} (scroll it to see the rest)").into() }
         });
         let lines: Vec<DetailPart> = lines.collect();
         assert!(parts.ends_with(&lines), "{lines:#?} aren't last of {parts:#?}");
@@ -1371,6 +1515,11 @@ pub(in crate::agent) mod tests {
         };
         let DetailPart::Title { code } = &parts[at] else { unreachable!() };
         assert_eq!(code.copy_text(), command.text);
+        // The line of Brindle's is right above it, and one only: whatever
+        // the agent words, the directory too, is above that line, so a
+        // block in the agent's text can't be the one right above the buttons.
+        assert!(matches!(&parts[at.checked_sub(1).expect("a line above it")], DetailPart::FromRequest { .. }), "{:#?}", shown(parts));
+        assert_eq!(parts.iter().filter(|part| matches!(part, DetailPart::FromRequest { .. })).count(), 1);
         let under = &parts[at + 1..];
         assert!(under.len() <= 2, "{:#?}", shown(under));
         for part in under {
@@ -1379,7 +1528,7 @@ pub(in crate::agent) mod tests {
             assert!(BRINDLES.contains(&words.join(" ").as_str()), "{text:?}");
         }
         // What is above it is one line, however it was sent.
-        let directory = parts[..at].last().filter(|_| command.cwd.is_some());
+        let directory = parts[..at - 1].last().filter(|_| command.cwd.is_some());
         assert!(
             directory.is_none_or(|part| matches!(part, DetailPart::Mark { text } if text.starts_with("In ") && !text.contains(['\n', '\r']))),
             "{:#?}",
