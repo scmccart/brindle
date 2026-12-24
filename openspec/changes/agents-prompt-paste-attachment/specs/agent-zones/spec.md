@@ -83,12 +83,12 @@ When the user pastes the same text again right after a paste that attached it, w
 - **WHEN** the input holds 250 KiB of text, the user pastes 8 KiB that are attached, then pastes again at once
 - **THEN** the marker and the attachment stay, and the notice line says inserting `pasted text` would pass the 256 KiB a prompt's text takes
 
-### Requirement: A held paste key attaches once
-A paste that follows a large paste within 100 ms, as a held key repeats, SHALL do nothing, neither inserting the text nor attaching it again; a small paste SHALL repeat as it always did.
+### Requirement: A held paste key adds nothing more
+A paste made as a held key repeats, within 100 ms of the paste before it, SHALL do nothing after a large paste, neither inserting the text nor attaching it again. The first repeat comes after the system's repeat delay and is a second paste, which inserts the text; the repeats after it do nothing for as long as the key is held. A small paste SHALL repeat as it always did.
 
 #### Scenario: A held key
-- **WHEN** the user holds the paste key after pasting 300 lines, so that it repeats within 100 ms
-- **THEN** the repeats insert and attach nothing more
+- **WHEN** the user pastes 300 lines, then holds the paste key so that it repeats every 30 ms for a second after the first repeat
+- **THEN** the input holds the 300 lines once, and nothing is attached
 
 ### Requirement: A large paste that can't be attached is said
 A large paste that can't be attached SHALL be refused on the window's notice line, and nothing SHALL be inserted or attached: pasted text over 5 MiB, named with its size and the 5 MiB limit, and a paste while the input holds 8 attachments, saying a prompt takes at most 8. While the prompt input takes no text, a paste SHALL neither insert nor attach anything.
@@ -159,6 +159,29 @@ An agent zone SHALL show the attachments waiting to go with the next prompt as a
 #### Scenario: Refused
 - **WHEN** the server refuses a prompt that has an attachment
 - **THEN** the text and the attachment both stay, with the reason beside the input
+
+### Requirement: File mentions
+When the word around the prompt input's cursor starts with `@`, at the start of the text or after whitespace or a pasted attachment's marker, and the rest holds only letters, digits and `.`, `_`, `-`, `/`, `\`, `~` or `+`, an agent zone SHALL list the matching files of the session's working directory, on the agent's host, above the input, by relative paths. The list SHALL follow the text as typed, and SHALL NOT show when no file matches.
+
+#### Scenario: Typing a mention
+- **WHEN** the session's directory holds `src/main.rs`, `docs/main.md` and `README.md`, and the user types `look at @mai`
+- **THEN** the list shows `src/main.rs` and `docs/main.md`, the first highlighted, and not `README.md`
+
+#### Scenario: An e-mail address
+- **WHEN** the user types `mail me@main`
+- **THEN** no list shows
+
+#### Scenario: No match
+- **WHEN** the user types `@zzzz` and no path matches it
+- **THEN** no list shows
+
+#### Scenario: Slash commands first
+- **WHEN** the agent offers the command `compact` and the user types `/co`
+- **THEN** the slash command list shows, and no file is looked for
+
+#### Scenario: Against a marker
+- **WHEN** the input holds the marker of a pasted attachment and the user types `@mai` right after it
+- **THEN** the list shows the files that match `mai`
 
 ### Requirement: Attachments in the conversation
 A user message SHALL list its attachments under its text, inside its bubble, each as an attachment: a link with its name and its path, a text attachment with its name and size, an image with its name, type and size; one with a place in the text is shown there instead (requirement "A placed attachment in the conversation"). They SHALL add no keyboard stop. A waiting or held prompt's row SHALL say how many attachments it has.
