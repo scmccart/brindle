@@ -1545,9 +1545,10 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
     assert_eq!(drained(&mut refused), [AttachNotice("a prompt takes at most 8 attachments".into())]);
 }
 
-/// `agents-enter-while-sending` decision 4: a command entered while a
-/// prompt waits runs once it is taken, taking only its own text out of the
-/// input; one refused, or a prompt refused ahead of it, leaves the input.
+/// `agents-enter-while-sending` decision 4: a command entered behind the
+/// text of a prompt that waits runs once that is taken, taking only its own
+/// text out of the input; one refused, or a prompt refused ahead of it,
+/// leaves the input. One alone in the input runs at once.
 #[test]
 fn a_command_behind_a_prompt_runs_after_it() {
     let mut cx = app();
@@ -1557,26 +1558,30 @@ fn a_command_behind_a_prompt_runs_after_it() {
     zone.feed(&[ready()]);
     settle(&cx);
     let enter = |zone: &Zone, cx: &mut gpui::TestAppContext, text: &str| zone.agent.update(cx, |agent, cx| agent.prompt(text, false, cx));
+    let behind = |zone: &Zone, cx: &mut gpui::TestAppContext, text: &str| zone.agent.update(cx, |agent, cx| agent.prompt_rest(text, &[], false, cx));
     drained(&mut updates);
 
-    assert!(enter(&zone, &mut cx, "one") && enter(&zone, &mut cx, "/exit"));
+    assert!(enter(&zone, &mut cx, "one") && behind(&zone, &mut cx, "/exit"));
     zone.sink.reply(1, Err("no".into()));
     settle(&cx);
     assert_eq!((drained(&mut asks), drained(&mut updates)), (vec![], vec![]), "refused: nothing runs");
 
-    assert!(enter(&zone, &mut cx, "one") && enter(&zone, &mut cx, "/exit now"));
+    assert!(enter(&zone, &mut cx, "one") && behind(&zone, &mut cx, "/exit now"));
     zone.sink.reply(2, Ok(()));
     settle(&cx);
     assert_eq!((drained(&mut asks), drained(&mut updates)), (vec![], vec![AgentUpdate::PromptTaken]));
     zone.agent.read_with(&cx, |agent, _| assert!(agent.model().refusal().is_some(), "its reason shows"));
 
-    assert!(enter(&zone, &mut cx, "one") && enter(&zone, &mut cx, "/exit"));
+    assert!(enter(&zone, &mut cx, "one") && behind(&zone, &mut cx, "/exit"));
     assert_eq!(drained(&mut asks), [], "not over the prompt ahead");
     zone.sink.reply(3, Ok(()));
     settle(&cx);
     assert_eq!(drained(&mut asks), [AgentAsk::Close]);
     assert_eq!(drained(&mut updates), [AgentUpdate::PromptTaken, AgentUpdate::PromptTaken], "each its own text");
     assert_eq!(zone.take_calls(), ["one"; 3].map(|text| Call::Prompt(text.into())), "the commands reach no agent");
+
+    assert!(enter(&zone, &mut cx, "one") && !enter(&zone, &mut cx, "/exit"));
+    assert_eq!((drained(&mut asks), drained(&mut updates)), (vec![AgentAsk::Close], vec![AgentUpdate::ClearDraft]));
 }
 
 /// Escape, the stop button and `agent_cancel` stop the turn and forget the

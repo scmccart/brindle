@@ -1460,7 +1460,8 @@ without a list. To send a prompt that ends in a list item, press ctrl-enter
 
 You don't have to wait for a prompt to be accepted before you send the next:
 enter meanwhile is remembered, and the text goes by itself once the first one is
-accepted. Escape takes it back, and so does emptying the input.
+accepted. Escape takes that back, and so does editing the text or removing one
+of its attachments; press enter again to send what is left.
 
 A prompt sent while the agent works waits in a row above the input, and is
 sent when the turn ends normally; another one stays in the input. A turn that

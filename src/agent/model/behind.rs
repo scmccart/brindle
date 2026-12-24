@@ -8,7 +8,9 @@ use super::phase::PromptStatus;
 use super::prompt::{ALREADY_QUEUED, Early, Submit, Why};
 
 /// The remembered enter: a snapshot, so what is typed, pasted or attached
-/// after it is the next prompt's.
+/// after it is the next prompt's. It holds only while all of it is still in
+/// the input: an edit inside its text ([`ChatModel::entered_text`]), or one
+/// of its attachments removed, takes it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Behind {
     out: Outgoing,
@@ -55,10 +57,11 @@ impl ChatModel {
     /// An enter with `out` behind the prompt that waits: remembered, once.
     /// The attachments of a typed prompt ahead go with that one, and a
     /// marker of theirs still in `out` is dropped, so nothing goes twice and
-    /// nothing goes empty.
+    /// nothing goes empty. Another says what one behind a held prompt does.
     pub(super) fn enter_while_waiting(&mut self, mut out: Outgoing) -> Submit {
         if self.behind.is_some() {
-            return Submit::Nothing(Why::InFlight);
+            self.refusal = Some(ALREADY_QUEUED.into());
+            return Submit::Nothing(Why::AlreadyQueued);
         }
         let ahead = if self.typed_ahead() { self.outbox.carried() } else { &[] };
         let goes = |attached: &&Attached| {
@@ -83,35 +86,55 @@ impl ChatModel {
         if self.waits_for_answer() {
             return None;
         }
-        let Behind { out, attached, ahead } = self.behind.take()?;
-        match ahead {
-            Ahead::Taken => Some(self.enter(out, Some(attached), false)),
-            Ahead::Waiting => None,
+        match self.behind.as_ref()?.ahead {
+            Ahead::Taken => {
+                let Behind { out, attached, .. } = self.behind.take()?;
+                Some(self.enter(out, Some(attached), false))
+            }
+            Ahead::Waiting => {
+                self.forget_enter();
+                None
+            }
         }
     }
 
     /// Forgets the remembered enter, its text and attachments staying in
-    /// the input: whether there was one.
+    /// the input, and what another said of it: whether there was one.
     pub fn forget_enter(&mut self) -> bool {
-        self.behind.take().is_some()
-    }
-
-    /// The input holds `rest` besides the prompt ahead: with nothing there
-    /// the person took the remembered enter's text back. Whether that
-    /// forgot it.
-    pub fn rest_typed(&mut self, rest: &str) -> bool {
-        rest.trim().is_empty() && self.forget_enter()
-    }
-
-    /// A prompt that was ahead was `taken`, or not. One held again keeps its
-    /// place, so an enter then says that a prompt is queued already.
-    pub(super) fn ahead_answered(&mut self, taken: bool) {
-        let Some(behind) = &mut self.behind else { return };
-        if taken {
-            behind.ahead = Ahead::Taken;
-            return;
+        let forgot = self.behind.take().is_some();
+        if forgot && self.refusal.as_deref() == Some(ALREADY_QUEUED) {
+            self.refusal = None;
         }
-        self.behind = None;
+        forgot
+    }
+
+    /// The input changed, the text of the remembered enter `whole` in it or
+    /// edited: an enter holds only while what was entered is still there.
+    /// Whether that forgot it.
+    pub fn entered_text(&mut self, whole: bool) -> bool {
+        !whole && self.forget_enter()
+    }
+
+    /// Attachments went from the row: with one of the remembered enter's
+    /// gone, the enter is forgotten, as for an edit of its text.
+    pub(super) fn attachments_went(&mut self) {
+        let left = self.attachments();
+        let whole = |behind: &Behind| behind.attached.iter().all(|entered| left.iter().any(|left| left.key == entered.key));
+        if self.behind.as_ref().is_some_and(|behind| !whole(behind)) {
+            self.forget_enter();
+        }
+    }
+
+    /// A prompt that was ahead was taken.
+    pub(super) fn ahead_taken(&mut self) {
+        if let Some(behind) = &mut self.behind {
+            behind.ahead = Ahead::Taken;
+        }
+    }
+
+    /// The prompt ahead was refused, which forgot an enter. One held again
+    /// keeps its place, so an enter then says that a prompt is queued.
+    pub(super) fn said_if_held_again(&mut self) {
         match self.early {
             Early::Launch(_) | Early::Typed(_) => self.refusal = Some(ALREADY_QUEUED.into()),
             Early::None | Early::Handed(_) | Early::Queued(_) => {}
@@ -122,7 +145,7 @@ impl ChatModel {
     /// past that, to go long after it was pressed.
     pub(super) fn drop_enter_if_disabled(&mut self) {
         if self.behind.is_some() && matches!(self.prompt_status(), PromptStatus::Disabled(_)) {
-            self.behind = None;
+            self.forget_enter();
         }
     }
 }
@@ -132,7 +155,7 @@ mod tests {
     use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
     use brindle_ui::TOKEN_CHAR;
 
-    use crate::agent::commands::{Local, ZoneRun};
+    use crate::agent::commands::ZoneRun;
     use crate::agent::transcript::{Event, LoginKind, LoginMethod, Slot};
 
     use super::super::attach::{Draft, SendStep};
@@ -236,13 +259,14 @@ mod tests {
         assert_eq!(zone.model.submit("two", true), Submit::Nothing(Why::Composing));
         assert!(!zone.model.enter_behind());
         then_two(&mut zone);
-        assert_eq!(zone.model.submit("two and three", false), Submit::Nothing(Why::InFlight));
+        assert_eq!(zone.model.submit("two and three", false), Submit::Nothing(Why::AlreadyQueued));
+        assert_eq!(zone.model.refusal(), Some(ALREADY_QUEUED), "as behind a held prompt");
         zone.model.replied(1, Ok(()));
         assert_eq!(zone.model.release(), Some(Submit::Send("two".into())), "as it was at its enter");
     }
 
     /// The markers and the plain attachments are those of the enter, none
-    /// of them the first prompt's, whatever happens in the row since.
+    /// of them the first prompt's or attached since.
     #[test]
     fn its_attachments_are_those_of_the_enter() {
         let mut zone = Zone::ready();
@@ -254,7 +278,6 @@ mod tests {
         assert_eq!(zone.model.submit_marked(&format!("see {TOKEN_CHAR}!"), &[marker.0], false), Submit::Behind);
         zone.model.attach(Draft::link("three.rs")).unwrap();
         let later = zone.model.attach_paste("later\n", 1, &[]).unwrap().marker;
-        zone.model.tokens_removed(&[marker.0]);
 
         zone.model.replied(1, Ok(()));
         assert_eq!(zone.model.release(), Some(Submit::Send("see !".into())));
@@ -317,23 +340,26 @@ mod tests {
         assert_eq!(sends(&mut zone, "b", 3), []);
     }
 
-    /// A Brindle command waits as a prompt does and is judged then.
+    /// A Brindle command behind the first prompt's text waits as a prompt
+    /// does and is judged then; alone in the input it is judged at once.
     #[test]
     fn a_command_behind_a_prompt_runs_once_that_one_is_taken() {
         let mut zone = sent_one();
-        assert!(matches!(zone.model.local("/exit"), Some(Local::Zone(ZoneRun::Exit))));
-        assert_eq!(zone.model.submit("/exit", false), Submit::Behind);
+        assert_eq!(zone.model.submit("/exit", false), Submit::Zone(ZoneRun::Exit), "alone");
+        assert_eq!(zone.model.submit("/exit now", false), Submit::Nothing(Why::TakesNothing), "alone");
+        assert!(!zone.model.enter_behind());
+        assert_eq!(zone.model.submit_rest("/exit", &[], false), Submit::Behind);
         zone.model.replied(1, Ok(()));
         assert_eq!(zone.model.release(), Some(Submit::Zone(ZoneRun::Exit)));
 
         let mut zone = sent_one();
-        assert_eq!(zone.model.submit("/exit now", false), Submit::Behind);
+        assert_eq!(zone.model.submit_rest("/exit now", &[], false), Submit::Behind);
         zone.model.replied(1, Ok(()));
         assert_eq!(zone.model.release(), Some(Submit::Nothing(Why::TakesNothing)));
         assert!(zone.model.refusal().is_some());
 
         let mut zone = sent_one();
-        zone.model.submit("/exit", false);
+        zone.model.submit_rest("/exit", &[], false);
         zone.model.replied(1, Err("no".into()));
         assert_eq!(zone.model.release(), None, "it stays in the input");
     }
@@ -382,7 +408,7 @@ mod tests {
             ("unanswered", |zone| drop(zone.model.replied(1, Err(ReplyError::Unanswered("gone".into()))))),
             ("the link down", |zone| drop(zone.model.set_link(Link::Reconnecting))),
             ("escape", |zone| assert!(zone.model.forget_enter())),
-            ("emptied", |zone| assert!(zone.model.rest_typed(" \n"))),
+            ("edited", |zone| assert!(zone.model.entered_text(false))),
             ("a login", |zone| drop(zone.feed(&[login_required()]))),
             ("an exit", |zone| drop(zone.feed(&[agent_state(AgentState::Exited { code: Some(1), stderr: String::new() })]))),
             ("the session's end", |zone| drop(zone.model.ended())),
@@ -399,11 +425,53 @@ mod tests {
             zone.model.replied(1, Ok(()));
             assert_eq!(zone.model.release(), None, "{what}: never later");
         }
-        // Typing on keeps it.
+        // Typing around it keeps it, and so does a submit while composing.
         let mut zone = sent_one();
         then_two(&mut zone);
-        assert!(!zone.model.rest_typed("two and"));
+        assert!(!zone.model.entered_text(true));
+        assert_eq!(zone.model.submit("two k", true), Submit::Nothing(Why::Composing));
         assert!(zone.model.enter_behind());
+    }
+
+    /// Removing one of its attachments takes it back, a marker's included,
+    /// during the first prompt's uploads too; that one's stay as they are,
+    /// and one attached since can go.
+    #[test]
+    fn an_attachment_of_its_own_removed_forgets_it() {
+        let entered = |ahead: Draft| {
+            let mut zone = Zone::ready();
+            zone.model.attach(ahead).unwrap();
+            zone.model.submit("one", false);
+            match zone.model.start_send("one") {
+                SendStep::Upload(_) => zone.model.uploading(1),
+                SendStep::Prompt { .. } => zone.model.sent(1, zone.model.sent_prompt("one", false)),
+            }
+            zone.model.attach(Draft::link("two.rs")).unwrap();
+            let marker = zone.model.attach_paste("pasted\n", 1, &[]).unwrap().marker;
+            assert_eq!(zone.model.submit_rest(&format!("two{TOKEN_CHAR}"), &[marker.0], false), Submit::Behind);
+            zone.model.attach(Draft::link("late.rs")).unwrap();
+            let keys: Vec<_> = zone.model.attachments().iter().map(|attached| attached.key).collect();
+            (zone, keys, marker)
+        };
+        for ahead in [Draft::text("first", "a"), Draft::link("first.rs")] {
+            let uploading = ahead.name() == "first";
+            let (mut zone, keys, _) = entered(ahead.clone());
+            zone.model.remove_attachment(keys[0]);
+            assert_eq!(zone.model.attachments().len(), if uploading { 4 } else { 3 }, "what uploads stays");
+            assert!(zone.model.backspace_at_start(true, false), "the late one");
+            assert!(zone.model.enter_behind(), "neither was entered with it");
+            zone.model.remove_attachment(keys[1]);
+            assert!(!zone.model.enter_behind(), "uploading: {uploading}");
+
+            let (mut zone, _, marker) = entered(ahead.clone());
+            zone.model.tokens_removed(&[marker.0]);
+            assert!(!zone.model.enter_behind(), "uploading: {uploading}");
+
+            let (mut zone, _, _) = entered(ahead);
+            zone.model.clear_attachments();
+            assert!(!zone.model.enter_behind(), "uploading: {uploading}");
+            assert_eq!(zone.model.attachments().len(), usize::from(uploading));
+        }
     }
 
     /// The first prompt's uploads refused, stopped, or not sent.

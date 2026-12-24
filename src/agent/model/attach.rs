@@ -1001,29 +1001,30 @@ impl Outbox {
         self.released.extend(gone.draft.marker());
     }
 
-    /// Removes the last attachment, unless a send holds them: whether one
+    /// The attachments the send in progress holds, which stay while it goes.
+    fn held(&self) -> Vec<DraftKey> {
+        if self.sending.is_some() { self.carried.iter().map(|attached| attached.key).collect() } else { Vec::new() }
+    }
+
+    /// Removes the last attachment, unless a send holds it: whether one
     /// went.
     fn pop(&mut self) -> bool {
-        if self.sending.is_some() {
-            return false;
-        }
-        let Some(gone) = self.attached.pop() else { return false };
+        let held = self.held();
+        let Some(gone) = self.attached.pop_if(|last| !held.contains(&last.key)) else { return false };
         self.release(&gone);
         true
     }
 
-    /// Removes the attachment keyed `key`, unless a send holds them.
+    /// Removes the attachment keyed `key`, unless a send holds it.
     fn remove(&mut self, key: DraftKey) {
-        if self.sending.is_none() {
-            self.take_where(|attached| attached.key == key);
-        }
+        let held = self.held();
+        self.take_where(|attached| attached.key == key && !held.contains(&key));
     }
 
-    /// Removes every attachment, unless a send holds them.
+    /// Removes every attachment but those a send holds.
     fn clear(&mut self) {
-        if self.sending.is_none() {
-            self.take_where(|_| true);
-        }
+        let held = self.held();
+        self.take_where(|attached| !held.contains(&attached.key));
     }
 
     /// Removes each attachment `gone` says, releasing its marker.
@@ -1151,6 +1152,7 @@ impl ChatModel {
         let there = !self.outbox.holds(marker) && self.attachments().iter().any(|attached| attached.draft.marker() == Some(marker));
         if there {
             self.outbox.token_gone(marker);
+            self.attachments_went();
         }
         there
     }
@@ -1167,6 +1169,7 @@ impl ChatModel {
         for id in ids {
             self.outbox.token_gone(Marker(*id));
         }
+        self.attachments_went();
     }
 
     /// The markers of the drafts that went since this was last asked, whose
@@ -1186,20 +1189,26 @@ impl ChatModel {
 
     /// Backspace in the prompt input: with the cursor `at_start` and
     /// nothing `selected` it removes the last attachment (true), else the
-    /// input handles it. Not while the draft is being sent.
+    /// input handles it. Not one that is being sent.
     pub fn backspace_at_start(&mut self, at_start: bool, selected: bool) -> bool {
-        at_start && !selected && self.outbox.pop()
+        let went = at_start && !selected && self.outbox.pop();
+        if went {
+            self.attachments_went();
+        }
+        went
     }
 
     /// The remove mark of the attachment keyed `key`; nothing once it is
-    /// gone, or while the draft is being sent.
+    /// gone, or while it is being sent.
     pub fn remove_attachment(&mut self, key: DraftKey) {
         self.outbox.remove(key);
+        self.attachments_went();
     }
 
-    /// Clear Attachments; not while the draft is being sent.
+    /// Clear Attachments; not those being sent.
     pub fn clear_attachments(&mut self) {
         self.outbox.clear();
+        self.attachments_went();
     }
 
     /// Starts sending prompt `text` with the draft (decision 6): its first
@@ -1573,11 +1582,20 @@ mod tests {
         let key = outbox.push(Draft::text("notes", "some text"));
         outbox.push(Draft::link("b.rs"));
         let sending = a_send(&outbox);
+        outbox.carried = outbox.attachments().to_vec();
         outbox.begin(sending.clone());
         assert!(!outbox.pop());
         outbox.remove(key);
         outbox.clear();
         assert_eq!(keys(&outbox), [1, 2], "held while the send runs");
+        // One attached since is the next prompt's, and can go.
+        let late = outbox.push(Draft::link("c.rs"));
+        outbox.push(Draft::link("d.rs"));
+        assert!(outbox.pop());
+        outbox.remove(late);
+        outbox.push(Draft::link("e.rs"));
+        outbox.clear();
+        assert_eq!(keys(&outbox), [1, 2]);
         assert_eq!(outbox.end_send(), Some(sending));
         assert_eq!(outbox.end_send(), None, "it ended once");
         outbox.remove(key);

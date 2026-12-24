@@ -65,6 +65,10 @@ mod list;
 /// What is typed or attached before a prompt is answered (issue #337).
 mod in_flight;
 
+/// A Brindle command entered while a prompt waits for its answer (OpenSpec
+/// change `agents-enter-while-sending`).
+mod command_ahead;
+
 /// A large paste attached with a marker in the prompt input's text
 /// (OpenSpec change `agents-prompt-paste-attachment`).
 mod paste;

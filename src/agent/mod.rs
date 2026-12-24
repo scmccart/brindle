@@ -2149,6 +2149,13 @@ impl Agent {
         self.carry_out(submit, AgentUpdate::ClearDraft, cx)
     }
 
+    /// Enter with the text of a prompt that waits for its answer still in
+    /// the input, `rest` being the others' ([`ChatModel::submit_rest`]).
+    pub fn prompt_rest(&mut self, rest: &str, tokens: &[u64], composing: bool, cx: &mut Context<Self>) -> bool {
+        let submit = self.model.submit_rest(rest, tokens, composing);
+        self.carry_out(submit, AgentUpdate::ClearDraft, cx)
+    }
+
     /// Does what an enter came to, `emptied` telling the input that a
     /// command of Brindle's own ran. Whether its text is on its way.
     fn carry_out(&mut self, submit: Submit, emptied: AgentUpdate, cx: &mut Context<Self>) -> bool {
@@ -2622,11 +2629,10 @@ impl Agent {
         self.search_due();
     }
 
-    /// The input's text changed, holding `rest` besides the prompt that
-    /// waits for its answer: a remembered enter whose text the person took
-    /// back is forgotten.
-    pub fn rest_typed(&mut self, rest: &str, cx: &mut Context<Self>) {
-        if self.model.rest_typed(rest) {
+    /// The input changed, the text of the remembered enter `whole` in it or
+    /// edited, which takes the enter back.
+    pub fn entered_text(&mut self, whole: bool, cx: &mut Context<Self>) {
+        if self.model.entered_text(whole) {
             cx.notify();
         }
     }

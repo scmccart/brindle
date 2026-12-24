@@ -1300,8 +1300,8 @@ impl AgentView {
                 let tokens: Vec<u64> = area.tokens().map(|(_, token)| token.id).collect();
                 this.agent.update(cx, |agent, cx| agent.typed_marked(&text, &tokens, cursor, composing, cx));
                 if this.agent.read(cx).model().enter_behind() {
-                    let (rest, _) = this.unsent(cx);
-                    this.agent.update(cx, |agent, cx| agent.rest_typed(&rest, cx));
+                    let whole = this.prompt.read(cx).area().read(cx).last_handed_is_whole();
+                    this.agent.update(cx, |agent, cx| agent.entered_text(whole, cx));
                 }
             }),
             // Before any action or text input takes it: a key meant for the
@@ -2835,22 +2835,24 @@ impl AgentView {
     fn send(&mut self, cx: &mut Context<Self>) {
         let composing = self.prompt.read(cx).area().read(cx).composing();
         let behind = self.agent.read(cx).model().typed_ahead();
-        let (text, tokens) = self.unsent(cx);
-        if self.agent.update(cx, |agent, cx| agent.prompt_marked(&text, &tokens, composing, cx)) {
+        let area = self.prompt.read(cx).area().read(cx);
+        let whole = area.text().to_string();
+        let (rest, rest_tokens) = area.rest();
+        let on_its_way = if behind && rest != whole {
+            self.agent.update(cx, |agent, cx| agent.prompt_rest(&rest, &rest_tokens, composing, cx))
+        } else {
+            let tokens = self.tokens(cx);
+            self.agent.update(cx, |agent, cx| agent.prompt_marked(&whole, &tokens, composing, cx))
+        };
+        if on_its_way {
             self.prompt.update(cx, |prompt, cx| if behind { prompt.hand_over_rest(cx) } else { prompt.hand_over(cx) });
         }
     }
 
-    /// What the prompt input holds besides a typed prompt that waits for its
-    /// answer, with the ids of its inline tokens, in the order of their
-    /// characters.
-    fn unsent(&self, cx: &App) -> (String, Vec<u64>) {
-        let area = self.prompt.read(cx).area().read(cx);
-        if self.agent.read(cx).model().typed_ahead() {
-            area.rest()
-        } else {
-            (area.text().to_string(), area.tokens().map(|(_, token)| token.id).collect())
-        }
+    /// The ids of the prompt input's inline tokens, in the order of their
+    /// characters in its text.
+    fn tokens(&self, cx: &App) -> Vec<u64> {
+        self.prompt.read(cx).area().read(cx).tokens().map(|(_, token)| token.id).collect()
     }
 
     fn cancel(&mut self, _: &AgentCancel, _: &mut Window, cx: &mut Context<Self>) {

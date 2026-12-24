@@ -282,16 +282,140 @@ fn an_enter_after_the_prompt_ahead_was_edited_covers_it_all() {
     assert_eq!(f.draft(), "");
 }
 
-/// Edited after its enter, the second goes as it was and its text stays, as
-/// the first's does.
+/// An edit inside the remembered text takes the enter back: deleting,
+/// typing in it, or over it. What is left stays for the next enter.
 #[test]
-fn a_remembered_text_edited_since_goes_as_it_was_and_stays() {
+fn an_edit_inside_the_remembered_text_takes_the_enter_back() {
+    let edits = [("backspace", "", "tw"), ("left", "X", "twXo"), ("shift-left shift-left shift-left", "three", "three")];
+    for (keys, typed, left) in edits {
+        let mut f = two_behind_one();
+        f.cx.simulate_keystrokes(keys);
+        f.cx.simulate_input(typed);
+        taken(&mut f, 1);
+        assert_eq!((f.draft().as_str(), f.calls()), (left, vec![]), "{keys} {typed}");
+        f.cx.simulate_keystrokes("enter");
+        assert_eq!(f.calls(), [Call::Prompt(left.into())], "{keys} {typed}");
+    }
+    // Entered again before the answer.
     let mut f = two_behind_one();
-    f.cx.simulate_keystrokes("backspace");
+    f.cx.simulate_keystrokes("backspace enter");
     taken(&mut f, 1);
-    assert_eq!(f.calls(), [Call::Prompt("two".into())]);
+    assert_eq!(f.calls(), [Call::Prompt("tw".into())]);
+}
+
+/// The first prompt's text edited, or typed around: the enter holds, and
+/// is still taken back when its own text goes (review S3).
+#[test]
+fn an_edit_of_the_prompt_ahead_leaves_the_enter_and_doesnt_hide_the_next() {
+    let edited = || {
+        let mut f = two_behind_one();
+        f.cx.simulate_keystrokes("home delete");
+        assert_eq!(f.draft(), "netwo");
+        f
+    };
+    let mut f = edited();
+    f.cx.simulate_keystrokes("home");
+    f.cx.simulate_input("X");
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), f.calls()), ("Xnetwo", vec![Call::Prompt("two".into())]));
     taken(&mut f, 2);
-    assert_eq!(f.draft(), "tw");
+    assert_eq!(f.draft(), "Xne");
+
+    let mut f = edited();
+    f.cx.simulate_keystrokes("end backspace backspace backspace");
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), f.calls()), ("ne", vec![]));
+}
+
+/// Taking away what was entered with it takes the enter back (review S1):
+/// by the item's mark, Clear Attachments, backspace at the start, or its
+/// marker. An item of the prompt ahead, or one attached since, doesn't.
+#[test]
+fn removing_an_attachment_of_the_remembered_enter_takes_it_back() {
+    let entered = |uploading: bool| {
+        let mut f = Fixture::new();
+        f.feed(&[ready()]);
+        attach(&mut f, if uploading { Draft::text("first", "a") } else { Draft::link("first.rs") });
+        f.cx.simulate_input("one");
+        f.cx.simulate_keystrokes("enter");
+        attach(&mut f, Draft::link("secret.rs"));
+        f.cx.simulate_input("two");
+        f.cx.simulate_keystrokes("enter");
+        assert_eq!(f.calls().len(), 1);
+        f
+    };
+    let remove = |f: &mut Fixture, name: &str| {
+        let key = f.view.read_with(f.cx, |view, cx| {
+            let model = view.agent.read(cx).model();
+            model.attachments().iter().find(|attached| attached.draft.name() == name).expect("in the row").key
+        });
+        f.zone.agent.update(f.cx, |agent, cx| agent.remove_attachment(key, cx));
+        f.settle();
+    };
+    let held = |f: &mut Fixture| f.zone.agent.read_with(f.cx, |agent, _| agent.model().enter_behind());
+    for uploading in [false, true] {
+        let mut f = entered(uploading);
+        remove(&mut f, "secret.rs");
+        assert_eq!((held(&mut f), f.draft().as_str()), (false, "onetwo"), "uploading: {uploading}");
+        assert_eq!(attached(&mut f).len(), 1, "the first's stays");
+
+        let mut f = entered(uploading);
+        f.cx.dispatch_action(crate::actions::AgentClearAttachments);
+        f.settle();
+        assert!(!held(&mut f), "uploading: {uploading}");
+
+        let mut f = entered(uploading);
+        f.cx.simulate_keystrokes("home backspace");
+        assert_eq!((held(&mut f), attached(&mut f).len()), (false, 1), "uploading: {uploading}");
+
+        let mut f = entered(uploading);
+        attach(&mut f, Draft::link("late.rs"));
+        remove(&mut f, "late.rs");
+        assert!(held(&mut f), "one attached since");
+    }
+    let mut f = entered(false);
+    remove(&mut f, "first.rs");
+    taken(&mut f, 1);
+    assert!(matches!(f.calls().as_slice(), [Call::PromptWith(text, parts)] if text == "two" && parts.len() == 1));
+
+    // A pasted text's marker.
+    let mut f = sent("one");
+    f.cx.simulate_input("look ");
+    super::paste::paste(&mut f, &super::paste::lines_of(300));
+    f.cx.simulate_keystrokes("enter backspace");
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), attached(&mut f), f.calls()), ("look ", vec![], vec![]));
+}
+
+/// Enter again says what it says behind a held prompt, whether more was
+/// typed or not, and the line goes with the enter.
+#[test]
+fn a_second_enter_says_that_a_prompt_is_queued() {
+    let queued = Some(SharedString::from(crate::agent::model::ALREADY_QUEUED));
+    let mut f = two_behind_one();
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.reason(), queued);
+    f.cx.simulate_input(" three");
+    f.cx.simulate_keystrokes("ctrl-enter");
+    assert_eq!((f.reason(), f.draft().as_str()), (queued.clone(), "onetwo three"));
+    taken(&mut f, 1);
+    assert_eq!((f.reason(), f.calls()), (None, vec![Call::Prompt("two".into())]));
+
+    let mut f = two_behind_one();
+    f.cx.simulate_keystrokes("enter backspace");
+    assert_eq!(f.reason(), None, "taken back");
+}
+
+/// A submit while an input method composes changes nothing (review N1): the
+/// action alone can make one.
+#[test]
+fn a_submit_while_composing_keeps_the_remembered_enter() {
+    let mut f = two_behind_one();
+    let area = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).area().clone());
+    f.cx.update(|window, cx| area.update(cx, |area, cx| area.replace_and_mark_text_in_range(None, "k", None, window, cx)));
+    f.cx.dispatch_action(crate::actions::AgentSubmit);
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), f.calls()), ("twok", vec![Call::Prompt("two".into())]));
 }
 
 #[test]

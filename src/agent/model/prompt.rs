@@ -18,7 +18,8 @@ pub enum Why {
     Composing,
     Blank,
     NotReady(DisabledWhy),
-    /// A prompt is on its way, and an enter is remembered behind it.
+    /// A prompt is on its way, and this goes as one but isn't remembered:
+    /// a rename by the agent's own command.
     InFlight,
     /// A turn runs and the slot holds a prompt.
     AlreadyQueued,
@@ -310,16 +311,30 @@ impl ChatModel {
     /// The prompt is the text with them taken out, and each marked
     /// attachment goes at the place its token stood. A token alone is a
     /// prompt: its text is empty and its attachment goes alone. While a
-    /// prompt waits for its answer the enter is remembered behind it, a
-    /// command's too, `draft` being what the input holds besides a typed one
-    /// ([`ChatModel::typed_ahead`]).
+    /// prompt waits for its answer the enter is remembered behind it; one of
+    /// Brindle's commands is carried out at once.
     pub fn submit_marked(&mut self, draft: &str, tokens: &[u64], composing: bool) -> Submit {
         let out = outgoing(draft, tokens);
-        if !composing && self.ahead_waits() {
+        if composing {
+            return self.enter(out, None, composing);
+        }
+        if !self.ahead_waits() {
+            self.forget_enter();
+        } else if self.local(&out.text).is_none() {
             return self.enter_while_waiting(out);
         }
-        self.behind = None;
         self.enter(out, None, composing)
+    }
+
+    /// Enter with a typed prompt that waits for its answer still in the
+    /// input ([`ChatModel::typed_ahead`]), `rest` being what it holds
+    /// besides: remembered, whatever it is, for the input as a whole is no
+    /// command.
+    pub fn submit_rest(&mut self, rest: &str, tokens: &[u64], composing: bool) -> Submit {
+        if composing || !self.ahead_waits() {
+            return self.submit_marked(rest, tokens, composing);
+        }
+        self.enter_while_waiting(outgoing(rest, tokens))
     }
 
     /// What an enter with `out` does now, no prompt waiting: with the

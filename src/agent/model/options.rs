@@ -721,6 +721,9 @@ mod tests {
         assert_eq!(zone.model.refusal(), Some(super::super::prompt::ALREADY_QUEUED));
         zone.feed(&[turn(TurnState::Idle), queue(Slot::Empty)]);
         assert_eq!(zone.model.submit("/rename Build", false), Submit::Zone(ZoneRun::Rename(Some("Build".into()))));
+        zone.model.sent(4, zone.model.sent_prompt("one", false));
+        assert_eq!(zone.model.submit("/rename Build", false), Submit::Nothing(Why::InFlight), "kept while a prompt waits");
+        assert!(!zone.model.enter_behind());
         zone.model.typed("/ren", 4, false);
         assert_eq!(rows(&zone.model), ["/rename"], "Brindle's, the agent's row hidden");
     }

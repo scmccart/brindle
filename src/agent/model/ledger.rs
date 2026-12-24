@@ -353,7 +353,10 @@ impl ChatModel {
     pub(super) fn settle_uncertain(&mut self, uncertain: Uncertain, decided: Option<Taken>) -> Replied {
         let Uncertain { sent, first } = uncertain;
         let taken = decided.unwrap_or_else(|| taken(&sent, self.list.entries(), self.pages.window(), self.session.slot()));
-        self.ahead_answered(taken == Taken::Yes);
+        match taken {
+            Taken::Yes => self.ahead_taken(),
+            Taken::No | Taken::CantTell => drop(self.forget_enter()),
+        }
         let draft = |text: String| if first { Replied::SetDraft(text) } else { Replied::Nothing };
         match taken {
             Taken::Yes => {
@@ -604,10 +607,18 @@ impl ChatModel {
     /// `sent`'s answer; a prompt's is also the word an enter remembered
     /// behind it waits for.
     fn answered(&mut self, sent: Sent, outcome: Result<(), ReplyError>) -> Replied {
-        let (prompt, taken) = (sent.is_prompt(), outcome.is_ok());
+        if !sent.is_prompt() {
+            return self.apply_answer(sent, outcome);
+        }
+        if outcome.is_ok() {
+            self.ahead_taken();
+            return self.apply_answer(sent, outcome);
+        }
+        // Forgotten first: the reason shown after it is the refusal's.
+        let forgot = self.forget_enter();
         let replied = self.apply_answer(sent, outcome);
-        if prompt {
-            self.ahead_answered(taken);
+        if forgot {
+            self.said_if_held_again();
         }
         replied
     }
