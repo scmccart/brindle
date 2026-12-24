@@ -160,6 +160,16 @@ Run the throwaway as in Setup, with a real agent, in a zone as wide as the windo
   - The block is plain first and coloured soon after, and a block that is still open keeps the colours of its earlier lines as it grows.
 - [ ] **On Windows,** the same run with a PowerShell block (it needs the Oniguruma-based grammar) and the Babel JavaScript one: both are coloured, and the first coloured block after starting Brindle doesn't freeze the window.
 
+## 8. Files an agent sends (`agents-mcp-server`)
+
+What only a person, a Windows machine, or a real agent can show. The presses themselves are in `README.md`.
+
+1. **An empty drive (Windows).** With an empty card reader or optical drive as `X:`, ask an agent to send `X:\a.png`. No system dialog shows, and the row says at once that the file isn't found.
+2. **OneDrive (Windows).** Ask an agent to send a file that is only online. The row shows its name and size, and the file is still only online afterwards. Then one in a folder that OneDrive hasn't filled in yet: note what the row says.
+3. **Real agents.** With Claude, Codex, and Antigravity: "Run a script that draws a chart, and show me the chart." The file shows in the conversation that you asked in, and no request waits for you. Its line says `Brindle allowed send_files` for Antigravity, the one agent seen asking.
+4. **A reload.** Close the conversation and continue it: the files show again, once each, in their places.
+5. **Copilot.** Its zone works as before, though it never sends a file.
+
 ## Not yet testable
 
 - **What a real pointer adds.** Presses on named elements are tested now (OpenSpec change `debug-pointer-hook`): view and `Workspace` tests press the permission and stop buttons, the queue row, thoughts, tool lines, the copy buttons, the Earlier row and the scroll button, Continue conversation and the choosing screen, the login row, the close confirmation, the zone header's splits, the palettes and the settings dialog by the names e2e cases' `--click @NAME` steps use, and e2e cases press through that hook in the launched app. What these checks keep needs a real pointer or a person: wheel scrolling and drags, hover tooltips and cards and their timing, the pointing hand and other cursor shapes, legibility, IME and real agents.
