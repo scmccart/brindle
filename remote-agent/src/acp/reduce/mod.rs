@@ -2158,11 +2158,6 @@ impl Step<'_> {
     }
 
     fn turn(&mut self, state: TurnState) {
-        // A call sent no message of a turn it wasn't in
-        // (`agents-subagent-spawn-line`, decision 6a).
-        if self.running() != running(&state) {
-            self.s.children.messages.clear();
-        }
         self.emit(Event::Turn { state });
     }
 
@@ -2812,11 +2807,6 @@ impl Step<'_> {
                 // While a prompt Brindle sent runs, user-side text is the
                 // agent's; in a replay it is the person's (decision 1).
                 let kind = if self.relaying() { RunKind::Relayed } else { RunKind::User };
-                if kind == RunKind::User {
-                    // A replayed turn's start (`agents-subagent-spawn-line`,
-                    // decision 9).
-                    self.s.children.messages.clear();
-                }
                 self.chunk(Thread::Main, kind, None, message.as_deref(), content);
                 self.identify(kind, message);
             }
@@ -3061,7 +3051,7 @@ impl Step<'_> {
         };
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
-        self.s.children.messages.forget_through(through);
+        self.s.children.messages.forget_through(Thread::Main, through);
         self.s.anchors.forget_through(through);
         self.s.anchors.fit(&self.s.transcript);
         if self.s.process.run.is_some_and(|run| run.entry <= through) {
@@ -5027,16 +5017,18 @@ mod tests {
         assert_eq!(air_replay(codex).s.transcript.children()[0].task, "Delegated task for List files");
     }
 
-    /// The main log's entries as short lines: a call by its title, a
-    /// subagent's start and a message to it by its number, the rest by kind.
+    /// The main log's entries as short lines: a call by its title and the
+    /// subagent it messaged, a subagent's start and a message to it by its
+    /// number, the rest by kind.
     fn outline(agent: &Agent) -> Vec<String> {
         agent
             .entries()
             .iter()
             .map(|entry| match entry {
+                Entry::Tool { hint: Some(ToolHint::Message { thread, .. }), title, .. } => format!("tool {title} to {}", thread.0),
                 Entry::Tool { title, .. } => format!("tool {title}"),
                 Entry::Subagent { thread } => format!("subagent {}", thread.0),
-                Entry::SubagentMessage { thread, name, .. } => format!("message {} {name}", thread.0),
+                Entry::SubagentMessage { thread, .. } => format!("message {}", thread.0),
                 Entry::User { .. }
                 | Entry::Agent { .. }
                 | Entry::Thought { .. }
@@ -5056,10 +5048,11 @@ mod tests {
     /// resumes it as `BASE:generation:2` under another name. The session
     /// holds the one subagent, its first name kept and its task the
     /// message, whose log goes on with the answer as a message of its own;
-    /// the main log marks its start and the message, each where it came,
-    /// and a core restart keeps them.
+    /// the main log marks its start, and the call says whom it messaged
+    /// and what (`agents-messaged-line-from-call`), with no entry of the
+    /// resume's own; and a core restart keeps them.
     #[test]
-    fn the_sendmessage_capture_resumes_its_subagent_and_marks_the_message() {
+    fn the_sendmessage_capture_resumes_its_subagent_and_names_it_in_the_call() {
         use brindle_transcript::{ChildEnd, ChildState, ThreadId};
         let log: &[u8] =
             include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-sendmessage.log");
@@ -5083,25 +5076,13 @@ mod tests {
         assert!(listing.starts_with("Files in") && listing.ends_with("notes.txt (34 bytes)"), "{listing}");
         assert!(count.contains("there is 1 file"), "{count}");
         assert_eq!(
-            outline(&agent)[..6],
-            [
-                "user", "tool ToolSearch", "subagent 1", "tool SendMessage", "message 1 List files in directory",
-                "tool ListAgents",
-            ]
+            outline(&agent)[..5],
+            ["user", "tool ToolSearch", "subagent 1", "tool SendMessage to 1", "tool ListAgents"]
         );
-        // The message names the call that sent it (task 2.6).
-        let sent_by = agent.s.process.book.tools.get("toolu_01XnjcQQmkMs67SEaAX2CZy6").copied();
-        assert!(sent_by.is_some());
-        let messaged = agent.entries().into_iter().find(|entry| matches!(entry, Entry::SubagentMessage { .. }));
-        assert_eq!(
-            messaged,
-            Some(Entry::SubagentMessage {
-                thread: ThreadId(1),
-                name: "List files in directory".into(),
-                task: Some(child.task.clone()),
-                call: sent_by,
-            })
-        );
+        assert!(!outline(&agent).iter().any(|line| line.starts_with("message ")));
+        let sent_by = agent.s.process.book.tools["toolu_01XnjcQQmkMs67SEaAX2CZy6"];
+        let Some(Entry::Tool { hint, .. }) = agent.s.transcript.entry(sent_by) else { panic!("no call") };
+        assert_eq!(*hint, Some(ToolHint::Message { thread: ThreadId(1), text: child.task.clone() }));
         assert_eq!(agent.round_trip(), agent.s);
     }
 

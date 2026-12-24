@@ -621,7 +621,9 @@ pub fn hint_icon(entry: &Entry) -> Option<HintIcon> {
         ToolHint::Skill { .. } => Some(HintIcon::Skill),
         // A subagent's line is drawn by its own pattern
         // (`agents-air-background-work`, decision 6).
-        ToolHint::Command { .. } | ToolHint::Subagent => None,
+        // So is a message's to one (`agents-messaged-line-from-call`), and
+        // one drawn as the call it is keeps its kind's icon.
+        ToolHint::Command { .. } | ToolHint::Subagent | ToolHint::Message { .. } => None,
     }
 }
 
@@ -777,25 +779,23 @@ pub fn spawn_line(log: Option<ThreadId>, thread: ThreadId, children: &[Child], r
     }
 }
 
-/// The line where a subagent was messaged (decision 6): inert, with the
-/// name and task the resume itself sent.
+/// The line where a subagent was messaged, by a call or with none (OpenSpec
+/// change `agents-messaged-line-from-call`, decision 4): the subagent's own
+/// name, and the text sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MessageLine {
-    Shown { thread: ThreadId, name: SharedString, task: Option<SharedString> },
-    /// No record names the thread (yet), or it is another conversation's:
-    /// nothing is drawn.
-    Unknown,
+pub struct MessageLine {
+    pub thread: ThreadId,
+    /// The record's name, as the subagents menu shows it.
+    pub name: SharedString,
+    pub task: Option<SharedString>,
 }
 
-/// The line of a message to subagent `thread`, in the conversation `log`
-/// (`None`: the main one), with the `name` and `task` its entry holds. The
-/// record is read only to check the subagent is held and the conversation's
-/// own, whatever its state, and whether a call is linked to it.
-pub fn message_line(log: Option<ThreadId>, thread: ThreadId, name: &str, task: Option<&str>, children: &[Child]) -> MessageLine {
-    if !children.iter().any(|child| child.thread == thread && child.parent == log) {
-        return MessageLine::Unknown;
-    }
-    MessageLine::Shown { thread, name: name.to_string().into(), task: task.and_then(task_line) }
+/// The line of a message to subagent `thread` whose text is `task`: none
+/// when no record names it (yet). Any conversation may message any
+/// subagent, whatever its state, and whether a call is linked to it.
+pub fn message_line(thread: ThreadId, task: Option<&str>, children: &[Child]) -> Option<MessageLine> {
+    let child = children.iter().find(|child| child.thread == thread)?;
+    Some(MessageLine { thread, name: child.name.clone().into(), task: task.and_then(task_line) })
 }
 
 /// A Messaged line's title: `Messaged NAME`.
@@ -809,10 +809,10 @@ pub fn spawn_shown(log: Option<ThreadId>, thread: ThreadId, children: &[Child]) 
     children.iter().any(|child| child.thread == thread && child.parent == log && child.call.is_none())
 }
 
-/// Whether a message to subagent `thread` in the conversation `log` draws a
-/// line ([`message_line`] says `Shown`), without building it.
-pub fn message_shown(log: Option<ThreadId>, thread: ThreadId, children: &[Child]) -> bool {
-    children.iter().any(|child| child.thread == thread && child.parent == log)
+/// Whether a message to subagent `thread` draws a line ([`message_line`]
+/// gives one), without building it.
+pub fn message_shown(thread: ThreadId, children: &[Child]) -> bool {
+    children.iter().any(|child| child.thread == thread)
 }
 
 /// Whether the start entry of subagent `thread` in the conversation `log`
@@ -1099,24 +1099,24 @@ mod tests {
         assert_eq!((name.as_ref(), task.as_deref()), ("lister", Some("Now count them")));
     }
 
-    /// Decision 6: the Messaged line is titled with its own name and shows
-    /// its own task whatever the record says, and no state; it is drawn for
-    /// a linked subagent and an ended one, and for none the conversation
-    /// doesn't hold.
+    /// `agents-messaged-line-from-call` decision 4: the Messaged line is
+    /// titled with the subagent's own name and shows the text sent whatever
+    /// the record's task is, and no state; it is drawn for a linked
+    /// subagent, an ended one, and one of another conversation, and for
+    /// none that isn't held.
     #[test]
-    fn a_messaged_line_is_the_resumes_own() {
+    fn a_messaged_line_has_the_records_name_and_its_own_text() {
         let held = [spawned("lister", "Now count them", None, ChildState::Ended { end: ChildEnd::Failed })];
-        let line = message_line(None, ThreadId(1), "List files in directory", Some("Then sort them\nand more"), &held);
-        let MessageLine::Shown { thread, name, task } = line else { panic!("not shown") };
-        assert_eq!((thread, name.as_ref(), task.as_deref()), (ThreadId(1), "List files in directory", Some("Then sort them")));
-        assert_eq!(messaged_title("List files in directory"), "Messaged List files in directory");
-        let bare = message_line(None, ThreadId(1), "lister", None, &held);
-        assert!(matches!(bare, MessageLine::Shown { task: None, .. }));
+        let line = message_line(ThreadId(1), Some("Then sort them\nand more"), &held).expect("a line");
+        assert_eq!((line.thread, line.name.as_ref(), line.task.as_deref()), (ThreadId(1), "lister", Some("Then sort them")));
+        assert_eq!(messaged_title("lister"), "Messaged lister");
+        assert_eq!(message_line(ThreadId(1), None, &held).map(|line| line.task), Some(None));
         let linked = [spawned("tally", "", Some(3), ChildState::Running)];
-        assert!(matches!(message_line(None, ThreadId(1), "tally", None, &linked), MessageLine::Shown { .. }), "linked or not");
-        assert_eq!(message_line(None, ThreadId(1), "lister", None, &[]), MessageLine::Unknown);
         let nested = [Child { parent: Some(ThreadId(7)), ..spawned("Explore", "", None, ChildState::Running) }];
-        assert_eq!(message_line(None, ThreadId(1), "x", None, &nested), MessageLine::Unknown, "another parent");
+        for (children, shown) in [(&held[..], true), (&linked, true), (&nested, true), (&[], false)] {
+            assert_eq!(message_line(ThreadId(1), None, children).is_some(), shown, "{children:?}");
+            assert_eq!(message_shown(ThreadId(1), children), shown, "{children:?}");
+        }
     }
 
     /// `agents-air-background-work` 5.3 (decision 7): a backgrounded line

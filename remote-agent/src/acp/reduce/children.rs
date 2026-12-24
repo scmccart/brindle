@@ -118,8 +118,8 @@ pub(in crate::acp) struct Children {
     /// Whether the main log said a subagent past [`MAX_CHILDREN`] wasn't
     /// kept: said once a session, checkpointed with the rest.
     pub(in crate::acp) full_said: bool,
-    /// The turn's calls that may have sent a subagent a message, until its
-    /// resume takes its own (`agents-subagent-spawn-line`, decision 6a);
+    /// The calls that sent, or may send, a subagent a message, until its
+    /// resume takes its own (`agents-messaged-line-from-call`, decision 2);
     /// memory only.
     pub(in crate::acp) messages: MessageCalls,
 }
@@ -307,8 +307,9 @@ impl Step<'_> {
     /// announced (a repeat, or a resumed generation `BASE:generation:N` of a
     /// held base, its decision 3a) keeps its first name, takes the new task
     /// and runs again (decision 3b), or stays blocked while a request of its
-    /// own waits, and its parent's log marks the message with the name and
-    /// task it sent; a generation of a base that isn't held keeps nothing.
+    /// own waits, and its parent's log marks the message with the task it
+    /// sent, unless a call did; a generation of a base that isn't held keeps
+    /// nothing.
     pub(super) fn subagent_spawned(&mut self, from: Thread, form: SpawnForm) {
         if !usable_session(&form.child) {
             return;
@@ -332,20 +333,16 @@ impl Step<'_> {
                 None => (ChildState::Running, TurnState::Working),
             };
             // Its line goes in its parent's log, whichever session resumed
-            // it (`agents-subagent-spawn-line`, decision 3).
+            // it (`agents-subagent-spawn-line`, decision 3), unless a call
+            // sent it, which is its line already
+            // (`agents-messaged-line-from-call`, decision 3).
             let parent = Thread::of(held.parent);
             let child = Child { task: task.clone(), state, ..held.clone() };
-            // The conversation's own call that sent it, for a generation of
-            // a subagent of its own (decision 6a).
-            let resumed = !self.s.children.sessions.contains_key(&form.child);
-            let call = if resumed && from == Thread::Main && parent == Thread::Main {
-                self.take_message(&child.name, &task)
-            } else {
-                None
-            };
             self.set_child(child);
-            let task = (!task.is_empty()).then_some(task);
-            self.add_in(parent, Entry::SubagentMessage { thread, name, task, call });
+            if !self.s.children.messages.take(thread, &task) {
+                let task = (!task.is_empty()).then_some(task);
+                self.add_in(parent, Entry::SubagentMessage { thread, task });
+            }
             if let Some(announced) = self.s.children.announced_mut(thread) {
                 announced.ended = None;
                 // What it says from here on answers this message: it is no
@@ -585,6 +582,7 @@ impl Step<'_> {
                     log.run = None;
                 }
                 dropped = self.s.rpc.child_waiting(thread).filter(|entry| *entry <= through).collect();
+                self.s.children.messages.forget_through(Thread::Child(thread), through);
             }
             self.out.threads.push((thread, event));
         }
@@ -1212,9 +1210,7 @@ mod tests {
     fn messaged(thread: u32, name: &str) -> Entry {
         Entry::SubagentMessage {
             thread: ThreadId(thread),
-            name: name.into(),
             task: Some(format!("{name}'s task")),
-            call: None,
         }
     }
 
@@ -1251,10 +1247,10 @@ mod tests {
     }
 
     /// The spec's "Resumed twice": each resume, under the held id or a
-    /// generation of it, is a message with the name and task it sent, where
-    /// it happened, and never a second start.
+    /// generation of it, is a message with the task it sent, where it
+    /// happened, and never a second start.
     #[test]
-    fn each_resume_is_a_message_with_its_own_name_and_task_where_it_happened() {
+    fn each_resume_is_a_message_with_its_own_task_where_it_happened() {
         let mut agent = Agent::ready();
         agent.turn("go");
         agent.feed(&on("s1", spawned("c1", "lister", None)));
@@ -1276,10 +1272,10 @@ mod tests {
         assert_eq!(agent.round_trip(), agent.s);
     }
 
-    /// Its texts are cleaned and cut as a record's are, and an empty task is
+    /// Its task is cleaned and cut as a record's is, and an empty one is
     /// none.
     #[test]
-    fn a_messages_name_and_task_are_bounded_and_an_empty_task_is_none() {
+    fn a_messages_task_is_bounded_and_an_empty_one_is_none() {
         let mut agent = Agent::ready();
         agent.turn("go");
         agent.feed(&on("s1", spawned("c1", "lister", None)));
@@ -1289,10 +1285,10 @@ mod tests {
         let long = format!("\u{7}{}", "é".repeat(MAX_CHILD_TASK));
         agent.feed(&resume(&long, &long));
         let marks = marks(&agent.s.transcript);
-        assert_eq!(marks[1], Entry::SubagentMessage { thread: ThreadId(1), name: "again".into(), task: None, call: None });
-        let Entry::SubagentMessage { name, task: Some(task), .. } = &marks[2] else { panic!("{marks:?}") };
-        assert_eq!((name, task), (&child_field(&long, MAX_CHILD_NAME), &child_field(&long, MAX_CHILD_TASK)));
-        assert!(name.starts_with("\u{fffd}é") && name.len() <= MAX_CHILD_NAME && task.len() <= MAX_CHILD_TASK);
+        assert_eq!(marks[1], Entry::SubagentMessage { thread: ThreadId(1), task: None });
+        let Entry::SubagentMessage { task: Some(task), .. } = &marks[2] else { panic!("{marks:?}") };
+        assert_eq!(*task, child_field(&long, MAX_CHILD_TASK));
+        assert!(task.starts_with("\u{fffd}é") && task.len() <= MAX_CHILD_TASK);
         assert_eq!(agent.round_trip(), agent.s);
     }
 

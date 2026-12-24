@@ -6,7 +6,7 @@ use crate::agent::shared::AgentShared;
 use crate::agent::tool::RowState;
 use crate::agent::transcript::{
     DiffLine, Event, FileChange, FileOp, HoldReason, Hunk, OptionCategory, OptionControl, Output, PAGE_BYTES, PermissionKind,
-    PermissionOption, StopReason, ToolItem, ToolKind, ToolStatus,
+    PermissionOption, StopReason, ThreadId, ToolHint, ToolItem, ToolKind, ToolStatus,
 };
 use crate::links::Plan;
 
@@ -593,6 +593,32 @@ pub(super) fn compaction(
     summary: &str,
 ) -> Entry {
     Entry::Compaction { compaction: "k1".into(), status, facts, error: None, summary: summary.into() }
+}
+
+/// A SendMessage call that sent subagent `thread` the message `text`.
+pub(super) fn sending(call: &str, thread: u32, text: &str) -> Entry {
+    let mut entry = Entry::tool(call.into(), "SendMessage".into(), ToolKind::Other, ToolStatus::Completed);
+    if let Entry::Tool { hint, .. } = &mut entry {
+        *hint = Some(ToolHint::Message { thread: ThreadId(thread), text: text.into() });
+    }
+    entry
+}
+
+/// Tool call `id`'s input came, and says it sends subagent `thread` the
+/// message `text`.
+pub(super) fn messages(id: u64, thread: u32, text: &str) -> Event {
+    Event::ToolChanged {
+        id: EntryId(id),
+        title: None,
+        kind: None,
+        status: None,
+        locations: None,
+        input: Some(Some("{}".into())),
+        result: None,
+        more: None,
+        hint: Some(ToolHint::Message { thread: ThreadId(thread), text: text.into() }),
+        backgrounded: false,
+    }
 }
 
 /// A command tool call `call` running `command`, with the agent's

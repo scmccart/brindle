@@ -1514,7 +1514,7 @@ how full its context is, the row under the prompt input ends with it
 tab (Rename Tab) renames its conversation too, when the agent takes a title.
 
 An agent that works through subagents shows each as a line in the conversation,
-where it started and where it was messaged again: the subagent's name, what
+where it started, and one where each message was sent to it: its name, what
 state it is in (`running` while it works, `waiting for approval` while it
 asks, and nothing once it completed), and under it the
 task it was given. A press on the line shows the subagent's own conversation,

@@ -524,18 +524,15 @@ pub enum Entry {
     /// `agents-subagent-spawn-line`, decision 2), in its parent's log. What
     /// is shown of it is its record's ([`Child`]), so this never changes.
     Subagent { thread: ThreadId },
-    /// Where the agent resumed subagent `thread`, in its parent's log (the
-    /// same decision): the name and the task that resume sent, which the
-    /// record doesn't keep past the next one, and the tool call of the same
-    /// log that sent it, when one is known (decision 6a). The task and the
-    /// call are left out when there is none; the call may have left the log.
+    /// Where the agent resumed subagent `thread`, in its parent's log, when
+    /// no call said so itself ([`ToolHint::Message`]; OpenSpec change
+    /// `agents-messaged-line-from-call`, decision 3): the task that resume
+    /// sent, which the record doesn't keep past the next one, left out when
+    /// there is none.
     SubagentMessage {
         thread: ThreadId,
-        name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        call: Option<EntryId>,
     },
 }
 
@@ -638,6 +635,10 @@ impl CompactionFacts {
 /// with its description, an MCP server's tool, a skill, or a call that
 /// starts a subagent (`agents-air-background-work`, decision 6). A call is
 /// at most one of these.
+///
+/// `Message` is the server's own: the held subagent that the call sent a
+/// message to, and its text (OpenSpec change
+/// `agents-messaged-line-from-call`, decision 1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ToolHint {
@@ -649,6 +650,7 @@ pub enum ToolHint {
         path: Option<String>,
     },
     Subagent,
+    Message { thread: ThreadId, text: String },
 }
 
 /// A place in the conversation, right before a user message, that the

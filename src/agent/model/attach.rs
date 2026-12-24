@@ -1422,8 +1422,8 @@ impl ChatModel {
     /// names; `false` when there is none.
     pub fn step_tool_sheet(&mut self, direction: Direction) -> bool {
         let entries = self.shown_entries().unwrap_or_default();
-        let (list, log, children) = (self.shown_list(), self.threads.shown().thread(), self.threads.children());
-        match sheet::step(entries, &self.sheet, direction, |call| list.call_message(call, log, children).is_some()) {
+        let (list, children) = (self.shown_list(), self.threads.children());
+        match sheet::step(entries, &self.sheet, direction, |call| list.call_message(call, children).is_some()) {
             Some(entry) => self.open_sheet(ZoneSheet::Tool { entry }),
             None => false,
         }

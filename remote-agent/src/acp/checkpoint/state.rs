@@ -8,7 +8,7 @@ use brindle_remote_protocol::tools::{FileAnswer, MAX_SEND_FILES, ToolToken};
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     Attachment, ChildState, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
-    MAX_OPTIONS, MAX_PATH, Plan, ReplayRef, SendingHow, Slot as QueueSlot, TEXT_CHUNK, ThreadId, ToolItem, Transcript,
+    MAX_OPTIONS, MAX_PATH, Plan, ReplayRef, SendingHow, Slot as QueueSlot, TEXT_CHUNK, ThreadId, ToolHint, ToolItem, Transcript,
     TurnState, is_place,
 };
 
@@ -22,7 +22,7 @@ use crate::acp::envelope::MAX_ID_LEN;
 use crate::acp::scan::{At, Field, MAX_KEY, MAX_METHOD, MAX_VERSION, Scan, ScanParts, Text};
 use crate::acp::plain::{self, Mode};
 use crate::acp::limits::{
-    MAX_CHILD_NAME, MAX_CHILD_OPEN_OUTPUTS, MAX_CHILD_TASK, MAX_CHILDREN, MAX_FULL_LOGS, MAX_PLAN_FILES, MAX_SESSION_ID, MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
+    MAX_CHILD_OPEN_OUTPUTS, MAX_CHILD_TASK, MAX_CHILDREN, MAX_FULL_LOGS, MAX_PLAN_FILES, MAX_SESSION_ID, MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
 };
 use crate::acp::reduce::{Announced, Children, LogSize, ThreadLog, ended_turn, keep_plan_file};
 use crate::acp::reduce::{
@@ -947,20 +947,17 @@ fn waiting_shown(entry: &Entry) -> Option<Ask> {
 
 /// The first entry of `log` that says of a subagent what this core
 /// wouldn't write (OpenSpec change `agents-subagent-spawn-line`, decision
-/// 11): a thread at or past `next`, the next one's, a name or a task past
-/// its bound, or a call that isn't an earlier tool call. A call the log
-/// doesn't hold is one a trim took.
+/// 11), a call that messaged one included: a thread at or past `next`, the
+/// next one's, or a text past its bound.
 fn stray_subagent(log: &Transcript, next: ThreadId) -> Option<EntryId> {
     log.entries().find_map(|(id, entry)| {
         let reads = match entry {
             Entry::Subagent { thread } => *thread < next,
-            Entry::SubagentMessage { thread, name, task, call } => {
-                *thread < next
-                    && name.len() <= MAX_CHILD_NAME
-                    && task.as_ref().is_none_or(|task| task.len() <= MAX_CHILD_TASK)
-                    && call.is_none_or(|call| {
-                        call < id && log.entry(call).is_none_or(|held| matches!(held, Entry::Tool { .. }))
-                    })
+            Entry::SubagentMessage { thread, task } => {
+                *thread < next && task.as_ref().is_none_or(|task| task.len() <= MAX_CHILD_TASK)
+            }
+            Entry::Tool { hint: Some(ToolHint::Message { thread, text }), .. } => {
+                *thread < next && text.len() <= MAX_CHILD_TASK
             }
             Entry::User { .. }
             | Entry::Agent { .. }

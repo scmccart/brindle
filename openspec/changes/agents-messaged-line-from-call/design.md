@@ -38,13 +38,13 @@ A tool call already carries at most one hint of what it is beyond its title (`Co
 
 ### 2. Who it is to
 
-`air::message` reads `MessageForm { to: Recipient, text }` with `Recipient::{Name(String), Agent(String)}`: `recipient_kind` `name`, or none (an adapter from before it), is a name; `agent` is an id; any other kind says that it is no subagent and doesn't read. As before, `to` and `recipient` must agree, and the name or id is kept whole or not at all.
+`air::message` reads `MessageForm { to: Recipient, text }` with `Recipient::{Name(String), Session(String)}`: `recipient_kind` `name`, or none (an adapter from before it), is a name; `agent` is an id; any other kind says that it is no subagent and doesn't read. As before, `to` and `recipient` must agree, and the name or id is kept whole or not at all.
 
-`recipient(records, children, to) -> Option<ThreadId>` answers for exactly one held subagent: `Name` by the record's name, over every record, those a rewind left behind included; `Agent` by the exact child session id. It is one pure function, so a change of Claude's form is a change there. Nothing else is tried: a name isn't looked up as an id, or the other way round.
+`recipient(records, children, to) -> Option<ThreadId>` answers for exactly one held subagent: `Name` by the record's name, over every record, those a rewind left behind included; `Session` by the exact child session id. It is one pure function, so a change of Claude's form is a change there. Nothing else is tried: a name isn't looked up as an id, or the other way round.
 
 It is asked **once, when an input first names a recipient**, against the subagents held then. A later input that names the same recipient changes the text alone, so a namesake that comes later changes nothing, and neither does a subagent that takes a name nobody had. An input naming another recipient is asked again, as the call then says something else.
 
-A call and its input come apart, and only the opening names the tool, so `messages.rs` keeps the open calls (`MessageCall { log, call, to, thread, text }`, at most `MAX_MESSAGE_CALLS`, oldest out first). Calls of every log count, a subagent's too: it can message another. A permission request that carries the input counts as an update does.
+A call and its input come apart, and only the opening names the tool, so `messages.rs` keeps the open calls (`MessageCall { log, call, said, to }`, at most `MAX_MESSAGE_CALLS`, oldest out first). Calls of every log count, a subagent's too: it can message another. A permission request that carries the input counts as an update does.
 
 - **A call that fails** leaves the queue; its hint, if it had one, stays, and the client draws the plain row with the error, as it reads the call's status.
 - **Trims, a rewind, a clear, another conversation:** the hint is part of the call's entry and goes or stays with it. The queue forgets what left the log.
@@ -89,6 +89,7 @@ No part is added or changed in look: the Messaged line is the one `agents-subage
 
 - [Claude renames a field or a kind] → nothing matches and the rows are plain; hand-written tests hold the forms seen.
 - [A queued message shows as sent before the subagent reads it] → it was sent then, and the line has no state.
+- [An input that named a subagent is followed by one that names none] → the call keeps the one it named, as a change can't take a hint back; no trace changes a recipient.
 - [An agent that gives each chunk its own id would be split] → none does; the captures are checked by a test.
 
 ## Open question for the user

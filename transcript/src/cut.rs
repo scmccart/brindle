@@ -12,7 +12,7 @@
 //! | A permission request | its options' ids, and the start of its other texts, ending in `…`; what it asked, its command marked `cut` | the ends of those texts |
 //! | A notice, a failure, a compaction | the start of its fields, ending in `…`, and the end of a compaction's summary | the rest |
 //! | Sent files | every file's name, size, and why it isn't shown, and the start of the caption and of each path given, ending in `…` | the real paths; files not looked at yet never are |
-//! | A subagent's start, a message to one | the subagent, the call that sent the message, and the start of its name and task, ending in `…` | the rest of those two |
+//! | A subagent's start, a message to one | the subagent, and the start of the message's task, ending in `…` | the rest of the task |
 //!
 //! A cut never changes whether a request was answered, or how:
 //! [`Entry::is_cut_of`], which the fold checks.
@@ -355,11 +355,9 @@ impl Entry {
                 }
             }
             Self::Subagent { thread } => Self::Subagent { thread: *thread },
-            Self::SubagentMessage { thread, name, task, call } => Self::SubagentMessage {
+            Self::SubagentMessage { thread, task } => Self::SubagentMessage {
                 thread: *thread,
-                name: start_within(name, text_share),
                 task: task.as_deref().map(|task| start_within(task, text_share)),
-                call: *call,
             },
         }
     }
@@ -759,26 +757,28 @@ mod tests {
     }
 
     /// `agents-subagent-spawn-line` decision 10: as a producer keeps them,
-    /// neither is ever cut; past that, a message keeps its subagent, its
-    /// call, and the start of its texts.
+    /// neither is ever cut; past that, a message keeps its subagent and the
+    /// start of its task.
     #[test]
-    fn a_subagents_entries_keep_the_subagent_and_the_call() {
+    fn a_subagents_entries_keep_the_subagent() {
         let start = Entry::Subagent { thread: ThreadId(7) };
         assert_eq!(start.cut_to(LEAST_CUT), start);
-        let messaged = |name: String, task: Option<String>| Entry::SubagentMessage {
-            thread: ThreadId(7),
-            name,
-            task,
-            call: Some(EntryId(3)),
-        };
-        let kept = messaged(quotes(256), Some(quotes(1024)));
+        let messaged = |task: String| Entry::SubagentMessage { thread: ThreadId(7), task: Some(task) };
+        let kept = messaged(quotes(1024));
         assert_eq!(kept.cut_to(LEAST_CUT), kept);
-        let large = messaged(quotes(TEXT_CHUNK), Some(quotes(TEXT_CHUNK)));
+        let large = messaged(quotes(TEXT_CHUNK));
         let cut = large.cut_to(LEAST_CUT);
         assert!(cut.measure() <= LEAST_CUT && cut.is_cut_of(&large), "{}", cut.measure());
-        assert!(matches!(&cut, Entry::SubagentMessage { thread: ThreadId(7), name, task: Some(task), call: Some(EntryId(3)) }
-            if name.ends_with('…') && task.ends_with('…')), "{cut:?}");
+        assert!(matches!(&cut, Entry::SubagentMessage { thread: ThreadId(7), task: Some(task) } if task.ends_with('…')), "{cut:?}");
         assert!(!cut.is_cut_of(&start));
+        // A call cut to the bound still says whom it messaged, and what
+        // (`agents-messaged-line-from-call`).
+        let hint = Some(ToolHint::Message { thread: ThreadId(7), text: quotes(1024) });
+        let mut call = Entry::tool("c1".into(), quotes(TEXT_CHUNK), ToolKind::Other, ToolStatus::Completed);
+        if let Entry::Tool { hint: own, input, .. } = &mut call {
+            (*own, *input) = (hint.clone(), Some(quotes(RAW_LIMIT)));
+        }
+        assert!(matches!(call.cut_to(LEAST_CUT), Entry::Tool { hint: kept, input: None, .. } if kept == hint));
     }
 
     /// Task 2.1's property: every kind of entry, with each field a random
@@ -816,9 +816,7 @@ mod tests {
             // Past what a producer keeps, so it is cut at all.
             12 => Entry::SubagentMessage {
                 thread: ThreadId(u32::MAX),
-                name: sized(rng, field),
                 task: Some(sized(rng, field)),
-                call: Some(EntryId(u64::MAX)),
             },
             10 => {
                 let given: Vec<String> = (0..1 + rng.below(MAX_SENT_FILES)).map(|_| sized(rng, 2 * MAX_PATH)).collect();

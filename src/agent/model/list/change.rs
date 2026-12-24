@@ -403,10 +403,6 @@ impl ChatList {
                 if let Some(tool) = self.facts.questions.get(&id).copied().flatten() {
                     self.undrawn.rows.add(tool);
                 }
-                // A message names its call: that row becomes its line.
-                if let Entry::SubagentMessage { call: Some(call), .. } = &entry {
-                    self.undrawn.rows.add(*call);
-                }
                 self.entries.insert(at, (id, entry));
                 self.undrawn.outputs.remove(&id);
                 self.undrawn.mark(id, Mark::New);
@@ -488,10 +484,6 @@ impl ChatList {
         };
         self.undrawn.mark(id, mark);
         self.undrawn.rows.add(id);
-        // A call's change (its failing) moves the line its message draws.
-        if let Some(message) = self.facts.messaged.get(&id) {
-            self.undrawn.rows.add(*message);
-        }
     }
 
     /// Draws what the update marked (decision 4): each marked message or
@@ -542,10 +534,10 @@ impl ChatList {
             self.take_steps(context);
             self.messaged_drawn = self
                 .facts
-                .messaged
-                .keys()
+                .lines
+                .iter()
                 .copied()
-                .filter(|call| self.call_message(*call, context.thread, context.children).is_some())
+                .filter(|id| self.call_message(*id, context.children).is_some())
                 .collect();
             self.blocks = self.entries.iter().flat_map(|(id, entry)| self.draw_entry(*id, entry, false, context)).collect();
             splices.push(Splice { range: 0..old, count: self.blocks.len() });
@@ -1343,17 +1335,16 @@ mod tests {
                     },
                 }),
                 11 => Some(added(id, Entry::Subagent { thread: ThreadId(1 + next(3) as u32) })),
+                // A message to one, no call's or a held call's
+                // (`agents-messaged-line-from-call`).
                 12 => {
-                    let call = tools.iter().filter(|tool| **tool >= first).nth(next(5) as usize).map(|tool| EntryId(*tool)).filter(|_| next(3) > 0);
-                    Some(added(
-                        id,
-                        Entry::SubagentMessage {
-                            thread: ThreadId(1 + next(3) as u32),
-                            name: "helper".into(),
-                            task: (next(2) == 0).then(|| "Again".to_string()),
-                            call,
-                        },
-                    ))
+                    let call = tools.iter().filter(|tool| **tool >= first).nth(next(5) as usize).copied().filter(|_| next(3) > 0);
+                    let thread = ThreadId(1 + next(3) as u32);
+                    let again = next(2) == 0;
+                    Some(match call {
+                        Some(call) => messages(call, thread.0, if again { "Again" } else { "" }),
+                        None => added(id, Entry::SubagentMessage { thread, task: again.then(|| "Again".to_string()) }),
+                    })
                 }
                 13 => tools.iter().filter(|tool| **tool >= first).nth(next(4) as usize).map(|tool| Event::ToolChanged {
                     id: EntryId(*tool),

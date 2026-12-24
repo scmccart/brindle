@@ -1412,16 +1412,10 @@ mod tests {
     }
 
     /// `agents-subagent-spawn-line`: a subagent's start and a message to
-    /// one replay as they are, and a message's call far back doesn't start
-    /// the page, as a waiting request's does: an older page brings it.
+    /// one replay as they are.
     #[test]
-    fn a_subagents_entries_page_as_they_are_and_reach_back_for_no_call() {
-        let messaged = Entry::SubagentMessage {
-            thread: ThreadId(1),
-            name: "lister".into(),
-            task: None,
-            call: Some(EntryId(1)),
-        };
+    fn a_subagents_entries_page_as_they_are() {
+        let messaged = Entry::SubagentMessage { thread: ThreadId(1), task: None };
         let start = Entry::Subagent { thread: ThreadId(1) };
         let server = fold(&[
             added(1, tool("c1")),

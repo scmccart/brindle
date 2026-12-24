@@ -1297,16 +1297,13 @@ mod tests {
     }
 
     /// `agents-subagent-spawn-line` decision 2: a subagent's start and a
-    /// message to one are entries like any, which nothing grows; a trim
-    /// drops the call a message names and the message stays as it is.
+    /// message to one are entries like any, which nothing grows.
     #[test]
     fn a_subagents_start_and_a_message_to_it_are_entries_that_never_change() {
         let start = Entry::Subagent { thread: ThreadId(1) };
         let messaged = Entry::SubagentMessage {
             thread: ThreadId(1),
-            name: "lister".into(),
             task: Some("Now count them".into()),
-            call: Some(EntryId(2)),
         };
         let mut transcript = fold(&[added(1, start.clone()), added(2, tool("c1")), added(3, messaged.clone())]).unwrap();
         assert_eq!(transcript.entry(EntryId(1)), Some(&start));

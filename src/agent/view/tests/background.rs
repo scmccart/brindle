@@ -7,7 +7,7 @@ use crate::actions::{AgentBackToMain, AgentClearGoal, AgentNextSubagent, AgentPa
 use crate::agent::model::Shown;
 use crate::agent::test_support::agent;
 use crate::agent::transcript::{
-    BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId, ToolKind,
+    BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId, ToolHint, ToolKind,
     ToolStatus,
 };
 
@@ -179,8 +179,13 @@ fn lister(thread: u32, task: &str, state: ChildState) -> Event {
     }
 }
 
-fn messaged(thread: u32, task: Option<&str>, call: Option<u64>) -> Entry {
-    Entry::SubagentMessage { thread: ThreadId(thread), name: "helper".into(), task: task.map(Into::into), call: call.map(EntryId) }
+/// A SendMessage call that sent subagent `thread` the message `text`.
+fn sending(thread: u32, text: &str) -> Entry {
+    let mut entry = call("c1", "SendMessage", ToolStatus::Completed);
+    if let Entry::Tool { hint, .. } = &mut entry {
+        *hint = Some(ToolHint::Message { thread: ThreadId(thread), text: text.into() });
+    }
+    entry
 }
 
 /// `agents-subagent-spawn-line` 4.1 (decisions 5 and 7): an unlinked
@@ -364,7 +369,7 @@ fn a_resume_draws_a_messaged_line_that_opens_the_subagent() {
         ready(),
         added(1, user("go")),
         lister(1, "List files", ChildState::Ended { end: ChildEnd::Completed }),
-        added(2, messaged(1, Some("Now count them"), None)),
+        added(2, Entry::SubagentMessage { thread: ThreadId(1), task: Some("Now count them".into()) }),
         added(3, agent("Resumed it.")),
     ]);
     f.calls();
@@ -372,7 +377,7 @@ fn a_resume_draws_a_messaged_line_that_opens_the_subagent() {
     assert!(f.cx.debug_bounds("agent-subagent-task").is_some());
     f.outline();
     let tree = crate::test_support::a11y::A11yTree::read(f.cx);
-    let line = tree.find(brindle_ui::a11y::Role::Button, "Messaged helper");
+    let line = tree.find(brindle_ui::a11y::Role::Button, "Messaged lister");
     assert_eq!(line.description.as_deref(), Some("Now count them"));
     f.press("subagent-message:2");
     f.cx.run_until_parked();
@@ -380,8 +385,9 @@ fn a_resume_draws_a_messaged_line_that_opens_the_subagent() {
     assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
 }
 
-/// A resume that names its SendMessage call draws the line in the call's
-/// row, with no tool line, and a press on the row shows the subagent.
+/// A SendMessage call that says whom it messaged draws the line in its row,
+/// with no tool line and no resume, and a press on the row shows the
+/// subagent (`agents-messaged-line-from-call`).
 #[test]
 fn a_send_message_row_is_the_messaged_line() {
     let mut f = Fixture::new();
@@ -389,16 +395,15 @@ fn a_send_message_row_is_the_messaged_line() {
         ready(),
         added(1, user("go")),
         lister(1, "List files", ChildState::Ended { end: ChildEnd::Completed }),
-        added(2, call("c1", "SendMessage", ToolStatus::Completed)),
-        added(3, messaged(1, Some("Now count them"), Some(2))),
-        added(4, agent("Resumed it.")),
+        added(2, sending(1, "Now count them")),
+        added(3, agent("Sent it.")),
     ]);
     f.calls();
     let names = f.hit_names();
     assert!(names.iter().any(|name| name == "tool:2"), "the call's row keeps its name: {names:?}");
     assert!(!names.iter().any(|name| name.starts_with("subagent-message:")), "no second line: {names:?}");
     let outline = f.outline();
-    assert!(outline.contains("Messaged helper") && !outline.contains("SendMessage"), "{outline}");
+    assert!(outline.contains("Messaged lister") &&!outline.contains("SendMessage"), "{outline}");
     f.press("tool:2");
     f.cx.run_until_parked();
     assert_eq!(f.calls(), [Call::Watch(Some(1))]);
