@@ -54,6 +54,28 @@ impl Gallery {
             }
             matrix = matrix.child(column);
         }
+        // A placed attachment inside a message's text (G37): the compact
+        // chip in the line, which stays one line high beside plain text.
+        let chips = div()
+            .w(px(LAYOUT_ROW))
+            .flex()
+            .flex_col()
+            .child(
+                Message::new("chips-plain", MessageFrom::User)
+                    .child(recorded(div().child("look at the paste and fix it"), "chips:plain", records)),
+            )
+            .child(
+                Message::new("chips-with", MessageFrom::User).child(recorded(
+                    ChipText::new(
+                        "chips-text",
+                        0,
+                        format!("look at {} and fix it", brindle_ui::TOKEN_CHAR),
+                        vec!["pasted text \u{b7} 21 KiB".into()],
+                    ),
+                    "chips:with",
+                    records,
+                )),
+            );
         div()
             .flex()
             .flex_col()
@@ -61,6 +83,8 @@ impl Gallery {
             .child(heading("Message", cx))
             .child(parts)
             .child(matrix)
+            .child(heading("Message with a chip in its text", cx))
+            .child(chips)
     }
 }
 
@@ -88,5 +112,19 @@ pub(crate) async fn message_parts_line_up(c: &mut Checker) -> Check {
         (user.right() - (short.right() - px(12.))).abs() <= HALF,
         "the person's ok ({user:?}) isn't at the row's end ({short:?}) inside its bubble's px-3"
     );
+    Ok(())
+}
+
+/// The spec's "A placed attachment in a message's text" (G37): the chip is
+/// drawn inside the text's line, which is no taller than a plain line of
+/// text, and the text with it is wider by the chip's width.
+pub(crate) async fn message_chip_sits_in_the_line(c: &mut Checker) -> Check {
+    let plain = c.recorded("chips:plain")?;
+    let with = c.recorded("chips:with")?;
+    ensure!(
+        (with.size.height - plain.size.height).abs() <= HALF,
+        "the line with a chip is {with:?}, taller than the plain line {plain:?}"
+    );
+    ensure!(with.size.width > px(100.), "the line with a chip is only {with:?} wide");
     Ok(())
 }

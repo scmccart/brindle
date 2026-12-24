@@ -6,9 +6,27 @@
 
 use std::ops::Range;
 
-use gpui::{IndentAdjustment, LineFragment, Pixels, ShapedLine, ShapedRun, SharedString, TextRun, Window, WrappedLine, px};
+use gpui::{
+    Div, ElementId, IndentAdjustment, LineFragment, ParentElement as _, Pixels, ShapedLine, ShapedRun, SharedString, Styled as _,
+    TextRun, Window, WrappedLine, div, px,
+};
+
+use crate::components::{Attachment, AttachmentSize};
+use crate::icon::Icon;
 
 use crate::text_input::{TOKEN_CHAR, WrapMap, WrapRow};
+
+/// An inline chip: a compact attachment in the middle of a row `height`
+/// high, as wide as its label asks, or `width` (gap G37). The one chip the
+/// prompt's tokens and a sent message's placed attachments are drawn as.
+pub(crate) fn chip_box(id: ElementId, label: SharedString, height: Pixels, width: Option<Pixels>) -> Div {
+    let chip = div().flex().items_center().h(height);
+    let chip = match width {
+        Some(width) => chip.w(width),
+        None => chip,
+    };
+    chip.child(Attachment::new(id, Icon::FileText, label).size(AttachmentSize::Inline))
+}
 
 /// One line of the text, laid out.
 pub(crate) enum LaidLine {

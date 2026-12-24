@@ -89,6 +89,7 @@ use crate::components::code_block::{CodeBlock, CodeHighlight, OnCopy, pointer_on
 use crate::components::tooltip::Tooltip;
 use crate::icon::Icon;
 use crate::primitives::hit_targets::{HitTargetExt, hit_targets_enabled};
+use crate::text_input::TOKEN_CHAR;
 use crate::primitives::selectable::{SelectableText, SelectionFrame, TextPress};
 use crate::style::{ButtonSize, ButtonVariant, CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE, checkbox_style, popover_style};
 use crate::theme::{ActiveTheme, Tokens};
@@ -653,6 +654,10 @@ pub struct TextLeaf {
     pub kind: LeafKind,
     pub item: Option<ItemPlace>,
     pub quote: usize,
+    /// The labels of the chips in the text (`agents-prompt-paste-attachment`,
+    /// decision 7): its n-th [`TOKEN_CHAR`] is the n-th label, which a copy
+    /// puts in its place. None for a text with no chip.
+    pub chips: Vec<SharedString>,
 }
 
 /// The code blocks `blocks` draw, in the order [`Response::code_highlights`]
@@ -698,7 +703,7 @@ struct LeafWalk {
 impl LeafWalk {
     fn push(&mut self, text: SharedString, kind: LeafKind) {
         let item = self.item.as_mut().map(|(list, depth, marker)| ItemPlace { list: *list, depth: *depth, marker: marker.take() });
-        self.leaves.push(TextLeaf { index: self.leaves.len(), text, kind, item, quote: self.quote });
+        self.leaves.push(TextLeaf { index: self.leaves.len(), text, kind, item, quote: self.quote, chips: Vec::new() });
     }
 
     fn block(&mut self, block: &RichBlock) {
@@ -807,7 +812,7 @@ pub fn leaf_copy_text(leaves: &[TextLeaf], ranges: &[(usize, Range<usize>)]) -> 
             out.push_str(marker);
             out.push(' ');
         }
-        out.push_str(&text[start..end.max(start)]);
+        out.push_str(&with_labels(leaf, start, &text[start..end.max(start)]));
         if let LeafKind::Code { ends_in_break: true } = leaf.kind
             && end == text.len()
         {
@@ -816,6 +821,26 @@ pub fn leaf_copy_text(leaves: &[TextLeaf], ranges: &[(usize, Range<usize>)]) -> 
         last = Some(leaf);
     }
     out
+}
+
+/// `slice` of `leaf`'s text, which starts at byte `start` of it, with each
+/// chip's character given as its label.
+fn with_labels<'a>(leaf: &TextLeaf, start: usize, slice: &'a str) -> std::borrow::Cow<'a, str> {
+    if leaf.chips.is_empty() || !slice.contains(TOKEN_CHAR) {
+        return slice.into();
+    }
+    let mut labels = leaf.chips.iter().skip(leaf.text[..start].matches(TOKEN_CHAR).count());
+    let mut out = String::with_capacity(slice.len());
+    for piece in slice.split_inclusive(TOKEN_CHAR) {
+        match piece.strip_suffix(TOKEN_CHAR) {
+            Some(before) => {
+                out.push_str(before);
+                out.push_str(labels.next().map_or(TOKEN_CHAR.encode_utf8(&mut [0; 4]), |label| label.as_ref()));
+            }
+            None => out.push_str(piece),
+        }
+    }
+    out.into()
 }
 
 /// A heading level's text size, when it isn't the size around it.
@@ -1886,6 +1911,26 @@ mod tests {
     fn copy_all(leaves: &[TextLeaf]) -> String {
         let ranges: Vec<(usize, Range<usize>)> = leaves.iter().map(|leaf| (leaf.index, 0..leaf.text.len())).collect();
         leaf_copy_text(leaves, &ranges)
+    }
+
+    /// A copy puts each chip's label where its character is, whole or in
+    /// part, counting the chips before a slice's start.
+    #[test]
+    fn a_copy_gives_each_chip_as_its_label() {
+        let text = format!("look {TOKEN_CHAR} and {TOKEN_CHAR}!");
+        let leaf = TextLeaf {
+            index: 0,
+            text: text.clone().into(),
+            kind: LeafKind::Paragraph,
+            item: None,
+            quote: 0,
+            chips: vec!["pasted text · 21 KiB".into(), "a.rs".into()],
+        };
+        let leaves = [leaf];
+        assert_eq!(copy_all(&leaves), "look pasted text · 21 KiB and a.rs!");
+        let second = text.find(TOKEN_CHAR).unwrap() + TOKEN_CHAR.len_utf8() + 5;
+        assert_eq!(leaf_copy_text(&leaves, &[(0, second..text.len())]), "a.rs!", "the second chip is the second label");
+        assert_eq!(leaf_copy_text(&leaves, &[(0, 0..4)]), "look");
     }
 
     #[test]

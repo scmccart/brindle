@@ -43,14 +43,12 @@ use crate::actions::{
     TextInputSelectRight, TextInputSelectWordLeft, TextInputSelectWordRight, TextInputWordLeft, TextInputWordRight,
 };
 use crate::a11y::{Role, Semantic as _, Semantics};
-use crate::components::{Attachment, AttachmentSize};
-use crate::icon::Icon;
 use crate::primitives::focus_visible::focus_from_pointer;
 use crate::text_input::{
     EditState, InlineToken, Motion, Underline, Vertical, VerticalMotion, WrapMap, WrapRow, first_row_for_cursor,
     motion_vertical,
 };
-use crate::token_rows::{LaidLine, Piece, lay_out, wrap_map};
+use crate::token_rows::{LaidLine, Piece, chip_box, lay_out, wrap_map};
 
 /// The rows a text area grows to before it scrolls, unless its owner sets
 /// another number.
@@ -85,7 +83,7 @@ pub fn shown_rows(rows: usize, max_lines: usize) -> usize {
 }
 
 /// The x of `offset` on `row`, from the row's start.
-fn x_in_row(row: &WrapRow, offset: usize) -> f32 {
+pub(crate) fn x_in_row(row: &WrapRow, offset: usize) -> f32 {
     let ix = row.stops.partition_point(|(stop, _)| *stop < offset);
     row.stops.get(ix).or(row.stops.last()).map_or(0., |(_, x)| *x)
 }
@@ -874,17 +872,9 @@ struct Prepainted {
 /// row `height` high, as wide as its label asks, or `width`.
 fn token_chip(token: &InlineToken, height: Pixels, width: Option<Pixels>, faded: bool) -> AnyElement {
     let id = token.id;
-    div()
+    chip_box(ElementId::NamedInteger("text-token".into(), id), token.label.clone(), height, width)
         .debug_selector(move || format!("text-token-{id}"))
-        .flex()
-        .items_center()
-        .h(height)
-        .when_some(width, |d, width| d.w(width))
         .when(faded, |d| d.opacity(0.5))
-        .child(
-            Attachment::new(ElementId::NamedInteger("text-token".into(), id), Icon::FileText, token.label.clone())
-                .size(AttachmentSize::Inline),
-        )
         .into_any_element()
 }
 

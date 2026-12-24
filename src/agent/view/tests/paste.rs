@@ -8,6 +8,7 @@ use gpui::ClipboardItem;
 
 use super::*;
 use crate::agent::AttachNotice;
+use crate::agent::transcript::EntryId;
 use crate::agent::model::Draft;
 use crate::agent::test_support::agent;
 use crate::server::agent::ReplyError;
@@ -309,4 +310,69 @@ fn a_read_only_input_takes_no_paste() {
     paste(&mut f, &lines_of(300));
     paste(&mut f, "small");
     assert_eq!((f.draft(), names(&mut f)), (String::new(), Vec::<String>::new()));
+}
+
+fn sent_with_chip(f: &mut Fixture, text: &str, at: Option<u64>) {
+    use crate::agent::transcript::{AttachmentId, Entry};
+    let kept = Attachment::Text { id: AttachmentId(1), name: "pasted text".into(), bytes: 21 * 1024, at };
+    f.feed(&[ready(), added(1, Entry::User { text: text.into(), attachments: vec![kept], point: None, steered: false })]);
+}
+
+/// The bounds a named element was recorded at in a frame drawn now.
+fn bounds_of(f: &mut Fixture, name: &str) -> gpui::Bounds<Pixels> {
+    f.record_hits();
+    let found = f.cx.update(|window, cx| {
+        brindle_ui::hit_targets(window, cx).iter().find(|record| record.name.as_ref() == name).map(|record| record.bounds)
+    });
+    found.unwrap_or_else(|| panic!("no {name}: {:?}", f.hit_names()))
+}
+
+/// Task 5.3: `look at [pasted text · 21 KiB] and fix it` is drawn in order,
+/// the chip between the words on one row, and the attachment is not listed
+/// again under the text.
+#[test]
+fn a_placed_attachment_is_a_chip_in_the_sent_message_and_not_listed_again() {
+    let mut f = Fixture::new();
+    sent_with_chip(&mut f, "look at  and fix it", Some(8));
+    let names = f.hit_names();
+    let text_name = names.iter().find(|name| name.starts_with("text:")).expect("the text").clone();
+    let (chip, text) = (bounds_of(&mut f, "attachment:1:0"), bounds_of(&mut f, &text_name));
+    assert!(f.cx.debug_bounds("agent-attached-text").is_none(), "no row under the text");
+    assert!(chip.left() > text.left() + px(20.) && chip.right() < text.right() - px(20.), "{chip:?} in {text:?}");
+    assert_eq!((chip.top(), chip.size.height), (text.top(), text.size.height), "on the text's one row");
+
+    // Not placed: a listed item, as before.
+    let mut f = Fixture::new();
+    sent_with_chip(&mut f, "look at it", None);
+    assert!(f.cx.debug_bounds("agent-attached-text").is_some());
+    assert!(!f.hit_names().iter().any(|name| name.starts_with("text:") && name.contains("chip")));
+}
+
+/// Task 5.3: a press on the chip opens the attachment in the zone's sheet,
+/// as a press on a listed one does, and closing it gives focus back to the
+/// prompt.
+#[test]
+fn pressing_the_chip_opens_the_attachment_in_the_sheet() {
+    let mut f = Fixture::new();
+    sent_with_chip(&mut f, "look at  and fix it", Some(8));
+    let at = f.hit_or_panic("attachment:1:0");
+    f.cx.simulate_click(at, gpui::Modifiers::none());
+    f.settle();
+    let open = f.zone.agent.read_with(f.cx, |agent, _| agent.model().open_row());
+    assert_eq!(open, Some((EntryId(1), 0)));
+    let stop = f.cx.update(|window, cx| f.view.read(cx).focused_stop(window, cx));
+    assert_eq!(stop.as_deref(), Some("sheet"));
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
+    let stop = f.cx.update(|window, cx| f.view.read(cx).focused_stop(window, cx));
+    assert_eq!(stop.as_deref(), Some("prompt"), "no row to go back to");
+}
+
+/// A message of a chip alone has no text but the chip.
+#[test]
+fn a_message_of_a_chip_alone_is_drawn() {
+    let mut f = Fixture::new();
+    sent_with_chip(&mut f, "", Some(0));
+    f.hit_or_panic("attachment:1:0");
+    assert!(f.cx.debug_bounds("agent-attached-text").is_none());
 }

@@ -47,7 +47,7 @@ use brindle_ui::{DropdownMenu, DropdownTrigger, MenuEvent};
 use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCard, HoverCardState, Sheet, SheetFooter};
 use brindle_ui::a11y::Semantic as _;
 use gpui::{AnyElement, px};
-use brindle_ui::{LinkKey, SelectableText, SelectionFrame, TextPress};
+use brindle_ui::{ChipText, LinkKey, SelectableText, SelectionFrame, TextPress};
 use brindle_ui::ScrollAreaState;
 use crate::agent::asked;
 use crate::agent::tool::InputOf;
@@ -1714,6 +1714,20 @@ impl AgentView {
         cx.notify();
     }
 
+    /// A press on the chip of a placed attachment in a message's text
+    /// (`agents-prompt-paste-attachment`, decision 7): the attachment opens
+    /// as a listed one does, but the chip is no keyboard stop, so closing
+    /// it takes focus home.
+    fn press_chip(&mut self, entry: EntryId, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.sheet_return = None;
+        self.row_from = None;
+        self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
+        if self.agent.read(cx).model().open_row() == Some((entry, index)) {
+            window.focus(&self.sheet_panel, cx);
+        }
+        cx.notify();
+    }
+
     /// Escape, the close button or a press outside the sheet: an
     /// attachment's closes, focus going back to its row; a tool call's or a
     /// relayed text's closes, focus going back to what had it when it opened (else the
@@ -1722,7 +1736,9 @@ impl AgentView {
         let sheet = self.agent.read(cx).model().sheet();
         if let Some((entry, index)) = self.agent.read(cx).model().open_row() {
             self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
-            window.focus(&self.row_focus, cx);
+            // A chip's has no row to go back to.
+            let back = if self.row_from.is_some() { self.row_focus.clone() } else { self.home_focus(cx) };
+            window.focus(&back, cx);
         } else if matches!(
             sheet,
             ZoneSheet::Relayed { .. }
@@ -4301,7 +4317,7 @@ fn block_element(
             .tooltip_for("Copy", None)
             .on_click(move |_, _, cx| {
                 let Some(view) = view.upgrade() else { return };
-                let text = view.read(cx).agent.read(cx).model().message_text_of(which, entry).map(str::to_string);
+                let text = view.read(cx).agent.read(cx).model().message_copy_of(which, entry);
                 if let Some(text) = text {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
@@ -4363,13 +4379,36 @@ fn block_element(
         // (`agents-chat-selection`), then, when it was trimmed, how many
         // lines are left and the button for the whole of it, then its
         // attachments' rows.
-        BlockBody::UserText { text, shown, attached, chips: _ } => {
-            let content = SelectableText::new(id("user-text"), 0, text.clone())
-                .selected(selecting.first())
-                .on_press(selecting.on_press(&view, entry, part))
-                .frame(&selecting.frame, selecting.key(entry, part)(0))
-                .hit_target(selecting.names.then(|| hit_name(AgentHit::Text(PartItem { entry: entry.0, part, index: 0 }))))
-                .into_any_element();
+        BlockBody::UserText { text, shown, attached, chips } => {
+            let text_hit = selecting.names.then(|| hit_name(AgentHit::Text(PartItem { entry: entry.0, part, index: 0 })));
+            let content = if chips.is_empty() {
+                SelectableText::new(id("user-text"), 0, text.clone())
+                    .selected(selecting.first())
+                    .on_press(selecting.on_press(&view, entry, part))
+                    .frame(&selecting.frame, selecting.key(entry, part)(0))
+                    .hit_target(text_hit)
+                    .into_any_element()
+            } else {
+                // A placed attachment is a chip in the text, which opens
+                // it as its listed item would (decision 7).
+                let opens: Vec<usize> = chips.iter().map(|chip| chip.index).collect();
+                let open = view.clone();
+                ChipText::new(id("user-text"), 0, text.clone(), chips.iter().map(|chip| chip.label.clone()).collect())
+                    .selected(selecting.first())
+                    .on_press(selecting.on_press(&view, entry, part))
+                    .on_chip(move |chip, window, cx| {
+                        let Some(&index) = opens.get(chip) else { return };
+                        open.update(cx, |view, cx| view.press_chip(entry, index, window, cx)).ok();
+                    })
+                    .frame(&selecting.frame, selecting.key(entry, part)(0))
+                    .hit_target(text_hit)
+                    .chip_targets(if selecting.names {
+                        chips.iter().map(|chip| hit_name(AgentStop::Attachment(entry.0, chip.index))).collect()
+                    } else {
+                        Vec::new()
+                    })
+                    .into_any_element()
+            };
             let space = |space| chat_inset(ChatInset::Part(space));
             let mut under = Vec::new();
             if let UserShown::Trimmed { more_lines, .. } = shown {

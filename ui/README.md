@@ -126,6 +126,15 @@ rule, not a convenience.
     layout), whose `hit(point, keep)` gives the text and offset a drag is
     over, and `shows_start(key)` and `shows_end(key)` whether a text's
     start and end were drawn in view.
+  - `chip_text`: `ChipText` (G37), a `SelectableText` whose text holds
+    chips: each `TOKEN_CHAR` is an `AttachmentSize::Inline` chip, laid out
+    and wrapped by `token_rows` as a text area's token is, with the
+    selection quads, the I-beam and the press of a `SelectableText`. A
+    press on a chip is the owner's (`.on_chip(|index, …|)`, on the release
+    over the same chip, `.chip_targets(names)` for the pointer steps), and
+    the text and chips record into the owner's `SelectionFrame`, so a drag
+    selects across them and the owner copies a chip as its label
+    (`TextLeaf::chips`). A sent message's placed attachments.
 - **Components** (`components/`), in two kinds:
   - stateless `RenderOnce` builders, controlled by their owner: `Button`
     (variants default, destructive, outline, secondary, ghost, link; sizes
@@ -1877,6 +1886,13 @@ forces it), an *approved gap* (naming the change and gap id), or a
   of 1.4rem, `px-1`, and a pixel clear of the text on each side. gpui's shaped
   text has no inline box, so `token_rows.rs` wraps a line that holds a token
   itself, with gpui's own line wrapper.
+  The same chip stands in a sent message (`ChipText`, "Primitives"): an
+  attachment placed in the text by where it stood in the prompt, drawn in
+  the user's bubble with the message's own text around it, at the same
+  `Inline` size through `token_rows::chip_box`, which the text area's token
+  shares, so there is no second layout or styling. It adds no keyboard stop
+  (the attachment's own row and the sheet stay the keyboard's way in), and a
+  press on it opens the sheet as the listed attachment does.
 - **G38, a header with two copy buttons above a table**
   (`agents-table-copy`, approved by the user in the mockup of 2026-12-22):
   AI Elements' Response has no control on a table of its own; Streamdown,
@@ -2166,7 +2182,8 @@ the additions listed for it.
   told (a large paste's place in the prompt, `agents-prompt-paste-attachment`).
 - `AttachmentSize::Inline` (G37): an attachment within a line of text, its
   icon and its title alone, no taller than the line and cut at its width (an
-  inline token).
+  inline token, and a placed attachment in a sent message's text,
+  `ChipText`).
 - `Response::on_copy_table` (G38): a header above each table's head,
   inside its frame, on the `sidebar` surface, with two ghost `Sm` text
   buttons at its end, `Copy Markdown` and `Copy HTML`, that ask the owner

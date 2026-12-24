@@ -75,7 +75,7 @@ use brindle_ui::{
 };
 use brindle_ui::{
     ChoicePreview, HoverCard, HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText, InputGroupTextarea,
-    InlineToken, PreviewPlacement, SKELETON_STEPS, TextArea, TextAreaEvent, Textarea, TraceContent, TraceLine, TraceText, input_group_button,
+    ChipText, InlineToken, PreviewPlacement, SKELETON_STEPS, TextArea, TextAreaEvent, Textarea, TraceContent, TraceLine, TraceText, input_group_button,
 };
 use brindle_ui::{Breadcrumb, BreadcrumbItem};
 use brindle_ui::suggestion::{Suggestion, Suggestions};

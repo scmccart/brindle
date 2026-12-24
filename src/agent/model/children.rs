@@ -713,6 +713,12 @@ impl ChatModel {
         self.list_of(which).message_text(id)
     }
 
+    /// Entry `id` of list `which`'s text for its copy button, a placed
+    /// attachment as its label in its place.
+    pub fn message_copy_of(&self, which: Which, id: EntryId) -> Option<String> {
+        self.list_of(which).message_copy(id)
+    }
+
     /// How tool entry `id` of list `which` is drawn, with its `status`,
     /// `exit_failed` and whether the conversation `works`: a subagent's
     /// line when it started one ([`tool::subagent_line`]), else a

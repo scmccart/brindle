@@ -626,6 +626,12 @@ impl ChatModel {
         self.list.message_text(id)
     }
 
+    /// An entry's text for a message's copy button, a placed attachment as
+    /// its label in its place.
+    pub fn message_copy(&self, id: EntryId) -> Option<String> {
+        self.list.message_copy(id)
+    }
+
     // The conversation's selection (OpenSpec change `agents-chat-selection`,
     // decision 5): each list holds its own, and the view's pointer goes to
     // the list it draws.

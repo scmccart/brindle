@@ -600,6 +600,24 @@ pub fn place_chips(text: &str, attachments: &[Attachment]) -> (SharedString, Vec
     (drawn.into(), chips)
 }
 
+/// A user message's `text` with each placed attachment's label in its
+/// place, as a copy of the whole message gives it.
+pub fn labelled_text(text: &str, attachments: &[Attachment]) -> String {
+    let (drawn, chips) = place_chips(text, attachments);
+    let mut labels = chips.iter().map(|chip| chip.label.as_ref());
+    let mut out = String::with_capacity(drawn.len());
+    for piece in drawn.split_inclusive(TOKEN_CHAR) {
+        match piece.strip_suffix(TOKEN_CHAR) {
+            Some(before) => {
+                out.push_str(before);
+                out.push_str(labels.next().unwrap_or_default());
+            }
+            None => out.push_str(piece),
+        }
+    }
+    out
+}
+
 /// The block that stands for user message `id`'s whole text in the zone's
 /// sheet (OpenSpec change `agents-user-bubble-one-part`, decision 6), which
 /// a selection there reads as the conversation's blocks are read; `None`
@@ -1537,6 +1555,26 @@ impl ChatList {
         }
     }
 
+    /// A message's text for its copy button: as [`ChatList::message_text`],
+    /// with each placed attachment's chip as its label in its place
+    /// (`agents-prompt-paste-attachment`, decision 7), as a copy of the
+    /// drawn text gives them.
+    pub(in crate::agent::model) fn message_copy(&self, id: EntryId) -> Option<String> {
+        let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
+        match &self.entries[index].1 {
+            Entry::User { text, attachments, .. } => Some(labelled_text(text, attachments)),
+            Entry::Agent { text, .. } => Some(text.clone()),
+            Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Question { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Compaction { .. } => None,
+        }
+    }
+
     /// The text each copy of the conversation the zone holds keeps, in
     /// bytes (OpenSpec change `agents-absorb-cost`, decision 8's table).
     #[cfg(test)]
@@ -1715,6 +1753,17 @@ mod tests {
         let alone = user_block(EntryId(1), "", &[kept(1, "pasted text", Some(0))], &[]);
         let BlockBody::UserText { text, chips, attached, .. } = &alone.body else { panic!("a user text") };
         assert_eq!((text.as_ref(), chips.len(), attached.len()), (TOKEN_CHAR.to_string().as_str(), 1, 0));
+    }
+
+    /// A copy of the whole message gives each placed attachment as its
+    /// label in its place; an unplaced message is its text.
+    #[test]
+    fn a_messages_copy_has_each_chip_as_its_label() {
+        use crate::agent::transcript::AttachmentId;
+        let kept = |at: Option<u64>| Attachment::Text { id: AttachmentId(1), name: "pasted text".into(), bytes: 21 * 1024, at };
+        assert_eq!(labelled_text("look at  and fix it", &[kept(Some(8))]), "look at pasted text \u{b7} 21 KiB and fix it");
+        assert_eq!(labelled_text("look at  and fix it", &[kept(None)]), "look at  and fix it");
+        assert_eq!(labelled_text("", &[kept(Some(0))]), "pasted text \u{b7} 21 KiB");
     }
 
     /// A bubble cut at 200 lines shows the chips whose places it reaches; a
