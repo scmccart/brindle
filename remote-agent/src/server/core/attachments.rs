@@ -203,8 +203,8 @@ impl Kind {
     /// The kept attachment a prompt names it as.
     pub fn attachment(self, id: AttachmentId, name: String, bytes: u64) -> Attachment {
         match self {
-            Self::Text => Attachment::Text { id, name, bytes },
-            Self::Image(kind) => Attachment::Image { id, name, kind, bytes },
+            Self::Text => Attachment::Text { id, name, bytes, at: None },
+            Self::Image(kind) => Attachment::Image { id, name, kind, bytes, at: None },
         }
     }
 }
@@ -972,7 +972,8 @@ mod tests {
                 id,
                 name: "u1".into(),
                 kind: ImageType::Png,
-                bytes: 20
+                bytes: 20,
+                at: None
             }
         );
     }

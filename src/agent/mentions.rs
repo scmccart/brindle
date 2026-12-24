@@ -9,6 +9,8 @@
 
 use std::ops::Range;
 
+use brindle_ui::TOKEN_CHAR;
+
 /// The mention word under the cursor: its bytes in the text, `@`
 /// included, and what follows the `@`, with `\` read as `/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +23,12 @@ pub struct Mention {
 /// script, or one of `._-/\~+`.
 fn path_like(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '\\' | '~' | '+')
+}
+
+/// Whether `c` ends a word: whitespace, or a pasted text's chip, which
+/// stands between words as a space does.
+fn breaks(c: char) -> bool {
+    c.is_whitespace() || c == TOKEN_CHAR
 }
 
 /// The mention word around byte `cursor` of `text`: the run of characters
@@ -36,9 +44,9 @@ pub fn word(text: &str, cursor: usize) -> Option<Mention> {
     let start = text[..cursor]
         .char_indices()
         .rev()
-        .find(|(_, c)| c.is_whitespace())
+        .find(|(_, c)| breaks(*c))
         .map_or(0, |(at, c)| at + c.len_utf8());
-    let end = text[cursor..].find(char::is_whitespace).map_or(text.len(), |at| cursor + at);
+    let end = text[cursor..].find(breaks).map_or(text.len(), |at| cursor + at);
     let found = &text[start..end];
     let rest = found.strip_prefix('@')?;
     if cursor <= start || !rest.chars().all(path_like) {
@@ -82,6 +90,15 @@ mod tests {
         assert_eq!(query("@main.rs", 2).as_deref(), Some("main.rs"));
         assert_eq!(query("@main.rs", 0), None, "before the `@`");
         assert_eq!(query("@a b", 3), None, "past the word");
+    }
+
+    /// A pasted text's chip is between words, as a space is.
+    #[test]
+    fn an_at_against_a_chip_is_a_mention() {
+        let text = format!("{TOKEN_CHAR}@ma{TOKEN_CHAR}");
+        let start = TOKEN_CHAR.len_utf8();
+        assert_eq!(word(&text, start + 3), Some(Mention { range: start..start + 3, query: "ma".into() }));
+        assert_eq!(query(&format!("x{TOKEN_CHAR}@"), 1 + TOKEN_CHAR.len_utf8() + 1).as_deref(), Some(""));
     }
 
     #[test]

@@ -1012,11 +1012,11 @@ fn files_in(store: &Path) -> Vec<String> {
 }
 
 fn text(upload: u64) -> client::PromptAttachment {
-    client::PromptAttachment::Upload { upload }
+    client::PromptAttachment::Upload { upload, at: None }
 }
 
 fn link(path: &str) -> client::PromptAttachment {
-    client::PromptAttachment::Link { path: path.into(), name: path.into() }
+    client::PromptAttachment::Link { path: path.into(), name: path.into(), at: None }
 }
 
 /// Waits until `store` holds exactly `files`.

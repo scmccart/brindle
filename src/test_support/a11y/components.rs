@@ -622,6 +622,31 @@ mod inputs {
         assert_eq!(tree.focused().map(|node| node.id.clone()), Some(find.id.clone()));
     }
 
+    /// A text area holding an inline token reads its label in the value, and
+    /// the token is a group named by it inside the input (OpenSpec change
+    /// `agents-prompt-paste-attachment`).
+    #[test]
+    fn a_text_areas_token_is_read_by_its_label() {
+        let slot = shared(None::<gpui::Entity<TextArea>>);
+        let held = slot.clone();
+        let (_, cx) = open(move |_, _, cx| {
+            let area = held
+                .borrow_mut()
+                .get_or_insert_with(|| cx.new(|cx| TextArea::new("look at ", cx).with_name("Prompt")))
+                .clone();
+            div().w(gpui::px(400.)).child(area).into_any_element()
+        });
+        let area = slot.borrow().clone().expect("drawn");
+        let token = brindle_ui::InlineToken { id: 1, label: "pasted text · 300 lines".into() };
+        cx.update(|_, cx| area.update(cx, |area, cx| area.insert_token(token, cx)));
+        cx.run_until_parked();
+        let tree = A11yTree::read(cx);
+        let input = tree.find(Role::MultilineTextInput, "Prompt");
+        assert_eq!(input.value.as_deref(), Some("look at pasted text · 300 lines"));
+        let inside: Vec<&str> = tree.descendants_of(input).into_iter().filter(|node| node.is(Role::Group)).map(|node| node.name()).collect();
+        assert_eq!(inside, ["pasted text · 300 lines"]);
+    }
+
     /// A prompt input with ghost text reads its prediction as a suggestion
     /// with its key in the placeholder's place, with an empty value; with
     /// text in it, the value is the text alone.

@@ -24,7 +24,7 @@ use crate::actions::*;
 use crate::agent::close::{BusyAgent, ClosePlan, Closing, close_plan};
 use crate::agent::model::LoginZoneEnd;
 use crate::agent::conversations::{ZoneAt, ZoneFacts, ZoneRun};
-use crate::agent::{Agent, AgentAsk, AttachRefused, LoginZone, OptionRefused};
+use crate::agent::{Agent, AgentAsk, AttachNotice, LoginZone, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::agent::transcript::EntryId;
 use crate::agent::view::{AgentView, ConfirmLink};
@@ -827,7 +827,7 @@ impl EventEmitter<OptionsAsk> for ZoneTreeView {}
 impl EventEmitter<AttachFileAsk> for ZoneTreeView {}
 impl EventEmitter<SendOutput> for ZoneTreeView {}
 /// An attachment an agent zone refused, passed on to the notice line.
-impl EventEmitter<AttachRefused> for ZoneTreeView {}
+impl EventEmitter<AttachNotice> for ZoneTreeView {}
 /// A set an agent zone's server refused, passed on to the window's notice
 /// line.
 impl EventEmitter<OptionRefused> for ZoneTreeView {}
@@ -984,7 +984,7 @@ impl ZoneTreeView {
                 // A set the server refused, for the notice line.
                 let refused = cx.subscribe(&agent, |_, _, refused: &OptionRefused, cx| cx.emit(refused.clone()));
                 // An attachment the zone refused, for the notice line too.
-                let attach = cx.subscribe(&agent, |_, _, refused: &AttachRefused, cx| cx.emit(refused.clone()));
+                let attach = cx.subscribe(&agent, |_, _, refused: &AttachNotice, cx| cx.emit(refused.clone()));
                 let title: SharedString = agent.read(cx).title().into();
                 (ZoneContent::Agent(view), title, vec![events, link_failed, confirm_link, login, ask, refused, attach])
             }

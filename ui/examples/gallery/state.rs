@@ -62,6 +62,10 @@ pub struct Gallery {
     pub(crate) area: Entity<TextArea>,
     pub(crate) area_invalid: Entity<TextArea>,
     pub(crate) area_read_only: Entity<TextArea>,
+    /// The Textarea page's text area holding inline tokens, and the ids it
+    /// said were removed, in order.
+    pub(crate) area_tokens: Entity<TextArea>,
+    pub(crate) removed_tokens: Vec<u64>,
     pub(crate) group_area: Entity<TextArea>,
     /// The Hover Card page's card, which its timer moves on, and the task
     /// that is waiting for the next change.
@@ -108,6 +112,8 @@ pub struct Gallery {
     pub(crate) prompt: Entity<PromptInput>,
     /// A prompt input whose footer is a warning note alone.
     pub(crate) full_prompt: Entity<PromptInput>,
+    /// The Prompt Input page's third: a pasted text and its token.
+    pub(crate) token_prompt: Entity<PromptInput>,
     /// The layout section's two narrow disabled prompt inputs: the reason
     /// `LAYOUT_REASON`, and a one-letter reason to measure it against.
     pub(crate) narrow_prompts: [Entity<PromptInput>; 2],

@@ -199,6 +199,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("card-corners-show-the-surround-over-square-content", Card, card_corners),
         case!("textarea-shift-enter-breaks-the-line-and-up-down-keep-the-column", Textarea, textarea_line_keys),
         case!("textarea-a-press-in-the-frame-focuses-the-area-with-the-cursor-at-the-end", Textarea, textarea_frame_press_focuses),
+        case!("textarea-backspace-over-a-token-removes-it-and-tells-the-owner", Textarea, textarea_backspace_over_a_token),
         case!(
             "prompt-input-blank-enter-asks-nothing-then-enter-submits",
             Conversation,
@@ -240,6 +241,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("table-copy-press-asks-the-owner-and-keeps-focus", Response, table_copy_press),
         case!("table-columns-fit-their-content-and-line-up", Table, table_columns_fit),
         case!("message-parts-line-up", Message, message_parts_line_up),
+        case!("message-a-chip-in-the-text-keeps-the-line-one-row-high", Message, message_chip_sits_in_the_line),
         case!("code-block-label-one-line", CodeBlock, code_block_label_one_line),
         case!("code-block-scroll-area-shows-its-bar-and-takes-the-wheel-to-its-end", CodeBlock, code_block_scroll_area, away),
         case!("code-block-highlight-keeps-the-layout", CodeBlock, code_block_highlight_keeps_layout),

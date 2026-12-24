@@ -8,13 +8,15 @@
 //! the prompt is sent, and it isn't in the session state file.
 
 use std::fmt;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent::transcript::{
-    Attachment, Entry, EntryId, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS, MessagePhase, PROMPT_IMAGES, UPLOAD_LIMIT, clean,
-    image_type,
+    Attachment, Entry, EntryId, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS, MAX_PROMPT, MessagePhase, PROMPT_IMAGES, UPLOAD_LIMIT,
+    clean, cleaned_len, image_type,
 };
+use brindle_ui::TOKEN_CHAR;
 use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
 use super::sheet::{self, Direction, ZoneSheet};
@@ -41,12 +43,21 @@ impl fmt::Debug for Bytes {
     }
 }
 
+/// A pasted attachment's marker (OpenSpec change
+/// `agents-prompt-paste-attachment`, decision 3): the id of the inline token
+/// that stands for it in the prompt input's text. Never given twice while
+/// the zone lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Marker(pub u64);
+
 /// One attachment waiting in the draft: a link to a file on the agent's
 /// host, or a text or an image Brindle holds until the prompt goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Draft {
     Link { path: String, name: String },
-    Text { name: String, text: String },
+    /// `lines` is how many lines it was pasted with, and `marker` the token
+    /// that stands for it in the input's text: both only for a pasted text.
+    Text { name: String, text: String, lines: Option<usize>, marker: Option<Marker> },
     Image { name: String, kind: ImageType, bytes: Bytes },
 }
 
@@ -62,7 +73,16 @@ impl Draft {
     /// it only where it is shown or embedded (`agents-prompt-images`,
     /// decision 3).
     pub fn text(name: &str, text: &str) -> Self {
-        Self::Text { name: clean(name), text: text.to_string() }
+        Self::Text { name: clean(name), text: text.to_string(), lines: None, marker: None }
+    }
+
+    /// The marker of its token in the input's text, for a pasted text that
+    /// has one.
+    pub fn marker(&self) -> Option<Marker> {
+        match self {
+            Self::Text { marker, .. } => *marker,
+            Self::Link { .. } | Self::Image { .. } => None,
+        }
     }
 
     /// `bytes`, named `name`, as the image its first bytes say it is; none
@@ -80,11 +100,13 @@ impl Draft {
     }
 
     /// What the prompt input's row says beside the name: a link's path, a
-    /// text's size, an image's type and size.
+    /// text's size (after its line count, for a pasted one), an image's type
+    /// and size.
     pub fn detail(&self) -> String {
         match self {
             Self::Link { path, .. } => path.clone(),
-            Self::Text { text, .. } => size(text.len() as u64),
+            Self::Text { text, lines: Some(lines), .. } => format!("{} · {}", lines_words(*lines), size(text.len() as u64)),
+            Self::Text { text, lines: None, .. } => size(text.len() as u64),
             Self::Image { kind, bytes, .. } => format!("{kind} · {}", size(bytes.len())),
         }
     }
@@ -103,10 +125,10 @@ impl Draft {
     /// its id is the server's.
     pub fn same(&self, attachment: &Attachment) -> bool {
         match (self, attachment) {
-            (Self::Link { path, name }, Attachment::Link { path: kept, name: kept_name }) => {
+            (Self::Link { path, name }, Attachment::Link { path: kept, name: kept_name, .. }) => {
                 path == kept && name == kept_name
             }
-            (Self::Text { name, text }, Attachment::Text { name: kept, bytes, .. }) => {
+            (Self::Text { name, text, .. }, Attachment::Text { name: kept, bytes, .. }) => {
                 name == kept && text.len() as u64 == *bytes
             }
             (Self::Image { name, kind, bytes }, Attachment::Image { name: kept, kind: kept_kind, bytes: kept_bytes, .. }) => {
@@ -155,6 +177,11 @@ pub fn size(bytes: u64) -> String {
     } else {
         scaled(MIB, "MiB")
     }
+}
+
+/// `lines` as a person counts them: `1 line`, `412 lines`.
+pub fn lines_words(lines: usize) -> String {
+    if lines == 1 { "1 line".to_string() } else { format!("{lines} lines") }
 }
 
 /// The types an image can be, for a person: `PNG, JPEG, GIF and WebP`.
@@ -220,6 +247,44 @@ pub fn upload_kind(kind: ImageType) -> UploadKind {
     }
 }
 
+/// Where a marker's token stood in the text a prompt sends: a byte offset in
+/// that text, the tokens' characters taken out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    pub marker: Marker,
+    pub at: usize,
+}
+
+/// A prompt as the input's text says it: the text to send, which holds none
+/// of the tokens' characters, and where each token stood in it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Outgoing {
+    pub text: String,
+    pub marks: Vec<Mark>,
+}
+
+/// `draft`, the input's text with a [`TOKEN_CHAR`] in each token's place, as
+/// the prompt it sends (OpenSpec change `agents-prompt-paste-attachment`,
+/// decision 3): the n-th character is the n-th of `tokens`, the ids of the
+/// input's tokens in order. A character with no token, or a token with no
+/// character, is dropped.
+pub fn outgoing(draft: &str, tokens: &[u64]) -> Outgoing {
+    let mut out = Outgoing { text: String::with_capacity(draft.len()), marks: Vec::new() };
+    let mut tokens = tokens.iter();
+    for piece in draft.split_inclusive(TOKEN_CHAR) {
+        match piece.strip_suffix(TOKEN_CHAR) {
+            Some(before) => {
+                out.text.push_str(before);
+                if let Some(id) = tokens.next() {
+                    out.marks.push(Mark { marker: Marker(*id), at: out.text.len() });
+                }
+            }
+            None => out.text.push_str(piece),
+        }
+    }
+    out
+}
+
 /// What sending a prompt with its draft sends, in order (decision 6): an
 /// upload per text and image, one at a time, then the `AGENT_PROMPT`
 /// naming them.
@@ -232,28 +297,36 @@ pub struct SendPlan {
     pub parts: Vec<PlanPart>,
 }
 
+/// One attachment of a prompt, and its place in the prompt's text when it
+/// has one (a byte offset in [`SendPlan::text`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanPart {
-    Link { path: String, name: String },
-    Upload(usize),
+    Link { path: String, name: String, at: Option<usize> },
+    Upload { index: usize, at: Option<usize> },
 }
 
-/// The plan for prompt `text` with `draft`.
-pub fn send_plan(text: &str, draft: &[Draft]) -> SendPlan {
+/// The plan for prompt `text` with `draft`, `marks` saying where each
+/// marked attachment's token stood in `text`. An attachment whose marker
+/// isn't in `marks` goes with no place, after the text.
+pub fn send_plan(text: &str, marks: &[Mark], draft: &[Draft]) -> SendPlan {
     let mut uploads = Vec::new();
-    let mut upload = |upload: Upload| {
+    let mut upload = |upload: Upload, at: Option<usize>| {
         uploads.push(upload);
-        PlanPart::Upload(uploads.len() - 1)
+        PlanPart::Upload { index: uploads.len() - 1, at }
     };
     let parts = draft
         .iter()
-        .map(|item| match item {
-            Draft::Link { path, name } => PlanPart::Link { path: path.clone(), name: name.clone() },
-            Draft::Text { name, text } => {
-                upload(Upload { kind: UploadKind::Text, name: name.clone(), bytes: Bytes::new(text.as_bytes().to_vec()) })
-            }
-            Draft::Image { name, kind, bytes } => {
-                upload(Upload { kind: upload_kind(*kind), name: name.clone(), bytes: bytes.clone() })
+        .map(|item| {
+            let at = item.marker().and_then(|marker| marks.iter().find(|mark| mark.marker == marker)).map(|mark| mark.at);
+            match item {
+                Draft::Link { path, name } => PlanPart::Link { path: path.clone(), name: name.clone(), at },
+                Draft::Text { name, text, .. } => upload(
+                    Upload { kind: UploadKind::Text, name: name.clone(), bytes: Bytes::new(text.as_bytes().to_vec()) },
+                    at,
+                ),
+                Draft::Image { name, kind, bytes } => {
+                    upload(Upload { kind: upload_kind(*kind), name: name.clone(), bytes: bytes.clone() }, at)
+                }
             }
         })
         .collect();
@@ -264,11 +337,16 @@ impl SendPlan {
     /// The prompt's attachments, once each upload went as the number of
     /// the same place in `numbers` (its `AGENT_UPLOAD_BEGIN`'s request id).
     pub fn attachments(&self, numbers: &[RequestId]) -> Vec<PromptAttachment> {
+        let at = |at: &Option<usize>| at.map(|at| at as u64);
         self.parts
             .iter()
             .filter_map(|part| match part {
-                PlanPart::Link { path, name } => Some(PromptAttachment::Link { path: path.clone(), name: name.clone() }),
-                PlanPart::Upload(index) => numbers.get(*index).map(|upload| PromptAttachment::Upload { upload: *upload }),
+                PlanPart::Link { path, name, at: place } => {
+                    Some(PromptAttachment::Link { path: path.clone(), name: name.clone(), at: at(place) })
+                }
+                PlanPart::Upload { index, at: place } => {
+                    numbers.get(*index).map(|upload| PromptAttachment::Upload { upload: *upload, at: at(place) })
+                }
             })
             .collect()
     }
@@ -505,7 +583,61 @@ pub fn dropped_file(name: &str, path: &str, read_for: ReadFor, size: u64, read: 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Clipboard {
     pub text: Option<String>,
+    /// The text as the prompt input would insert it
+    /// ([`brindle_ui::text_input::many_lines`]), which the lines and bytes
+    /// of a paste are counted on (`agents-prompt-paste-attachment`,
+    /// decision 1); empty when there is no text.
+    pub inline: String,
     pub image: Option<Vec<u8>>,
+}
+
+impl Clipboard {
+    /// `text` on the clipboard, as the prompt input would insert it
+    /// (`inline`), and no image.
+    #[cfg(test)]
+    pub fn of_text(text: &str) -> Self {
+        Self { text: Some(text.to_string()), inline: brindle_ui::text_input::many_lines(text), image: None }
+    }
+}
+
+/// A text paste of more lines than this is attached
+/// (`agents-prompt-paste-attachment`, decision 1).
+pub const PASTE_LINES: usize = 256;
+
+/// A text paste of more bytes than this is attached.
+pub const PASTE_BYTES: usize = 16 * 1024;
+
+/// What a paste would land in: the prompt input's text, a token character
+/// in each inline token's place, and its selection, in bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasteRoom<'a> {
+    pub text: &'a str,
+    pub selection: Range<usize>,
+    /// Whether the input takes text: not while it is read-only.
+    pub takes_text: bool,
+}
+
+impl PasteRoom<'_> {
+    /// What the prompt's text takes of the room, as the server counts it:
+    /// the text outside the selection, each token counted as nothing.
+    fn len(&self) -> usize {
+        let start = self.selection.start.min(self.text.len());
+        let end = self.selection.end.clamp(start, self.text.len());
+        let outside = |text: &str| cleaned_len(text) - text.matches(TOKEN_CHAR).count() * TOKEN_CHAR.len_utf8();
+        outside(self.text.get(..start).unwrap_or_default()) + outside(self.text.get(end..).unwrap_or_default())
+    }
+}
+
+/// Why a paste is attached, the first rule that fires (the prompt's bound
+/// first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Large {
+    /// More than [`PASTE_LINES`] lines; how many.
+    Lines(usize),
+    /// More than [`PASTE_BYTES`] bytes; how many.
+    Bytes(usize),
+    /// The prompt's text would pass [`MAX_PROMPT`] with it; its bytes.
+    PastPrompt(usize),
 }
 
 /// What a paste does ([`paste_plan`]).
@@ -513,6 +645,9 @@ pub struct Clipboard {
 pub enum Paste {
     /// Insert this text in the prompt input, as before.
     Text(String),
+    /// Attach this text whole, as the clipboard held it, with a marker at the
+    /// cursor: `lines` lines, for the reason `why`.
+    Attach { text: String, lines: usize, why: Large },
     /// Attach this image.
     Image(Draft),
     /// Nothing to paste.
@@ -541,14 +676,39 @@ impl PasteRefusal {
 /// The name a pasted image is given.
 pub const PASTED_IMAGE: &str = "pasted image";
 
-/// What pasting `clipboard` does (decision 6): text pastes as text,
-/// whatever else is there; an image alone is attached. `image_only` is
-/// Paste Image, which attaches the image whatever else the clipboard holds
-/// and says when there is none. An image's type comes from its bytes.
-pub fn paste_plan(clipboard: Clipboard, image_only: bool) -> Paste {
-    let Clipboard { text, image } = clipboard;
+/// The name a pasted text is given.
+pub const PASTED_TEXT: &str = "pasted text";
+
+/// What pasting `clipboard` into `room` does (decision 6; and
+/// `agents-prompt-paste-attachment`, decision 1): text more than
+/// [`PASTE_LINES`] lines or [`PASTE_BYTES`] bytes long, or that would leave
+/// the prompt's text past [`MAX_PROMPT`], is attached whatever else the
+/// clipboard holds; smaller text pastes as text; an image alone is
+/// attached. `image_only` is Paste Image, which attaches the image whatever
+/// else the clipboard holds and says when there is none. An image's type
+/// comes from its bytes. An input that takes no text takes none.
+pub fn paste_plan(clipboard: Clipboard, image_only: bool, room: &PasteRoom) -> Paste {
+    let Clipboard { text, inline, image } = clipboard;
     if !image_only && let Some(text) = text.filter(|text| !text.is_empty()) {
-        return Paste::Text(text);
+        if !room.takes_text {
+            return Paste::Nothing;
+        }
+        let lines = inline.lines().count();
+        // The bound first: a paste that couldn't be inserted by pasting
+        // again says so, not that it could be.
+        let why = if inline.len() > MAX_PROMPT || room.len() + inline.len() > MAX_PROMPT {
+            Some(Large::PastPrompt(inline.len()))
+        } else if lines > PASTE_LINES {
+            Some(Large::Lines(lines))
+        } else if inline.len() > PASTE_BYTES {
+            Some(Large::Bytes(inline.len()))
+        } else {
+            None
+        };
+        return match why {
+            Some(why) => Paste::Attach { text, lines, why },
+            None => Paste::Text(text),
+        };
     }
     match image {
         Some(bytes) => match Draft::image(PASTED_IMAGE, bytes) {
@@ -558,6 +718,144 @@ pub fn paste_plan(clipboard: Clipboard, image_only: bool) -> Paste {
         None if image_only => Paste::Refused(PasteRefusal::NoImage),
         None => Paste::Nothing,
     }
+}
+
+/// The name for a pasted text beside `drafts` (decision 2): `pasted text`,
+/// or `pasted text N` for the smallest N from 2 that no draft holds.
+pub fn paste_name<'a>(drafts: impl IntoIterator<Item = &'a Draft>) -> String {
+    let names: Vec<&str> = drafts.into_iter().map(Draft::name).collect();
+    let taken = |name: &str| names.contains(&name);
+    if !taken(PASTED_TEXT) {
+        return PASTED_TEXT.to_string();
+    }
+    (2..).map(|n| format!("{PASTED_TEXT} {n}")).find(|name| !taken(name)).unwrap_or_default()
+}
+
+/// What a pasted text's two places say of it (decision 2): its item in the
+/// attachment row and its marker in the input's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasteLabels {
+    /// `pasted text · 412 lines · 21 KiB`.
+    pub row: String,
+    /// `pasted text · 412 lines`.
+    pub marker: String,
+}
+
+/// The labels of pasted text `name` of `lines` lines and `bytes` bytes.
+pub fn paste_labels(name: &str, lines: usize, bytes: u64) -> PasteLabels {
+    let marker = format!("{name} · {}", lines_words(lines));
+    PasteLabels { row: format!("{marker} · {}", size(bytes)), marker }
+}
+
+/// A placed attachment's marker in a sent message (decision 7): its name
+/// and, for a kept text or image, its size.
+pub fn placed_label(attachment: &Attachment) -> String {
+    match attachment {
+        Attachment::Link { name, .. } => name.clone(),
+        Attachment::Text { name, bytes, .. } | Attachment::Image { name, bytes, .. } => format!("{name} · {}", size(*bytes)),
+    }
+}
+
+/// What [`ChatModel::attach_paste`] made: the new attachment's marker, name
+/// and labels, which the shell puts in the input and the notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pasted {
+    pub marker: Marker,
+    pub name: String,
+    pub labels: PasteLabels,
+}
+
+/// The paste just before this one, that attached its text: its marker, and
+/// the prompt input's revision right after its token went in
+/// (`agents-prompt-paste-attachment`, decision 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastPaste {
+    pub marker: Marker,
+    pub revision: u64,
+}
+
+/// What pasting the text of the last paste again does ([`second_paste`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecondPaste {
+    /// Replace the token with `text`, as an ordinary paste inserts it, and
+    /// drop the attachment.
+    Inline { marker: Marker, text: String },
+    /// Inserting it would pass [`MAX_PROMPT`]: said on the notice line, the
+    /// attachment named `name` staying.
+    TooLong { name: String },
+    /// Not a second paste: decided as a first.
+    No,
+}
+
+/// Whether pasting `clipboard` into `room` is the second of the paste
+/// `last` (decision 5): the input is as that paste left it (`revision`, the
+/// input's now), its attachment is in `drafts` (the ones a paste may take:
+/// not one a send holds), and the clipboard holds its text.
+pub fn second_paste<'a>(
+    last: Option<&LastPaste>,
+    revision: u64,
+    clipboard: &Clipboard,
+    room: &PasteRoom,
+    drafts: impl IntoIterator<Item = &'a Draft>,
+) -> SecondPaste {
+    let Some(last) = last.filter(|last| last.revision == revision && room.takes_text) else { return SecondPaste::No };
+    let held = drafts.into_iter().find_map(|draft| match draft {
+        Draft::Text { name, text, marker: Some(marker), .. } if *marker == last.marker => Some((name, text)),
+        Draft::Text { .. } | Draft::Link { .. } | Draft::Image { .. } => None,
+    });
+    let Some((name, text)) = held else { return SecondPaste::No };
+    if clipboard.text.as_deref() != Some(text.as_str()) {
+        return SecondPaste::No;
+    }
+    if clipboard.inline.len() > MAX_PROMPT || room.len() + clipboard.inline.len() > MAX_PROMPT {
+        return SecondPaste::TooLong { name: name.clone() };
+    }
+    SecondPaste::Inline { marker: last.marker, text: clipboard.inline.clone() }
+}
+
+/// A paste this soon after the large paste or repeat before it is a held
+/// key's repeat (`agents-prompt-paste-attachment`, decision 5): a repeat comes
+/// every 30 ms or so, a person's second press takes longer.
+pub const PASTE_REPEAT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Whether a paste at `now` is the repeat of a held key, `last` being when a
+/// large paste last attached or inserted its text, or a repeat last did
+/// nothing: it does nothing, and the caller moves `last` to `now`. The first
+/// repeat of a held key comes after the system's repeat delay, as late as a
+/// deliberate second press, and is taken as one.
+pub fn paste_repeats(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_some_and(|last| now.saturating_duration_since(last) < PASTE_REPEAT)
+}
+
+/// Whether a keystroke ends a second paste's chance (decision 5): any key
+/// but a paste, and but a modifier's own press or release, which comes
+/// before and after a paste made with it.
+pub fn ends_second_paste(modifier_only: bool, paste: bool) -> bool {
+    !modifier_only && !paste
+}
+
+/// The notice line's words for a text paste that was attached
+/// (decision 4): its `name`, how it was found large (`why`), its `lines`
+/// and its `bytes`.
+pub fn attached_notice(name: &str, lines: usize, bytes: u64, why: Large) -> String {
+    match why {
+        Large::Lines(_) | Large::Bytes(_) => format!(
+            "the pasted text ({}, {}) is attached as \"{name}\"; pasting again right away inserts it as text",
+            lines_words(lines),
+            size(bytes)
+        ),
+        Large::PastPrompt(_) => format!(
+            "the pasted text is {}, and the prompt would pass the {} its text takes, so it is attached as \"{name}\"",
+            size(bytes),
+            size(MAX_PROMPT as u64)
+        ),
+    }
+}
+
+/// The notice line's words for a second paste that stays attached
+/// (decision 5).
+pub fn stays_attached_notice(name: &str) -> String {
+    format!("inserting \"{name}\" would pass the {} a prompt's text takes, so it stays attached", size(MAX_PROMPT as u64))
 }
 
 /// What opening or closing a row asks of the shell.
@@ -584,6 +882,13 @@ pub struct Attached {
 /// The next prompt's attachments and the send in progress (OpenSpec change
 /// `agents-model-state-ownership`, decision 2): a key is never given
 /// twice, and the attachments stay as they are while a send holds them.
+///
+/// A pasted attachment has a marker, the id of its token in the prompt
+/// input (`agents-prompt-paste-attachment`, decision 3), and the two are one:
+/// a marked draft is never here without its token, nor a token left without
+/// its draft. The token goes, or is taken out by the shell, when the draft
+/// does ([`Outbox::released`]); the draft goes when its token does
+/// ([`Outbox::token_gone`]), and a send already under way is as it was.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Outbox {
     /// The attachments the next prompt takes (OpenSpec change
@@ -591,6 +896,8 @@ pub(super) struct Outbox {
     attached: Vec<Attached>,
     /// The last [`DraftKey`] given.
     next_draft: u64,
+    /// The last [`Marker`] given.
+    next_marker: u64,
     /// The send in progress (OpenSpec change `agents-prompt-images`,
     /// decision 6): its uploads go one at a time before the prompt.
     sending: Option<Sending>,
@@ -598,6 +905,19 @@ pub(super) struct Outbox {
     /// whatever was attached while they uploaded. The next send takes its
     /// own.
     carried: Vec<Attached>,
+    /// Where each marked attachment's token stood in the text the last
+    /// submit took, which the send that follows it places them by. A held
+    /// first prompt keeps its places until it goes.
+    places: Vec<Mark>,
+    /// The marked attachments the last submit had: what its send takes of
+    /// the marked ones, whatever the input does between the submit and the
+    /// send (a held prompt waits for its session). A marked paste made after
+    /// the submit is the next prompt's, and a deleted token doesn't change
+    /// what was sent.
+    submitted: Vec<Attached>,
+    /// The markers of drafts that went while their tokens may still be in
+    /// the input: the shell takes those out ([`ChatModel::take_released`]).
+    released: Vec<Marker>,
 }
 
 impl Outbox {
@@ -614,30 +934,103 @@ impl Outbox {
         key
     }
 
+    /// Remembers where each token stood in the text the last submit took,
+    /// and the marked attachments they stand for.
+    pub(super) fn submit(&mut self, places: Vec<Mark>) {
+        let stood = |attached: &Attached| attached.draft.marker().is_some_and(|marker| places.iter().any(|mark| mark.marker == marker));
+        self.submitted = self.attached.iter().filter(|attached| stood(attached)).cloned().collect();
+        self.places = places;
+    }
+
+    /// What a send takes: the plain attachments as they are now, and the
+    /// marked ones its submit had, in the order they were attached. The
+    /// submit's stay, for a held prompt the server refuses as not ready
+    /// goes again with no new submit; they go when it is taken or
+    /// dropped (`forget_submitted`) or the next submit replaces them.
+    fn take_submitted(&mut self) -> Vec<Attached> {
+        let mut taken: Vec<Attached> = self.attached.iter().filter(|attached| attached.draft.marker().is_none()).cloned().collect();
+        taken.extend(self.submitted.iter().cloned());
+        taken.sort_by_key(|attached| attached.key);
+        taken
+    }
+
+    /// Whether the send in progress holds the draft marked `marker`.
+    fn holds(&self, marker: Marker) -> bool {
+        self.sending.is_some() && self.carried.iter().any(|attached| attached.draft.marker() == Some(marker))
+    }
+
+    /// The marker the next pasted attachment takes.
+    fn next_marker(&self) -> Marker {
+        Marker(self.next_marker + 1)
+    }
+
+    /// Adds pasted `draft`, which holds [`Outbox::next_marker`], under a new
+    /// key.
+    fn push_marked(&mut self, draft: Draft) -> DraftKey {
+        self.next_marker += 1;
+        self.push(draft)
+    }
+
+    /// A draft that went: its marker is for the shell to take out of the
+    /// input.
+    fn release(&mut self, gone: &Attached) {
+        self.released.extend(gone.draft.marker());
+    }
+
     /// Removes the last attachment, unless a send holds them: whether one
     /// went.
     fn pop(&mut self) -> bool {
-        self.sending.is_none() && self.attached.pop().is_some()
+        if self.sending.is_some() {
+            return false;
+        }
+        let Some(gone) = self.attached.pop() else { return false };
+        self.release(&gone);
+        true
     }
 
     /// Removes the attachment keyed `key`, unless a send holds them.
     fn remove(&mut self, key: DraftKey) {
         if self.sending.is_none() {
-            self.attached.retain(|attached| attached.key != key);
+            self.take_where(|attached| attached.key == key);
         }
     }
 
     /// Removes every attachment, unless a send holds them.
     fn clear(&mut self) {
         if self.sending.is_none() {
-            self.attached.clear();
+            self.take_where(|_| true);
+        }
+    }
+
+    /// Removes each attachment `gone` says, releasing its marker.
+    fn take_where(&mut self, gone: impl Fn(&Attached) -> bool) {
+        let (gone, kept): (Vec<Attached>, Vec<Attached>) = std::mem::take(&mut self.attached).into_iter().partition(|attached| gone(attached));
+        self.attached = kept;
+        for attached in &gone {
+            self.release(attached);
         }
     }
 
     /// The prompt that carried `sent` was taken: they go, and what was
-    /// attached since stays (issue #337).
+    /// attached since stays (issue #337). A token of one that is still in
+    /// the input goes too.
     pub(super) fn prompt_taken(&mut self, sent: &[Attached]) {
-        self.attached.retain(|attached| !sent.iter().any(|sent| sent.key == attached.key));
+        self.forget_submitted();
+        self.take_where(|attached| sent.iter().any(|sent| sent.key == attached.key));
+    }
+
+    /// The submit's marked attachments are no prompt's any more: it was
+    /// taken, or a held one was dropped for good.
+    pub(super) fn forget_submitted(&mut self) {
+        self.submitted.clear();
+    }
+
+    /// The token of marker `marker` is gone from the input (the person
+    /// deleted it): its draft goes from the row with it, whatever is being
+    /// sent: what is on its way is in the send's plan and in `carried`. A
+    /// marker no draft holds, the draft having gone first, changes nothing.
+    pub(super) fn token_gone(&mut self, marker: Marker) {
+        self.attached.retain(|attached| attached.draft.marker() != Some(marker));
     }
 
     /// The attachments of the prompt being sent.
@@ -678,10 +1071,24 @@ impl ChatModel {
 
     /// Adds `draft` to the next prompt's attachments, or says why not.
     pub fn attach(&mut self, draft: Draft) -> Result<(), AttachRefusal> {
-        if self.attachments().len() >= MAX_ATTACHMENTS {
+        self.check(&draft)?;
+        self.outbox.push(draft);
+        Ok(())
+    }
+
+    /// Whether `draft` can be added to the next prompt's attachments, or
+    /// why not.
+    fn check(&self, draft: &Draft) -> Result<(), AttachRefusal> {
+        self.check_replacing(draft, &[])
+    }
+
+    /// [`ChatModel::check`], the drafts marked `replacing` counted out.
+    fn check_replacing(&self, draft: &Draft, replacing: &[u64]) -> Result<(), AttachRefusal> {
+        let others = || self.attachments().iter().filter(|attached| attached.draft.marker().is_none_or(|marker| !replacing.contains(&marker.0)));
+        if others().count() >= MAX_ATTACHMENTS {
             return Err(AttachRefusal::TooMany);
         }
-        let (bytes, limit) = match &draft {
+        let (bytes, limit) = match draft {
             Draft::Link { .. } => (0, u64::MAX),
             Draft::Text { text, .. } => (text.len() as u64, UPLOAD_LIMIT as u64),
             Draft::Image { bytes, .. } => (bytes.len(), IMAGE_LIMIT as u64),
@@ -689,12 +1096,68 @@ impl ChatModel {
         if bytes > limit {
             return Err(AttachRefusal::TooLong { bytes, limit });
         }
-        let images: u64 = self.attachments().iter().map(|attached| attached.draft.image_bytes()).sum::<u64>() + draft.image_bytes();
+        let images: u64 = others().map(|attached| attached.draft.image_bytes()).sum::<u64>() + draft.image_bytes();
         if draft.image_bytes() > 0 && images > PROMPT_IMAGES as u64 {
             return Err(AttachRefusal::TooManyImageBytes { bytes: images, limit: PROMPT_IMAGES as u64 });
         }
-        self.outbox.push(draft);
         Ok(())
+    }
+
+    /// Adds pasted `text` of `lines` lines as an attachment with a marker
+    /// (decisions 2 and 3): named by [`paste_name`], and added as
+    /// [`ChatModel::attach`] adds one, so its refusals are the same and
+    /// leave the draft as it was. The tokens `replacing` are the ones the
+    /// paste is about to replace in the input: their drafts go with them,
+    /// so they count for neither the name nor the limits.
+    pub fn attach_paste(&mut self, text: &str, lines: usize, replacing: &[u64]) -> Result<Pasted, AttachRefusal> {
+        let kept = |attached: &&Attached| attached.draft.marker().is_none_or(|marker| !replacing.contains(&marker.0));
+        let name = paste_name(self.attachments().iter().filter(kept).map(|attached| &attached.draft));
+        let marker = self.outbox.next_marker();
+        let labels = paste_labels(&name, lines, text.len() as u64);
+        let draft = Draft::Text { name: name.clone(), text: text.to_string(), lines: Some(lines), marker: Some(marker) };
+        self.check_replacing(&draft, replacing)?;
+        self.outbox.push_marked(draft);
+        Ok(Pasted { marker, name, labels })
+    }
+
+    /// A second paste inserts the text of the attachment marked `marker`
+    /// (decision 5): the draft goes, and its token is the shell's to
+    /// replace. Whether it went; not one a send holds.
+    pub fn inline_paste(&mut self, marker: Marker) -> bool {
+        let there = !self.outbox.holds(marker) && self.attachments().iter().any(|attached| attached.draft.marker() == Some(marker));
+        if there {
+            self.outbox.token_gone(marker);
+        }
+        there
+    }
+
+    /// The drafts a second paste may take: the next prompt's, not the ones
+    /// a send holds.
+    pub fn pasteable(&self) -> impl Iterator<Item = &Draft> {
+        self.attachments().iter().filter(|attached| attached.draft.marker().is_none_or(|marker| !self.outbox.holds(marker))).map(|attached| &attached.draft)
+    }
+
+    /// The tokens `ids` are gone from the prompt input: each one's draft goes
+    /// with it, whatever is being sent. An id no draft holds changes nothing.
+    pub fn tokens_removed(&mut self, ids: &[u64]) {
+        for id in ids {
+            self.outbox.token_gone(Marker(*id));
+        }
+    }
+
+    /// The markers of the drafts that went since this was last asked, whose
+    /// tokens the shell takes out of the input if they are still there: the
+    /// tokens of a prompt taken, of a removed attachment and of Clear
+    /// Attachments.
+    pub fn take_released(&mut self) -> Vec<Marker> {
+        std::mem::take(&mut self.outbox.released)
+    }
+
+    /// The prompt input's text and token ids as last typed
+    /// ([`ChatModel::typed`] with its tokens): where each marked draft's
+    /// token is in the sendable text, for the dump.
+    pub fn marked_places(&self) -> Vec<Mark> {
+        outgoing(&self.draft.0, &self.draft_tokens).marks
     }
 
     /// Backspace in the prompt input: with the cursor `at_start` and
@@ -719,8 +1182,9 @@ impl ChatModel {
     /// upload, or the prompt when there is nothing to upload. A new
     /// sequence, whose refusals are its own.
     pub fn start_send(&mut self, text: &str) -> SendStep {
-        self.outbox.carried = self.outbox.attached.clone();
-        let plan = send_plan(text, &self.drafts());
+        self.outbox.carried = self.outbox.take_submitted();
+        let drafts: Vec<Draft> = self.outbox.carried.iter().map(|attached| attached.draft.clone()).collect();
+        let plan = send_plan(text, &self.outbox.places, &drafts);
         let total = plan.total();
         let sending = Sending { plan, numbers: Vec::new(), current: None, done: 0, sent: 0, total };
         let step = sending.next();
@@ -1054,7 +1518,7 @@ mod tests {
 
     fn a_send(outbox: &Outbox) -> Sending {
         let drafts: Vec<Draft> = outbox.attachments().iter().map(|attached| attached.draft.clone()).collect();
-        let plan = send_plan("hi", &drafts);
+        let plan = send_plan("hi", &[], &drafts);
         let total = plan.total();
         Sending { plan, numbers: Vec::new(), current: None, done: 0, sent: 0, total }
     }
@@ -1144,7 +1608,7 @@ mod tests {
         assert_eq!(Draft::link("C:\\w\\a.rs").name(), "a.rs");
         assert_eq!(Draft::link("docs/").name(), "docs");
         assert_eq!(Draft::link("/").name(), "/");
-        assert_eq!(Draft::text("out\u{1b}", "a\u{7}b\n"), Draft::Text { name: "out\u{fffd}".into(), text: "a\u{7}b\n".into() });
+        assert_eq!(Draft::text("out\u{1b}", "a\u{7}b\n"), Draft::Text { name: "out\u{fffd}".into(), text: "a\u{7}b\n".into(), lines: None, marker: None });
     }
 
     /// Task 4.2: an image is one by its bytes, named and sized for its row.
@@ -1245,19 +1709,19 @@ mod tests {
     fn the_send_plan_uploads_each_text_and_image_then_prompts_naming_them() {
         let shot = image("shot.png", 100);
         let draft = [Draft::text("one", "1\n"), Draft::link("src/a.rs"), shot.clone()];
-        let plan = send_plan("why?", &draft);
+        let plan = send_plan("why?", &[], &draft);
         let kinds: Vec<_> = plan.uploads.iter().map(|upload| (upload.kind, upload.name.as_str(), upload.bytes.len())).collect();
         assert_eq!(kinds, [(UploadKind::Text, "one", 2), (UploadKind::Png, "shot.png", 100)]);
         assert_eq!(plan.total(), 102);
         assert_eq!(
             plan.attachments(&[41, 42]),
             [
-                PromptAttachment::Upload { upload: 41 },
-                PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() },
-                PromptAttachment::Upload { upload: 42 },
+                PromptAttachment::Upload { upload: 41, at: None },
+                PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None },
+                PromptAttachment::Upload { upload: 42, at: None },
             ]
         );
-        assert_eq!(send_plan("hi", &[]).attachments(&[]), []);
+        assert_eq!(send_plan("hi", &[], &[]).attachments(&[]), []);
         assert_eq!(upload_kind(ImageType::Webp), UploadKind::Webp);
     }
 
@@ -1294,7 +1758,10 @@ mod tests {
             zone.model.uploaded(),
             Some(SendStep::Prompt {
                 text: "why?".into(),
-                attachments: vec![PromptAttachment::Upload { upload: 7 }, PromptAttachment::Upload { upload: 8 }],
+                attachments: vec![
+                    PromptAttachment::Upload { upload: 7, at: None },
+                    PromptAttachment::Upload { upload: 8, at: None },
+                ],
             })
         );
         assert_eq!(zone.model.sending(), None, "the send ends with its prompt");
@@ -1438,7 +1905,13 @@ mod tests {
     /// bytes.
     #[test]
     fn a_paste_is_text_an_image_nothing_or_refused() {
-        let clip = |text: Option<&str>, image: Option<Vec<u8>>| Clipboard { text: text.map(str::to_string), image };
+        let clip = |text: Option<&str>, image: Option<Vec<u8>>| Clipboard {
+            text: text.map(str::to_string),
+            inline: text.map(brindle_ui::text_input::many_lines).unwrap_or_default(),
+            image,
+        };
+        let room = PasteRoom { text: "", selection: 0..0, takes_text: true };
+        let paste_plan = |clipboard, image_only| super::paste_plan(clipboard, image_only, &room);
         let shot = || Some(png(64));
         assert_eq!(paste_plan(clip(Some("hi"), None), false), Paste::Text("hi".into()));
         assert_eq!(paste_plan(clip(None, shot()), false), Paste::Image(image(PASTED_IMAGE, 64)));
@@ -1472,11 +1945,11 @@ mod tests {
     }
 
     fn kept(id: u64, name: &str, bytes: u64) -> Attachment {
-        Attachment::Text { id: AttachmentId(id), name: name.into(), bytes }
+        Attachment::Text { id: AttachmentId(id), name: name.into(), bytes, at: None }
     }
 
     fn kept_image(id: u64, name: &str, bytes: u64) -> Attachment {
-        Attachment::Image { id: AttachmentId(id), name: name.into(), kind: ImageType::Png, bytes }
+        Attachment::Image { id: AttachmentId(id), name: name.into(), kind: ImageType::Png, bytes, at: None }
     }
 
     /// Task 4.2 (design decision 13, and `agents-prompt-images`' decision
@@ -1492,7 +1965,7 @@ mod tests {
             outbox.push(draft);
         }
         let sent = PromptSent { text: "why?".into(), attachments: outbox.attachments().to_vec(), after: None };
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
+        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None };
         let logged = |attachments: Vec<Attachment>| vec![(EntryId(1), user_with("why?", attachments))];
         let same = logged(vec![kept(1, "cargo test", 3), link.clone(), kept_image(2, "shot.png", 40)]);
         assert_eq!(taken(&sent, &same, None, &Slot::Empty), Taken::Yes);
@@ -1529,7 +2002,7 @@ mod tests {
     #[test]
     fn a_user_message_draws_its_attachments_under_its_text() {
         let mut zone = Zone::ready();
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
+        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None };
         let message = user_with("why?", vec![kept(5, "cargo test", 3), link, kept_image(6, "shot.png", 20)]);
         zone.feed(&[added(1, message.clone())]);
         let closed = ["text why?", "attached 0 cargo test closed", "attached 1 a.rs closed", "attached 2 shot.png closed"];
@@ -1555,7 +2028,7 @@ mod tests {
     #[test]
     fn a_rows_text_is_asked_for_shown_and_dropped_on_closing() {
         let mut zone = Zone::ready();
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
+        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None };
         zone.feed(&[added(1, user_with("why?", vec![kept(5, "cargo test", 3), link]))]);
         let entry = EntryId(1);
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
@@ -1839,5 +2312,500 @@ assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's 
         assert_eq!(zone.model.attachment_piece(3, 0, huge, &png(1024)), RowPress::Nothing);
         assert_eq!(*zone.model.row_state(entry, 1), gone);
         assert!(zone.model.list.nothing_fetched());
+    }
+
+    // ---- a large paste (OpenSpec change `agents-prompt-paste-attachment`) ----
+
+    /// `count` lines, each ending in a line break.
+    fn lines_of(count: usize) -> String {
+        (1..=count).map(|n| format!("{n}\n")).collect()
+    }
+
+    fn room() -> PasteRoom<'static> {
+        PasteRoom { text: "", selection: 0..0, takes_text: true }
+    }
+
+    fn planned(text: &str, room: &PasteRoom) -> Paste {
+        paste_plan(Clipboard::of_text(text), false, room)
+    }
+
+    fn marked_text(name: &str, text: &str, lines: usize, marker: u64) -> Draft {
+        Draft::Text { name: name.into(), text: text.into(), lines: Some(lines), marker: Some(Marker(marker)) }
+    }
+
+    /// Task 4.1: 256 lines insert and 257 attach; 16 KiB inserts and one
+    /// byte more attaches, each saying which rule fired.
+    #[test]
+    fn a_paste_past_256_lines_or_16_kib_is_attached() {
+        let at_lines = lines_of(PASTE_LINES);
+        assert_eq!(planned(&at_lines, &room()), Paste::Text(at_lines.clone()));
+        let past_lines = lines_of(PASTE_LINES + 1);
+        assert_eq!(planned(&past_lines, &room()), Paste::Attach { text: past_lines.clone(), lines: 257, why: Large::Lines(257) });
+
+        let at_bytes = "x".repeat(PASTE_BYTES);
+        assert_eq!(planned(&at_bytes, &room()), Paste::Text(at_bytes.clone()));
+        let past_bytes = "x".repeat(PASTE_BYTES + 1);
+        assert_eq!(
+            planned(&past_bytes, &room()),
+            Paste::Attach { text: past_bytes.clone(), lines: 1, why: Large::Bytes(PASTE_BYTES + 1) },
+            "16 KiB and a byte on one line"
+        );
+        // Lines are the first rule that fires.
+        assert!(matches!(planned(&lines_of(3000), &room()), Paste::Attach { why: Large::Lines(3000), .. }));
+    }
+
+    /// Task 4.1: lines and bytes are counted as the input would hold the
+    /// text, a CRLF being one byte, and the text attached is as copied.
+    #[test]
+    fn a_paste_is_counted_as_the_input_would_hold_it() {
+        // 256 lines of 63 bytes and a CRLF: 16,640 bytes copied, 16,384 held.
+        let crlf = format!("{}\r\n", "x".repeat(63)).repeat(PASTE_LINES);
+        assert!(crlf.len() > PASTE_BYTES);
+        assert_eq!(planned(&crlf, &room()), Paste::Text(crlf.clone()), "256 lines, and 16 KiB as held");
+        // One more byte a line: past it, kept as copied.
+        let long = format!("{}\r\n", "x".repeat(64)).repeat(PASTE_LINES);
+        let Paste::Attach { text, lines, why: Large::Bytes(held) } = planned(&long, &room()) else { panic!("attached for its bytes") };
+        assert_eq!((held, lines, text), (long.len() - PASTE_LINES, PASTE_LINES, long));
+    }
+
+    /// Task 4.1: a short paste that would pass `MAX_PROMPT` attaches; the
+    /// selection it replaces and the tokens in the room count as nothing.
+    #[test]
+    fn a_paste_that_would_pass_the_prompt_bound_is_attached() {
+        let held = "a".repeat(MAX_PROMPT);
+        let full = PasteRoom { text: &held, selection: MAX_PROMPT..MAX_PROMPT, takes_text: true };
+        assert_eq!(planned("x", &full), Paste::Attach { text: "x".into(), lines: 1, why: Large::PastPrompt(1) });
+        let near = PasteRoom { text: &held[..MAX_PROMPT - 10], selection: 0..0, takes_text: true };
+        assert_eq!(planned(&"x".repeat(10), &near), Paste::Text("x".repeat(10)), "exactly the bound");
+        assert!(matches!(planned(&"x".repeat(11), &near), Paste::Attach { why: Large::PastPrompt(11), .. }));
+        // A selection is replaced: what it holds counts out.
+        let replaced = PasteRoom { text: &held, selection: 0..MAX_PROMPT - 5, takes_text: true };
+        assert_eq!(planned(&"x".repeat(10), &replaced), Paste::Text("x".repeat(10)));
+        // A token takes no bytes of the prompt's text.
+        let with_token = format!("{TOKEN_CHAR}{}", "a".repeat(MAX_PROMPT - 1));
+        let room = PasteRoom { text: &with_token, selection: 0..0, takes_text: true };
+        assert_eq!(planned("y", &room), Paste::Text("y".into()));
+        assert!(matches!(planned("yy", &room), Paste::Attach { why: Large::PastPrompt(2), .. }));
+    }
+
+    /// Task 4.1: large text is attached whatever else the clipboard holds;
+    /// Paste Image still attaches the image; an input that takes no text
+    /// takes none.
+    #[test]
+    fn large_text_beats_an_image_and_a_read_only_room_takes_no_text() {
+        let big = lines_of(300);
+        let both = Clipboard { image: Some(png(64)), ..Clipboard::of_text(&big) };
+        assert!(matches!(paste_plan(both.clone(), false, &room()), Paste::Attach { lines: 300, .. }));
+        assert_eq!(paste_plan(both, true, &room()), Paste::Image(image(PASTED_IMAGE, 64)), "Paste Image");
+
+        let read_only = PasteRoom { takes_text: false, ..room() };
+        assert_eq!(planned(&big, &read_only), Paste::Nothing);
+        assert_eq!(planned("hi", &read_only), Paste::Nothing);
+        let shot = Clipboard { image: Some(png(64)), ..Clipboard::default() };
+        assert_eq!(paste_plan(shot, false, &read_only), Paste::Image(image(PASTED_IMAGE, 64)), "an image alone as before");
+    }
+
+    /// Task 4.2: `pasted text`, then the smallest number from 2 that no
+    /// draft holds; an image's name isn't one of them.
+    #[test]
+    fn a_pasted_text_takes_the_first_name_free() {
+        let named = |names: &[&str]| paste_name(&names.iter().map(|name| Draft::text(name, "t")).collect::<Vec<_>>());
+        assert_eq!(named(&[]), "pasted text");
+        assert_eq!(named(&["pasted text"]), "pasted text 2");
+        assert_eq!(named(&["pasted text", "pasted text 3"]), "pasted text 2", "a gap");
+        assert_eq!(named(&["pasted text 2"]), "pasted text");
+        assert_eq!(named(&["pasted text", "pasted text 2", "pasted text 3"]), "pasted text 4");
+        assert_eq!(paste_name(&[image(PASTED_IMAGE, 64)]), "pasted text", "an image's name is another");
+    }
+
+    /// Task 4.2: the row's item and the marker, a line counted as one.
+    #[test]
+    fn a_pasted_texts_labels_say_its_lines_and_size() {
+        let labels = paste_labels("pasted text", 412, 21 * 1024);
+        assert_eq!((labels.row.as_str(), labels.marker.as_str()), ("pasted text · 412 lines · 21 KiB", "pasted text · 412 lines"));
+        assert_eq!(paste_labels("pasted text 2", 1, 7).marker, "pasted text 2 · 1 line");
+        assert_eq!(paste_labels("pasted text 2", 1, 7).row, "pasted text 2 · 1 line · 7 bytes");
+        assert_eq!(marked_text("pasted text", &"x".repeat(21 * 1024), 412, 1).detail(), "412 lines · 21 KiB");
+        assert_eq!(Draft::text("notes", "abc").detail(), "3 bytes", "a text attached otherwise says its size alone");
+        let kept = Attachment::Text { id: AttachmentId(1), name: "pasted text".into(), bytes: 21 * 1024, at: Some(8) };
+        assert_eq!(placed_label(&kept), "pasted text · 21 KiB");
+        assert_eq!(placed_label(&Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: Some(0) }), "a.rs");
+    }
+
+    /// Task 4.2: a pasted text is added with a new marker and the first free
+    /// name; one past 5 MiB and a ninth are refused, the draft and the next
+    /// marker as they were.
+    #[test]
+    fn a_pasted_text_is_attached_with_a_marker() {
+        let mut zone = Zone::ready();
+        let first = zone.model.attach_paste("one\ntwo\n", 2, &[]).unwrap();
+        let second = zone.model.attach_paste("three\n", 1, &[]).unwrap();
+        assert_eq!((first.marker, first.name.as_str(), first.labels.marker.as_str()), (Marker(1), "pasted text", "pasted text · 2 lines"));
+        assert_eq!((second.marker, second.name.as_str()), (Marker(2), "pasted text 2"));
+        assert_eq!(zone.model.drafts()[0], marked_text("pasted text", "one\ntwo\n", 2, 1));
+
+        let mut zone = Zone::ready();
+        let whole = "x".repeat(UPLOAD_LIMIT + 1);
+        let refusal = AttachRefusal::TooLong { bytes: UPLOAD_LIMIT as u64 + 1, limit: UPLOAD_LIMIT as u64 };
+        assert_eq!(zone.model.attach_paste(&whole, 1, &[]), Err(refusal));
+        for n in 0..MAX_ATTACHMENTS {
+            zone.model.attach(Draft::link(&format!("f{n}"))).unwrap();
+        }
+        assert_eq!(zone.model.attach_paste("more", 1, &[]), Err(AttachRefusal::TooMany));
+        assert_eq!(zone.model.attachments().len(), MAX_ATTACHMENTS);
+        zone.model.clear_attachments();
+        assert_eq!(zone.model.attach_paste("fits", 1, &[]).unwrap().marker, Marker(1), "a refusal took no marker");
+    }
+
+    /// Task 4.2: marker and attachment are one. A token the person deletes
+    /// takes its draft; a draft that goes any other way gives its marker
+    /// back; a marker no draft holds does nothing.
+    #[test]
+    fn a_marker_and_its_attachment_go_together_both_ways() {
+        let mut zone = Zone::ready();
+        let one = zone.model.attach_paste("one", 1, &[]).unwrap().marker;
+        let two = zone.model.attach_paste("two", 1, &[]).unwrap().marker;
+        zone.model.attach(Draft::link("a.rs")).unwrap();
+        let names = |zone: &Zone| zone.model.drafts().iter().map(|draft| draft.name().to_string()).collect::<Vec<_>>();
+
+        // The token went: the draft with it, and no token left to take out.
+        zone.model.tokens_removed(&[one.0, 99]);
+        assert_eq!(names(&zone), ["pasted text 2", "a.rs"], "an unknown marker does nothing");
+        assert_eq!(zone.model.take_released(), []);
+        zone.model.tokens_removed(&[one.0]);
+        assert_eq!(zone.model.drafts().len(), 2, "gone already");
+
+        // The remove mark, backspace at the start and Clear Attachments.
+        let key = zone.model.attachments()[0].key;
+        zone.model.remove_attachment(key);
+        assert_eq!(zone.model.take_released(), [two]);
+        assert_eq!(zone.model.take_released(), [], "told once");
+        let three = zone.model.attach_paste("three", 1, &[]).unwrap().marker;
+        assert!(zone.model.backspace_at_start(true, false));
+        assert_eq!(zone.model.take_released(), [three]);
+        let four = zone.model.attach_paste("four", 1, &[]).unwrap().marker;
+        zone.model.clear_attachments();
+        assert_eq!(zone.model.take_released(), [four]);
+        assert!(zone.model.drafts().is_empty());
+    }
+
+    /// Task 4.2: a prompt taken takes its attachments and gives back their
+    /// markers, what was attached since staying; one whose token went first
+    /// gives none.
+    #[test]
+    fn a_prompt_taken_gives_back_the_markers_of_its_attachments() {
+        let mut outbox = Outbox::default();
+        let marked = |outbox: &mut Outbox, name: &str| {
+            let marker = outbox.next_marker();
+            outbox.push_marked(marked_text(name, "t", 1, marker.0));
+            marker
+        };
+        let (one, two) = (marked(&mut outbox, "one"), marked(&mut outbox, "two"));
+        outbox.push(Draft::link("a.rs"));
+        let taken = outbox.attachments().to_vec();
+        let since = marked(&mut outbox, "since");
+        outbox.token_gone(two);
+        outbox.prompt_taken(&taken);
+        assert_eq!(outbox.released, [one], "two's token went first");
+        assert_eq!(keys(&outbox), [4]);
+        assert_eq!(outbox.attachments()[0].draft.marker(), Some(since));
+    }
+
+    /// Task 4.3: the same text pasted again at the same revision inlines; a
+    /// changed revision, other text, a removed draft or an input that takes
+    /// none is no second paste; past `MAX_PROMPT` it is refused.
+    #[test]
+    fn a_second_paste_inlines_the_same_text_only_while_nothing_came_between() {
+        let big = lines_of(300);
+        let draft = marked_text("pasted text", &big, 300, 7);
+        let last = LastPaste { marker: Marker(7), revision: 4 };
+        let before = format!("look at {TOKEN_CHAR}");
+        let here = PasteRoom { text: &before, selection: before.len()..before.len(), takes_text: true };
+        let clip = Clipboard::of_text(&big);
+        let held = std::slice::from_ref(&draft);
+        assert_eq!(second_paste(Some(&last), 4, &clip, &here, held), SecondPaste::Inline { marker: Marker(7), text: big.clone() });
+
+        assert_eq!(second_paste(None, 4, &clip, &here, held), SecondPaste::No);
+        assert_eq!(second_paste(Some(&last), 5, &clip, &here, held), SecondPaste::No, "a revision between");
+        assert_eq!(second_paste(Some(&last), 4, &Clipboard::of_text("other"), &here, held), SecondPaste::No);
+        assert_eq!(second_paste(Some(&last), 4, &clip, &here, &[]), SecondPaste::No, "the draft is gone");
+        assert_eq!(second_paste(Some(&last), 4, &clip, &here, &[Draft::text("pasted text", &big)]), SecondPaste::No, "unmarked");
+        let read_only = PasteRoom { takes_text: false, ..here.clone() };
+        assert_eq!(second_paste(Some(&last), 4, &clip, &read_only, held), SecondPaste::No);
+        assert_eq!(second_paste(Some(&LastPaste { marker: Marker(8), ..last }), 4, &clip, &here, held), SecondPaste::No);
+
+        // Past the bound: refused, the attachment named, the token no part
+        // of the room.
+        let full = format!("{TOKEN_CHAR}{}", "a".repeat(MAX_PROMPT - 1));
+        let tight = PasteRoom { text: &full, selection: 0..0, takes_text: true };
+        let two = marked_text("pasted text", "xx", 1, 7);
+        assert_eq!(
+            second_paste(Some(&last), 4, &Clipboard::of_text("xx"), &tight, std::slice::from_ref(&two)),
+            SecondPaste::TooLong { name: "pasted text".into() }
+        );
+        let one = marked_text("pasted text", "x", 1, 7);
+        assert!(matches!(
+            second_paste(Some(&last), 4, &Clipboard::of_text("x"), &tight, std::slice::from_ref(&one)),
+            SecondPaste::Inline { .. }
+        ));
+    }
+
+    /// Task 4.3: the notice line's words, each case; a keystroke between
+    /// two pastes ends the second's chance, a paste and a modifier's own
+    /// key don't.
+    #[test]
+    fn the_notices_say_what_was_attached_and_what_stays() {
+        assert_eq!(
+            attached_notice("pasted text", 412, 21 * 1024, Large::Lines(412)),
+            "the pasted text (412 lines, 21 KiB) is attached as \"pasted text\"; pasting again right away inserts it as text"
+        );
+        assert_eq!(
+            attached_notice("pasted text 2", 1, 20 * 1024, Large::Bytes(20 * 1024)),
+            "the pasted text (1 line, 20 KiB) is attached as \"pasted text 2\"; pasting again right away inserts it as text"
+        );
+        assert_eq!(
+            attached_notice("pasted text", 5, 300 * 1024, Large::PastPrompt(300 * 1024)),
+            "the pasted text is 300 KiB, and the prompt would pass the 256 KiB its text takes, so it is attached as \"pasted text\""
+        );
+        assert_eq!(
+            stays_attached_notice("pasted text"),
+            "inserting \"pasted text\" would pass the 256 KiB a prompt's text takes, so it stays attached"
+        );
+        assert!(!ends_second_paste(false, true));
+        assert!(!ends_second_paste(true, false));
+        assert!(ends_second_paste(false, false));
+    }
+
+    /// Task 4.4: the n-th token character is the n-th token, taken out of
+    /// the text and noted by where it stood; a stray character or token is
+    /// dropped.
+    #[test]
+    fn the_sendable_text_has_no_tokens_and_says_where_each_stood() {
+        let at = |marker: u64, at: usize| Mark { marker: Marker(marker), at };
+        assert_eq!(outgoing("hi", &[]), Outgoing { text: "hi".into(), marks: Vec::new() });
+        let mid = outgoing(&format!("look at {TOKEN_CHAR} and fix it"), &[5]);
+        assert_eq!((mid.text.as_str(), mid.marks), ("look at  and fix it", vec![at(5, 8)]));
+        let two = outgoing(&format!("{TOKEN_CHAR}é{TOKEN_CHAR}"), &[1, 2]);
+        assert_eq!((two.text.as_str(), two.marks), ("é", vec![at(1, 0), at(2, 2)]), "at each end, in bytes");
+        let stray = outgoing(&format!("a{TOKEN_CHAR}b{TOKEN_CHAR}"), &[9]);
+        assert_eq!((stray.text.as_str(), stray.marks), ("ab", vec![at(9, 1)]), "a character without a token");
+        assert_eq!(outgoing(&format!("a{TOKEN_CHAR}"), &[1, 2]).marks, [at(1, 1)], "a token without a character");
+    }
+
+    /// Task 4.4: each marked draft takes the place its token stood at; an
+    /// unmarked one, and one whose token isn't named, none.
+    #[test]
+    fn the_send_plan_places_each_marked_attachment() {
+        let draft = [
+            marked_text("a", "p", 1, 1),
+            Draft::link("src/a.rs"),
+            Draft::text("one", "1"),
+            marked_text("b", "p", 1, 2),
+            marked_text("c", "p", 1, 3),
+        ];
+        let marks = [Mark { marker: Marker(2), at: 9 }, Mark { marker: Marker(1), at: 4 }];
+        let plan = send_plan("look at  and", &marks, &draft);
+        assert_eq!(
+            plan.attachments(&[41, 42, 43, 44]),
+            [
+                PromptAttachment::Upload { upload: 41, at: Some(4) },
+                PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None },
+                PromptAttachment::Upload { upload: 42, at: None },
+                PromptAttachment::Upload { upload: 43, at: Some(9) },
+                PromptAttachment::Upload { upload: 44, at: None },
+            ]
+        );
+    }
+
+    /// Task 4.4: the places a submit leaves are the ones the send places by,
+    /// moved by the whitespace a command goes without.
+    #[test]
+    fn a_submit_leaves_the_places_its_send_places_by() {
+        let mut zone = Zone::ready();
+        let marker = zone.model.attach_paste("pasted\n", 1, &[]).unwrap().marker;
+        let draft = format!("look at {TOKEN_CHAR} now");
+        assert_eq!(zone.model.submit_marked(&draft, &[marker.0], false), super::super::Submit::Send("look at  now".into()));
+        assert!(matches!(zone.model.start_send("look at  now"), SendStep::Upload(_)));
+        let Some(sending) = zone.model.outbox.sending() else { panic!("a send") };
+        assert_eq!(sending.plan.parts, [PlanPart::Upload { index: 0, at: Some(8) }]);
+    }
+
+    /// A draft of a token alone is a prompt whose text is empty and whose
+    /// attachment goes alone, where a blank one is still refused.
+    #[test]
+    fn a_token_alone_is_a_prompt() {
+        use super::super::Submit;
+        use super::super::prompt::Why;
+        let mut zone = Zone::ready();
+        assert_eq!(zone.model.submit_marked("  ", &[], false), Submit::Nothing(Why::Blank));
+        let marker = zone.model.attach_paste("pasted\n", 1, &[]).unwrap().marker;
+        let alone = TOKEN_CHAR.to_string();
+        assert_eq!(zone.model.submit_marked(&alone, &[marker.0], false), Submit::Send(String::new()));
+        assert!(matches!(zone.model.start_send(""), SendStep::Upload(_)));
+        let Some(sending) = zone.model.outbox.sending() else { panic!("a send") };
+        assert_eq!((sending.plan.text.as_str(), &sending.plan.parts[..]), ("", &[PlanPart::Upload { index: 0, at: Some(0) }][..]));
+    }
+
+    /// A zone whose session doesn't run yet, so a submit is held.
+    fn starting_zone() -> Zone {
+        let mut zone = Zone::starting(None);
+        zone.feed(&[ready()]);
+        zone
+    }
+
+    /// The uploads' texts of the send that began, and its places.
+    fn planned_send(zone: &Zone) -> (Vec<String>, Vec<Option<usize>>) {
+        let Some(sending) = zone.model.outbox.sending() else { panic!("a send") };
+        let places = sending.plan.parts.iter().map(|part| match part {
+            PlanPart::Upload { at, .. } => *at,
+            PlanPart::Link { at, .. } => *at,
+        });
+        let texts = sending.plan.uploads.iter().map(|upload| String::from_utf8_lossy(&upload.bytes.0).into_owned());
+        (texts.collect(), places.collect())
+    }
+
+    /// Review B1: a held prompt takes the attachments its submit had, and
+    /// not a marked one pasted after enter, which stays in the input for the
+    /// next prompt.
+    #[test]
+    fn a_held_prompt_leaves_a_paste_made_after_enter_for_the_next_one() {
+        use super::super::Submit;
+        let mut zone = starting_zone();
+        let first = zone.model.attach_paste("first\n", 1, &[]).unwrap().marker;
+        let draft = format!("look at {TOKEN_CHAR}");
+        assert_eq!(zone.model.submit_marked(&draft, &[first.0], false), Submit::Held);
+        let second = zone.model.attach_paste("second\n", 1, &[]).unwrap().marker;
+        let plain = zone.model.attach(Draft::link("a.rs"));
+        assert!(plain.is_ok(), "a plain attachment joins the held prompt as before");
+        assert_eq!(zone.model.session_running().first, Some(super::super::First::SendTyped("look at ".into())));
+        assert!(matches!(zone.model.start_send("look at "), SendStep::Upload(_)));
+        assert_eq!(planned_send(&zone), (vec!["first\n".into()], vec![Some(8), None]), "its own paste, then the link");
+        let carried: Vec<_> = zone.model.outbox.carried().iter().map(|attached| attached.draft.name().to_string()).collect();
+        assert_eq!(carried, ["pasted text", "a.rs"]);
+        let kept: Vec<_> = zone.model.attachments().iter().filter_map(|attached| attached.draft.marker()).collect();
+        assert_eq!(kept, [first, second], "the later paste is still the next prompt's");
+    }
+
+    /// A held prompt, its first send refused as the agent not being ready:
+    /// held again by the ledger, so the next send has no new submit.
+    fn refused_and_held_again(zone: &mut Zone, text: &str) {
+        use super::super::{Replied, prompt::NOT_READY};
+        assert!(matches!(zone.model.start_send(text), SendStep::Upload(_)));
+        zone.model.outbox.end_send();
+        zone.model.sent(7, zone.model.sent_prompt(text, false));
+        let refused = zone.model.replied(7, Err(ReplyError::Failed(NOT_READY.into())));
+        assert_eq!(refused, Replied::Nothing, "held again");
+    }
+
+    /// Review B2: a held prompt refused as not ready and held again goes
+    /// again with its paste, with no new submit.
+    #[test]
+    fn a_held_prompt_refused_and_held_again_goes_again_with_its_paste() {
+        use super::super::Submit;
+        let mut zone = starting_zone();
+        let marker = zone.model.attach_paste("first\n", 1, &[]).unwrap().marker;
+        let draft = format!("look at {TOKEN_CHAR}");
+        assert_eq!(zone.model.submit_marked(&draft, &[marker.0], false), Submit::Held);
+        assert_eq!(zone.model.session_running().first, Some(super::super::First::SendTyped("look at ".into())));
+        refused_and_held_again(&mut zone, "look at ");
+        assert_eq!(zone.model.session_running().first, Some(super::super::First::SendTyped("look at ".into())));
+        assert!(matches!(zone.model.start_send("look at "), SendStep::Upload(_)));
+        assert_eq!(planned_send(&zone), (vec!["first\n".into()], vec![Some(8)]), "the second send has the paste too");
+    }
+
+    /// Review B2: what a taken prompt had never joins a later prompt, and
+    /// neither does a held one's the login strands.
+    #[test]
+    fn an_old_submits_snapshot_never_joins_a_later_prompt() {
+        use super::super::Submit;
+        let mut zone = starting_zone();
+        let marker = zone.model.attach_paste("first\n", 1, &[]).unwrap().marker;
+        let draft = format!("look at {TOKEN_CHAR}");
+        assert_eq!(zone.model.submit_marked(&draft, &[marker.0], false), Submit::Held);
+        zone.model.session_running();
+        refused_and_held_again(&mut zone, "look at ");
+        // The second send is taken: the paste goes, and the snapshot with it.
+        zone.model.session_running();
+        assert!(matches!(zone.model.start_send("look at "), SendStep::Upload(_)));
+        let carried = zone.model.outbox.carried().to_vec();
+        zone.model.outbox.end_send();
+        zone.model.sent(8, zone.model.sent_prompt("look at ", false));
+        zone.model.replied(8, Ok(()));
+        assert!(zone.model.attachments().is_empty(), "taken with its prompt");
+        assert_eq!(carried.len(), 1);
+        // A later send, with no submit of its own (a queued prompt's), has nothing.
+        assert!(matches!(zone.model.start_send("later"), SendStep::Prompt { .. }), "no paste from the old submit");
+        assert!(zone.model.outbox.carried().is_empty());
+    }
+
+    /// Review B1: deleting the chip of a held prompt doesn't change what was
+    /// sent, so its attachment still goes, and nothing empty is sent.
+    #[test]
+    fn a_held_prompt_goes_as_it_was_sent_when_its_chip_is_deleted() {
+        use super::super::Submit;
+        let mut zone = starting_zone();
+        let marker = zone.model.attach_paste("pasted\n", 1, &[]).unwrap().marker;
+        assert_eq!(zone.model.submit_marked(&TOKEN_CHAR.to_string(), &[marker.0], false), Submit::Held);
+        zone.model.tokens_removed(&[marker.0]);
+        assert!(zone.model.drafts().is_empty(), "the row lost it with its token");
+        assert_eq!(zone.model.session_running().first, Some(super::super::First::SendTyped(String::new())));
+        let step = zone.model.start_send("");
+        assert!(matches!(step, SendStep::Upload(_)), "the attachment goes, not an empty prompt: {step:?}");
+        assert_eq!(planned_send(&zone), (vec!["pasted\n".into()], vec![Some(0)]));
+    }
+
+    /// Review S1: a token deleted while a send holds its draft takes the
+    /// draft from the row and not from the send; a refusal doesn't bring it
+    /// back. A paste for the next prompt is its own: deleting its token, or
+    /// pasting again, works as without a send.
+    #[test]
+    fn a_send_holds_what_it_took_and_nothing_else() {
+        use super::super::Submit;
+        let mut zone = Zone::ready();
+        let one = zone.model.attach_paste("one\n", 1, &[]).unwrap().marker;
+        let draft = format!("look {TOKEN_CHAR} now");
+        assert_eq!(zone.model.submit_marked(&draft, &[one.0], false), Submit::Send("look  now".into()));
+        assert!(matches!(zone.model.start_send("look  now"), SendStep::Upload(_)));
+        let two = zone.model.attach_paste("two\n", 1, &[]).unwrap().marker;
+        let three = zone.model.attach_paste("three\n", 1, &[]).unwrap().marker;
+        zone.model.tokens_removed(&[two.0]);
+        assert!(zone.model.inline_paste(three), "the next prompt's paste inlines during an upload");
+        assert_eq!(zone.model.drafts().len(), 1, "only the send's own draft is left: {:?}", zone.model.drafts());
+        assert!(!zone.model.inline_paste(one), "the send's own draft is held");
+        zone.model.tokens_removed(&[one.0]);
+        assert!(zone.model.drafts().is_empty(), "the row lost the deleted token's draft");
+        assert_eq!(planned_send(&zone).0, ["one\n"], "the send is as it was");
+        assert_eq!(zone.model.outbox.carried().len(), 1);
+        zone.model.upload_failed("refused".into());
+        assert!(zone.model.drafts().is_empty(), "a refusal doesn't bring a deleted one back");
+    }
+
+    /// Review S4: over the prompt's bound is the reason a paste is attached,
+    /// whatever its lines or bytes, so the notice never promises an insert
+    /// that can't happen.
+    #[test]
+    fn a_paste_over_the_prompts_bound_says_so_first() {
+        let huge = "x\n".repeat(MAX_PROMPT);
+        let Paste::Attach { why, .. } = planned(&huge, &room()) else { panic!("attached") };
+        assert!(matches!(why, Large::PastPrompt(_)), "{why:?}");
+    }
+
+    /// Review S3: with a chip in the draft a Brindle command doesn't run,
+    /// whatever it is: the draft stays and the line beside the input says
+    /// why. An agent's own command still goes to the agent.
+    #[test]
+    fn a_brindle_command_with_a_chip_keeps_the_draft_and_says_why() {
+        use super::super::Submit;
+        let mut zone = Zone::ready();
+        let marker = zone.model.attach_paste("pasted\n", 1, &[]).unwrap().marker;
+        for typed in ["{T}/exit", "/clear {T}", "/exit{T}", "/brindle:rename {T}"] {
+            let draft = typed.replace("{T}", &TOKEN_CHAR.to_string());
+            let submit = zone.model.submit_marked(&draft, &[marker.0], false);
+            assert!(matches!(submit, Submit::Nothing(_)), "{typed}: {submit:?}");
+            assert!(zone.model.refusal().is_some_and(|why| why.contains("pasted text")), "{typed}: {:?}", zone.model.refusal());
+            assert_eq!(zone.model.drafts().len(), 1, "{typed}: kept");
+        }
+        let draft = format!("/review {TOKEN_CHAR}");
+        assert_eq!(zone.model.submit_marked(&draft, &[marker.0], false), Submit::Send("/review ".into()), "the agent's own command");
     }
 }

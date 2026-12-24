@@ -30,7 +30,9 @@ impl Gallery {
                     .gap_3()
                     .child(recorded(self.prompt.clone(), "prompt-input", records))
                     // Its Context alone in the footer.
-                    .child(self.full_prompt.clone()),
+                    .child(self.full_prompt.clone())
+                    // A pasted text's attachment, and its token (G37).
+                    .child(self.token_prompt.clone()),
             )
             .child(reasons)
     }

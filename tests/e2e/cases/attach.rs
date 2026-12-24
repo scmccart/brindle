@@ -35,8 +35,7 @@ pub(super) fn ready(received: &Path, name: &str) -> Script {
 }
 
 /// `script`'s agent answering each of `turns` prompts with `Hello!`
-/// (`agent::answered`). Only `win.rs`'s cases use it.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// (`agent::answered`).
 pub(super) fn answering(script: Script, turns: usize) -> Script {
     (0..turns).fold(script, |script, _| script.step("expect session/prompt").step(says("Hello!")).step(stop("end_turn")))
 }
@@ -151,6 +150,94 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
     let root = attachments_root(ctx);
     ensure!(kept_texts(&root) == ["a-1", "b-2"], "restored: kept {:?}", kept_files(&root));
     ensure!(prompt_parts(&received)?.len() == 1, "restored: prompts {:?}", prompt_parts(&received)?);
+    Ok(Outcome::Pass)
+}
+
+/// `agents-prompt-paste-attachment` 6.1: a shell's 301 lines of output
+/// copied (`copy_last_output`) and pasted into the agent zone's prompt after
+/// `look at ` is attached as `pasted text`, its marker in the text; after
+/// the rest of the sentence and enter the agent gets the text before the
+/// marker, the attachment as embedded text, then the text after, and the
+/// user entry lists it at its place. Pasting twice with nothing between puts
+/// the lines in the prompt and no attachment in the draft.
+pub fn paste_attach(ctx: &Ctx) -> Result<Outcome> {
+    let load = integrated(ctx);
+    // 1 to 300 and a line of `done-5`, the last line end copied off: 1,098 bytes.
+    paste_attach_in(ctx, PasteIn { load: &load, tab_ready: None, command: "seq 1 300; echo done-$((2+3))\r", shown: "done-5", bytes: Some(1098) })
+}
+
+/// How [`paste_attach_in`] makes the output it pastes: the shell's
+/// integration (typed first), the text its tab shows once it is ready for
+/// it, the command that prints 301 lines ending in `shown`, and the
+/// attachment's size when the platform's line ends make it known.
+pub(super) struct PasteIn<'a> {
+    pub load: &'a str,
+    pub tab_ready: Option<&'a str>,
+    pub command: &'a str,
+    pub shown: &'a str,
+    pub bytes: Option<usize>,
+}
+
+/// A run of the agent zone (tab 1) that opens a shell tab, prints the
+/// output [`PasteIn`] names there, copies it, and comes back to the agent.
+fn copied<'a>(ctx: &'a Ctx, config: &'a str, shell: &PasteIn<'_>, label: &'static str) -> Run<'a> {
+    let run = Run::new(ctx, label).config(config).agent("Fake").wait_for(READY).action("new_tab");
+    let run = match shell.tab_ready {
+        Some(ready) => run.wait_for(ready),
+        None => run,
+    };
+    run.send(shell.load).send(shell.command).wait_for(shell.shown).action("copy_last_output").action("activate_tab_1")
+}
+
+/// `look at `, a paste, and ` and fix it`, typed into the agent's prompt.
+fn typed(run: Run<'_>) -> Run<'_> {
+    run.send("look at ").action("text_input_paste").send(" and fix it")
+}
+
+/// [`paste_attach`] with `shell`'s command and its tab's readiness (`win.rs`
+/// runs it with PowerShell).
+pub(super) fn paste_attach_in(ctx: &Ctx, shell: PasteIn<'_>) -> Result<Outcome> {
+    let received = ctx.dir.join("paste.jsonl");
+    // Each run's agent has the script to itself: a run soon after another
+    // would join the warm process whose one session is used up.
+    let config = super::agent::alone(profile(ctx, "Fake", "paste", answering(ready(&received, "Fake Agent"), 1))?);
+    let marker = "pasted text \u{b7} 301 lines";
+    let shown = format!("--- input text=\"look at [[{marker}]] and fix it\"");
+
+    let out = typed(copied(ctx, &config, &shell, "attached")).dump_when(&shown).dump_at(25.0).run()?;
+    waited(&out)?;
+    let draft = out.dump.agent_draft();
+    let [line] = draft.as_slice() else { return Err(format!("the draft: {draft:?}")) };
+    let size = shell.bytes.map_or(String::new(), |bytes| format!(" bytes={bytes}"));
+    let head = format!("index=0 kind=text name=\"pasted text\"{size}");
+    ensure!(line.starts_with(&head) && line.contains(" lines=301 at=8 "), "the draft line: {line:?}, wanted {head:?} … lines=301 at=8");
+
+    let out = typed(copied(ctx, &config, &shell, "sent")).key("enter").dump_when(&super::agent::answered()).dump_at(30.0).run()?;
+    waited(&out)?;
+    ensure!(out.dump.agent_entry(1) == Some("user attachments=1 \"look at  and fix it\""), "the entry: {:?}", out.dump.agent);
+    let attached = out.dump.agent_attached(1);
+    let [row] = attached.as_slice() else { return Err(format!("attached {attached:?}")) };
+    ensure!(row.contains("kind=text") && row.contains("name=\"pasted text\"") && row.contains(" at=8 "), "the attached line: {row:?}");
+    let prompts = prompt_parts(&received)?;
+    let [parts] = prompts.as_slice() else { return Err(format!("prompts {prompts:?}")) };
+    let kinds: Vec<&str> = parts.iter().map(|part| part["type"].as_str().unwrap_or_default()).collect();
+    ensure!(kinds == ["text", "resource", "text"], "the prompt's blocks: {parts:?}");
+    ensure!(parts[0]["text"] == "look at " && parts[2]["text"] == " and fix it", "the prompt's text: {parts:?}");
+    let text = parts[1]["resource"]["text"].as_str().unwrap_or_default();
+    ensure!(text.lines().count() == 301 && text.starts_with("1") && text.trim_end().ends_with(shell.shown), "the attached text: {text:?}");
+
+    // The same paste twice, nothing between: the text goes in, the
+    // attachment goes.
+    let out = copied(ctx, &config, &shell, "again")
+        .action("text_input_paste")
+        .action("text_input_paste")
+        .dump_when("--- input text=\"1")
+        .dump_at(25.0)
+        .run()?;
+    waited(&out)?;
+    let input = out.dump.input.as_ref().map(|input| input.text.as_str()).unwrap_or_default();
+    ensure!(input.lines().count() == 301 && !input.contains("[["), "the prompt after two pastes: {} lines", input.lines().count());
+    ensure!(out.dump.agent_draft().is_empty(), "the draft: {:?}", out.dump.agent_draft());
     Ok(Outcome::Pass)
 }
 

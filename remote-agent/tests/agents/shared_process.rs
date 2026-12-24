@@ -170,7 +170,7 @@ fn two_large_image_prompts_both_reach_the_agent_whole() {
         let id = if n < 2 { a } else { b };
         client.upload(id, n as u64 + 1, client::UploadKind::Png, &format!("{n}.png"), image).unwrap();
     }
-    let upload = |upload: u64| client::PromptAttachment::Upload { upload };
+    let upload = |upload: u64| client::PromptAttachment::Upload { upload, at: None };
     client.prompt_with(a, "first", vec![upload(1), upload(2)]).unwrap();
     client.prompt_with(b, "second", vec![upload(3), upload(4)]).unwrap();
     gate.open();

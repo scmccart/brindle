@@ -490,6 +490,10 @@ pub enum AgentUpdate {
     /// The completion list wrote into the input (OpenSpec change
     /// `agents-commands`): this text, the cursor at this byte.
     SetDraftAt(String, usize),
+    /// Attachments with these markers went (removed, cleared, or sent with a
+    /// prompt the server took): their tokens go from the input if they are
+    /// still in it (`agents-prompt-paste-attachment`, decision 3).
+    TakeTokens(Vec<u64>),
 }
 
 /// What an agent zone asks of its tab for a terminal login (OpenSpec
@@ -562,11 +566,12 @@ pub enum AgentAsk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentTidied(pub Tidy, pub Result<(), String>);
 
-/// An attachment the zone refused (OpenSpec change `agents-prompt-context`),
-/// or another thing asked of it that can't be done, a sent file that is gone
-/// for one: its words, for the window's notice line.
+/// A line for the window's notice line: an attachment the zone refused
+/// (OpenSpec change `agents-prompt-context`), a large paste it attached
+/// (`agents-prompt-paste-attachment`), or another thing asked of it that
+/// can't be done, a sent file that is gone for one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttachRefused(pub String);
+pub struct AttachNotice(pub String);
 
 /// A set the server refused (OpenSpec change `agents-commands`, flag 11),
 /// or a rename (`agents-session-info`): its words, for the window's notice
@@ -733,7 +738,7 @@ impl EventEmitter<AgentAsk> for Agent {}
 impl EventEmitter<AgentListed> for Agent {}
 impl EventEmitter<AgentTidied> for Agent {}
 impl EventEmitter<OptionRefused> for Agent {}
-impl EventEmitter<AttachRefused> for Agent {}
+impl EventEmitter<AttachNotice> for Agent {}
 
 impl Agent {
     /// Starts an agent of `profile` in a new session of `host`'s terminal
@@ -1133,7 +1138,7 @@ impl Agent {
         match (self.model.offer(&found), profile) {
             (Offer::Restart, Some(profile)) => self.restart(&profile, cx),
             (Offer::Respawn { conversation }, Some(profile)) => self.respawn(&profile, &conversation, cx),
-            (Offer::None(why), _) => cx.emit(AttachRefused(why.text())),
+            (Offer::None(why), _) => cx.emit(AttachNotice(why.text())),
             // An offer needs the profile it starts; only a gone one has
             // none, and that is an offer of `None`.
             (Offer::Restart | Offer::Respawn { .. }, None) => {}
@@ -2029,6 +2034,17 @@ impl Agent {
             Replied::Unwatched => self.shared.lock().unwatch(),
             Replied::Nothing => {}
         }
+        // A prompt taken takes its attachments, and the tokens of those the
+        // input still holds are taken out after the text it handed over.
+        self.release_tokens(cx);
+    }
+
+    /// Tells the input which tokens' drafts went since it was last told.
+    fn release_tokens(&mut self, cx: &mut Context<Self>) {
+        let released = self.model.take_released();
+        if !released.is_empty() {
+            cx.emit(AgentUpdate::TakeTokens(released.into_iter().map(|marker| marker.0).collect()));
+        }
     }
 
     /// Shows `target`, the main conversation or a subagent's (OpenSpec
@@ -2105,8 +2121,15 @@ impl Agent {
     /// session runs: the input keeps it, and hands it over, until
     /// [`AgentUpdate::PromptTaken`].
     pub fn prompt(&mut self, draft: &str, composing: bool, cx: &mut Context<Self>) -> bool {
+        self.prompt_marked(draft, &[], composing, cx)
+    }
+
+    /// [`Agent::prompt`] with the ids of the input's inline tokens, in the
+    /// order of their characters in `draft`
+    /// (`agents-prompt-paste-attachment`).
+    pub fn prompt_marked(&mut self, draft: &str, tokens: &[u64], composing: bool, cx: &mut Context<Self>) -> bool {
         self.follow_clears();
-        match self.model.submit(draft, composing) {
+        match self.model.submit_marked(draft, tokens, composing) {
             Submit::Send(text) => {
                 self.send_prompt(text, cx);
                 return true;
@@ -2302,7 +2325,7 @@ impl Agent {
     }
 
     /// Adds `draft` to the next prompt's attachments, whether it was; a
-    /// refusal goes to the window's notice line ([`AttachRefused`]), in
+    /// refusal goes to the window's notice line ([`AttachNotice`]), in
     /// its words for `what`.
     pub fn attach_draft(&mut self, draft: model::Draft, what: &str, cx: &mut Context<Self>) -> bool {
         match self.model.attach(draft) {
@@ -2311,7 +2334,7 @@ impl Agent {
                 true
             }
             Err(refusal) => {
-                cx.emit(AttachRefused(refusal.text(what)));
+                cx.emit(AttachNotice(refusal.text(what)));
                 false
             }
         }
@@ -2334,7 +2357,7 @@ impl Agent {
                             let name = draft.name().to_string();
                             agent.attach_draft(draft, &name, cx);
                         }
-                        Err(refusal) => cx.emit(AttachRefused(refusal)),
+                        Err(refusal) => cx.emit(AttachNotice(refusal)),
                     }
                 }
             })
@@ -2343,15 +2366,18 @@ impl Agent {
         .detach();
     }
 
-    /// The remove mark of the attachment keyed `key`.
+    /// The remove mark of the attachment keyed `key`: a pasted one's token
+    /// goes from the input with it.
     pub fn remove_attachment(&mut self, key: model::DraftKey, cx: &mut Context<Self>) {
         self.model.remove_attachment(key);
+        self.release_tokens(cx);
         cx.notify();
     }
 
     /// `agent_clear_attachments`.
     pub fn clear_attachments(&mut self, cx: &mut Context<Self>) {
         self.model.clear_attachments();
+        self.release_tokens(cx);
         cx.notify();
     }
 
@@ -2361,9 +2387,59 @@ impl Agent {
     pub fn backspace_at_start(&mut self, at_start: bool, selected: bool, cx: &mut Context<Self>) -> bool {
         let removed = self.model.backspace_at_start(at_start, selected);
         if removed {
+            self.release_tokens(cx);
             cx.notify();
         }
         removed
+    }
+
+    /// Attaches pasted `text` of `lines` lines, `why` it is attached, with a
+    /// marker (`agents-prompt-paste-attachment`, decisions 3 and 4): the
+    /// notice line says so, or why it couldn't be, and the input's token is
+    /// the view's to put in.
+    pub fn attach_paste(
+        &mut self,
+        text: &str,
+        lines: usize,
+        why: model::Large,
+        replacing: &[u64],
+        cx: &mut Context<Self>,
+    ) -> Option<model::Pasted> {
+        match self.model.attach_paste(text, lines, replacing) {
+            Ok(pasted) => {
+                cx.emit(AttachNotice(model::attached_notice(&pasted.name, lines, text.len() as u64, why)));
+                cx.notify();
+                Some(pasted)
+            }
+            Err(refusal) => {
+                cx.emit(AttachNotice(refusal.text("the pasted text")));
+                None
+            }
+        }
+    }
+
+    /// A second paste inserts the text of the attachment marked `marker`
+    /// (decision 5): whether its draft went, which the view then replaces the
+    /// token for.
+    pub fn inline_paste(&mut self, marker: model::Marker, cx: &mut Context<Self>) -> bool {
+        let went = self.model.inline_paste(marker);
+        if went {
+            cx.notify();
+        }
+        went
+    }
+
+    /// A second paste that would pass the prompt's bound: said on the notice
+    /// line, nothing changed.
+    pub fn stays_attached(&mut self, name: &str, cx: &mut Context<Self>) {
+        cx.emit(AttachNotice(model::stays_attached_notice(name)));
+    }
+
+    /// The prompt input lost the tokens `ids`: their attachments go with
+    /// them.
+    pub fn tokens_removed(&mut self, ids: &[u64], cx: &mut Context<Self>) {
+        self.model.tokens_removed(ids);
+        cx.notify();
     }
 
     /// `agent_attach_file`: the window asks for a path.
@@ -2508,8 +2584,13 @@ impl Agent {
     /// The prompt input's text or cursor changed: the completion list
     /// follows ([`ChatModel::typed`]).
     pub fn typed(&mut self, text: &str, cursor: usize, composing: bool, cx: &mut Context<Self>) {
+        self.typed_marked(text, &[], cursor, composing, cx);
+    }
+
+    /// [`Agent::typed`] with the ids of the input's inline tokens, in order.
+    pub fn typed_marked(&mut self, text: &str, tokens: &[u64], cursor: usize, composing: bool, cx: &mut Context<Self>) {
         self.follow_clears();
-        if self.model.typed(text, cursor, composing) {
+        if self.model.typed_marked(text, tokens, cursor, composing) {
             cx.notify();
         }
         self.search_due();
@@ -2541,7 +2622,7 @@ impl Agent {
                 cx.emit(AgentUpdate::ClearDraft);
                 self.set_option(&option, name, value, cx);
             }
-            Some(KeyOutcome::Refused(text)) => cx.emit(AttachRefused(text)),
+            Some(KeyOutcome::Refused(text)) => cx.emit(AttachNotice(text)),
             Some(KeyOutcome::Zone(command)) => self.run_zone_command(command, cx),
         }
         self.search_due();

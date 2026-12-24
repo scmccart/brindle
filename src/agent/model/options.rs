@@ -167,6 +167,15 @@ impl ChatModel {
     /// list follows, unless an input method composes (it is left as it
     /// is). True when the list changed.
     pub fn typed(&mut self, text: &str, cursor: usize, composing: bool) -> bool {
+        self.typed_marked(text, &[], cursor, composing)
+    }
+
+    /// [`ChatModel::typed`] with the ids of the input's inline tokens, in
+    /// order, which the dump says the marked drafts' places by.
+    pub fn typed_marked(&mut self, text: &str, tokens: &[u64], cursor: usize, composing: bool) -> bool {
+        if self.draft_tokens != tokens {
+            self.draft_tokens = tokens.to_vec();
+        }
         if composing || (self.draft.0 == text && self.draft.1 == cursor) {
             return false;
         }

@@ -64,6 +64,25 @@ impl Lines {
     }
 }
 
+/// An inline token's stand-in in a text area's text (gap G37): one
+/// character (Unicode's object replacement character), so the cursor, the
+/// selection and deletion treat a token as one unit. Only
+/// [`EditState::insert_token`] makes one: in text that arrives any other way
+/// it becomes U+FFFD ([`many_lines`]).
+pub const TOKEN_CHAR: char = '\u{FFFC}';
+
+/// [`TOKEN_CHAR`] as text.
+const TOKEN: &str = "\u{FFFC}";
+
+/// An inline token in a text area's text (gap G37), which stands for
+/// something of its owner's: its owner's `id` for it, unique in the area,
+/// and the `label` it is drawn, copied and read as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineToken {
+    pub id: u64,
+    pub label: SharedString,
+}
+
 /// The text of an input and what is selected in it. Offsets are byte
 /// indices into `text`, always on char boundaries. The selection runs from
 /// `anchor` to `head`, where the cursor is; they are equal when nothing is
@@ -71,6 +90,13 @@ impl Lines {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditState {
     text: String,
+    /// A text area's tokens: the n-th [`TOKEN_CHAR`] in `text` is the n-th.
+    tokens: Vec<InlineToken>,
+    /// The tokens edits removed, for [`EditState::take_removed`].
+    removed: Vec<u64>,
+    /// Counts each change of the text, the selection or the cursor
+    /// ([`EditState::revision`]).
+    revision: u64,
     anchor: usize,
     head: usize,
     /// Text an input method is composing.
@@ -98,13 +124,15 @@ pub fn single_line(text: &str) -> String {
 }
 
 /// Text-area text keeps its lines: `\r\n` and a lone `\r` become `\n`, a
-/// tab stays, and other control characters are dropped.
+/// tab stays, and other control characters are dropped. A [`TOKEN_CHAR`]
+/// becomes U+FFFD, so text never makes a token.
 pub fn many_lines(text: &str) -> String {
     text.replace("\r\n", "\n")
         .chars()
         .filter_map(|c| match c {
             '\r' | '\n' => Some('\n'),
             '\t' => Some('\t'),
+            TOKEN_CHAR => Some('\u{FFFD}'),
             c if c.is_control() => None,
             c => Some(c),
         })
@@ -156,7 +184,7 @@ impl EditState {
     pub fn with_lines(text: &str, lines: Lines) -> Self {
         let text = lines.normalize(text);
         let end = text.len();
-        Self { text, anchor: end, head: end, marked: None, lines, max_len: None, handed: None }
+        Self { text, anchor: end, head: end, lines, ..Self::default() }
     }
 
     /// Stops edits at `max_len` bytes: what is typed, pasted or composed
@@ -207,29 +235,124 @@ impl EditState {
         &self.text[self.selection()]
     }
 
-    /// Replaces the whole text, cursor at the end.
+    /// Replaces the whole text, cursor at the end. Its tokens go.
     pub fn set_text(&mut self, text: &str) {
-        *self = Self::with_lines(text, self.lines);
+        let mut removed = std::mem::take(&mut self.removed);
+        removed.extend(self.tokens.iter().map(|token| token.id));
+        let revision = self.revision.wrapping_add(1);
+        *self = Self { removed, revision, ..Self::with_lines(text, self.lines) };
+    }
+
+    /// A count that every change of the text, the selection or the cursor
+    /// moves on, so an owner can tell whether anything happened since.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The selection from `anchor` to the cursor at `head`.
+    fn set_selection(&mut self, anchor: usize, head: usize) {
+        if (self.anchor, self.head) != (anchor, head) {
+            (self.anchor, self.head) = (anchor, head);
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     pub fn select_all(&mut self) {
-        self.anchor = 0;
-        self.head = self.text.len();
+        self.set_selection(0, self.text.len());
     }
 
     /// Sets the selection; `reversed` puts the cursor at its start.
     pub fn select(&mut self, range: Range<usize>, reversed: bool) {
         let start = self.clamp(range.start);
         let end = self.clamp(range.end).max(start);
-        (self.anchor, self.head) = if reversed { (end, start) } else { (start, end) };
+        let (anchor, head) = if reversed { (end, start) } else { (start, end) };
+        self.set_selection(anchor, head);
     }
 
     /// Moves the cursor to `offset`, extending the selection when `extend`.
     pub fn move_to(&mut self, offset: usize, extend: bool) {
-        self.head = self.clamp(offset);
-        if !extend {
-            self.anchor = self.head;
+        let head = self.clamp(offset);
+        self.set_selection(if extend { self.anchor } else { head }, head);
+    }
+
+    // ---- inline tokens (gap G37) ----
+
+    /// The tokens in the text, in order, each with its [`TOKEN_CHAR`]'s
+    /// offset.
+    pub fn tokens(&self) -> impl Iterator<Item = (usize, &InlineToken)> {
+        self.text.match_indices(TOKEN_CHAR).map(|(at, _)| at).zip(&self.tokens)
+    }
+
+    /// Where token `id` is.
+    fn token_range(&self, id: u64) -> Option<Range<usize>> {
+        self.tokens().find(|(_, token)| token.id == id).map(|(at, _)| at..at + TOKEN.len())
+    }
+
+    /// Puts `token` at the cursor in place of the selection, the cursor
+    /// after it. A composition ends first, its text staying. A one-line
+    /// state takes none.
+    pub fn insert_token(&mut self, token: InlineToken) {
+        if self.lines == Lines::One {
+            return;
         }
+        self.marked = None;
+        self.put(self.selection(), TOKEN, vec![token]);
+    }
+
+    /// Takes token `id` out from the owner, the cursor, the selection and a
+    /// composition staying on the text they were on. Whether it was there;
+    /// it isn't in [`EditState::take_removed`], since the owner knows.
+    pub fn remove_token(&mut self, id: u64) -> bool {
+        let Some(range) = self.token_range(id) else { return false };
+        self.splice(range, "");
+        self.removed.retain(|removed| *removed != id);
+        true
+    }
+
+    /// Token `id` becomes `text`, the cursor after it. Whether it was there;
+    /// it isn't in [`EditState::take_removed`], since the owner knows.
+    pub fn replace_token(&mut self, id: u64, text: &str) -> bool {
+        let Some(range) = self.token_range(id) else { return false };
+        self.replace(range, text);
+        self.removed.retain(|removed| *removed != id);
+        true
+    }
+
+    /// The tokens that edits took out since this was last asked, in the
+    /// order they went.
+    pub fn take_removed(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.removed)
+    }
+
+    /// `range` of the text with each token's label in its place: what copy
+    /// gives, and what assistive technology reads.
+    pub fn labelled(&self, range: Range<usize>) -> String {
+        let mut labels = self.tokens().filter(|(at, _)| range.contains(at)).map(|(_, token)| token.label.as_ref());
+        let mut labelled = String::with_capacity(range.len());
+        for piece in self.text[range.clone()].split_inclusive(TOKEN_CHAR) {
+            match piece.strip_suffix(TOKEN_CHAR) {
+                Some(before) => {
+                    labelled.push_str(before);
+                    labelled.push_str(labels.next().unwrap_or(TOKEN));
+                }
+                None => labelled.push_str(piece),
+            }
+        }
+        labelled
+    }
+
+    /// Replaces `range` with `new`, which holds one [`TOKEN_CHAR`] for each
+    /// of `tokens`: the one place the text changes, so the tokens always
+    /// follow it.
+    fn swap(&mut self, range: Range<usize>, new: &str, tokens: Vec<InlineToken>) {
+        if !self.tokens.is_empty() || !tokens.is_empty() {
+            let count = |text: &str| text.matches(TOKEN_CHAR).count();
+            let from = count(&self.text[..range.start]).min(self.tokens.len());
+            let to = (from + count(&self.text[range.clone()])).min(self.tokens.len());
+            self.removed.extend(self.tokens.splice(from..to, tokens).map(|token| token.id));
+        }
+        self.text.replace_range(range, new);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn clamp(&self, offset: usize) -> usize {
@@ -248,10 +371,14 @@ impl EditState {
         self.text[offset..].chars().next().map_or(offset, |c| offset + c.len_utf8())
     }
 
-    /// The start of the word before `offset` (skipping separators first).
+    /// The start of the word before `offset` (skipping separators first). A
+    /// token is a word of its own.
     fn prev_word(&self, offset: usize) -> usize {
         let mut chars = self.text[..offset].char_indices().rev().peekable();
-        while chars.next_if(|(_, c)| !is_word_char(*c)).is_some() {}
+        while chars.next_if(|(_, c)| !is_word_char(*c) && *c != TOKEN_CHAR).is_some() {}
+        if let Some((ix, _)) = chars.next_if(|(_, c)| *c == TOKEN_CHAR) {
+            return ix;
+        }
         let mut start = chars.peek().map_or(0, |(ix, c)| ix + c.len_utf8());
         while let Some((ix, _)) = chars.next_if(|(_, c)| is_word_char(*c)) {
             start = ix;
@@ -259,11 +386,15 @@ impl EditState {
         start
     }
 
-    /// The end of the word after `offset` (skipping separators first).
+    /// The end of the word after `offset` (skipping separators first). A
+    /// token is a word of its own.
     fn next_word(&self, offset: usize) -> usize {
         let rest = &self.text[offset..];
         let mut chars = rest.char_indices().peekable();
-        while chars.next_if(|(_, c)| !is_word_char(*c)).is_some() {}
+        while chars.next_if(|(_, c)| !is_word_char(*c) && *c != TOKEN_CHAR).is_some() {}
+        if let Some((ix, c)) = chars.next_if(|(_, c)| *c == TOKEN_CHAR) {
+            return offset + ix + c.len_utf8();
+        }
         while chars.next_if(|(_, c)| is_word_char(*c)).is_some() {}
         offset + chars.peek().map_or(rest.len(), |(ix, _)| *ix)
     }
@@ -291,7 +422,39 @@ impl EditState {
         let start = self.clamp(range.start);
         let range = start..self.clamp(range.end).max(start);
         let new = self.fit(&range, &new).to_string();
-        self.text.replace_range(range.clone(), &new);
+        self.put(range, &new, Vec::new());
+    }
+
+    /// The owner's edit: `range` becomes `new`, the cursor after what
+    /// changed. What `new` repeats of the start and the end of `range` stays
+    /// as it was, its tokens included, so an owner can rewrite text around a
+    /// token (a completed word) without losing it. Between them, a `new` with
+    /// as many token characters as there were tokens gives each back (a list
+    /// numbered again); with any other number they go, as in any edit.
+    pub fn rewrite(&mut self, range: Range<usize>, new: &str) {
+        let start = self.clamp(range.start);
+        let old = &self.text[start..self.clamp(range.end).max(start)];
+        let same = |pairs: &mut dyn Iterator<Item = (char, char)>| -> usize {
+            pairs.take_while(|(old, new)| old == new).map(|(c, _)| c.len_utf8()).sum()
+        };
+        let head = same(&mut old.chars().zip(new.chars()));
+        let tail = same(&mut old[head..].chars().rev().zip(new[head..].chars().rev()));
+        let range = start + head..start + old.len() - tail;
+        let new = &new[head..new.len() - tail];
+        let held: Vec<InlineToken> =
+            self.tokens().filter(|(at, _)| range.contains(at)).map(|(_, token)| token.clone()).collect();
+        if held.is_empty() || new.matches(TOKEN_CHAR).count() != held.len() {
+            return self.replace(range, new);
+        }
+        let texts: Vec<String> = new.split(TOKEN_CHAR).map(|text| self.lines.normalize(text)).collect();
+        let kept: Vec<u64> = held.iter().map(|token| token.id).collect();
+        self.put(range, &texts.join(TOKEN), held);
+        self.removed.retain(|removed| !kept.contains(removed));
+    }
+
+    /// Replaces `range` with `new`, as it is, and puts the cursor after it.
+    fn put(&mut self, range: Range<usize>, new: &str, tokens: Vec<InlineToken>) {
+        self.swap(range.clone(), new, tokens);
         self.handed = self.handed.take().and_then(|handed| {
             if range.start >= handed.end {
                 Some(handed)
@@ -334,7 +497,7 @@ impl EditState {
     /// offset past `range` moves with its text, one inside it goes to its
     /// start.
     fn splice(&mut self, range: Range<usize>, new: &str) {
-        self.text.replace_range(range.clone(), new);
+        self.swap(range.clone(), new, Vec::new());
         let moved = |at: usize| {
             if at >= range.end {
                 at - range.len() + new.len()
@@ -437,11 +600,20 @@ impl EditState {
         self.delete_to(|s| s.prev_word(s.head));
     }
 
-    /// Double-click: selects the word (or run of separators) at `offset`.
+    /// Double-click: selects the word (or run of separators) at `offset`. A
+    /// token is selected by itself, also from its end, where a press on its
+    /// second half lands, unless a word starts there.
     pub fn select_word_at(&mut self, offset: usize) {
         let offset = self.clamp(offset);
         if self.text.is_empty() {
             return;
+        }
+        let (before, after) = self.text.split_at(offset);
+        if after.starts_with(TOKEN_CHAR) {
+            return self.select(offset..offset + TOKEN.len(), false);
+        }
+        if before.ends_with(TOKEN_CHAR) && !after.starts_with(is_word_char) {
+            return self.select(offset - TOKEN.len()..offset, false);
         }
         let word = word_bounds(&self.text, offset);
         self.select(word, false);
@@ -473,10 +645,27 @@ impl EditState {
         a.min(b)..a.max(b)
     }
 
-    /// Debug description for `--dump-screen-after`.
+    /// Debug description for `--dump-screen-after`: each inline token shows
+    /// as its label in double brackets (`[[pasted text · 300 lines]]`); the
+    /// cursor and selection are byte offsets in the text as held, a token's
+    /// character three bytes.
     pub fn describe(&self) -> String {
         let sel = self.selection();
-        format!("text={:?} cursor={} selection={}..{}", self.text, self.head, sel.start, sel.end)
+        let mut labels = self.tokens().map(|(_, token)| token.label.as_ref());
+        let mut shown = String::with_capacity(self.text.len());
+        for piece in self.text.split_inclusive(TOKEN_CHAR) {
+            match piece.strip_suffix(TOKEN_CHAR) {
+                Some(before) => {
+                    shown.push_str(before);
+                    match labels.next() {
+                        Some(label) => shown.push_str(&format!("[[{label}]]")),
+                        None => shown.push(TOKEN_CHAR),
+                    }
+                }
+                None => shown.push_str(piece),
+            }
+        }
+        format!("text={shown:?} cursor={} selection={}..{}", self.head, sel.start, sel.end)
     }
 }
 
@@ -1895,6 +2084,15 @@ mod tests {
         assert_eq!(s.describe(), "text=\"split\" cursor=4 selection=4..4");
     }
 
+    /// A token shows as its label in double brackets; the offsets stay the
+    /// text's.
+    #[test]
+    fn describe_names_each_token() {
+        let mut s = EditState::multiline("look at ");
+        s.insert_token(InlineToken { id: 1, label: "pasted text · 300 lines".into() });
+        assert_eq!(s.describe(), "text=\"look at [[pasted text · 300 lines]]\" cursor=11 selection=11..11");
+    }
+
     /// b43 #2: the placeholder shows only for no text and no composition,
     /// and the text's runs underline the composition alone, with no empty
     /// run.
@@ -1996,6 +2194,237 @@ mod tests {
         empty.hand_over();
         empty.insert("typed");
         assert!(!empty.take_handed());
+    }
+
+    // ---- inline tokens (OpenSpec change `agents-prompt-paste-attachment`) ----
+
+    /// Token `id`, labelled `[id]`.
+    fn token(id: u64) -> InlineToken {
+        InlineToken { id, label: format!("[{id}]").into() }
+    }
+
+    /// A text area's text written with a digit for each token.
+    fn with_tokens(text: &str) -> EditState {
+        let mut s = EditState::multiline("");
+        for c in text.chars() {
+            match c.to_digit(10) {
+                Some(id) => s.insert_token(token(id.into())),
+                None => s.insert(&c.to_string()),
+            }
+        }
+        s
+    }
+
+    /// The state's text written so.
+    fn shown(s: &EditState) -> String {
+        let mut ids = s.tokens().map(|(_, token)| token.id.to_string());
+        let text = s.text().split_inclusive(TOKEN_CHAR).map(|piece| match piece.strip_suffix(TOKEN_CHAR) {
+            Some(before) => format!("{before}{}", ids.next().expect("a token for each character")),
+            None => piece.to_string(),
+        });
+        let text = text.collect();
+        assert_eq!(ids.next(), None, "a character for each token");
+        text
+    }
+
+    #[test]
+    fn a_token_goes_in_at_the_cursor_and_over_a_selection() {
+        let mut s = EditState::multiline("look at  and");
+        s.select(8..8, false);
+        s.insert_token(token(1));
+        assert_eq!((shown(&s).as_str(), s.cursor()), ("look at 1 and", 11));
+        assert_eq!(s.tokens().map(|(at, token)| (at, token.id)).collect::<Vec<_>>(), [(8, 1)]);
+        s.select(0..8, true);
+        s.insert_token(token(2));
+        assert_eq!((shown(&s).as_str(), s.selection()), ("21 and", 3..3));
+        assert!(s.take_removed().is_empty());
+        // A one-line state takes none.
+        let mut one = EditState::new("a");
+        one.insert_token(token(1));
+        assert_eq!((one.text(), one.tokens().count()), ("a", 0));
+    }
+
+    /// The spec's "Moving past a token", by character and by word.
+    #[test]
+    fn the_cursor_passes_a_token_in_one_step() {
+        let mut s = with_tokens("a1b");
+        let mut at = |motion| {
+            s.motion(motion, false);
+            s.cursor()
+        };
+        assert_eq!([at(Motion::Left), at(Motion::Left), at(Motion::Left)], [4, 1, 0]);
+        assert_eq!([at(Motion::Right), at(Motion::Right), at(Motion::Right)], [1, 4, 5]);
+        // `foo 1 bar`: foo is 0..3, the token 4..7, bar 8..11.
+        let mut s = with_tokens("foo 1 bar");
+        let mut at = |motion| {
+            s.motion(motion, false);
+            s.cursor()
+        };
+        assert_eq!([at(Motion::WordLeft), at(Motion::WordLeft), at(Motion::WordLeft)], [8, 4, 0]);
+        assert_eq!([at(Motion::WordRight), at(Motion::WordRight), at(Motion::WordRight)], [3, 7, 11]);
+    }
+
+    /// The spec's "Backspace over a token", and delete, delete word and a
+    /// double click, each of which takes the token alone.
+    #[test]
+    fn deleting_over_a_token_removes_it_and_says_so() {
+        type Edit = fn(&mut EditState);
+        let cases: [(usize, Edit, &str); 4] = [
+            (7, EditState::backspace, "foo  bar"),
+            (4, EditState::delete, "foo  bar"),
+            (7, EditState::delete_word_back, "foo  bar"),
+            (4, EditState::backspace, "foo1 bar"),
+        ];
+        for (at, edit, left) in cases {
+            let mut s = with_tokens("foo 1 bar");
+            s.move_to(at, false);
+            edit(&mut s);
+            assert_eq!(shown(&s), left);
+            assert_eq!(s.take_removed(), if left.contains('1') { vec![] } else { vec![1] });
+            assert!(s.take_removed().is_empty(), "said once");
+        }
+        let mut s = with_tokens("foo 1 bar");
+        for at in [4, 7] {
+            s.select_word_at(at);
+            assert_eq!(s.selection(), 4..7, "from {at}");
+        }
+        let mut s = with_tokens("1foo");
+        s.select_word_at(3);
+        assert_eq!(s.selection(), 3..6, "the word that starts there");
+    }
+
+    /// The spec's "A selection holding two tokens": typed over, cut and
+    /// pasted over; the tokens left keep their order.
+    #[test]
+    fn a_selection_over_tokens_removes_them_together() {
+        for (new, left) in [("x", "1ax4"), ("", "1a4"), ("p\r\nq", "1ap\nq4")] {
+            let mut s = with_tokens("1a2b3c4");
+            s.select(4..12, false);
+            assert_eq!(s.labelled(s.selection()), "[2]b[3]c");
+            s.insert(new);
+            assert_eq!((shown(&s).as_str(), s.take_removed()), (left, vec![2, 3]));
+        }
+        let mut s = with_tokens("1a2");
+        s.select_all();
+        s.insert_token(token(3));
+        assert_eq!((shown(&s).as_str(), s.take_removed()), ("3", vec![1, 2]));
+        s.set_text("new");
+        assert_eq!((shown(&s).as_str(), s.take_removed()), ("new", vec![3]));
+    }
+
+    /// Edits before, between and after tokens leave each its own.
+    #[test]
+    fn tokens_keep_their_order_as_the_text_around_them_changes() {
+        let mut s = with_tokens("1b2");
+        s.replace(0..0, "é ");
+        s.replace(6..7, "new");
+        s.put_before("one\n");
+        s.move_to(s.text().len(), false);
+        s.insert_token(token(3));
+        s.insert(" end");
+        assert_eq!(shown(&s), "one\né 1new23 end");
+        assert_eq!(s.labelled(0..s.text().len()), "one\né [1]new[2][3] end");
+        assert!(s.take_removed().is_empty());
+    }
+
+    /// Only the owner makes a token: the character typed, pasted, composed
+    /// or set is U+FFFD.
+    #[test]
+    fn text_never_makes_a_token() {
+        let mut s = EditState::multiline("a\u{FFFC}");
+        s.insert("b\u{FFFC}");
+        s.replace_and_mark(None, "\u{FFFC}", None);
+        s.unmark();
+        s.put_before("\u{FFFC}");
+        assert_eq!((s.text(), s.tokens().count()), ("\u{FFFD}a\u{FFFD}b\u{FFFD}\u{FFFD}", 0));
+        s.set_text("\u{FFFC}");
+        assert_eq!(s.text(), "\u{FFFD}");
+        let mut s = with_tokens("1");
+        s.replace_token(1, "x\u{FFFC}");
+        assert_eq!((s.text(), s.tokens().count()), ("x\u{FFFD}", 0));
+        assert_eq!(many_lines("\u{FFFC}\r\n"), "\u{FFFD}\n");
+    }
+
+    /// The spec's "Replaced with text", and a token its owner takes out:
+    /// neither is said, since the owner did it.
+    #[test]
+    fn the_owner_replaces_and_removes_a_token_by_its_id() {
+        let mut s = with_tokens("a1b2");
+        assert!(s.replace_token(1, "one\r\ntwo"));
+        assert_eq!((shown(&s).as_str(), s.cursor()), ("aone\ntwob2", 8));
+        assert!(!s.replace_token(1, "again") && !s.remove_token(1));
+        s.select(0..1, true);
+        assert!(s.remove_token(2));
+        assert_eq!((shown(&s).as_str(), s.selection(), s.reversed()), ("aone\ntwob", 0..1, true));
+        assert!(s.take_removed().is_empty());
+    }
+
+    /// A composition ends as a token goes in, its text staying before it.
+    #[test]
+    fn a_token_ends_a_composition() {
+        let mut s = EditState::multiline("ab");
+        s.select(1..1, false);
+        s.replace_and_mark(None, "か", None);
+        s.insert_token(token(1));
+        assert_eq!((shown(&s).as_str(), s.marked(), s.cursor()), ("aか1b", None, 7));
+        // One it is around goes on composing when the owner takes it out.
+        s.move_to(s.text().len(), false);
+        s.replace_and_mark(None, "k", None);
+        assert!(s.remove_token(1));
+        assert_eq!((shown(&s).as_str(), s.marked()), ("aかbk", Some(5..6)));
+    }
+
+    /// The owner's rewriting keeps the tokens it doesn't touch, and what is
+    /// handed over stays handed over.
+    #[test]
+    fn a_rewriting_keeps_the_tokens_around_what_changed() {
+        let mut s = with_tokens("1 see @sr 2");
+        let text = s.text().replace("@sr", "@src/main.rs ");
+        s.rewrite(0..s.text().len(), &text);
+        assert_eq!((shown(&s).as_str(), s.take_removed()), ("1 see @src/main.rs  2", vec![]));
+        assert_eq!(s.cursor(), 21, "after what changed");
+        // Changes on both sides of tokens: a list numbered again.
+        let mut s = with_tokens("a. 1\nb. 2\nc");
+        let text = s.text().replace("a. ", "x. ").replace("b. ", "y. ").replace("\nc", "\nz\r\n");
+        s.rewrite(0..s.text().len(), &text);
+        assert_eq!((shown(&s).as_str(), s.take_removed()), ("x. 1\ny. 2\nz\n", vec![]));
+        // Another number of them: they go, and the character given is text.
+        s.rewrite(0..s.text().len(), "x\u{FFFC}y");
+        assert_eq!((s.take_removed(), s.text()), (vec![1, 2], "x\u{FFFD}y"));
+        let mut s = with_tokens("a1");
+        s.hand_over();
+        s.insert(" /mo");
+        let text = s.text().replace("/mo", "/model ");
+        s.rewrite(0..s.text().len(), &text);
+        assert!(s.take_handed());
+        assert_eq!((s.take_removed(), s.text()), (vec![1], " /model "));
+    }
+
+    /// The count moves on with the text, the selection and the cursor, and
+    /// with nothing else.
+    #[test]
+    fn the_revision_follows_the_text_and_the_cursor() {
+        type Step = fn(&mut EditState);
+        let steps: [(Step, bool); 12] = [
+            (|s| s.insert("x"), true),
+            (|s| s.motion(Motion::Left, false), true),
+            (|s| s.motion(Motion::Left, true), true),
+            (|s| s.motion(Motion::Home, false), true),
+            (|s| s.motion(Motion::Home, false), false),
+            (EditState::select_all, true),
+            (EditState::select_all, false),
+            (|s| s.insert_token(token(9)), true),
+            (|s| s.put_before("y"), true),
+            (|s| assert!(s.remove_token(9)), true),
+            (EditState::hand_over, false),
+            (|s| s.set_text("z"), true),
+        ];
+        let mut s = with_tokens("a1");
+        for (ix, (step, moves)) in steps.into_iter().enumerate() {
+            let before = s.revision();
+            step(&mut s);
+            assert_eq!(s.revision() != before, moves, "step {ix}");
+        }
     }
 
     #[test]

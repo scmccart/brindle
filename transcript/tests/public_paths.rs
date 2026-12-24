@@ -15,6 +15,10 @@ use brindle_transcript::{
     SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ToolItem, ToolKind, ToolStatus,
     Transcript, TurnState, Window, chunks, clean, cleaned_len, escaped_len, item_pieces,
 };
+// A prompt's bound and its attachments' places (OpenSpec change
+// `agents-prompt-paste-attachment`).
+#[allow(unused_imports)]
+use brindle_transcript::{BadPlace, MAX_PROMPT, clean_placed, is_place};
 // AIR's records (OpenSpec change `agents-air-extensions`).
 #[allow(unused_imports)]
 use brindle_transcript::{

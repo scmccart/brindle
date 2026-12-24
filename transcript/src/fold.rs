@@ -1753,6 +1753,30 @@ mod tests {
         }
     }
 
+    /// OpenSpec change `agents-prompt-paste-attachment`, task 1.3: a user
+    /// entry keeps its attachments' places while its text arrives in
+    /// pieces, a place past the first piece included, and the replay gives
+    /// both back.
+    #[test]
+    fn a_placed_prompt_folds_across_its_pieces() {
+        let (before, after) = ("é".repeat(TEXT_CHUNK / 2), " and fix it".repeat(TEXT_CHUNK / 8));
+        let text = format!("{before}{after}");
+        let link = |at| Attachment::Link { path: "a.rs".into(), name: "a.rs".into(), at };
+        let attachments = vec![link(Some(before.len() as u64)), link(Some(text.len() as u64)), link(None)];
+        let entry = Entry::User { text: text.clone(), attachments: attachments.clone(), point: None, steered: false };
+        let log = fold(&[added(1, entry.clone())]).unwrap();
+        let replay = log.replay();
+        assert!(replay.iter().filter(|event| matches!(event, Event::Appended { .. })).count() > 1);
+        let Some(Event::Added { entry: Entry::User { text: first, attachments: sent, .. }, .. }) = replay
+            .iter()
+            .find(|event| matches!(event, Event::Added { .. }))
+        else {
+            panic!("no user entry");
+        };
+        assert!(first.len() < text.len() && *sent == attachments);
+        assert_eq!(fold(&replay).unwrap().entry(EntryId(1)), Some(&entry));
+    }
+
     #[test]
     fn the_slot_doesnt_change_the_activity() {
         for slot in [

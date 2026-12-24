@@ -599,14 +599,44 @@ fn images() -> Vec<Attachment> {
             name: format!("shot.{}", kind.name()),
             kind,
             bytes: 204_800 * id,
+            at: None,
         })
         .collect();
     images.push(Attachment::Text {
         id: AttachmentId(5),
         name: "build log".into(),
         bytes: 3 * 1024 * 1024,
+        at: None,
     });
     images
+}
+
+/// `look at  and fix it` and its attachments: a pasted text placed at byte
+/// 8, and one of each other kind, the link placed at the text's end.
+fn placed() -> (String, Vec<Attachment>) {
+    let text = "look at  and fix it".to_string();
+    let end = text.len() as u64;
+    let attachments = vec![
+        Attachment::Text {
+            id: AttachmentId(1),
+            name: "pasted text".into(),
+            bytes: 21_504,
+            at: Some(8),
+        },
+        Attachment::Link {
+            path: "src/main.rs".into(),
+            name: "main.rs".into(),
+            at: Some(end),
+        },
+        Attachment::Image {
+            id: AttachmentId(2),
+            name: "shot.png".into(),
+            kind: ImageType::Png,
+            bytes: 204_800,
+            at: None,
+        },
+    ];
+    (text, attachments)
 }
 
 /// A kept text and a link, in that order.
@@ -616,10 +646,12 @@ fn attachments() -> Vec<Attachment> {
             id: AttachmentId(1),
             name: "cargo test".into(),
             bytes: 262_144,
+            at: None,
         },
         Attachment::Link {
             path: "src/main.rs".into(),
             name: "main.rs".into(),
+            at: None,
         },
     ]
 }
@@ -965,6 +997,50 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 slot: Slot::Waiting {
                     text: "and this one?".into(),
                     attachments: images(),
+                },
+            },
+        ),
+        // OpenSpec change `agents-prompt-paste-attachment`: attachments with
+        // a place in the text, in an entry and in each slot that holds a
+        // prompt.
+        (
+            "added-user-placed",
+            added(
+                1,
+                Entry::User {
+                    text: placed().0,
+                    attachments: placed().1,
+                    point: None,
+                    steered: false,
+                },
+            ),
+        ),
+        (
+            "queue-waiting-placed",
+            Event::Queue {
+                slot: Slot::Waiting {
+                    text: placed().0,
+                    attachments: placed().1,
+                },
+            },
+        ),
+        (
+            "queue-held-placed",
+            Event::Queue {
+                slot: Slot::Held {
+                    text: placed().0,
+                    reason: HoldReason::Cancelled,
+                    attachments: placed().1,
+                },
+            },
+        ),
+        (
+            "queue-sending-placed",
+            Event::Queue {
+                slot: Slot::Sending {
+                    text: placed().0,
+                    attachments: placed().1,
+                    how: SendingHow::Stopping,
                 },
             },
         ),

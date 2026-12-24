@@ -348,7 +348,7 @@ impl<L: EventLoop> Core<L> {
         let uploads: Vec<u64> = attachments
             .iter()
             .filter_map(|attachment| match attachment {
-                PromptAttachment::Upload { upload } => Some(*upload),
+                PromptAttachment::Upload { upload, .. } => Some(*upload),
                 PromptAttachment::Link { .. } => None,
             })
             .collect();
@@ -362,10 +362,10 @@ impl<L: EventLoop> Core<L> {
         let attachments: Vec<Attachment> = attachments
             .into_iter()
             .filter_map(|attachment| match attachment {
-                PromptAttachment::Link { path, name } => Some(Attachment::Link { path, name }),
-                PromptAttachment::Upload { .. } => taken
+                PromptAttachment::Link { path, name, at } => Some(Attachment::Link { path, name, at }),
+                PromptAttachment::Upload { at, .. } => taken
                     .next()
-                    .map(|upload| upload.kind.attachment(upload.id, upload.name, upload.bytes)),
+                    .map(|upload| upload.kind.attachment(upload.id, upload.name, upload.bytes).placed(at)),
             })
             .collect();
         self.read_kept(id, &attachments);

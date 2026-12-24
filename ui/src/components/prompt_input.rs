@@ -915,14 +915,11 @@ impl PromptInput {
         cx.notify();
     }
 
-    /// Replaces the draft with the cursor at byte `cursor` (an owner's
-    /// suggestion written in).
+    /// Rewrites the draft with the cursor at byte `cursor` (an owner's
+    /// suggestion written in): what `text` repeats of it stays, inline
+    /// tokens included ([`TextArea::rewrite`]).
     pub fn set_text_at(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
-        let cursor = cursor.min(text.len());
-        self.area.update(cx, |area, cx| {
-            area.set_text(text, cx);
-            area.select(cursor..cursor, cx);
-        });
+        self.area.update(cx, |area, cx| area.rewrite(text, cursor, cx));
         cx.notify();
     }
 
@@ -2545,6 +2542,39 @@ mod tests {
         assert_eq!(*changes.borrow(), 4, "one replacement");
         assert_eq!(asked.borrow().last().cloned(), Some((LineKey::Enter, "- a".to_string(), 3..3)));
         assert!(take(&events).is_empty(), "nothing is submitted");
+    }
+
+    /// A completion written in and an owner's edit of a line keep the inline
+    /// tokens around what they change, those within the text they were given
+    /// back too (OpenSpec change `agents-prompt-paste-attachment`); a draft
+    /// of a token alone can be submitted.
+    #[test]
+    fn a_completion_and_a_line_edit_keep_the_tokens() {
+        let (_, input, events, cx) = host();
+        let area = input.read_with(cx, |input, _| input.area().clone());
+        let put = |id, cx: &mut VisualTestContext| {
+            let token = crate::InlineToken { id, label: "pasted text".into() };
+            assert!(cx.update(|_, cx| area.update(cx, |area, cx| area.insert_token(token, cx))));
+        };
+        let ids = |cx: &mut VisualTestContext| -> Vec<u64> {
+            area.read_with(cx, |area, _| area.tokens().map(|(_, token)| token.id).collect())
+        };
+        put(1, cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(take(&events), [PromptInputEvent::Submit("\u{FFFC}".into())]);
+        cx.simulate_input(" and @ma");
+        put(2, cx);
+        let text = input.read_with(cx, |input, cx| input.text(cx).replace("@ma", "src/main.rs "));
+        update(&input, cx, |input, cx| input.set_text_at(&text, 20, cx));
+        assert_eq!(text_and_selection(&input, cx), ("\u{FFFC} and src/main.rs \u{FFFC}".to_string(), 20..20));
+        assert_eq!(ids(cx), [1, 2]);
+        // The whole line given back with a marker before it, as an indent.
+        let _ = answering(&input, cx, |_, text| {
+            Some(LineEdit { range: 0..text.len(), text: format!("- {text}"), cursor: 2 })
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text_and_selection(&input, cx), ("- \u{FFFC} and src/main.rs \u{FFFC}".to_string(), 2..2));
+        assert_eq!(ids(cx), [1, 2]);
     }
 
     /// An owner that answers `None` leaves each key to what it does with no

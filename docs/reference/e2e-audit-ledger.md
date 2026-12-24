@@ -293,6 +293,16 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: f48678513920
 
+### agent-paste-attach
+- Asserts: a shell tab's 301 lines of output copied (`copy_last_output`) and pasted after `look at ` into the agent zone's prompt leave the marker `pasted text · 301 lines` and a draft line `kind=text name="pasted text" bytes=1098 lines=301 at=8`; sent with ` and fix it`, the entry is `user attachments=1 "look at  and fix it"` with its attached line at `at=8`, and the agent receives the blocks `text`, `resource`, `text` in that order; the same paste twice puts the 301 lines in the prompt and leaves no draft.
+- Verdict: KEEP
+- Why: the clipboard is the real one, read by another process (the shell tab's copy of its last output through the integration script) and pasted through the real paste action, and the agent's received blocks come from the real core and helper. Each half has a lower-tier test (`paste_plan`, `send_plan`, `agent::view::tests::paste`, the helper's `parts`), but not the join of the shell's copy, the window's paste and the blocks the agent receives.
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Confidence: medium
+- Hash: 079fe18efe05
+
 ### agent-image-restore
 - Asserts: quit with a sent image in the conversation and a waiting prompt's image; the relaunched zone shows the entry's image line (`name="one.png" bytes=2048 state=closed`) and the waiting prompt, both files are still kept with their hashes, and one prompt was sent.
 - Verdict: KEEP
@@ -1330,3 +1340,12 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 0ad2e0633b39
 
+### windows-agent-paste-attach
+- Asserts: `agent-paste-attach` with PowerShell: `1..300` and a line after it, copied from the shell tab as the output of its last command, pasted after `look at ` into the agent's prompt, sent, and pasted twice to insert the lines. The size isn't checked (the console's line ends).
+- Verdict: KEEP
+- Why: the same join as `agent-paste-attach` on Windows: PowerShell's script marks the output the paste copies, and the system clipboard and its line ends are the platform's.
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Confidence: medium
+- Hash: 4a031eab65a4

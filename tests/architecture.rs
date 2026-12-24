@@ -4550,6 +4550,7 @@ const REFERENCE_VARIANTS: &[(&str, &[&str])] = &[
     ("FooterTone", &["Default"]),
     ("MarkerVariant", &["Default", "Separator"]),
     ("AttachmentState", &["Done", "Uploading", "Error"]),
+    ("AttachmentSize", &["Default", "Sm", "Xs"]),
     ("CodeLineVariant", &["Default", "Added", "Removed"]),
     ("SidebarSide", &["Left", "Right"]),
     ("SidebarVariant", &["Sidebar", "Floating", "Inset"]),

@@ -18,7 +18,7 @@ fn sent(f: &mut Fixture, text: &str, attachments: Vec<Attachment>) {
 }
 
 fn kept(name: &str) -> Attachment {
-    Attachment::Text { id: AttachmentId(1), name: name.into(), bytes: 2 }
+    Attachment::Text { id: AttachmentId(1), name: name.into(), bytes: 2, at: None }
 }
 
 /// The bounds `name` painted at in a frame drawn now.
@@ -93,7 +93,7 @@ fn a_long_message_is_trimmed_and_opens_whole_in_the_sheet() {
     sent(&mut f, &text, vec![kept("out")]);
     let blocks = f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().blocks().to_vec());
     assert_eq!(blocks.len(), 1);
-    let BlockBody::UserText { text: shown, shown: UserShown::Trimmed { more_lines, .. }, attached } = &blocks[0].body else {
+    let BlockBody::UserText { text: shown, shown: UserShown::Trimmed { more_lines, .. }, attached, .. } = &blocks[0].body else {
         panic!("{:?}", blocks[0].body)
     };
     assert_eq!((shown.lines().count(), *more_lines, attached.len()), (200, 100, 1));

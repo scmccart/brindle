@@ -16,16 +16,23 @@
 //! inserts a line break. A lone line break or tab arriving as typed text (a
 //! key nothing bound) is dropped; pasted text keeps them.
 //!
+//! Brindle addition (G37, OpenSpec change `agents-prompt-paste-attachment`):
+//! its owner can put inline tokens in the text ([`TextArea::insert_token`]),
+//! each one unit for the cursor, a selection and deletion, drawn as an
+//! `Inline` [`Attachment`] that never splits across rows (`token_rows`). The
+//! owner is told the ids of the tokens an edit removed
+//! ([`TextAreaEvent::TokensRemoved`]).
+//!
 //! [`EditState`]: crate::text_input::EditState
 
 use std::ops::Range;
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, ContentMask, CursorStyle, Element, ElementId,
+    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Context, ContentMask, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId,
     InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Style, Styled, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WrappedLine, div, fill, point, px, relative, size,
+    UTF16Selection, UnderlineStyle, Window, div, fill, point, prelude::FluentBuilder as _, px, relative, size,
 };
 
 use crate::actions::{
@@ -38,8 +45,10 @@ use crate::actions::{
 use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::primitives::focus_visible::focus_from_pointer;
 use crate::text_input::{
-    EditState, Motion, Underline, Vertical, VerticalMotion, WrapMap, WrapRow, first_row_for_cursor, motion_vertical,
+    EditState, InlineToken, Motion, Underline, Vertical, VerticalMotion, WrapMap, WrapRow, first_row_for_cursor,
+    motion_vertical,
 };
+use crate::token_rows::{LaidLine, Piece, chip_box, lay_out, wrap_map};
 
 /// The rows a text area grows to before it scrolls, unless its owner sets
 /// another number.
@@ -50,8 +59,15 @@ pub const DEFAULT_MAX_LINES: usize = 8;
 pub(crate) const PLACEHOLDER_OPACITY: f32 = 0.45;
 
 pub enum TextAreaEvent {
-    /// The text changed through the user (typing, paste, deletion, IME).
+    /// The text changed through the user (typing, paste, deletion, IME), or
+    /// its owner put a token in, took one out or made one text.
     Changed,
+    /// These inline tokens are gone from the text, by their owner's ids: an
+    /// edit removed them (after its [`TextAreaEvent::Changed`]), or the owner
+    /// replaced or took out the text they were in. One the owner names
+    /// itself ([`TextArea::remove_token`], [`TextArea::replace_token`]) isn't
+    /// said.
+    TokensRemoved(Vec<u64>),
 }
 
 /// Whether text that arrived as typed input is a key nothing bound (enter
@@ -66,53 +82,8 @@ pub fn shown_rows(rows: usize, max_lines: usize) -> usize {
     rows.clamp(1, max_lines.max(1))
 }
 
-/// The rows of shaped lines as a [`WrapMap`]: each line of the text (its
-/// shaped glyphs and wrap boundaries), the text's lines in order with one
-/// line break between each.
-fn wrap_map(lines: &[WrappedLine]) -> WrapMap {
-    let mut rows = Vec::new();
-    let mut base = 0;
-    for line in lines {
-        let layout = &line.unwrapped_layout;
-        let glyphs: Vec<(usize, Pixels)> =
-            layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.index, glyph.position.x))).collect();
-        let glyph_at = |run_ix: usize, glyph_ix: usize| {
-            layout.runs.get(run_ix).and_then(|run| run.glyphs.get(glyph_ix)).map(|g| (g.index, g.position.x))
-        };
-        // Where each row starts, as (index in the line, x).
-        let mut starts = vec![(0, px(0.))];
-        starts.extend(line.wrap_boundaries.iter().filter_map(|b| glyph_at(b.run_ix, b.glyph_ix)));
-        // Every char boundary's x, in one pass over the glyphs.
-        let mut glyph = 0;
-        let bounds: Vec<(usize, Pixels)> = line
-            .text
-            .char_indices()
-            .map(|(ix, _)| ix)
-            .chain([line.text.len()])
-            .map(|ix| {
-                while glyphs.get(glyph).is_some_and(|(index, _)| *index < ix) {
-                    glyph += 1;
-                }
-                (ix, glyphs.get(glyph).map_or(layout.width, |(_, x)| *x))
-            })
-            .collect();
-        for (row, &(start, start_x)) in starts.iter().enumerate() {
-            let next = starts.get(row + 1).map(|(ix, _)| *ix);
-            let end = next.unwrap_or(line.text.len());
-            let stops = bounds
-                .iter()
-                .filter(|(ix, _)| (start..=end).contains(ix))
-                .map(|(ix, x)| (base + ix, f32::from(*x - start_x)))
-                .collect();
-            rows.push(WrapRow { start: base + start, end: base + end, wraps: next.is_some(), stops });
-        }
-        base += line.text.len() + 1;
-    }
-    WrapMap::new(rows)
-}
-
 /// The x of `offset` on `row`, from the row's start.
-fn x_in_row(row: &WrapRow, offset: usize) -> f32 {
+pub(crate) fn x_in_row(row: &WrapRow, offset: usize) -> f32 {
     let ix = row.stops.partition_point(|(stop, _)| *stop < offset);
     row.stops.get(ix).or(row.stops.last()).map_or(0., |(_, x)| *x)
 }
@@ -132,6 +103,8 @@ struct Painted {
 #[derive(Clone, PartialEq)]
 struct WrapKey {
     generation: u64,
+    /// Each token's natural width.
+    tokens: Vec<Pixels>,
     width: Pixels,
     font_size: Pixels,
     font: Font,
@@ -167,8 +140,8 @@ pub struct TextArea {
     ghost: Option<SharedString>,
 }
 
-/// A multi-line input's node: named by its owner, its value the text, the
-/// placeholder kept apart.
+/// A multi-line input's node: named by its owner, its value the text (each
+/// inline token's label in its place), the placeholder kept apart.
 pub fn text_area_semantics(name: Option<&SharedString>, text: &str, placeholder: &SharedString) -> Semantics {
     let placeholder = Some(placeholder.clone()).filter(|placeholder| !placeholder.is_empty());
     Semantics::new(Role::MultilineTextInput)
@@ -308,8 +281,52 @@ impl TextArea {
         self.read_only
     }
 
+    /// The text, a [`TOKEN_CHAR`](crate::text_input::TOKEN_CHAR) in each
+    /// inline token's place ([`TextArea::tokens`]).
     pub fn text(&self) -> &str {
         self.state.text()
+    }
+
+    /// The inline tokens in the text (gap G37), in order, each with its
+    /// character's offset.
+    pub fn tokens(&self) -> impl Iterator<Item = (usize, &InlineToken)> {
+        self.state.tokens()
+    }
+
+    /// A count that every change of the text, the selection or the cursor
+    /// moves on: the same count as before means nothing happened to the area
+    /// since.
+    pub fn revision(&self) -> u64 {
+        self.state.revision()
+    }
+
+    /// Puts `token` at the cursor in place of the selection, the cursor
+    /// after it, as one edit. Whether it went in: a read-only area is left
+    /// alone.
+    pub fn insert_token(&mut self, token: InlineToken, cx: &mut Context<Self>) -> bool {
+        self.edit(cx, |s| s.insert_token(token));
+        !self.read_only
+    }
+
+    /// Takes token `id` out, what the person is doing around it left as it
+    /// is, in a read-only area too: what it stood for is gone. Whether it
+    /// was there.
+    pub fn remove_token(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let there = self.state.remove_token(id);
+        if there {
+            self.changed_text();
+            cx.emit(TextAreaEvent::Changed);
+            cx.notify();
+        }
+        there
+    }
+
+    /// Token `id` becomes `text`, line breaks and tabs kept as in a paste,
+    /// the cursor after it. Whether it did: a read-only area is left alone.
+    pub fn replace_token(&mut self, id: u64, text: &str, cx: &mut Context<Self>) -> bool {
+        let mut there = false;
+        self.edit(cx, |s| there = s.replace_token(id, text));
+        there
     }
 
     pub fn cursor(&self) -> usize {
@@ -341,14 +358,27 @@ impl TextArea {
         self.painted.as_ref().map(|p| p.wrap.rows().len())
     }
 
-    /// Replaces the text from the owner, cursor at the end. This emits no
-    /// `Changed`.
+    /// Replaces the text from the owner, cursor at the end, its inline
+    /// tokens gone with it. This emits no `Changed`.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.state.text() != text {
             self.state.set_text(text);
             self.changed_text();
+            self.say_removed(cx);
             cx.notify();
         }
+    }
+
+    /// The owner's rewriting of the text (a completion written in), the
+    /// cursor at byte `cursor` of it. What it repeats of the text's start
+    /// and end stays as it was, inline tokens included
+    /// ([`EditState::rewrite`]). This emits no `Changed`.
+    pub fn rewrite(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
+        self.state.rewrite(0..self.state.text().len(), text);
+        self.state.move_to(cursor, false);
+        self.changed_text();
+        self.say_removed(cx);
+        cx.notify();
     }
 
     /// Remembers the text as handed on by the owner (a prompt it sent), for
@@ -364,6 +394,7 @@ impl TextArea {
     pub fn take_handed(&mut self, cx: &mut Context<Self>) {
         if self.state.take_handed() {
             self.changed_text();
+            self.say_removed(cx);
             cx.notify();
         }
     }
@@ -404,10 +435,12 @@ impl TextArea {
 
     /// Replaces `range` with `text` as one edit, as typing does (it emits
     /// `Changed`; a read-only area is left alone), and puts the cursor at
-    /// byte `cursor` of the result: an owner's edit of the text.
+    /// byte `cursor` of the result: an owner's edit of the text. What `text`
+    /// repeats of the range's start and end stays, inline tokens included
+    /// ([`EditState::rewrite`]).
     pub fn replace(&mut self, range: Range<usize>, text: &str, cursor: usize, cx: &mut Context<Self>) {
         self.edit(cx, |s| {
-            s.replace(range, text);
+            s.rewrite(range, text);
             s.move_to(cursor, false);
         });
     }
@@ -432,15 +465,26 @@ impl TextArea {
         if self.read_only {
             return;
         }
-        let old = self.state.text().to_string();
+        // A token's character is any token's, so their ids are compared too.
+        let held = |state: &EditState| (state.text().to_string(), state.tokens().map(|(_, t)| t.id).collect::<Vec<_>>());
+        let old = held(&self.state);
         f(&mut self.state);
         self.goal_x = None;
         self.follow_cursor = true;
-        if old != self.state.text() {
+        if old != held(&self.state) {
             self.changed_text();
             cx.emit(TextAreaEvent::Changed);
         }
+        self.say_removed(cx);
         cx.notify();
+    }
+
+    /// Tells the owner which tokens are gone, if any are.
+    fn say_removed(&mut self, cx: &mut Context<Self>) {
+        let removed = self.state.take_removed();
+        if !removed.is_empty() {
+            cx.emit(TextAreaEvent::TokensRemoved(removed));
+        }
     }
 
     fn motion(&mut self, motion: Motion, extend: bool, cx: &mut Context<Self>) {
@@ -576,15 +620,15 @@ impl TextArea {
     }
 
     fn copy(&mut self, _: &TextInputCopy, _: &mut Window, cx: &mut Context<Self>) {
-        let text = self.state.selected_text();
+        let text = self.state.labelled(self.state.selection());
         if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         } else if self.copy_passes_when_empty {
             cx.propagate();
         }
     }
     fn cut(&mut self, _: &TextInputCut, _: &mut Window, cx: &mut Context<Self>) {
-        let text = self.state.selected_text().to_string();
+        let text = self.state.labelled(self.state.selection());
         if !text.is_empty() && !self.read_only {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.edit(cx, |s| s.insert(""));
@@ -760,7 +804,7 @@ impl Render for TextArea {
             .id("ui-text-area")
             .semantics(&text_area_semantics(
                 self.name.as_ref(),
-                self.state.text(),
+                &self.state.labelled(0..self.state.text().len()),
                 self.ghost.as_ref().unwrap_or(&self.placeholder),
             ))
             .key_context("TextArea")
@@ -816,10 +860,22 @@ struct TextAreaElement {
 }
 
 struct Prepainted {
-    /// The shaped lines, each with the y its first row is drawn at.
-    lines: Vec<(WrappedLine, Pixels)>,
+    /// The laid out lines, each with the y its first row is drawn at.
+    lines: Vec<(LaidLine, Pixels)>,
+    /// The inline tokens on the shown rows.
+    tokens: Vec<AnyElement>,
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
+}
+
+/// An inline token as it is drawn: a compact attachment in the middle of a
+/// row `height` high, as wide as its label asks, or `width`.
+fn token_chip(token: &InlineToken, height: Pixels, width: Option<Pixels>, faded: bool) -> AnyElement {
+    let id = token.id;
+    chip_box(ElementId::NamedInteger("text-token".into(), id), token.label.clone(), height, width)
+        .debug_selector(move || format!("text-token-{id}"))
+        .when(faded, |d| d.opacity(0.5))
+        .into_any_element()
 }
 
 /// What the area shows (its text, else the placeholder) and the runs to
@@ -861,7 +917,8 @@ fn shown_text(area: &TextArea, window: &Window) -> (SharedString, Vec<TextRun>) 
 }
 
 impl Element for TextAreaElement {
-    type RequestLayoutState = ();
+    /// Each inline token's natural width.
+    type RequestLayoutState = Vec<Pixels>;
     type PrepaintState = Prepainted;
 
     fn id(&self) -> Option<ElementId> {
@@ -880,12 +937,18 @@ impl Element for TextAreaElement {
         _: Option<&gpui::InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, Vec<Pixels>) {
         let area = self.area.read(cx);
         let (text, runs) = shown_text(area, window);
         let max_lines = area.max_lines;
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
+        let chips: Vec<AnyElement> =
+            area.state.tokens().map(|(_, token)| token_chip(token, line_height, None, false)).collect();
+        let natural = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+        let tokens: Vec<Pixels> =
+            chips.into_iter().map(|mut chip| chip.layout_as_root(natural, window, cx).width.ceil()).collect();
+        let widths = tokens.clone();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
@@ -893,13 +956,10 @@ impl Element for TextAreaElement {
                 AvailableSpace::Definite(width) => Some(width),
                 AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
             });
-            let rows = window
-                .text_system()
-                .shape_text(text.clone(), font_size, &runs, width, None)
-                .map_or(1, |lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum());
+            let rows = lay_out(&text, &runs, &widths, font_size, width, window).iter().map(LaidLine::rows).sum();
             size(width.unwrap_or(px(0.)), line_height * shown_rows(rows, max_lines) as f32)
         });
-        (layout, ())
+        (layout, tokens)
     }
 
     fn prepaint(
@@ -907,7 +967,7 @@ impl Element for TextAreaElement {
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        tokens: &mut Vec<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) -> Prepainted {
@@ -918,14 +978,16 @@ impl Element for TextAreaElement {
         let line_height = window.line_height();
         let (text, runs) = shown_text(area, window);
         let placeholder = area.state.shows_placeholder();
-        let shaped: Vec<WrappedLine> = window
-            .text_system()
-            .shape_text(text, font_size, &runs, Some(bounds.size.width), None)
-            .map(|lines| lines.into_vec())
-            .unwrap_or_default();
+        let shaped = lay_out(&text, &runs, tokens, font_size, Some(bounds.size.width), window);
         // The rows of the text itself (an empty text's one row while the
         // placeholder shows), from the cache while nothing changed.
-        let key = WrapKey { generation: area.generation, width: bounds.size.width, font_size, font: style.font() };
+        let key = WrapKey {
+            generation: area.generation,
+            tokens: std::mem::take(tokens),
+            width: bounds.size.width,
+            font_size,
+            font: style.font(),
+        };
         let wrap = match &area.wrap_cache {
             Some((cached, wrap)) if *cached == key && !placeholder => wrap.clone(),
             _ if placeholder => WrapMap::new(vec![WrapRow { start: 0, end: 0, wraps: false, stops: vec![(0, 0.)] }]),
@@ -942,13 +1004,33 @@ impl Element for TextAreaElement {
         };
         let row_top = |row: usize| bounds.top() + line_height * (row as f32 - first_row as f32);
 
-        // Each shaped line's first row is where its rows start counting.
+        // Each laid out line's first row is where its rows start counting.
         let mut lines = Vec::with_capacity(shaped.len());
         let mut row = 0;
         for line in shaped {
-            let rows = line.wrap_boundaries().len() + 1;
+            let rows = line.rows();
             lines.push((line, row_top(row)));
             row += rows;
+        }
+        // The tokens on the rows the area shows, each where its row has it.
+        let held: Vec<&InlineToken> = area.state.tokens().map(|(_, token)| token).collect();
+        let mut chips = Vec::new();
+        for (line, top) in &lines {
+            let LaidLine::Tokens(_, rows) = line else { continue };
+            for (ix, row) in rows.iter().enumerate() {
+                let top = *top + line_height * ix as f32;
+                if top + line_height <= bounds.top() || top >= bounds.bottom() {
+                    continue;
+                }
+                for piece in &row.pieces {
+                    if let Piece::Token { x, ix, width } = piece
+                        && let Some(token) = held.get(*ix)
+                    {
+                        let chip = token_chip(token, line_height, Some(*width), area.read_only);
+                        chips.push((chip, point(bounds.left() + *x, top), *width));
+                    }
+                }
+            }
         }
 
         let selection = area.state.selection();
@@ -986,7 +1068,16 @@ impl Element for TextAreaElement {
             }
             area.painted = Some(Painted { wrap, bounds, line_height, first_row, visible });
         });
-        Prepainted { lines, selection: selection_quads, caret }
+        let tokens = window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            chips
+                .into_iter()
+                .map(|(mut chip, origin, width)| {
+                    chip.prepaint_as_root(origin, size(width.into(), line_height.into()), window, cx);
+                    chip
+                })
+                .collect()
+        });
+        Prepainted { lines, tokens, selection: selection_quads, caret }
     }
 
     fn paint(
@@ -994,7 +1085,7 @@ impl Element for TextAreaElement {
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        _: &mut Vec<Pixels>,
         prepainted: &mut Prepainted,
         window: &mut Window,
         cx: &mut App,
@@ -1008,12 +1099,30 @@ impl Element for TextAreaElement {
                 window.paint_quad(quad);
             }
             for (line, top) in &prepainted.lines {
-                let height = line_height * (line.wrap_boundaries().len() + 1) as f32;
+                let height = line_height * line.rows() as f32;
                 // Lines wholly outside the area paint nothing.
                 if *top + height < bounds.top() || *top > bounds.bottom() {
                     continue;
                 }
-                line.paint(point(bounds.left(), *top), line_height, TextAlign::Left, None, window, cx).ok();
+                let rows = match line {
+                    LaidLine::Text(line) => {
+                        line.paint(point(bounds.left(), *top), line_height, TextAlign::Left, None, window, cx).ok();
+                        continue;
+                    }
+                    LaidLine::Tokens(_, rows) => rows,
+                };
+                for (ix, row) in rows.iter().enumerate() {
+                    let top = *top + line_height * ix as f32;
+                    for piece in &row.pieces {
+                        // A token is painted after the texts.
+                        if let Piece::Text { x, line } = piece {
+                            line.paint(point(bounds.left() + *x, top), line_height, TextAlign::Left, None, window, cx).ok();
+                        }
+                    }
+                }
+            }
+            for token in &mut prepainted.tokens {
+                token.paint(window, cx);
             }
             if focused && let Some(caret) = prepainted.caret.take() {
                 window.paint_quad(caret);
@@ -1299,6 +1408,230 @@ mod tests {
         cx.simulate_keystrokes("backspace shift-enter left");
         assert_eq!(text(&area, cx), "ab");
         assert_eq!(area.read_with(cx, |area, _| area.cursor()), 1);
+    }
+
+    // ---- inline tokens (OpenSpec change `agents-prompt-paste-attachment`) ----
+
+    /// Puts token `id` at the cursor, labelled `label`, and draws it.
+    fn put_token(area: &Entity<TextArea>, id: u64, label: &str, cx: &mut VisualTestContext) {
+        let token = InlineToken { id, label: label.to_string().into() };
+        assert!(cx.update(|_, cx| area.update(cx, |area, cx| area.insert_token(token, cx))));
+        cx.run_until_parked();
+    }
+
+    /// Where token `id` is drawn, from the text's top left corner: its left,
+    /// top, width and height.
+    fn token_box(area: &Entity<TextArea>, id: u64, cx: &mut VisualTestContext) -> Option<[f32; 4]> {
+        let origin = area.read_with(cx, |area, _| area.text_bounds()).expect("painted").origin;
+        // A test names a few tokens only.
+        let selector = match id {
+            1 => "text-token-1",
+            _ => "text-token-2",
+        };
+        let bounds = cx.debug_bounds(selector)?;
+        let at = bounds.origin - origin;
+        Some([at.x, at.y, bounds.size.width, bounds.size.height].map(f32::from))
+    }
+
+    /// The events `area` emits, each as a word.
+    fn events(area: &Entity<TextArea>, cx: &mut VisualTestContext) -> std::rc::Rc<std::cell::RefCell<Vec<String>>> {
+        let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = said.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(area, move |_, event: &TextAreaEvent, _| {
+                log.borrow_mut().push(match event {
+                    TextAreaEvent::Changed => "changed".to_string(),
+                    TextAreaEvent::TokensRemoved(ids) => format!("removed {ids:?}"),
+                })
+            })
+            .detach()
+        });
+        said
+    }
+
+    /// A token is drawn where it is in the text, a compact attachment within
+    /// its row, and the cursor passes it in one step.
+    #[test]
+    fn a_token_is_drawn_at_its_place_and_passed_in_one_step() {
+        let (_, area, cx) = area("look");
+        put_token(&area, 1, "log", cx);
+        let [left, top, width, height] = token_box(&area, 1, cx).expect("drawn");
+        // Four characters of 6px before it; its label's three of 7.2px, the
+        // icon (12), the gap (4), and the padding, border and margins (12).
+        assert_eq!((left, top, height), (24., 0., 10.));
+        assert!((49. ..=51.).contains(&width), "{width}");
+        assert!(cx.debug_bounds("attachment-media").is_some() && cx.debug_bounds("attachment-title").is_some());
+        cx.simulate_input("ed");
+        assert_eq!(text(&area, cx), "look\u{FFFC}ed");
+        let x_of = |offset: usize, cx: &mut VisualTestContext| {
+            area.read_with(cx, |area, _| area.painted.as_ref().map(|p| p.wrap.x_of(offset))).expect("painted")
+        };
+        assert_eq!([x_of(4, cx), x_of(7, cx), x_of(9, cx)], [24., 24. + width, 36. + width]);
+        cx.simulate_keystrokes("left left left");
+        assert_eq!(area.read_with(cx, |area, _| area.cursor()), 4);
+        cx.simulate_keystrokes("shift-right");
+        assert_eq!(area.read_with(cx, |area, _| area.selection()), 4..7);
+        assert_eq!(area.read_with(cx, |area, _| area.rows()), Some(1));
+    }
+
+    /// The spec's "At a line's end": a token that doesn't fit in what is
+    /// left of its row is drawn whole on the next, after a space, a word it
+    /// touches or a line break alike; and one wider than a row is cut to it.
+    #[test]
+    fn a_token_wraps_whole() {
+        for before in ["abcdefgh ijklmno ", "abcdefghijklmnop"] {
+            let (_, area, cx) = area(before);
+            put_token(&area, 1, "log", cx);
+            let [left, top, width, _] = token_box(&area, 1, cx).expect("drawn");
+            assert_eq!((left, top), (0., 10.), "{before:?}");
+            assert!(width < 60.);
+            assert_eq!(area.read_with(cx, |area, _| area.rows()), Some(2));
+            // Text after it stays on its row, and wraps in turn.
+            cx.simulate_input(" and fix it all");
+            assert_eq!(area.read_with(cx, |area, _| area.rows()), Some(3), "{before:?}");
+        }
+        let (_, area, cx) = area("a ");
+        put_token(&area, 1, "a label far longer than one row", cx);
+        assert_eq!(token_box(&area, 1, cx), Some([0., 10., 120., 10.]));
+        cx.simulate_input(" b");
+        // A token after it, and a line of its own without one.
+        put_token(&area, 2, "2", cx);
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("plain");
+        let [left, top, ..] = token_box(&area, 2, cx).expect("drawn");
+        assert_eq!((left, top), (12., 20.));
+        assert_eq!(area.read_with(cx, |area, _| area.rows()), Some(4));
+        // Up from the last row keeps the column through the tokens' rows.
+        cx.simulate_keystrokes("home right up");
+        assert_eq!(area.read_with(cx, |area, _| area.painted.as_ref().map(|p| p.wrap.row_of(area.cursor()))), Some(2));
+    }
+
+    /// The spec's "Backspace over a token" and "A selection holding two
+    /// tokens", as the owner hears them.
+    #[test]
+    fn an_edit_over_tokens_tells_the_owner_after_the_change() {
+        let (_, area, cx) = area("a");
+        let said = events(&area, cx);
+        put_token(&area, 1, "one", cx);
+        assert_eq!(said.take(), ["changed"]);
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(said.take(), ["changed", "removed [1]"]);
+        assert_eq!(text(&area, cx), "a");
+        cx.run_until_parked();
+        put_token(&area, 1, "one", cx);
+        cx.simulate_input("b");
+        put_token(&area, 2, "two", cx);
+        said.take();
+        cx.simulate_keystrokes("shift-left shift-left shift-left");
+        cx.simulate_input("x");
+        assert_eq!((text(&area, cx).as_str(), said.take()), ("ax", vec!["changed".into(), "removed [1, 2]".to_string()]));
+        // One token in place of another is a change, though the text reads
+        // the same.
+        put_token(&area, 1, "one", cx);
+        cx.simulate_keystrokes("shift-left");
+        said.take();
+        put_token(&area, 2, "two", cx);
+        assert_eq!(said.take(), ["changed", "removed [1]"]);
+    }
+
+    /// The owner's own edits: a token named isn't said, one that goes with
+    /// the text is, and a read-only area takes no new one.
+    #[test]
+    fn the_owner_puts_replaces_and_takes_out_tokens() {
+        let (_, area, cx) = area("a");
+        let said = events(&area, cx);
+        put_token(&area, 1, "one", cx);
+        put_token(&area, 2, "two", cx);
+        said.take();
+        let replaced = cx.update(|_, cx| area.update(cx, |area, cx| area.replace_token(1, "x\ny", cx)));
+        assert!(replaced);
+        assert_eq!((text(&area, cx).as_str(), said.take()), ("ax\ny\u{FFFC}", vec!["changed".to_string()]));
+        cx.update(|_, cx| {
+            area.update(cx, |area, cx| {
+                area.set_read_only(true, cx);
+                assert!(!area.insert_token(InlineToken { id: 3, label: "3".into() }, cx));
+                assert!(!area.replace_token(2, "no", cx));
+                assert!(area.remove_token(2, cx) && !area.remove_token(2, cx));
+                area.set_read_only(false, cx);
+            })
+        });
+        assert_eq!((text(&area, cx).as_str(), said.take()), ("ax\ny", vec!["changed".to_string()]));
+        put_token(&area, 1, "one", cx);
+        said.take();
+        // A draft handed over and taken goes with its tokens; so does a text
+        // the owner sets.
+        cx.update(|_, cx| area.update(cx, |area, _| area.hand_over()));
+        cx.simulate_input("next");
+        cx.update(|_, cx| area.update(cx, |area, cx| area.take_handed(cx)));
+        assert_eq!((text(&area, cx).as_str(), said.take().last().cloned()), ("next", Some("removed [1]".to_string())));
+        put_token(&area, 2, "two", cx);
+        said.take();
+        cx.update(|_, cx| area.update(cx, |area, cx| area.rewrite("next! \u{FFFC}", 6, cx)));
+        assert_eq!((area.read_with(cx, |area, _| (area.tokens().count(), area.cursor())), said.take()), ((1, 6), vec![]));
+        cx.update(|_, cx| area.update(cx, |area, cx| area.set_text("", cx)));
+        assert_eq!(said.take(), ["removed [2]"]);
+    }
+
+    /// The spec's "Copied": copy and cut give a token's label, and what is
+    /// pasted is text.
+    #[test]
+    fn a_copied_token_is_its_label() {
+        let (_, area, cx) = area("a");
+        put_token(&area, 1, "pasted text · 300 lines", cx);
+        cx.simulate_input("b");
+        cx.simulate_keystrokes("ctrl-a ctrl-c");
+        let copied = |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied(cx).as_deref(), Some("apasted text · 300 linesb"));
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        let said = events(&area, cx);
+        cx.simulate_keystrokes("ctrl-x");
+        assert_eq!(copied(cx).as_deref(), Some("apasted text · 300 linesb"));
+        assert_eq!(said.take(), ["changed", "removed [1]"]);
+        cx.simulate_keystrokes("ctrl-v");
+        assert_eq!(text(&area, cx), "apasted text · 300 linesb");
+        assert_eq!(area.read_with(cx, |area, _| area.tokens().count()), 0);
+    }
+
+    /// A press lands on the nearer side of a token, two presses select it,
+    /// and each key or press that moves the cursor moves the revision on.
+    #[test]
+    fn a_press_on_a_token_and_the_revision() {
+        let (_, area, cx) = area("ab");
+        put_token(&area, 1, "log", cx);
+        cx.simulate_input(" c");
+        let token = cx.debug_bounds("text-token-1").expect("drawn");
+        let quarter = point(token.size.width / 4., px(0.));
+        let state = |cx: &mut VisualTestContext| area.read_with(cx, |area, _| (area.selection(), area.revision()));
+        let (_, first) = state(cx);
+        cx.simulate_click(token.center() - quarter, gpui::Modifiers::none());
+        let (selection, second) = state(cx);
+        assert_eq!((selection, second != first), (2..2, true));
+        cx.simulate_click(token.center() + quarter, gpui::Modifiers::none());
+        assert_eq!(state(cx).0, 5..5);
+        for side in [token.center() - quarter, token.center() + quarter] {
+            let press = MouseDownEvent { position: side, button: MouseButton::Left, click_count: 2, ..Default::default() };
+            cx.simulate_event(press);
+            cx.run_until_parked();
+            assert_eq!(state(cx).0, 2..5);
+        }
+        let (_, before) = state(cx);
+        cx.run_until_parked();
+        assert_eq!(state(cx).1, before, "nothing happened");
+        cx.simulate_keystrokes("left");
+        assert_ne!(state(cx).1, before);
+    }
+
+    /// Tokens on rows scrolled out of view aren't drawn.
+    #[test]
+    fn a_token_scrolled_out_of_view_is_not_drawn() {
+        let (_, area, cx) = area("");
+        put_token(&area, 1, "log", cx);
+        cx.update(|_, cx| area.update(cx, |area, cx| area.set_max_lines(2, cx)));
+        cx.simulate_keystrokes("shift-enter shift-enter shift-enter");
+        put_token(&area, 2, "end", cx);
+        assert_eq!(area.read_with(cx, |area, _| area.shown()), Some((2, 2)));
+        assert_eq!(token_box(&area, 1, cx), None);
+        assert_eq!(token_box(&area, 2, cx).map(|[left, top, ..]| (left, top)), Some((0., 10.)));
     }
 
     /// The input method's window sits at the range on its wrapped row.
