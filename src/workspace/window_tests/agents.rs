@@ -5191,7 +5191,7 @@ fn a_sent_picture_opens_its_view_which_steps_and_closes() {
     // A request that waits closes it, and no thumbnail opens it then.
     f.w.press("1/sent:2.0");
     assert!(view(&mut f).is_some());
-    let allow = PermissionOption { id: "allow-once".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce };
+    let allow = PermissionOption { id: "allow-once".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce, cut: false };
     let request = Entry::Permission {
         call: None,
         title: "Run a command".into(),

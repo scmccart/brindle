@@ -1691,7 +1691,7 @@ mod tests {
                 title: "npm test".into(),
                 description: None,
                 asks: None,
-                options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce }],
+                options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce, cut: false }],
                 outcome: None,
             },
             call: None,
