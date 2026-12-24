@@ -734,7 +734,7 @@ pub enum SpawnLine {
         thread: ThreadId,
         /// The record's name: the first one the agent gave.
         name: SharedString,
-        /// The record's task, as the agent last sent it ([`task_line`]).
+        /// The record's task: the one it was started with ([`task_line`]).
         task: Option<SharedString>,
         /// `running` while the subagent runs or waits, `error` once it
         /// failed, else plain.
@@ -1077,8 +1077,7 @@ mod tests {
     }
 
     /// The task as sent: Codex's placeholder kept, a second line cut, no
-    /// task and a blank first line giving none; the record's latest task
-    /// shows while its title keeps the first name.
+    /// task and a blank first line giving none.
     #[test]
     fn a_start_lines_task_is_as_the_agent_sent_it() {
         let task = |text: &str| match spawn_line(None, ThreadId(1), &[spawned("List files", text, None, ChildState::Running)], true) {
@@ -1093,10 +1092,6 @@ mod tests {
         assert_eq!(task("\nsecond line only"), None);
         assert_eq!(task("   "), None);
         assert_eq!(task_line("a\u{2028}b").as_deref(), Some("a\u{2028}b"), "only real line breaks cut");
-        // A resume: the record kept its name and took the new task.
-        let resumed = [spawned("lister", "Now count them", None, ChildState::Running)];
-        let SpawnLine::Shown { name, task, .. } = spawn_line(None, ThreadId(1), &resumed, true) else { panic!("not shown") };
-        assert_eq!((name.as_ref(), task.as_deref()), ("lister", Some("Now count them")));
     }
 
     /// `agents-messaged-line-from-call` decision 4: the Messaged line is

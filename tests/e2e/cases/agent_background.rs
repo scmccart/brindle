@@ -219,7 +219,7 @@ pub fn subagent_spawn_line(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .no_git_row()
         .first_prompt("go")
-        .wait_for("subagent thread=1 name=\"lister\" state=running task=\"Count them again\"")
+        .wait_for("subagent thread=1 name=\"lister\" state=running task=\"List files in directory\"")
         .wait_for("hint=message thread=1 message=\"Count them\"")
         .wait_for("hint=message thread=1 message=\"Sort them\"")
         .wait_for("subagent-message thread=1 name=\"lister\" task=\"Count them again\"")
@@ -239,7 +239,8 @@ pub fn subagent_spawn_line(ctx: &Ctx) -> Result<Outcome> {
     let entries = lines(&out, "entry ");
     ensure!(
         entries.iter().filter(|line| line.contains("subagent-message thread=1")).count() == 1
-            && entries.iter().any(|line| line.starts_with("2 subagent thread=1 ")),
+            // The task it was started with, whatever it was sent since.
+            && entries.iter().any(|line| line.starts_with("2 subagent thread=1 ") && line.contains(" task=\"List files in directory\"")),
         "the entries: {entries:?}"
     );
     ensure!(lines(&out, "shown ") == ["main"], "back in the main conversation: {:?}", out.dump.agent);
