@@ -50,6 +50,10 @@ When no prompt waits any more and the one ahead was taken, `ChatModel::release` 
 
 A Brindle command that is all the input holds is carried out at once, as before this change, though a prompt waits (the user's decision after the review, 2026-12-24). The input holds nothing else when the prompt ahead isn't in it (a launch's, a predicted one, a Retry) or its text was replaced. This is so on every path: enter in the command's list, enter, ctrl-enter, and `agent_submit`. Before, enter and ctrl-enter reached the zone only while uploading or while the agent started, since a submitted input kept them; there they run now too. A rename that goes to the agent as its own command is a prompt, and is kept while another waits, as before.
 
+Run at once, `/clear` or `/exit` could end the prompt ahead without a word, since its turn doesn't show yet. So a prompt on its way, uploads included and until its answer, is asked about as a running turn is (the user's decision after the second review, 2026-12-24): `/clear`, `/exit`, Close Zone, and closing the tab open the confirmation they already have. `ChatModel::close_busy` alone counts it, through `prompt_on_its_way`. Only those confirmations read it, so the zone's status, its dots, the notices, and quitting are as before.
+
+A clear that goes ahead first stops the uploads on their way, as escape does. Otherwise the prompt would be sent to the new conversation once they end. Its attachments stay in the row. A prompt the server already has is the server's to stop, as before.
+
 Behind the first prompt's text, `/exit` makes the input `one/exit`, which is no command. It is remembered like any other text (`submit_rest`), and runs as a command when its turn comes. When the first prompt is refused, it stays in the input.
 
 A command that runs from a remembered enter takes only its own text out of the input (`AgentUpdate::PromptTaken`), and not the whole draft as a command does at an enter (`ClearDraft`), since text may have been typed after it.
@@ -107,5 +111,6 @@ No wire message, config key, or state file changes. A remembered enter lives in 
 
 - **Nothing says that the enter was remembered.** A held prompt's look is its text in the input with no reason beside it, so that is the look here too, until a second enter says that a prompt is queued. The spinner on the button is the first prompt's. While uploading, the reason line shows the progress, and the second enter's line only after it.
 - **An edit takes the enter back without a word.** The text is still there, and the person has to press enter again.
-- **A command alone can overtake the prompt ahead.** `/exit` closes the zone while that prompt uploads, as it always did.
+- **A command alone can overtake the prompt ahead.** `/model` may change the model it is answered with. `/clear` and `/exit` ask first.
+- **The confirmation's words are a running turn's.** During uploads the agent isn't `still working` yet, though the zone is. No new words were made for that short time.
 - **A list opened on a command typed before the first prompt's text** acts at once, as before this change: it takes the enter itself, and never sends.

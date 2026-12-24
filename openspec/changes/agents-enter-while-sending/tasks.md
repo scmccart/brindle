@@ -30,6 +30,13 @@ The user's decisions of 2026-12-24 are in proposal.md and design.md. Never run `
 - [x] 5.3 Keep a remembered enter through a submit while an input method composes, and say that a prompt is already queued at a second enter. Verify: view tests.
 - [x] 5.4 Run the checks of 4.2 again. Verify: all pass.
 
+## 6. Second review (2026-12-24)
+
+- [x] 6.1 Ask before `/clear`, `/exit`, and closing while a prompt is on its way (`close_busy`, design decision 4), the status shown unchanged. Verify: model, zone tree, and view tests on every path.
+- [x] 6.2 Stop a prompt's uploads before a clear that goes ahead. Verify: an entity test, and a real-core test that the new conversation never gets that prompt.
+- [x] 6.3 Keep the second enter's line through an empty slot, and put a new list item in at the cursor, not inside the next item. Verify: model and view tests.
+- [x] 6.4 Run the checks of 4.2 again, with the clear cases. Verify: all pass.
+
 ## Workflow follow-up
 
 - Archive on the implementation PR.
