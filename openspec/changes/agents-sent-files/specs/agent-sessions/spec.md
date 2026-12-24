@@ -26,7 +26,7 @@ The server SHALL copy each file of a sent-files entry on the agent's host when i
 - **THEN** the entry has a copy of that file as it is then
 
 ### Requirement: Sent files go with their session
-The server SHALL remove a sent file's copy when its entry is dropped from the log, cleared, or cut by a rewind, and all of a session's copies when the session ends, whatever the attachments' keep time. Copies that no live session has SHALL be removed when their terminal server next sweeps their directory. A terminal server SHALL NOT remove the copies of another one's live session.
+The server SHALL remove a sent file's copy when its entry is dropped from the log, cleared, or cut by a rewind, and all of a session's copies when the session ends, whatever the attachments' keep time. Copies that no live session has SHALL be removed when their terminal server next sweeps their directory. A terminal server SHALL NOT remove the copies of another one's session until 14 days after the last was written.
 
 #### Scenario: The session ends
 - **WHEN** a session with sent files is closed, and the attachments' keep time is 14 days

@@ -16,7 +16,7 @@ This change starts once `agents-mcp-server` is merged and archived. Nothing here
 - [x] 2.4 Test a core restart and an upgrade with sent files; verify in `remote-agent/tests/upgrade.rs` that the entry appears once and its bytes read back
 - [x] 2.5 Change the tool's description and its answer for an image that isn't a picture; verify with `server/mcp/protocol.rs`'s tests and a real-process test of an image over 50 MiB
 - [x] 2.6 Update `process R8`'s bounds for the worker and the "Kept attachments" entry of `docs/code-map.md`; verify the entry names the second store, why it is separate, and when it goes
-- [ ] 2.7 Run on Windows what only Windows can show of the copies: their access, a read-only copy removed and replaced, a copy that another program holds open, and the host's name in the marker; verify that `cargo test -p brindle-remote-agent --bin brindle-remote store`, `--bin brindle-remote sent_copies`, and `--test mcp` pass there (2026-12-23: type-checked only)
+- [ ] 2.7 Run on Windows what only Windows can show of the copies: their access, a read-only copy removed and replaced, a copy that another program holds open, and the host's name in the marker; verify that `cargo test -p brindle-remote-agent --bin brindle-remote store`, `--bin brindle-remote sent_copies`, and `--test mcp` pass there (2026-12-23: type-checked only. PR #354's first Windows job stopped at `brindle`'s own tests, before this package's, so it is open until a green run there)
 
 ## 3. The zone's model
 
@@ -29,7 +29,7 @@ This change starts once `agents-mcp-server` is merged and archived. Nothing here
 
 ## 4. Downloads
 
-- [ ] 4.1 Add the seam `src/downloads.rs`: private directories, a temporary name then a rename, no execute permission, and the `Zone.Identifier` stream on Windows; add it to the `ports R4` table, `SEAMS`, and `ports R15`'s Band 6; verify with tests on both platforms for the permissions, a link in place of a directory, a file already there left alone, two writers at once, and the mark (2026-12-23: built, and its tests pass on Linux; on Windows it is type-checked only, so run `cargo test -p brindle downloads::` and `cargo test -p brindle agent::sent` there)
+- [ ] 4.1 Add the seam `src/downloads.rs`: private directories, a temporary name then a rename, no execute permission, and the `Zone.Identifier` stream on Windows; add it to the `ports R4` table, `SEAMS`, and `ports R15`'s Band 6; verify with tests on both platforms for the permissions, a link in place of a directory, a file already there left alone, two writers at once, and the mark (2026-12-23: built, and its tests pass on Linux; in PR #354's first Windows job all of `agent::sent` and seven of the eight of `downloads::` passed, and `a_file_already_there_is_left_alone` failed, for which see 7.7, so it is open until a green run there)
 - [x] 4.2 Sweep downloads when Brindle starts and once a day, on the background executor; verify with tests over a temporary sessions directory for an old session, a marker rewritten by a show, the size bound, and a file that can't be removed
 - [x] 4.3 Read `BRINDLE_SESSIONS_DIR` once in `main` into `Settings`, and set it for every e2e case; verify with the harness's own test that no case writes under the real home
 
@@ -48,3 +48,13 @@ This change starts once `agents-mcp-server` is merged and archived. Nothing here
 - [x] 6.2 Extend the remote e2e case: an image sent on a remote shows, and a file is downloaded whose bytes and name are checked at the recorded path; verify it passes in CI's remote job
 - [x] 6.3 Document pictures, limits, where copies and downloads are kept and for how long, `~/.brindle/sessions` and `BRINDLE_SESSIONS_DIR`, snap programs and that hidden directory, and the two security risks of design.md in the README, and `src/downloads.rs` in `docs/code-map.md`; verify the keep-days key it names exists
 - [x] 6.4 Add manual checks that Windows warns on opening a remote's download, and that a picture sent by a real Claude and a real Codex shows; verify they are in `docs/manual-checks/README.md`
+
+## 7. After the review of 2026-12-23
+
+- [x] 7.1 Read the thumbnails in view after a reload, after coming back from a subagent, and after each splice; verify with view tests through the scroller, and one that a read the link refused isn't tried again by a splice
+- [x] 7.2 Hold back the image view's keys for half a second once a request closed it, and let a picture open while a request waits; verify with a window test of every key that asserts that no call at all was made, and with model tests of the bound on both sides and of a request that comes after
+- [x] 7.3 Add `agent_open_sent_image`, `Open Sent Image`; verify with a window test and a palette test
+- [x] 7.4 Count a lossless WebP's code tables; verify with a unit test over data full of them, in a still picture, an animated one, and a lossy one's transparency
+- [x] 7.5 Say a picture's whole name, path, and remote in its tooltip; verify with model, component, and view tests
+- [x] 7.6 Wait for the decoder's turn without a thread; verify with a test that an image stepped past leaves the line
+- [x] 7.7 Take the Win32 code out of a failed rename's `HRESULT`, so that a download that is already there is found on Windows; verify with a unit test in `remote-protocol/src/win.rs` and type-checking for Windows (`a_file_already_there_is_left_alone` failed there in CI)
