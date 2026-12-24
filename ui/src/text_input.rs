@@ -10,6 +10,7 @@
 //! Gap (G-S1, OpenSpec change `env-secrets`): [`TextInput::masked`] is
 //! shadcn's Input with `type="password"`, which gpui has no counterpart of.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use gpui::{
@@ -105,10 +106,14 @@ pub struct EditState {
     /// The most bytes an edit may leave (shadcn's Input with `maxLength`):
     /// typing, pasting and composing stop there ([`EditState::limit`]).
     max_len: Option<usize>,
-    /// The text its owner handed on, while no edit has touched it
-    /// ([`EditState::hand_over`]).
-    handed: Option<Range<usize>>,
+    /// The texts its owner handed on, the first to be taken first
+    /// ([`EditState::hand_over`], [`EditState::hand_over_rest`]).
+    handed: VecDeque<Handed>,
 }
+
+/// Where a text handed on is, in pieces around one handed on before it;
+/// `None` once an edit touched it, or when there was none.
+type Handed = Option<Vec<Range<usize>>>;
 
 /// Input text is a single line: line breaks become spaces and other control
 /// characters (a typed tab, say) are dropped.
@@ -455,16 +460,19 @@ impl EditState {
     /// Replaces `range` with `new`, as it is, and puts the cursor after it.
     fn put(&mut self, range: Range<usize>, new: &str, tokens: Vec<InlineToken>) {
         self.swap(range.clone(), new, tokens);
-        self.handed = self.handed.take().and_then(|handed| {
-            if range.start >= handed.end {
-                Some(handed)
-            } else if range.end <= handed.start {
+        let after = |piece: Range<usize>| {
+            if range.start >= piece.end {
+                Some(piece)
+            } else if range.end <= piece.start {
                 let shift = |at: usize| at - range.len() + new.len();
-                Some(shift(handed.start)..shift(handed.end))
+                Some(shift(piece.start)..shift(piece.end))
             } else {
                 None
             }
-        });
+        };
+        for handed in &mut self.handed {
+            *handed = handed.take().and_then(|pieces| pieces.into_iter().map(after).collect());
+        }
         self.move_to(range.start + new.len(), false);
         self.marked = None;
     }
@@ -472,17 +480,50 @@ impl EditState {
     /// The owner handed the whole text on (a prompt it sent) and will take
     /// it out once that is accepted ([`EditState::take_handed`]). Edits
     /// before and after the text leave it known; one inside it makes it the
-    /// person's again.
+    /// person's again. What was handed on before is the person's again.
     pub fn hand_over(&mut self) {
-        self.handed = (!self.text.is_empty()).then_some(0..self.text.len());
+        let whole = 0..self.text.len();
+        self.handed = VecDeque::from([(!whole.is_empty()).then(|| vec![whole])]);
     }
 
-    /// Takes the text last handed over out, once, and nothing else: the
+    /// The owner handed on what is outside the first text it did, to be
+    /// taken after that one ([`EditState::rest`]). A second one handed on
+    /// before is the person's again.
+    pub fn hand_over_rest(&mut self) {
+        let mut rest = Vec::new();
+        let mut at = 0;
+        for piece in self.first_handed() {
+            rest.push(at..piece.start);
+            at = piece.end;
+        }
+        rest.push(at..self.text.len());
+        rest.retain(|piece| !piece.is_empty());
+        let rest = (!rest.is_empty()).then_some(rest);
+        self.handed.resize(1, None);
+        self.handed.push_back(rest);
+    }
+
+    /// The text outside the first one handed on, joined, and its tokens'
+    /// ids in order: the whole text once an edit touched that one.
+    pub fn rest(&self) -> (String, Vec<u64>) {
+        let outside = |at: &usize| !self.first_handed().iter().any(|piece| piece.contains(at));
+        let text = self.text.char_indices().filter(|(at, _)| outside(at)).map(|(_, c)| c).collect();
+        (text, self.tokens().filter(|(at, _)| outside(at)).map(|(_, token)| token.id).collect())
+    }
+
+    /// Where the first text handed on is, in order.
+    fn first_handed(&self) -> &[Range<usize>] {
+        self.handed.front().and_then(Option::as_deref).unwrap_or_default()
+    }
+
+    /// Takes the first text handed over out, once, and nothing else: the
     /// cursor, the selection and a composition stay on the text they were
     /// on. Whether there was any left as it was handed over.
     pub fn take_handed(&mut self) -> bool {
-        let Some(handed) = self.handed.take() else { return false };
-        self.splice(handed, "");
+        let Some(pieces) = self.handed.pop_front().flatten() else { return false };
+        for piece in pieces.into_iter().rev() {
+            self.splice(piece, "");
+        }
         true
     }
 
@@ -509,7 +550,9 @@ impl EditState {
         self.head = moved(self.head);
         let moved_range = |held: Range<usize>| Some(moved(held.start)..moved(held.end)).filter(|held| !held.is_empty());
         self.marked = self.marked.take().and_then(moved_range);
-        self.handed = self.handed.take().and_then(moved_range);
+        for handed in &mut self.handed {
+            *handed = handed.take().map(|pieces| pieces.into_iter().filter_map(moved_range).collect::<Vec<_>>()).filter(|pieces| !pieces.is_empty());
+        }
     }
 
     /// Typing and pasting: replaces the composition or the selection.
@@ -2196,7 +2239,101 @@ mod tests {
         assert!(!empty.take_handed());
     }
 
+    /// What is outside the first text handed over is handed over behind it,
+    /// around it too, and each is taken in turn, whatever was typed since.
+    #[test]
+    fn a_second_text_is_handed_over_behind_the_first() {
+        let mut s = EditState::multiline("two");
+        s.hand_over();
+        assert_eq!(s.rest(), (String::new(), vec![]));
+        s.insert(" three");
+        s.replace(0..0, "é ");
+        assert_eq!(s.rest().0, "é  three");
+        s.hand_over_rest();
+        s.move_to(s.text().len(), false);
+        s.insert(" four");
+        assert_eq!((s.text(), s.rest().0.as_str()), ("é two three four", "é  three four"));
+        assert!(s.take_handed());
+        assert_eq!((s.text(), s.cursor()), ("é  three four", s.text().len()));
+        // The second is the first now.
+        assert_eq!(s.rest().0, " four");
+        assert!(s.take_handed());
+        assert_eq!((s.text(), s.cursor()), (" four", 5));
+        assert!(!s.take_handed(), "once each");
+
+        // Typed between the second's pieces once the first went.
+        let mut s = EditState::multiline("b");
+        s.hand_over();
+        s.insert("c");
+        s.replace(0..0, "a");
+        s.hand_over_rest();
+        assert!(s.take_handed());
+        s.replace(1..1, "X");
+        assert!(s.take_handed());
+        assert_eq!(s.text(), "X");
+    }
+
+    /// Each text handed over is the person's again on its own: an edit in
+    /// one leaves the other to be taken in its turn.
+    #[test]
+    fn an_edit_in_one_text_handed_over_leaves_the_other() {
+        let handed = || {
+            let mut s = EditState::multiline("two");
+            s.hand_over();
+            s.insert(" three");
+            s.hand_over_rest();
+            s
+        };
+        let mut s = handed();
+        s.replace(1..1, "X");
+        assert_eq!(s.rest().0, "tXwo three", "the first is the person's");
+        assert!(!s.take_handed());
+        assert!(s.take_handed());
+        assert_eq!(s.text(), "tXwo");
+
+        let mut s = handed();
+        s.replace(5..5, "X");
+        assert!(s.take_handed());
+        assert!(!s.take_handed());
+        assert_eq!(s.text(), " tXhree");
+
+        // Deleted: nothing is left of it to take.
+        let mut s = handed();
+        s.replace(3..9, "");
+        assert_eq!(s.rest().0, "");
+        assert!(s.take_handed());
+        assert!(!s.take_handed());
+
+        // Handing over the rest again replaces the second, and the whole
+        // text both.
+        let mut s = handed();
+        s.insert(" four");
+        s.hand_over_rest();
+        assert!(s.take_handed() && s.take_handed());
+        assert_eq!(s.text(), "");
+        let mut s = handed();
+        s.hand_over();
+        assert!(s.take_handed() && !s.take_handed());
+        assert_eq!(s.text(), "");
+    }
+
     // ---- inline tokens (OpenSpec change `agents-prompt-paste-attachment`) ----
+
+    #[test]
+    fn the_rest_has_its_own_tokens() {
+        let mut s = with_tokens("a1b");
+        s.hand_over();
+        s.insert("c");
+        s.insert_token(token(2));
+        s.insert("d");
+        assert_eq!(s.rest(), (format!("c{TOKEN_CHAR}d"), vec![2]));
+        s.hand_over_rest();
+        s.insert_token(token(3));
+        assert!(s.take_handed());
+        assert_eq!((s.take_removed(), s.rest()), (vec![1], (TOKEN_CHAR.to_string(), vec![3])));
+        assert!(s.take_handed());
+        assert_eq!((s.take_removed(), shown(&s).as_str()), (vec![2], "3"));
+    }
 
     /// Token `id`, labelled `[id]`.
     fn token(id: u64) -> InlineToken {
