@@ -81,9 +81,10 @@ mod usage;
 mod harness;
 
 pub use attach::{
-    Attached, Bytes, Clipboard, Draft, DraftKey, DropRefusal, DropStep, Dropped, PASTED_IMAGE, Paste,
-    AttachedState, RowPress, SendStep, Upload, drop_plan, drop_read, dropped_file, paste_plan,
-    UNDRAWABLE, UNREADABLE_ANSWER, loading_text, long_text_line, sending_text, size,
+    Attached, Bytes, Clipboard, Draft, DraftKey, DropRefusal, DropStep, Dropped, LastPaste, Large, Marker, PASTED_IMAGE, Paste, PasteRoom,
+    Pasted, SecondPaste,
+    AttachedState, RowPress, SendStep, Upload, attached_notice, drop_plan, drop_read, dropped_file, paste_plan, second_paste,
+    paste_repeats, stays_attached_notice, ends_second_paste, UNDRAWABLE, UNREADABLE_ANSWER, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
 pub use code::{CodeSlot, DiffSlot, block_slots, diff_items, part_slots, touched_blocks};
@@ -292,6 +293,10 @@ pub struct ChatModel {
     /// The prompt input's text and cursor as last typed, which the
     /// completion list follows.
     draft: (String, usize),
+    /// The ids of the inline tokens in `draft`'s text, in order
+    /// (`agents-prompt-paste-attachment`): the n-th of its token characters
+    /// is the n-th.
+    draft_tokens: Vec<u64>,
     /// The completion list while it shows.
     completion: Option<Completion>,
     /// Escape closed the list: it stays closed until the text stops being
@@ -395,6 +400,7 @@ impl ChatModel {
             options: Vec::new(),
             plans: Plans::default(),
             draft: (String::new(), 0),
+            draft_tokens: Vec::new(),
             completion: None,
             dismissed: false,
             mentions: mention::Mentions::default(),

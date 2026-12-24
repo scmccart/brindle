@@ -70,9 +70,14 @@ pub enum ChatSelection {
 /// none).
 pub fn block_leaves(body: &BlockBody) -> Vec<TextLeaf> {
     match body {
-        BlockBody::UserText { text, .. } => {
-            vec![TextLeaf { index: 0, text: text.clone(), kind: LeafKind::Paragraph, item: None, quote: 0 }]
-        }
+        BlockBody::UserText { text, chips, .. } => vec![TextLeaf {
+            index: 0,
+            text: text.clone(),
+            kind: LeafKind::Paragraph,
+            item: None,
+            quote: 0,
+            chips: chips.iter().map(|chip| chip.label.clone()).collect(),
+        }],
         BlockBody::AgentPart { block, .. } => text_leaves([block.as_ref()]),
         BlockBody::Thought { blocks, open: true } => text_leaves(blocks.iter().map(|block| block.as_ref())),
         BlockBody::Thought { open: false, .. }
@@ -392,7 +397,7 @@ mod tests {
             part,
             start: 0,
             last: true,
-            body: BlockBody::UserText { text: text.to_string().into(), shown: UserShown::Whole, attached: Vec::new() },
+            body: BlockBody::UserText { text: text.to_string().into(), shown: UserShown::Whole, attached: Vec::new(), chips: Vec::new() },
             inset: Inset::None,
         }
     }
@@ -548,6 +553,27 @@ mod tests {
         let thought = |open| BlockBody::Thought { blocks: Arc::from([Arc::new(paragraph("hmm"))]), open };
         assert_eq!(block_leaves(&thought(true)).len(), 1);
         assert!(block_leaves(&thought(false)).is_empty());
+    }
+
+    /// `agents-prompt-paste-attachment` decision 7: a selection that runs
+    /// over a chip copies the chip's label in its place.
+    #[test]
+    fn a_selection_over_a_chip_copies_its_label() {
+        use crate::agent::model::list::blocks::PlacedChip;
+        let token = brindle_ui::TOKEN_CHAR;
+        let text = format!("look at {token} and fix it");
+        let mut block = user(1, 0, &text);
+        block.body = BlockBody::UserText {
+            text: text.clone().into(),
+            shown: UserShown::Whole,
+            attached: Vec::new(),
+            chips: vec![PlacedChip { index: 0, label: "pasted text \u{b7} 21 KiB".into() }],
+        };
+        let all = ChatSelection::Made { anchor: point(1, 0, 0, 0), head: point(1, 0, 0, text.len()) };
+        assert_eq!(all.copy_text(&[block.clone()]).as_deref(), Some("look at pasted text \u{b7} 21 KiB and fix it"));
+        let from = text.find(token).unwrap();
+        let part = ChatSelection::Made { anchor: point(1, 0, 0, from), head: point(1, 0, 0, from + token.len_utf8() + 4) };
+        assert_eq!(part.copy_text(&[block]).as_deref(), Some("pasted text \u{b7} 21 KiB and"));
     }
 
     #[test]

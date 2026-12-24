@@ -41,6 +41,7 @@ use gpui::{
 use crate::components::response::holds_modifiers;
 use crate::primitives::hit_targets::{hit_targets_enabled, record_hit_target};
 use crate::primitives::text_selection::{self, Hit, Row, floor_char, row_quads};
+use crate::text_input::WrapMap;
 use crate::theme::ActiveTheme;
 
 /// A primary press on a selectable text: the text's index among its owner's
@@ -57,10 +58,54 @@ pub struct TextPress {
 /// The selection's colour's share of the foreground (G31).
 pub const SELECTION_OPACITY: f32 = 0.28;
 
-type OnPress = Rc<dyn Fn(&TextPress, &mut Window, &mut App) + 'static>;
+pub(crate) type OnPress = Rc<dyn Fn(&TextPress, &mut Window, &mut App) + 'static>;
 type OnRange = Rc<dyn Fn(usize, Modifiers, &mut Window, &mut App) + 'static>;
 type OnHover = Rc<dyn Fn(Option<usize>, &mut Window, &mut App) + 'static>;
-type Record = Rc<dyn Fn(Bounds<Pixels>, Bounds<Pixels>, &TextLayout) + 'static>;
+pub(crate) type Record = Rc<dyn Fn(Bounds<Pixels>, Bounds<Pixels>, Probe) + 'static>;
+
+/// What a drawn text can be asked, once it has painted: how long it is and
+/// which byte lies nearest a point. A text of gpui's own layout, or one with
+/// chips in it ([`crate::primitives::chip_text::ChipText`]), which lays its
+/// rows out itself.
+#[derive(Clone)]
+pub(crate) enum Probe {
+    Text(TextLayout),
+    Chips(Rc<ChipProbe>),
+}
+
+/// A text with chips, as it was laid out: its rows and where they were
+/// drawn.
+pub(crate) struct ChipProbe {
+    pub wrap: WrapMap,
+    pub origin: Point<Pixels>,
+    pub line_height: Pixels,
+    pub len: usize,
+}
+
+impl ChipProbe {
+    /// The byte nearest `at`: its row's stop nearest across.
+    pub(crate) fn offset_at(&self, at: Point<Pixels>) -> usize {
+        let rows = self.wrap.rows().len();
+        let row = ((at.y - self.origin.y) / self.line_height).floor().max(0.) as usize;
+        self.wrap.offset_at(row.min(rows.saturating_sub(1)), f32::from(at.x - self.origin.x))
+    }
+}
+
+impl Probe {
+    fn len(&self) -> usize {
+        match self {
+            Self::Text(layout) => layout.len(),
+            Self::Chips(chips) => chips.len,
+        }
+    }
+
+    fn nearest(&self, at: Point<Pixels>) -> usize {
+        match self {
+            Self::Text(layout) => layout.index_for_position(at).unwrap_or_else(|nearest| nearest),
+            Self::Chips(chips) => chips.offset_at(at),
+        }
+    }
+}
 
 /// One text drawn in a frame, as [`SelectionFrame`] keeps it: its bounds
 /// clipped to the content mask, and whole.
@@ -68,7 +113,7 @@ struct FrameText<K> {
     key: K,
     bounds: Bounds<Pixels>,
     whole: Bounds<Pixels>,
-    layout: TextLayout,
+    layout: Probe,
 }
 
 /// The selectable texts an owner drew in its last frame: each one's key,
@@ -101,8 +146,15 @@ impl<K: Clone + PartialEq + 'static> SelectionFrame<K> {
         self.0.borrow_mut().clear();
     }
 
-    fn record(&self, key: K, bounds: Bounds<Pixels>, whole: Bounds<Pixels>, layout: &TextLayout) {
-        self.0.borrow_mut().push(FrameText { key, bounds, whole, layout: layout.clone() });
+    fn record(&self, key: K, bounds: Bounds<Pixels>, whole: Bounds<Pixels>, layout: Probe) {
+        self.0.borrow_mut().push(FrameText { key, bounds, whole, layout });
+    }
+
+    /// What a text calls each time it paints to be recorded here under
+    /// `key`.
+    pub(crate) fn recorder(&self, key: K) -> Record {
+        let frame = self.clone();
+        Rc::new(move |bounds, whole, layout| frame.record(key.clone(), bounds, whole, layout))
     }
 
     /// Whether the last frame drew the start of the text under `key` in
@@ -145,7 +197,7 @@ impl<K: Clone + PartialEq + 'static> SelectionFrame<K> {
             Hit::End(ix) => (ix, true),
         };
         let text = &texts[ix];
-        let offset = if end { text.layout.len() } else { text.layout.index_for_position(at).unwrap_or_else(|nearest| nearest) };
+        let offset = if end { text.layout.len() } else { text.layout.nearest(at) };
         Some((text.key.clone(), offset))
     }
 }
@@ -253,8 +305,7 @@ impl SelectableText {
 
     /// Records the text in `frame` under `key` each time it paints.
     pub fn frame<K: Clone + PartialEq + 'static>(mut self, frame: &SelectionFrame<K>, key: K) -> Self {
-        let frame = frame.clone();
-        self.record = Some(Rc::new(move |bounds, whole, layout| frame.record(key.clone(), bounds, whole, layout)));
+        self.record = Some(frame.recorder(key));
         self
     }
 
@@ -540,7 +591,7 @@ impl SelectableText {
     fn record_targets(&self, layout: &TextLayout, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         if let Some(record) = &self.record {
             let mask = window.content_mask().bounds;
-            record(bounds.intersect(&mask), bounds, layout);
+            record(bounds.intersect(&mask), bounds, Probe::Text(layout.clone()));
         }
         if !hit_targets_enabled(cx) {
             return;

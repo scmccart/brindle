@@ -1438,10 +1438,12 @@ mod tests {
                 id,
                 name: "cargo test".into(),
                 bytes: 10,
+                at: None,
             },
             Attachment::Link {
                 path: "~/a.rs".into(),
                 name: "a.rs".into(),
+                at: None,
             },
         ];
         stored.saw(agent.step(Input::Command(Command::Prompt {

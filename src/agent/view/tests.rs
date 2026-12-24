@@ -65,6 +65,10 @@ mod list;
 /// What is typed or attached before a prompt is answered (issue #337).
 mod in_flight;
 
+/// A large paste attached with a marker in the prompt input's text
+/// (OpenSpec change `agents-prompt-paste-attachment`).
+mod paste;
+
 /// Files an agent sent, and showing one in its folder (OpenSpec change
 /// `agents-mcp-server`, task 5.4).
 mod sent;
@@ -717,11 +721,11 @@ fn backspace_at_the_start_takes_the_last_attachment_and_not_the_text() {
 /// case is `paste_plan`'s tests'.)
 #[test]
 fn a_pasted_image_is_attached_and_pasted_text_is_typed() {
-    use crate::agent::AttachRefused;
+    use crate::agent::AttachNotice;
     use gpui::{ClipboardItem, ImageFormat};
     let mut f = Fixture::new();
     f.feed(&[ready()]);
-    let mut refused = f.cx.events::<AttachRefused, _>(&f.zone.agent);
+    let mut refused = f.cx.events::<AttachNotice, _>(&f.zone.agent);
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.resize(64, 1);
     let names = |f: &mut Fixture| -> Vec<String> {
@@ -745,8 +749,8 @@ fn a_pasted_image_is_attached_and_pasted_text_is_typed() {
     f.cx.write_to_clipboard(ClipboardItem::new_string("no image".into()));
     f.cx.dispatch_action(crate::actions::AgentPasteImage);
     f.settle();
-    let said: Vec<AttachRefused> = std::iter::from_fn(|| refused.try_recv().ok()).collect();
-    assert_eq!(said, [AttachRefused("the clipboard holds no image".into())]);
+    let said: Vec<AttachNotice> = std::iter::from_fn(|| refused.try_recv().ok()).collect();
+    assert_eq!(said, [AttachNotice("the clipboard holds no image".into())]);
     assert_eq!(names(&mut f).len(), 2);
 }
 
@@ -1329,7 +1333,7 @@ fn only_a_messages_outer_edges_are_padded() {
     assert_eq!(item_padding(&part(0, false)), (true, false));
     assert_eq!(item_padding(&part(1, false)), (false, false));
     assert_eq!(item_padding(&part(2, true)), (false, true));
-    let user = Block { body: BlockBody::UserText { text: "a".into(), shown: UserShown::Whole, attached: Vec::new() }, ..part(1, false) };
+    let user = Block { body: BlockBody::UserText { text: "a".into(), shown: UserShown::Whole, attached: Vec::new(), chips: Vec::new() }, ..part(1, false) };
     assert_eq!(item_padding(&user), (false, false));
     let notice = Block { body: BlockBody::Notice { level: NoticeLevel::Info, text: "n".into() }, ..part(1, false) };
     assert_eq!(item_padding(&notice), (true, true));
@@ -1365,7 +1369,7 @@ fn a_continued_parts_gap_is_its_rows_or_items() {
         .collect();
     let gaps: Vec<PartGap> = blocks.iter().map(part_gap).collect();
     assert_eq!(gaps, [PartGap::None, PartGap::Block, PartGap::None, PartGap::Block, PartGap::Item]);
-    let user = Block { body: BlockBody::UserText { text: "a".into(), shown: UserShown::Whole, attached: Vec::new() }, ..blocks[1].clone() };
+    let user = Block { body: BlockBody::UserText { text: "a".into(), shown: UserShown::Whole, attached: Vec::new(), chips: Vec::new() }, ..blocks[1].clone() };
     assert_eq!(part_gap(&user), PartGap::Block);
 }
 
@@ -2597,7 +2601,7 @@ fn the_choosing_screen_is_an_empty_with_the_buttons() {
 fn closing_an_attachments_sheet_gives_focus_back_to_its_row() {
     use crate::agent::transcript::AttachmentId;
     let mut f = Fixture::new();
-    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
+    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2, at: None };
     f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false })]);
     let stops = f.tabs(2);
     f.focus_prompt();
@@ -2909,9 +2913,9 @@ fn a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end() {
     f.settle();
     f.zone.sink.reply(1, Ok(()));
     f.settle();
-    assert_eq!(f.calls(), [Call::PromptWith("what is it?".into(), vec![PromptAttachment::Upload { upload: 1 }])]);
+    assert_eq!(f.calls(), [Call::PromptWith("what is it?".into(), vec![PromptAttachment::Upload { upload: 1, at: None }])]);
     f.zone.sink.reply(2, Ok(()));
-    let image = Attachment::Image { id: AttachmentId(1), name: "shot.png".into(), kind: ImageType::Png, bytes: 166 };
+    let image = Attachment::Image { id: AttachmentId(1), name: "shot.png".into(), kind: ImageType::Png, bytes: 166, at: None };
     f.feed(&[added(1, Entry::User { text: "what is it?".into(), attachments: vec![image], point: None, steered: false }), working()]);
     assert!(running(&mut f), "the turn's working row wants the clock");
     f.feed(&[added(2, crate::agent::test_support::agent("A picture.")), ended(StopReason::EndTurn)]);
@@ -3535,7 +3539,7 @@ fn stop_of(f: &mut Fixture) -> Option<String> {
 fn a_tool_calls_line_opens_its_whole_detail_in_the_sheet() {
     use crate::agent::transcript::{AttachmentId, ToolKind, ToolStatus};
     let mut f = Fixture::new();
-    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
+    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2, at: None };
     let call = call_with("c1", "cargo test", ToolKind::Execute, ToolStatus::Completed, vec![cargo_output(&lines_of(40))]);
     f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false }), added(2, call)]);
     f.focus_prompt();

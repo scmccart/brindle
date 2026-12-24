@@ -1244,7 +1244,7 @@ fn a_prompt_with_an_attachment_sent_while_the_agent_starts_uploads_and_is_queued
     assert_eq!(zone.take_calls(), [], "no second send while the upload goes");
     zone.sink.reply(1, Ok(()));
     settle(&cx);
-    let parts = vec![PromptAttachment::Upload { upload: 1 }];
+    let parts = vec![PromptAttachment::Upload { upload: 1, at: None }];
     assert_eq!(zone.take_calls(), [Call::PromptWith("why?".into(), parts)]);
 }
 
@@ -1469,7 +1469,7 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
     use gpui::TestAppContext;
     let mut cx = app();
     let mut zone = Zone::new(None, &mut cx);
-    let mut refused = cx.events::<AttachRefused, _>(&zone.agent);
+    let mut refused = cx.events::<AttachNotice, _>(&zone.agent);
     zone.feed(&[ready()]);
     settle(&cx);
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -1497,8 +1497,8 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
     assert_eq!(status(&zone, &cx), PromptStatus::Sending { sent: 9, total: 17 }, "counted on from the first");
     zone.sink.reply(2, Ok(()));
     settle(&cx);
-    let link = PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-    let parts = vec![PromptAttachment::Upload { upload: 1 }, link, PromptAttachment::Upload { upload: 2 }];
+    let link = PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None };
+    let parts = vec![PromptAttachment::Upload { upload: 1, at: None }, link, PromptAttachment::Upload { upload: 2, at: None }];
     assert_eq!(zone.take_calls(), [Call::PromptWith("why?".into(), parts)]);
     assert_eq!(status(&zone, &cx), PromptStatus::Submitted);
     zone.sink.reply(3, Ok(()));
@@ -1535,7 +1535,7 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
         assert!(!agent.attach_draft(Draft::link("ninth"), "ninth", cx));
     });
     settle(&cx);
-    assert_eq!(drained(&mut refused), [AttachRefused("a prompt takes at most 8 attachments".into())]);
+    assert_eq!(drained(&mut refused), [AttachNotice("a prompt takes at most 8 attachments".into())]);
 }
 
 /// `agents-file-mentions` 4.4: typing an `@` word sends a search, its

@@ -254,6 +254,7 @@ fn unix() -> Vec<Case> {
         display("agent-conversations-archived", agent_air_sessions::conversations_archived).needs_fake_agent(),
         display("agent-conversations-archive-rename", agent_air_sessions::conversations_archive_rename).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
+        display("agent-paste-attach", attach::paste_attach).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
     ]
 }

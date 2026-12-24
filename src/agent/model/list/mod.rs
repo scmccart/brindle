@@ -238,10 +238,16 @@ impl ChatList {
         self.whole = entry.and_then(|id| self.whole_of(id));
     }
 
-    /// User message `id`'s whole text, as one shared string.
+    /// User message `id`'s whole text, as one shared string, its placed
+    /// attachments as their labels.
     fn whole_of(&self, id: EntryId) -> Option<(EntryId, SharedString)> {
         let at = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         match &self.entries[at].1 {
+            // A placed attachment reads as its label in its place, as the
+            // bubble's chip and a copy of it give it.
+            Entry::User { text, attachments, .. } if attachments.iter().any(|attachment| attachment.at().is_some()) => {
+                Some((id, blocks::labelled_text(text, attachments).into()))
+            }
             Entry::User { text, .. } => Some((id, text.clone().into())),
             Entry::Agent { .. }
             | Entry::Thought { .. }
@@ -626,6 +632,12 @@ impl ChatModel {
         self.list.message_text(id)
     }
 
+    /// An entry's text for a message's copy button, a placed attachment as
+    /// its label in its place.
+    pub fn message_copy(&self, id: EntryId) -> Option<String> {
+        self.list.message_copy(id)
+    }
+
     // The conversation's selection (OpenSpec change `agents-chat-selection`,
     // decision 5): each list holds its own, and the view's pointer goes to
     // the list it draws.
@@ -710,7 +722,7 @@ mod tests {
 
     fn with_image(text: &str) -> Entry {
         let attachment =
-            Attachment::Image { id: AttachmentId(7), kind: ImageType::Png, bytes: 64, name: "shot.png".into() };
+            Attachment::Image { id: AttachmentId(7), kind: ImageType::Png, bytes: 64, name: "shot.png".into(), at: None };
         Entry::User { text: text.into(), attachments: vec![attachment], point: None, steered: false }
     }
 

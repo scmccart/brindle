@@ -21,7 +21,7 @@ use super::model::sent::{Looked, SentAt, SentWork, ShownBy};
 use super::model::{Due, UNDRAWABLE, Which};
 use super::pictures::{self, DecodeLine};
 use super::transcript::Original;
-use super::{Agent, AttachRefused};
+use super::{Agent, AttachNotice};
 use crate::downloads::{self, Download, From, SessionsDir, Spot};
 use crate::links::{self, Gone, OpenError};
 use crate::settings::Settings;
@@ -187,7 +187,7 @@ impl Agent {
                     });
                     self.sent.decoding_image = Some((copy, decoding));
                 }
-                SentWork::Say(why) => cx.emit(AttachRefused(why)),
+                SentWork::Say(why) => cx.emit(AttachNotice(why)),
             }
         }
         // The pixels of an image that isn't open any more go with its view.

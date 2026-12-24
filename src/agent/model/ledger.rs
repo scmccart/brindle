@@ -584,6 +584,7 @@ impl ChatModel {
     pub(super) fn handed_answered(&mut self) {
         if matches!(self.early, Early::Handed(_)) {
             self.early = Early::None;
+            self.outbox.forget_submitted();
         }
     }
 
@@ -623,6 +624,7 @@ impl ChatModel {
             {
                 if self.login_strands() {
                     self.early = Early::None;
+                    self.outbox.forget_submitted();
                     self.refusal = Some(why);
                 } else {
                     self.early = Early::Typed(text);

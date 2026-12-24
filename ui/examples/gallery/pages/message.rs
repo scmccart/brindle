@@ -54,6 +54,45 @@ impl Gallery {
             }
             matrix = matrix.child(column);
         }
+        // A placed attachment inside a message's text (G37): the compact
+        // chip in the line, which stays one line high beside plain text.
+        // The room is twice the row, so no font's text with a chip passes the
+        // bubble's 80%: a row that wraps here wrapped though it fitted.
+        let chips = div()
+            .w(px(LAYOUT_ROW * 2.))
+            .flex()
+            .flex_col()
+            .child(
+                Message::new("chips-plain", MessageFrom::User)
+                    .child(recorded(div().child("look at the paste and fix it"), "chips:plain", records)),
+            )
+            .child(
+                Message::new("chips-with", MessageFrom::User).child(recorded(
+                    ChipText::new(
+                        "chips-text",
+                        0,
+                        format!("look at {} and fix it", brindle_ui::TOKEN_CHAR),
+                        vec!["pasted text \u{b7} 21 KiB".into()],
+                    ),
+                    "chips:with",
+                    records,
+                )),
+            );
+        // Sentences whose letter pairs a font kerns: shaped whole they are
+        // narrower than the sum of their letters, and still one line.
+        let mut chips = chips;
+        for (ix, sentence) in KERNED.iter().enumerate() {
+            chips = chips.child(Message::new(SharedString::from(format!("chips-kern-{ix}")), MessageFrom::User).child(recorded(
+                ChipText::new(
+                    SharedString::from(format!("chips-kern-text-{ix}")),
+                    0,
+                    sentence.replace('#', &brindle_ui::TOKEN_CHAR.to_string()),
+                    vec!["a.rs".into()],
+                ),
+                &format!("chips:kern-{ix}"),
+                records,
+            )));
+        }
         div()
             .flex()
             .flex_col()
@@ -61,6 +100,8 @@ impl Gallery {
             .child(heading("Message", cx))
             .child(parts)
             .child(matrix)
+            .child(heading("Message with a chip in its text", cx))
+            .child(chips)
     }
 }
 
@@ -88,5 +129,32 @@ pub(crate) async fn message_parts_line_up(c: &mut Checker) -> Check {
         (user.right() - (short.right() - px(12.))).abs() <= HALF,
         "the person's ok ({user:?}) isn't at the row's end ({short:?}) inside its bubble's px-3"
     );
+    Ok(())
+}
+
+/// Sentences with a chip (`#`) that a kerning font makes narrower shaped than
+/// by their letters' sum.
+const KERNED: [&str; 4] =
+    ["Take a look at # and tell me why", "Look at #, then Verify. Today", "Try # again, Yes?", "why does Type # fail, Tom?"];
+
+/// The spec's "A placed attachment in a message's text" (G37): the chip is
+/// drawn inside the text's line, which is no taller than a plain line of
+/// text, and the text with it is wider by the chip's width.
+pub(crate) async fn message_chip_sits_in_the_line(c: &mut Checker) -> Check {
+    let plain = c.recorded("chips:plain")?;
+    let with = c.recorded("chips:with")?;
+    ensure!(
+        (with.size.height - plain.size.height).abs() <= HALF,
+        "the line with a chip is {with:?}, taller than the plain line {plain:?}"
+    );
+    ensure!(with.size.width > px(100.), "the line with a chip is only {with:?} wide");
+    for (ix, sentence) in KERNED.iter().enumerate() {
+        let kerned = c.recorded(&format!("chips:kern-{ix}"))?;
+        ensure!(
+            (kerned.size.height - plain.size.height).abs() <= HALF,
+            "{:?} is {kerned:?} high, not a plain line's {plain:?}: it wrapped though the room was spare",
+            sentence
+        );
+    }
     Ok(())
 }

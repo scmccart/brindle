@@ -355,3 +355,72 @@ fn a_keep_time_of_zero_leaves_no_store_once_the_zone_is_closed() {
     real.until_that("the store removed", |_| empty(&root));
     real.stop();
 }
+
+/// A 300-line text, each line a number and its line break.
+fn three_hundred_lines() -> String {
+    (1..=300).map(|n| format!("{n}\n")).collect()
+}
+
+/// Types `look at `, pastes 300 lines and types ` and fix it`, as
+/// `agents-prompt-paste-attachment` task 5.4 has it, then sends.
+fn type_a_paste_into_a_sentence(real: &mut Real) -> String {
+    real.until(&[READY]);
+    real.cx.simulate_input("look at ");
+    real.cx.write_to_clipboard(ClipboardItem::new_string(three_hundred_lines()));
+    real.cx.dispatch_action(brindle_ui::TextInputPaste);
+    settle(real.cx);
+    real.cx.simulate_input(" and fix it");
+    real.until(&["--- draft index=0 kind=text name=\"pasted text\""]);
+    real.cx.simulate_keystrokes("enter");
+    real.until(&["agent \"Hello!\"", ENDED])
+}
+
+/// `agent-paste-attach` on a real core, the agent taking embedded context:
+/// the three blocks reach it in order (the text before the marker, the
+/// paste as an embedded text, the text after), the kept file holds the
+/// whole paste, and the user message has the attachment placed at the
+/// marker's byte, listed as no row.
+#[test]
+fn a_paste_in_a_sentence_reaches_the_agent_between_the_two_texts() {
+    let Some(mut real) = Real::new("paste-embedded", None, None, |files| {
+        let mut steps = embedding(files);
+        steps.extend(answer());
+        steps
+    }) else {
+        return;
+    };
+    let dump = type_a_paste_into_a_sentence(&mut real);
+    let prompts = prompt_parts(&real.files.received());
+    let [parts] = prompts.as_slice() else { panic!("not one prompt: {prompts:?}") };
+    let kinds: Vec<&str> = parts.iter().map(|part| part["type"].as_str().unwrap_or_default()).collect();
+    assert_eq!(kinds, ["text", "resource", "text"], "the blocks in order: {parts:?}");
+    assert_eq!((&parts[0]["text"], &parts[2]["text"]), (&Value::from("look at "), &Value::from(" and fix it")), "{parts:?}");
+    assert_eq!(embedded(parts), [three_hundred_lines().as_str()], "the paste, whole");
+    assert_eq!(kept_texts(&real.attachments()), [three_hundred_lines()], "the kept file");
+    assert_eq!(entry(&dump, 1), "user attachments=1 \"look at  and fix it\"", "{dump}");
+    let attached = lines_of(&dump, "--- attached entry=1 ");
+    let [attached] = attached.as_slice() else { panic!("attached: {dump}") };
+    assert!(attached.contains("kind=text") && attached.contains("name=\"pasted text\"") && attached.contains(" at=8 "), "{attached}");
+    real.stop();
+}
+
+/// The same with an agent that takes no embedded context: the paste goes as
+/// a `resource_link` to its kept file, still between the two texts.
+#[test]
+fn a_paste_in_a_sentence_is_a_link_between_the_texts_for_an_agent_without_embedded_context() {
+    let Some(mut real) = Real::new("paste-link", None, None, |files| {
+        let mut steps = ready_script(files);
+        steps.extend(answer());
+        steps
+    }) else {
+        return;
+    };
+    type_a_paste_into_a_sentence(&mut real);
+    let prompts = prompt_parts(&real.files.received());
+    let [parts] = prompts.as_slice() else { panic!("not one prompt: {prompts:?}") };
+    let kinds: Vec<&str> = parts.iter().map(|part| part["type"].as_str().unwrap_or_default()).collect();
+    assert_eq!(kinds, ["text", "resource_link", "text"], "the blocks in order: {parts:?}");
+    let kept = std::fs::read_to_string(uri_path(parts[1]["uri"].as_str().unwrap_or_default())).expect("the kept file");
+    assert_eq!(kept, three_hundred_lines(), "the link's file holds the paste");
+    real.stop();
+}

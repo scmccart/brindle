@@ -10,12 +10,18 @@
 //! small size (`text-xs`, a `size-6` square). An action is the owner's
 //! button, which asks the owner; the attachment itself takes no focus,
 //! and a press on it ([`Attachment::on_press`]) asks the owner too.
+//!
+//! Brindle addition (G37): `AttachmentSize::Inline`, an attachment within a
+//! line of text, below the reference's smallest size (`xs`): its icon with no
+//! square around it, and its title, in a `rounded-sm` bordered box no taller
+//! than its line and as wide as its title, cut at the width it is given (an
+//! inline token in a text area's text, which is one too).
 
 use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, prelude::FluentBuilder, rems,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, prelude::FluentBuilder, px, relative, rems,
 };
 
 use crate::a11y::{Role, Semantic as _, Semantics};
@@ -39,6 +45,9 @@ pub enum AttachmentSize {
     #[default]
     Default,
     Sm,
+    /// Within a line of text (G37): the icon and the title alone; it draws
+    /// no picture.
+    Inline,
 }
 
 type OnPress = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -129,7 +138,10 @@ impl RenderOnce for Attachment {
         let (square, text, icon_size) = match self.size {
             AttachmentSize::Default => (rems(2.), rems(0.875), rems(1.)),
             AttachmentSize::Sm => (rems(1.5), rems(0.75), rems(0.875)),
+            // The icon's own square, a step below `xs`'s `size-3.5`.
+            AttachmentSize::Inline => (rems(0.75), rems(0.75), rems(0.75)),
         };
+        let inline = self.size == AttachmentSize::Inline;
         let error = matches!(self.state, AttachmentState::Error);
         let semantics = attachment_semantics(&self.title, self.description.as_ref());
         let icon = self.icon;
@@ -141,10 +153,9 @@ impl RenderOnce for Attachment {
             .items_center()
             .justify_center()
             .size(square)
-            .rounded(t.radius_md())
-            .bg(t.muted)
+            .when(!inline, |d| d.rounded(t.radius_md()).bg(t.muted))
             .overflow_hidden()
-            .child(match self.picture {
+            .child(match self.picture.filter(|_| !inline) {
                 Some(picture) => gpui::img(picture)
                     .debug_selector(|| "attachment-picture".into())
                     .size_full()
@@ -164,6 +175,8 @@ impl RenderOnce for Attachment {
                 div()
                     .debug_selector(|| "attachment-title".into())
                     .flex_1()
+                    // As wide as its text, when nothing else sets a width.
+                    .when(inline, |d| d.flex_initial())
                     .min_w_0()
                     .truncate()
                     .text_color(t.foreground)
@@ -186,12 +199,24 @@ impl RenderOnce for Attachment {
             .debug_selector(|| "attachment".into())
             .flex()
             .items_center()
-            .gap_2()
-            .max_w(rems(16.))
             .min_w_0()
-            .p_1()
-            .pr_2()
-            .rounded(t.radius_lg())
+            .map(|d| match self.size {
+                AttachmentSize::Default | AttachmentSize::Sm => {
+                    d.gap_2().max_w(rems(16.)).p_1().pr_2().rounded(t.radius_lg())
+                }
+                // A pixel clear of the text on each side, and under the
+                // line's height, so two rows of them stay apart.
+                AttachmentSize::Inline => d
+                    .gap_1()
+                    .max_w_full()
+                    .h(rems(1.25))
+                    .max_h_full()
+                    .overflow_hidden()
+                    .mx(px(1.))
+                    .px_1()
+                    .line_height(relative(1.25))
+                    .rounded(t.radius_sm()),
+            })
             .border_1()
             .border_color(if error { t.destructive } else { t.border })
             .text_size(text)
@@ -204,7 +229,17 @@ impl RenderOnce for Attachment {
             })
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(media)
-            .child(div().flex().items_center().gap_1().min_w_0().flex_1().child(title).children(description))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .flex_1()
+                    .when(inline, |d| d.flex_initial())
+                    .child(title)
+                    .children(description),
+            )
             .children(self.actions)
     }
 }
@@ -214,7 +249,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::{Context, Modifiers, Render, px};
+    use gpui::{Context, Modifiers, Render};
 
     use super::*;
     use crate::components::Button;
@@ -285,6 +320,44 @@ mod tests {
         let (_, cx) = app.add_window_view(move |_, _| Titled(title));
         cx.run_until_parked();
         (cx.debug_bounds("attachment-title").expect("drawn"), cx.debug_bounds("attachment").expect("drawn"))
+    }
+
+    /// An inline attachment titled `title` in a line `line` high and `width`
+    /// wide, as a text area lays out its tokens.
+    struct Line {
+        title: &'static str,
+        width: f32,
+        line: f32,
+    }
+
+    impl Render for Line {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().items_center().w(px(self.width)).h(px(self.line)).child(
+                Attachment::new("a", Icon::FileText, self.title).size(AttachmentSize::Inline),
+            )
+        }
+    }
+
+    /// OpenSpec change `agents-prompt-paste-attachment`, the spec's "Inline
+    /// attachment tokens": an icon and a title in a box as wide as they are,
+    /// never past its line or taller than it, the title cut.
+    #[test]
+    fn an_inline_attachment_stays_within_its_line() {
+        let drawn = |title, width, line| {
+            let mut app = test_support::app();
+            let (_, cx) = app.add_window_view(move |_, _| Line { title, width, line });
+            cx.run_until_parked();
+            ["attachment", "attachment-media", "attachment-title"].map(|part| cx.debug_bounds(part).expect("drawn"))
+        };
+        let [whole, icon, title] = drawn("log", 300., 24.);
+        // 1.25rem high in its line; no square around the icon.
+        assert_eq!((whole.size.height, icon.size), (px(20.), gpui::size(px(12.), px(12.))));
+        assert!(whole.size.width < px(60.) && whole.contains(&title.origin) && title.right() < whole.right());
+        assert!(whole.top() >= px(0.) && whole.bottom() <= px(24.), "{whole:?}");
+        let [short, ..] = drawn("log", 300., 10.);
+        assert_eq!(short.size.height, px(10.));
+        let [cut, _, title] = drawn("a title far longer than the line it is in", 100., 24.);
+        assert!(cut.right() <= px(100.) && title.right() <= cut.right(), "{title:?} in {cut:?}");
     }
 
     /// OpenSpec change `ui-truncate-labels` 2.3: a title holding line

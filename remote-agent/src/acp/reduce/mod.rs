@@ -1300,6 +1300,10 @@ pub enum Refused {
     TooManyAttachments { count: usize },
     /// A prompt linking a path past `MAX_PATH` bytes, which can't be cut.
     PathTooLong { len: usize },
+    /// A prompt with an attachment whose place is past its text or inside a
+    /// character (OpenSpec change `agents-prompt-paste-attachment`,
+    /// decision 6).
+    BadPlace { at: u64 },
     /// A prompt whose images together pass `PROMPT_IMAGES` (OpenSpec
     /// change `agents-prompt-images`, decision 4).
     TooManyImageBytes { bytes: u64 },
@@ -1447,6 +1451,7 @@ impl fmt::Display for Refused {
                 "an attached path is {len} bytes, over the limit of {}",
                 brindle_transcript::MAX_PATH
             ),
+            Self::BadPlace { at } => brindle_transcript::BadPlace { at: *at }.fmt(f),
             Self::TooManyImageBytes { bytes } => write!(
                 f,
                 "the prompt's images are {bytes} bytes together, over the limit of {} ({} MiB)",

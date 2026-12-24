@@ -7,7 +7,7 @@
 //!
 //! | Entry | Kept | Lost |
 //! | --- | --- | --- |
-//! | A message, a thought, a relayed text | its end, with the citations in it | its start; a prompt's attachments and point when they are large |
+//! | A message, a thought, a relayed text | its end, with the citations and the places of attachments in it | its start; a prompt's attachments and point when they are large |
 //! | A tool call | its id, title, kind, state, and the end of its last output | its other content, locations, input, and result; `more` says so |
 //! | A permission request | its options' ids, and the start of its other texts, ending in `…`; what it asked, its command marked `cut` | the ends of those texts |
 //! | A notice, a failure, a compaction | the start of its fields, ending in `…`, and the end of a compaction's summary | the rest |
@@ -96,12 +96,29 @@ impl Entry {
             } => {
                 let attachments = if counted(attachments) <= limit / 4 { attachments.clone() } else { Vec::new() };
                 let point = point.clone().filter(|point| counted(point) <= limit / 4);
-                ended(text, limit, |text| Self::User {
-                    text,
+                let bare = Self::User {
+                    text: String::new(),
                     attachments: attachments.clone(),
                     point: point.clone(),
                     steered: *steered,
-                })
+                };
+                let end = end_within(text, limit.saturating_sub(bare.measure()));
+                let gone = (text.len() - end.len()) as u64;
+                // Each placed attachment moves with the text it stands in;
+                // one whose place went is kept with none.
+                let attachments = attachments
+                    .into_iter()
+                    .map(|attachment| {
+                        let at = attachment.at().and_then(|at| at.checked_sub(gone));
+                        attachment.placed(at)
+                    })
+                    .collect();
+                Self::User {
+                    text: end.to_owned(),
+                    attachments,
+                    point,
+                    steered: *steered,
+                }
             }
             Self::Agent { text, citations, phase } => {
                 // The newest citations within half the bound, each moved
@@ -437,6 +454,29 @@ mod tests {
         assert_eq!(entry.cut_to(0), entry);
     }
 
+    /// OpenSpec change `agents-prompt-paste-attachment`, task 1.3: a cut
+    /// prompt's placed attachments move with the text they stand in, one
+    /// whose place went is kept with none, and an unplaced one stays so.
+    #[test]
+    fn a_cut_prompts_attachments_keep_their_places() {
+        let text = format!("{}look at  and fix it", "é".repeat(100_000));
+        let look = text.len() as u64 - 11;
+        let link = |at| Attachment::Link { path: "a.rs".into(), name: "a.rs".into(), at };
+        let entry = Entry::User {
+            text: text.clone(),
+            attachments: vec![link(Some(2)), link(Some(look)), link(None), link(Some(text.len() as u64))],
+            point: None,
+            steered: false,
+        };
+        let Entry::User { text: end, attachments, .. } = entry.cut_to(LEAST_CUT) else {
+            panic!("another kind");
+        };
+        let places: Vec<Option<u64>> = attachments.iter().map(Attachment::at).collect();
+        let len = end.len() as u64;
+        assert_eq!(places, [None, Some(len - 11), None, Some(len)]);
+        assert!(end.ends_with("look at  and fix it") && end[..len as usize - 11].ends_with("look at "));
+    }
+
     #[test]
     fn a_text_keeps_its_end_on_a_character_boundary() {
         let text = format!("{}the end", "é".repeat(100_000));
@@ -756,7 +796,11 @@ mod tests {
             0 => Entry::User {
                 text: sized(rng, 1024 * 1024),
                 attachments: (0..rng.below(9))
-                    .map(|_| Attachment::Link { path: sized(rng, MAX_PATH), name: sized(rng, 256) })
+                    .map(|_| Attachment::Link {
+                        path: sized(rng, MAX_PATH),
+                        name: sized(rng, 256),
+                        at: (rng.below(2) == 0).then(|| rng.below(1024 * 1024) as u64),
+                    })
                     .collect(),
                 point: Some(Point { cursor: sized(rng, field), uses: PointUse::Fork }),
                 steered: true,

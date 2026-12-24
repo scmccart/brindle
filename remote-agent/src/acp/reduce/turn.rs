@@ -180,7 +180,9 @@ impl Step<'_> {
         if !early {
             self.readiness()?;
         }
-        let text = clean(text);
+        // The places move with the text as it is cleaned; they take none of
+        // the bound (OpenSpec change `agents-prompt-paste-attachment`).
+        let (text, attachments) = attach::placed(text, attachments)?;
         if text.len() > MAX_PROMPT {
             return Err(Refused::TooLong { len: text.len() });
         }

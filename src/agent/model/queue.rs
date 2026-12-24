@@ -607,7 +607,7 @@ mod tests {
     #[test]
     fn the_queue_row_counts_its_prompts_attachments() {
         use crate::agent::transcript::{Attachment, AttachmentId};
-        let kept = |id| Attachment::Text { id: AttachmentId(id), name: "out".into(), bytes: 2 };
+        let kept = |id| Attachment::Text { id: AttachmentId(id), name: "out".into(), bytes: 2, at: None };
         let phase = AgentPhase::Live(AgentState::Ready { name: None, version: None, steering: false });
         let waiting = Slot::Waiting { text: "next".into(), attachments: vec![kept(1), kept(2)] };
         let row = queue_row(&waiting, &phase, SessionLife::Open, false);

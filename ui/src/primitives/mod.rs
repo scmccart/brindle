@@ -4,6 +4,7 @@
 //! around them is thin.
 
 pub mod chat;
+pub mod chip_text;
 pub(crate) mod columns;
 pub mod focus_scope;
 pub mod focus_visible;
@@ -18,6 +19,7 @@ pub mod text_selection;
 pub mod theme_scope;
 
 pub use chat::{ChatInset, ChatSurface, PartSpace, RemScope, chat_inset, drop_frame};
+pub use chip_text::ChipText;
 pub use focus_scope::{FocusScope, FocusStops, TabDirection, cycle};
 pub use focus_visible::{Modality, focus_from_pointer, modality, set_modality, shows_ring};
 pub use hit_targets::{

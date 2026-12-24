@@ -179,7 +179,7 @@ fn a_plans_fence_copies_its_code() {
 fn an_opened_attachments_code_copies_its_text() {
     let mut f = fixture();
     let text = "def a():\n    return 1\n";
-    let kept = Attachment::Text { id: AttachmentId(1), name: "main.py".into(), bytes: text.len() as u64 };
+    let kept = Attachment::Text { id: AttachmentId(1), name: "main.py".into(), bytes: text.len() as u64, at: None };
     f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false })]);
     let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");
     f.cx.simulate_click(row.center(), Modifiers::none());

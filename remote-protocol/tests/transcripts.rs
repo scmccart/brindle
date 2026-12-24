@@ -5028,11 +5028,16 @@ fn link(path: &str, name: &str) -> client::PromptAttachment {
     client::PromptAttachment::Link {
         path: path.into(),
         name: name.into(),
+        at: None,
     }
 }
 
 fn upload(upload: u64) -> client::PromptAttachment {
-    client::PromptAttachment::Upload { upload }
+    client::PromptAttachment::Upload { upload, at: None }
+}
+
+fn upload_at(upload: u64, at: u64) -> client::PromptAttachment {
+    client::PromptAttachment::Upload { upload, at: Some(at) }
 }
 
 /// Transcripts added by `agents-prompt-context`, within protocol 4 before
@@ -5148,7 +5153,77 @@ fn attachment_transcripts() -> Vec<Transcript> {
             .collect(),
         },
         upload_transcript(),
+        placed_transcript(),
     ]
+}
+
+/// Added by `agents-prompt-paste-attachment` (its design decision 6), within
+/// protocol 4 by the user's rule: a prompt's attachment with a place in its
+/// text, in the entry and in the slot, and a place that isn't in the text
+/// refused, its upload removed with the prompt.
+fn placed_transcript() -> Transcript {
+    let pasted = "1\n2\n3\n";
+    let look = json!([{"kind": "text", "id": 1, "name": "pasted text", "bytes": pasted.len(), "at": 8}]);
+    let then = json!([
+        {"kind": "text", "id": 2, "name": "pasted text", "bytes": pasted.len(), "at": 6},
+        {"kind": "link", "path": "src/main.rs", "name": "main.rs"},
+    ]);
+    Transcript {
+        name: "client-agent-attach-placed",
+        protocol: Protocol::Client4,
+        about: "Protocol 4 with an attachment's place in the prompt's text: a pasted text uploaded and sent at byte 8, the user entry holding its place, the agent's reply saying the blocks it got in order, a second one queued with a place beside a link without one and sent with it, and a place past the text refused with nothing queued and its upload removed.",
+        steps: vec![
+            hello_4(TOKEN),
+            welcome_4(),
+            c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                req: 1,
+                command: "fake-acp-agent".into(),
+                cwd: Some("~/src".into()),
+                policy: Policy::Detach,
+                profile: Some("Agent".into()),
+                ..Default::default()
+            })),
+            spawned(1, 1, 5000),
+            transcript(1, vec![conversation("resume_and_load"), ready()]),
+        ]
+        .into_iter()
+        .chain(attach(2, 1, "pasted text", pasted))
+        .chain([
+            prompt_with(4, 1, "look at  and fix it", vec![upload_at(2, 8)]),
+            ok(4),
+            transcript(
+                1,
+                vec![
+                    added(1, json!({"type": "user", "text": "look at  and fix it", "attachments": look})),
+                    turn(json!({"turn": "working"})),
+                    added(2, text_entry("agent", "text \"look at \", resource \"1\\n2\\n3\\n\", text \" and fix it\"")),
+                ],
+            ),
+        ])
+        .chain(attach(5, 1, "pasted text", pasted))
+        .chain([
+            prompt_with(7, 1, "then: ", vec![upload_at(5, 6), link("src/main.rs", "main.rs")]),
+            ok(7),
+            transcript(1, vec![queue(json!({"slot": "waiting", "text": "then: ", "attachments": then}))]),
+            transcript(
+                1,
+                vec![
+                    turn(json!({"turn": "ended", "stop": {"reason": "end_turn"}})),
+                    queue(json!({"slot": "empty"})),
+                    added(3, json!({"type": "user", "text": "then: ", "attachments": then})),
+                    turn(json!({"turn": "working"})),
+                ],
+            ),
+        ])
+        .chain(attach(8, 1, "pasted text", pasted))
+        .chain([
+            prompt_with(10, 1, "hi", vec![upload_at(8, 9)]),
+            error(Some(10), Some(1), "session 1: an attachment's place 9 isn't in the prompt's text"),
+            prompt_with(11, 1, "hi", vec![upload(8)]),
+            error(Some(11), Some(1), "session 1: this connection holds no upload 8"),
+        ])
+        .collect(),
+    }
 }
 
 /// A PNG's signature, then bytes counted from 8, so each piece is told

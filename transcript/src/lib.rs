@@ -62,7 +62,9 @@
 //!   in place by the user's rule;
 //!   `agents-mcp-server`, its design decisions 8 and 9, by the same rule:
 //!   [`Entry::Sent`] with [`Event::SentLooked`], and
-//!   [`PermissionOutcome::AllowedByBrindle`]).
+//!   [`PermissionOutcome::AllowedByBrindle`];
+//!   `agents-prompt-paste-attachment`, its design decision 6, by the same
+//!   rule: the optional `at` on an [`Attachment`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
@@ -102,8 +104,8 @@ mod harness;
 
 pub use blank::draws_blank;
 pub use event::{
-    AgentState, AgentTurn, Asked, AskedCommand, AskedDir, AskedRun, StartStage, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
-    MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
+    AgentState, AgentTurn, Asked, AskedCommand, AskedDir, AskedRun, StartStage, Attachment, AttachmentId, BadPlace, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
+    MAX_ATTACHMENTS, MAX_PROMPT, PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
     CALL_LIMIT, Citation, MAX_CITATIONS, OptionDefault, ContentBudget, ContextUsage, Continuation, Conversation, Cost, DecodeError, DiffLine,
     ENTRY_FRAMING, Entry, EntryId, Event, Exit, FileChange, FileOp, HUNK_FRAMING, HoldReason, Hunk,
     ITEM_LIMIT, ItemStatus, LINE_FRAMING, Location, LoginKind, LoginMethod, MAX_CHOICES,
@@ -113,7 +115,7 @@ pub use event::{
     PLANS_LIMIT, PermissionKind, PermissionOption, PermissionOutcome, Plan, PlanBody, PlanItem,
     Priority, RAW_LIMIT,
     SIGNAL_RESERVE, SendingHow, SessionDetails, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ToolItem, ToolKind,
-    ToolStatus, TurnState, clean, cleaned_len, item_pieces,
+    ToolStatus, TurnState, clean, clean_placed, cleaned_len, is_place, item_pieces,
     ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
     MessagePhase, SetsOption,

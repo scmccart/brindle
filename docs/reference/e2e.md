@@ -34,7 +34,7 @@ BRINDLE_E2E=1 cargo test --test e2e -- --shard 2/3   # every 3rd selected case, 
   A case moved down to a lower-tier test goes with its ledger entry;
   when a Windows case still registers its function after its Linux case has moved, the function stays with `#[cfg_attr(not(windows), allow(dead_code))]`, and its doc names the test that replaced the Linux case.
   No case function is in that state now;
-  the helpers only `win.rs`'s cases use (`attach.rs`'s `answering`, `attach_file`, and `parts_of`, for `windows-agent-attach`) carry the same attribute.
+  the helpers only `win.rs`'s cases use (`attach.rs`'s `attach_file` and `parts_of`, for `windows-agent-attach`) carry the same attribute.
 
 ## The `Workspace` test window
 

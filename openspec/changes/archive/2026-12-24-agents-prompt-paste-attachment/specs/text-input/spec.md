@@ -19,6 +19,10 @@ A text area's owner SHALL be able to put a token, an id and a label, at the curs
 - **WHEN** the user selects `a`, a token labelled `pasted text · 300 lines`, and `b`, and copies
 - **THEN** the clipboard holds `apasted text · 300 linesb`
 
+#### Scenario: The owner's edit beside a token
+- **WHEN** a text area holds a token and ` see @ma`, and the owner rewrites the text with `@ma` completed to `src/main.rs`
+- **THEN** the token is still where it was, and no token's removal is told
+
 #### Scenario: Replaced with text
 - **WHEN** the owner replaces a token with `one\ntwo`
 - **THEN** the area holds `one\ntwo` where the token was, and the cursor is after it

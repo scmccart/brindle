@@ -1549,15 +1549,33 @@ never cut.
   and its text for one over SSH or in a container (a directory, or a file
   that isn't UTF-8 text, is refused).
 - **Pasting** (ctrl-v, ctrl-shift-v or shift-insert) into an agent's prompt attaches the clipboard's
-  image, such as a screenshot, when it holds one; otherwise it types the
-  clipboard's text, as before. **Paste Image** (`agent_paste_image`, no
+  text when it is long: more than 256 lines or 16 KiB, or more than the
+  prompt's 256 KiB bound allows with what is already typed. It is kept whole
+  as an attachment named `pasted text` (`pasted text 2` and on), a chip
+  such as `pasted text · 300 lines` stands at the cursor, and the notice line
+  says so. The chip is one character to the cursor, backspace and delete, so
+  removing it removes the attachment, and removing the attachment removes the
+  chip. Paste again at once, with no key, click or focus change between, and
+  the chip is replaced by the text itself, typed in (a paste that would pass
+  the prompt's bound says so on the notice line, and the chip stays; holding
+  ctrl-v inserts the text once, as its first repeat, and the repeats after
+  it do nothing). A Brindle command such as `/exit`
+  with a chip in the input doesn't run, and the line beside the input says
+  why. Sent, the agent gets the text before the chip, the pasted text
+  as an attachment (embedded, or a link to its kept file for an agent that
+  takes no embedded context, or over 64 KiB), then the text after it, in that
+  order, and the message shows the chip in its place; a press on the chip
+  opens the attachment. A prompt that holds only the chip is sent as it
+  stands. Otherwise a paste attaches the clipboard's
+  image, such as a screenshot, when it holds one; shorter text is typed,
+  as before. **Paste Image** (`agent_paste_image`, no
   default key) attaches only the image, and says so when the clipboard has
   none Brindle can send (SVG, BMP and TIFF aren't sent).
 - **Backspace** at the very start of the input removes the last attachment,
   the `×` on an item removes that one, and **Clear Attachments**
   (`agent_clear_attachments`) removes them all.
 
-Enter with no text sends nothing, attachments or not. On enter the
+Enter with no text sends nothing, attachments or not, except for a pasted text's chip, which is sent by itself. On enter the
 attachments go to the server first, in pieces: while they do, the prompt
 input shows how much has gone ("sending attachments: 1 MiB of 5 MiB"), and
 escape or the stop button stops the send, keeping the text and the
