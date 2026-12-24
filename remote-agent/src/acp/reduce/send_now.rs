@@ -550,9 +550,9 @@ mod tests {
             Store { root: "/c".into(), name: "s".into(), next: 3, keep_days: 14, home: None, windows: false };
         agent.s.images.insert(AttachmentId(1), "iVBORw0K".into());
         agent.turn("one");
-        let image = Attachment::Image { id: AttachmentId(1), name: "shot.png".into(), kind: ImageType::Png, bytes: 6 };
-        let link = Attachment::Link { path: "/home/u/a.rs".into(), name: "a.rs".into() };
-        let gone = Attachment::Text { id: AttachmentId(2), name: "log".into(), bytes: 9 };
+        let image = Attachment::Image { id: AttachmentId(1), name: "shot.png".into(), kind: ImageType::Png, bytes: 6, at: None };
+        let link = Attachment::Link { path: "/home/u/a.rs".into(), name: "a.rs".into(), at: None };
+        let gone = Attachment::Text { id: AttachmentId(2), name: "log".into(), bytes: 9, at: None };
         let attachments = vec![image, link, gone];
         agent.cmd(Command::Prompt { text: "next".into(), attachments: attachments.clone() });
         let out = agent.cmd(Command::SendNow);

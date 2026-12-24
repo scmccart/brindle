@@ -13,6 +13,10 @@ pub use brindle_transcript::{
     PermissionOption, PermissionOutcome, SendingHow, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
     StartStage, Transcript, TurnState, Window, clean, image_size,
 };
+/// The longest prompt text the server takes (OpenSpec change
+/// `agents-prompt-paste-attachment`): what a launch's first prompt is
+/// measured by.
+pub use brindle_transcript::MAX_PROMPT;
 /// The size an agent's text arrives in, for the tests that cut a message there.
 #[cfg(test)]
 pub use brindle_transcript::TEXT_CHUNK;

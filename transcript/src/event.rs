@@ -66,6 +66,13 @@ impl fmt::Display for EntryId {
     }
 }
 
+/// The longest prompt text the server takes, in bytes of UTF-8 once cleaned
+/// ([`cleaned_len`]; `agents-sessions` decision 10). An attachment's place
+/// in the text ([`Attachment::at`]) takes none of it. Shared, so Brindle
+/// measures a paste and a launch's first prompt by the server's own bound
+/// (OpenSpec change `agents-prompt-paste-attachment`, decision 9).
+pub const MAX_PROMPT: usize = 256 * 1024;
+
 /// The most attachments one prompt carries (OpenSpec change
 /// `agents-prompt-context`, design decision 2).
 pub const MAX_ATTACHMENTS: usize = 8;
@@ -185,17 +192,30 @@ impl fmt::Display for AttachmentId {
 /// design decision 1): a link to a file on the agent's host, by its path as
 /// the client gave it, or a reference to text the server keeps beside the
 /// log. The log, the slot and a checkpoint hold only this, never the text.
+///
+/// Each kind's `at` is its place in the prompt's text (OpenSpec change
+/// `agents-prompt-paste-attachment`, decision 6): a byte offset into the
+/// whole text the entry or the slot holds, which an entry's `Added` alone
+/// may not have yet, since the rest follows in `Appended`s. One without a
+/// place comes after the text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Attachment {
     /// A file the agent reads itself: at most [`MAX_PATH`] of its path and
     /// [`MAX_ATTACHMENT_NAME`] of its name.
-    Link { path: String, name: String },
+    Link {
+        path: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
     /// Text the server keeps, by its id, its name and its size in bytes.
     Text {
         id: AttachmentId,
         name: String,
         bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
     },
     /// An image the server keeps (OpenSpec change `agents-prompt-images`,
     /// decision 1), by its id, its name, its type and its size in bytes;
@@ -207,10 +227,27 @@ pub enum Attachment {
         #[serde(rename = "type")]
         kind: ImageType,
         bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
     },
 }
 
 impl Attachment {
+    /// Its place in the prompt's text, when it has one.
+    pub fn at(&self) -> Option<u64> {
+        match self {
+            Self::Link { at, .. } | Self::Text { at, .. } | Self::Image { at, .. } => *at,
+        }
+    }
+
+    /// The same attachment at `place`, or with none.
+    pub fn placed(mut self, place: Option<u64>) -> Self {
+        match &mut self {
+            Self::Link { at, .. } | Self::Text { at, .. } | Self::Image { at, .. } => *at = place,
+        }
+        self
+    }
+
     /// Its name.
     pub fn name(&self) -> &str {
         match self {
@@ -2809,14 +2846,64 @@ pub fn clean(text: &str) -> String {
     let mut cleaned = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        let keep = match c {
-            '\n' | '\t' => true,
-            '\r' => chars.peek().is_none_or(|next| *next == '\n'),
-            other => !other.is_control(),
-        };
-        cleaned.push(if keep { c } else { '\u{FFFD}' });
+        cleaned.push(if stays(c, chars.peek()) { c } else { '\u{FFFD}' });
     }
     cleaned
+}
+
+/// Whether [`clean`] leaves `c`, which `next` follows, as it is.
+fn stays(c: char, next: Option<&char>) -> bool {
+    match c {
+        '\n' | '\t' => true,
+        '\r' => next.is_none_or(|next| *next == '\n'),
+        other => !other.is_control(),
+    }
+}
+
+/// An attachment's place that is past its prompt's text or inside a
+/// character (OpenSpec change `agents-prompt-paste-attachment`, decision 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadPlace {
+    pub at: u64,
+}
+
+impl fmt::Display for BadPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "an attachment's place {} isn't in the prompt's text", self.at)
+    }
+}
+
+impl std::error::Error for BadPlace {}
+
+/// Whether `at` is a place in `text`: on a character's boundary, the end
+/// included.
+pub fn is_place(text: &str, at: u64) -> bool {
+    usize::try_from(at).is_ok_and(|at| text.is_char_boundary(at))
+}
+
+/// [`clean`] of `text`, with each of `places` (byte offsets into `text`)
+/// where it is in the cleaned text, in the order given. A place that isn't
+/// one in `text` is refused. The whole text is cleaned at once, so a place
+/// between a `\r` and its `\n` changes neither.
+pub fn clean_placed(text: &str, places: &[u64]) -> Result<(String, Vec<u64>), BadPlace> {
+    if let Some(at) = places.iter().find(|at| !is_place(text, **at)) {
+        return Err(BadPlace { at: *at });
+    }
+    let mut cleaned = String::with_capacity(text.len());
+    // One at the end is met by no character.
+    let mut moved = vec![None; places.len()];
+    let mut chars = text.char_indices().peekable();
+    while let Some((from, c)) = chars.next() {
+        for (moved, at) in moved.iter_mut().zip(places) {
+            if *at == from as u64 {
+                *moved = Some(cleaned.len() as u64);
+            }
+        }
+        let next = chars.peek().map(|(_, next)| next);
+        cleaned.push(if stays(c, next) { c } else { '\u{FFFD}' });
+    }
+    let end = cleaned.len() as u64;
+    Ok((cleaned, moved.into_iter().map(|at| at.unwrap_or(end)).collect()))
 }
 
 /// How many bytes [`clean`] would make of `text`, without building it: a
@@ -2825,12 +2912,7 @@ pub fn cleaned_len(text: &str) -> usize {
     let mut len = 0usize;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        let keep = match c {
-            '\n' | '\t' => true,
-            '\r' => chars.peek().is_none_or(|next| *next == '\n'),
-            other => !other.is_control(),
-        };
-        len += if keep { c.len_utf8() } else { '\u{FFFD}'.len_utf8() };
+        len += if stays(c, chars.peek()) { c.len_utf8() } else { '\u{FFFD}'.len_utf8() };
     }
     len
 }
@@ -2894,6 +2976,7 @@ mod tests {
                 name: "shot.png".into(),
                 kind,
                 bytes: 204_800,
+                at: None,
             };
             let event = Event::Added {
                 id: EntryId(1),
@@ -2928,6 +3011,7 @@ mod tests {
                     name: "a".into(),
                     kind: ImageType::Png,
                     bytes: 1,
+                    at: None,
                 }],
                 point: None,
                 steered: false,
@@ -2936,7 +3020,54 @@ mod tests {
         .to_value();
         unknown["entry"]["attachments"][0]["type"] = "tiff".into();
         assert!(Event::from_value(&unknown).is_err());
-        assert_eq!(Attachment::Link { path: "a".into(), name: "a".into() }.image_bytes(), 0);
+        assert_eq!(Attachment::Link { path: "a".into(), name: "a".into(), at: None }.image_bytes(), 0);
+    }
+
+    /// OpenSpec change `agents-prompt-paste-attachment`, task 1.3: an
+    /// attachment's place round-trips for each kind, is left out when there
+    /// is none, and anything but a whole number from 0 is refused.
+    #[test]
+    fn an_attachments_place_round_trips_and_none_is_left_out() {
+        let kinds = [
+            Attachment::Link { path: "a.rs".into(), name: "a.rs".into(), at: None },
+            Attachment::Text { id: AttachmentId(1), name: "pasted text".into(), bytes: 9, at: None },
+            Attachment::Image { id: AttachmentId(2), name: "s.png".into(), kind: ImageType::Png, bytes: 9, at: None },
+        ];
+        for unplaced in kinds {
+            let value = serde_json::to_value(&unplaced).expect("encodes");
+            assert!(value.get("at").is_none(), "{value}");
+            let placed = unplaced.clone().placed(Some(8));
+            let mut value = serde_json::to_value(&placed).expect("encodes");
+            assert_eq!(value["at"], 8);
+            assert_eq!((placed.at(), unplaced.at()), (Some(8), None));
+            assert_eq!(serde_json::from_value::<Attachment>(value.clone()).ok(), Some(placed.clone()));
+            assert_eq!(placed.placed(None), unplaced);
+            for bad in [serde_json::json!(-1), serde_json::json!("8"), serde_json::json!(1.5)] {
+                value["at"] = bad;
+                assert!(serde_json::from_value::<Attachment>(value.clone()).is_err(), "{value}");
+            }
+        }
+    }
+
+    /// The same change, decision 6: places move with the text as it is
+    /// cleaned, and one that isn't in the text is refused.
+    #[test]
+    fn places_move_with_the_cleaned_text() {
+        let placed = |text, places: &[u64]| clean_placed(text, places);
+        // The start, the middle, the end, and two at one place.
+        assert_eq!(placed("look at  now", &[0, 8, 12, 8]), Ok(("look at  now".into(), vec![0, 8, 12, 8])));
+        assert_eq!(placed("", &[0]), Ok((String::new(), vec![0])));
+        assert_eq!(placed("hi", &[]), Ok(("hi".into(), Vec::new())));
+        // A control character before a place takes U+FFFD's three bytes.
+        assert_eq!(placed("a\u{1}b ", &[4, 1, 2]), Ok(("a\u{fffd}b ".into(), vec![6, 1, 4])));
+        // Places around and inside a `\r\n`, which stays; a lone `\r` goes.
+        assert_eq!(placed("a\r\nb", &[1, 2, 3]), Ok(("a\r\nb".into(), vec![1, 2, 3])));
+        assert_eq!(placed("a\rb", &[1, 2]), Ok(("a\u{fffd}b".into(), vec![1, 4])));
+        // Past the end, and inside a character.
+        assert_eq!(placed("hi", &[1, 9]), Err(BadPlace { at: 9 }));
+        assert_eq!(placed("hi", &[u64::MAX]), Err(BadPlace { at: u64::MAX }));
+        assert_eq!(placed("é", &[1]), Err(BadPlace { at: 1 }));
+        assert_eq!(BadPlace { at: 9 }.to_string(), "an attachment's place 9 isn't in the prompt's text");
     }
 
     #[test]
@@ -3049,10 +3180,12 @@ mod tests {
                 id: AttachmentId(5),
                 name: "cargo test".into(),
                 bytes: 3,
+                at: None,
             },
             Attachment::Link {
                 path: "src/main.rs".into(),
                 name: "main.rs".into(),
+                at: None,
             },
         ];
         let events = [

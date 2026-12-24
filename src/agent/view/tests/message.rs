@@ -18,7 +18,7 @@ fn sent(f: &mut Fixture, text: &str, attachments: Vec<Attachment>) {
 }
 
 fn kept(name: &str) -> Attachment {
-    Attachment::Text { id: AttachmentId(1), name: name.into(), bytes: 2 }
+    Attachment::Text { id: AttachmentId(1), name: name.into(), bytes: 2, at: None }
 }
 
 /// The bounds `name` painted at in a frame drawn now.

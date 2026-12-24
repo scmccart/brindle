@@ -1731,7 +1731,7 @@ impl AgentView {
             let (name, description) = match attachment {
                 Attachment::Image { name, kind, bytes, .. } => (name.clone(), format!("{kind} \u{b7} {}", model::size(*bytes))),
                 Attachment::Text { name, bytes, .. } => (name.clone(), model::size(*bytes)),
-                Attachment::Link { name, path } => (name.clone(), path.clone()),
+                Attachment::Link { name, path, .. } => (name.clone(), path.clone()),
             };
             let picture = match state {
                 AttachedState::Image(bytes) => self.pictures.get(bytes),
@@ -4751,7 +4751,7 @@ fn attached_element(
         UiAttachment::new(id("attachment"), icon, name).description(detail).size(AttachmentSize::Sm)
     };
     let row = match attachment {
-        Attachment::Link { path, name } => div()
+        Attachment::Link { path, name, .. } => div()
             .debug_selector(|| "agent-attached-link".into())
             .flex()
             .child(shown(Icon::FileText, name.clone(), path.clone()))

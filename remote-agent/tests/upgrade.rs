@@ -980,7 +980,12 @@ fn a_held_prompt_keeps_its_attachment_across_an_upgrade() {
     // across the upgrade too.
     let image = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
     client.upload(id, 2, client::UploadKind::Png, "shot.png", image).unwrap();
-    let uploads = vec![client::PromptAttachment::Upload { upload: 1 }, client::PromptAttachment::Upload { upload: 2 }];
+    // One has a place in the text, which is kept too (OpenSpec change
+    // `agents-prompt-paste-attachment`).
+    let uploads = vec![
+        client::PromptAttachment::Upload { upload: 1, at: Some(1) },
+        client::PromptAttachment::Upload { upload: 2, at: None },
+    ];
     client.prompt_with(id, "two", uploads).unwrap();
     gate.open();
     let held = Slot::Held {
@@ -991,12 +996,14 @@ fn a_held_prompt_keeps_its_attachment_across_an_upgrade() {
                 id: brindle_transcript::AttachmentId(1),
                 name: "notes".into(),
                 bytes: 12,
+                at: Some(1),
             },
             brindle_transcript::Attachment::Image {
                 id: brindle_transcript::AttachmentId(2),
                 name: "shot.png".into(),
                 kind: brindle_transcript::ImageType::Png,
                 bytes: image.len() as u64,
+                at: None,
             },
         ],
     };

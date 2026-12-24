@@ -2144,8 +2144,8 @@ mod tests {
     fn an_uploaded_text_and_its_read_go_out_and_their_answers_come_back() {
         use crate::agent::transcript::{Attachment, AttachmentId};
         use client::PromptAttachment;
-        let kept = Attachment::Text { id: AttachmentId(1), name: "cargo test".into(), bytes: 3 };
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
+        let kept = Attachment::Text { id: AttachmentId(1), name: "cargo test".into(), bytes: 3, at: None };
+        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None };
         let entry = Entry::User { text: "why?".into(), attachments: vec![kept.clone(), link.clone()], point: None, steered: false };
         let mut mini = MiniAgent::default();
         let mut agent = agent_session_with("agent-attach", None, move |message, stream| match message {
@@ -2186,7 +2186,10 @@ mod tests {
         assert_eq!(recv(&agent.core), ToCore::AgentUploadChunk(piece));
         assert_eq!(recv(&agent.core), ToCore::AgentUploadEnd(client::AgentUploadEnd { req: upload, session: AGENT, upload }));
         assert_eq!(next_life(&mut agent.feed), AgentEvent::UploadProgress { request: upload, sent: 3 });
-        let parts = vec![PromptAttachment::Upload { upload }, PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() }];
+        let parts = vec![
+            PromptAttachment::Upload { upload, at: Some(3) },
+            PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None },
+        ];
         let prompt = agent.session.prompt_with("why?", parts.clone()).unwrap();
         let sent = client::AgentPrompt { attachments: parts, ..client::AgentPrompt::text(prompt, AGENT, "why?") };
         assert_eq!(recv(&agent.core), ToCore::AgentPrompt(sent));

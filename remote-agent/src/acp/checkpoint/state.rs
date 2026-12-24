@@ -3265,6 +3265,7 @@ mod tests {
                 id,
                 name: "n".into(),
                 bytes: 2,
+                at: None,
             }],
         }));
         let restored = agent.round_trip();

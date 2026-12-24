@@ -853,12 +853,12 @@ impl ChatModel {
         for (index, attachment) in attachments.iter().enumerate() {
             out.push_str(&format!("--- attached entry={id} index={index} "));
             match attachment {
-                Attachment::Text { id: kept, name, bytes } => {
+                Attachment::Text { id: kept, name, bytes, .. } => {
                     let state = self.row_state(id, index);
                     out.push_str(&format!("kind=text id={} name={name:?} bytes={bytes} state={}", kept.0, state.name()));
                     attached_state(&mut out, state);
                 }
-                Attachment::Image { id: kept, name, kind, bytes } => {
+                Attachment::Image { id: kept, name, kind, bytes, .. } => {
                     let state = self.row_state(id, index);
                     out.push_str(&format!(
                         "kind=image id={} type={} name={name:?} bytes={bytes} state={}",
@@ -868,7 +868,7 @@ impl ChatModel {
                     ));
                     attached_state(&mut out, state);
                 }
-                Attachment::Link { path, name } => out.push_str(&format!("kind=link path={path:?} name={name:?}")),
+                Attachment::Link { path, name, .. } => out.push_str(&format!("kind=link path={path:?} name={name:?}")),
             }
             out.push('\n');
         }
@@ -2141,8 +2141,8 @@ mod tests {
     fn the_dump_shows_attachments_the_draft_and_the_queued_count() {
         use crate::agent::transcript::{Attachment, AttachmentId, Slot};
         let mut zone = Zone::ready();
-        let kept = Attachment::Text { id: AttachmentId(5), name: "cargo \"test\"".into(), bytes: 262_144 };
-        let link = Attachment::Link { path: "src/main.rs".into(), name: "main.rs".into() };
+        let kept = Attachment::Text { id: AttachmentId(5), name: "cargo \"test\"".into(), bytes: 262_144, at: None };
+        let link = Attachment::Link { path: "src/main.rs".into(), name: "main.rs".into(), at: None };
         zone.feed(&[
             added(1, user_with("why does this fail?", vec![kept.clone(), link])),
             queue(Slot::Waiting { text: "next".into(), attachments: vec![kept] }),
@@ -2199,8 +2199,8 @@ mod tests {
             bytes.resize(len, 7);
             bytes
         };
-        let shot = Attachment::Image { id: AttachmentId(3), name: "shot.png".into(), kind: ImageType::Png, bytes: 10 };
-        let long = Attachment::Text { id: AttachmentId(4), name: "log".into(), bytes: 3 * 1024 * 1024 };
+        let shot = Attachment::Image { id: AttachmentId(3), name: "shot.png".into(), kind: ImageType::Png, bytes: 10, at: None };
+        let long = Attachment::Text { id: AttachmentId(4), name: "log".into(), bytes: 3 * 1024 * 1024, at: None };
         zone.feed(&[added(1, user_with("look", vec![shot, long]))]);
         let entry = EntryId(1);
         let line = |zone: &Zone| zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);

@@ -103,7 +103,7 @@ impl Draft {
     /// its id is the server's.
     pub fn same(&self, attachment: &Attachment) -> bool {
         match (self, attachment) {
-            (Self::Link { path, name }, Attachment::Link { path: kept, name: kept_name }) => {
+            (Self::Link { path, name }, Attachment::Link { path: kept, name: kept_name, .. }) => {
                 path == kept && name == kept_name
             }
             (Self::Text { name, text }, Attachment::Text { name: kept, bytes, .. }) => {
@@ -267,8 +267,12 @@ impl SendPlan {
         self.parts
             .iter()
             .filter_map(|part| match part {
-                PlanPart::Link { path, name } => Some(PromptAttachment::Link { path: path.clone(), name: name.clone() }),
-                PlanPart::Upload(index) => numbers.get(*index).map(|upload| PromptAttachment::Upload { upload: *upload }),
+                PlanPart::Link { path, name } => {
+                    Some(PromptAttachment::Link { path: path.clone(), name: name.clone(), at: None })
+                }
+                PlanPart::Upload(index) => {
+                    numbers.get(*index).map(|upload| PromptAttachment::Upload { upload: *upload, at: None })
+                }
             })
             .collect()
     }
@@ -1252,9 +1256,9 @@ mod tests {
         assert_eq!(
             plan.attachments(&[41, 42]),
             [
-                PromptAttachment::Upload { upload: 41 },
-                PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() },
-                PromptAttachment::Upload { upload: 42 },
+                PromptAttachment::Upload { upload: 41, at: None },
+                PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None },
+                PromptAttachment::Upload { upload: 42, at: None },
             ]
         );
         assert_eq!(send_plan("hi", &[]).attachments(&[]), []);
@@ -1294,7 +1298,10 @@ mod tests {
             zone.model.uploaded(),
             Some(SendStep::Prompt {
                 text: "why?".into(),
-                attachments: vec![PromptAttachment::Upload { upload: 7 }, PromptAttachment::Upload { upload: 8 }],
+                attachments: vec![
+                    PromptAttachment::Upload { upload: 7, at: None },
+                    PromptAttachment::Upload { upload: 8, at: None },
+                ],
             })
         );
         assert_eq!(zone.model.sending(), None, "the send ends with its prompt");
@@ -1472,11 +1479,11 @@ mod tests {
     }
 
     fn kept(id: u64, name: &str, bytes: u64) -> Attachment {
-        Attachment::Text { id: AttachmentId(id), name: name.into(), bytes }
+        Attachment::Text { id: AttachmentId(id), name: name.into(), bytes, at: None }
     }
 
     fn kept_image(id: u64, name: &str, bytes: u64) -> Attachment {
-        Attachment::Image { id: AttachmentId(id), name: name.into(), kind: ImageType::Png, bytes }
+        Attachment::Image { id: AttachmentId(id), name: name.into(), kind: ImageType::Png, bytes, at: None }
     }
 
     /// Task 4.2 (design decision 13, and `agents-prompt-images`' decision
@@ -1492,7 +1499,7 @@ mod tests {
             outbox.push(draft);
         }
         let sent = PromptSent { text: "why?".into(), attachments: outbox.attachments().to_vec(), after: None };
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
+        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None };
         let logged = |attachments: Vec<Attachment>| vec![(EntryId(1), user_with("why?", attachments))];
         let same = logged(vec![kept(1, "cargo test", 3), link.clone(), kept_image(2, "shot.png", 40)]);
         assert_eq!(taken(&sent, &same, None, &Slot::Empty), Taken::Yes);
@@ -1529,7 +1536,7 @@ mod tests {
     #[test]
     fn a_user_message_draws_its_attachments_under_its_text() {
         let mut zone = Zone::ready();
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
+        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None };
         let message = user_with("why?", vec![kept(5, "cargo test", 3), link, kept_image(6, "shot.png", 20)]);
         zone.feed(&[added(1, message.clone())]);
         let closed = ["text why?", "attached 0 cargo test closed", "attached 1 a.rs closed", "attached 2 shot.png closed"];
@@ -1555,7 +1562,7 @@ mod tests {
     #[test]
     fn a_rows_text_is_asked_for_shown_and_dropped_on_closing() {
         let mut zone = Zone::ready();
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
+        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: None };
         zone.feed(&[added(1, user_with("why?", vec![kept(5, "cargo test", 3), link]))]);
         let entry = EntryId(1);
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);

@@ -214,7 +214,13 @@
 //!   of anything but a complete upload in progress removes it.
 //!   `AGENT_PROMPT`'s `attachments` ([`PromptAttachment`], in order) names
 //!   links and uploads, and a prompt naming an upload the connection
-//!   doesn't hold is refused. An upload is the connection's until a prompt
+//!   doesn't hold is refused. One may have a place, `at`, a byte offset
+//!   into the prompt's `text` (OpenSpec change
+//!   `agents-prompt-paste-attachment`, amending protocol 4 by the user's
+//!   rule): the agent gets the text before it, the attachment, and the
+//!   text after, and one without a place follows the text. A place past
+//!   the text or inside a character is answered with `ERROR`, and nothing
+//!   is queued or sent. An upload is the connection's until a prompt
 //!   takes it; the core removes a refused prompt's uploads and a closed
 //!   connection's untaken ones. `AGENT_READ_ATTACHMENT` → `ATTACHMENT` or
 //!   `ERROR` reads a piece of a kept file back from an offset, by the id a
@@ -1596,11 +1602,27 @@ impl AgentPrompt {
 /// its path as the user gave it, or a text or an image this connection
 /// uploaded (`AGENT_UPLOAD_BEGIN` to `AGENT_UPLOAD_END`), by its `upload`
 /// number; its kind is the one its begin stated.
+///
+/// `at` is its place in the prompt's text (OpenSpec change
+/// `agents-prompt-paste-attachment`, decision 6): a byte offset into
+/// [`AgentPrompt::text`], on a character's boundary and at most its length.
+/// The agent gets the text before it, the attachment, then the text after;
+/// two at one place go in the list's order. One without a place goes after
+/// the text. The core refuses a prompt with a place that isn't in its text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PromptAttachment {
-    Link { path: String, name: String },
-    Upload { upload: u64 },
+    Link {
+        path: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
+    Upload {
+        upload: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
 }
 
 /// What an upload says it is (OpenSpec change `agents-prompt-images`,
@@ -3258,10 +3280,11 @@ pub(crate) mod samples {
                 session: 9,
                 text: "why does this fail?".into(),
                 attachments: vec![
-                    PromptAttachment::Upload { upload: 25 },
+                    PromptAttachment::Upload { upload: 25, at: Some(4) },
                     PromptAttachment::Link {
                         path: "src/main.rs".into(),
                         name: "main.rs".into(),
+                        at: None,
                     },
                 ],
             }),
@@ -4696,8 +4719,9 @@ mod tests {
                 PromptAttachment::Link {
                     path: "~/a.rs".into(),
                     name: "a.rs".into(),
+                    at: None,
                 },
-                PromptAttachment::Upload { upload: 2 },
+                PromptAttachment::Upload { upload: 2, at: None },
             ],
             ..AgentPrompt::text(4, 5, "hi")
         })
@@ -4707,6 +4731,26 @@ mod tests {
             frame.payload,
             br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"link","path":"~/a.rs","name":"a.rs"},{"kind":"upload","upload":2}]}"#
         );
+        // A place (`agents-prompt-paste-attachment`) is left out when there
+        // is none, and any whole number from 0 decodes: whether it is in the
+        // text is the core's to say.
+        let placed = ToCore::AgentPrompt(AgentPrompt {
+            attachments: vec![
+                PromptAttachment::Upload { upload: 2, at: Some(0) },
+                PromptAttachment::Link {
+                    path: "~/a.rs".into(),
+                    name: "a.rs".into(),
+                    at: Some(u64::MAX),
+                },
+            ],
+            ..AgentPrompt::text(4, 5, "hi")
+        });
+        let frame = placed.encode().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&frame.payload),
+            r#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"upload","upload":2,"at":0},{"kind":"link","path":"~/a.rs","name":"a.rs","at":18446744073709551615}]}"#
+        );
+        assert_eq!(ToCore::decode(&frame).unwrap(), placed);
         // AGENT_READ_ATTACHMENT is 26, AGENT_UPLOAD_BEGIN 27, CHUNK 28 and
         // END 29 (`agents-prompt-images`); ATTACHMENT stays 44.
         for (kind, name) in [
@@ -4754,6 +4798,9 @@ mod tests {
             (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"text","upload":1}]}"#),
             (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":{"kind":"upload","upload":1}}"#),
             (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"upload","upload":-1}]}"#),
+            (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"upload","upload":1,"at":-1}]}"#),
+            (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"upload","upload":1,"at":"1"}]}"#),
+            (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"link","path":"a","name":"a","at":1.5}]}"#),
             (MSG_AGENT_UPLOAD_BEGIN, br#"{"req":4,"session":5,"upload":1,"kind":"png","name":"n"}"#),
             (MSG_AGENT_UPLOAD_BEGIN, br#"{"req":4,"session":5,"upload":1,"kind":"tiff","name":"n","bytes":1}"#),
             (MSG_AGENT_UPLOAD_BEGIN, br#"{"req":4,"session":5,"kind":"text","name":"n","bytes":1}"#),

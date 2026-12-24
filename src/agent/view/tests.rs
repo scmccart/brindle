@@ -2597,7 +2597,7 @@ fn the_choosing_screen_is_an_empty_with_the_buttons() {
 fn closing_an_attachments_sheet_gives_focus_back_to_its_row() {
     use crate::agent::transcript::AttachmentId;
     let mut f = Fixture::new();
-    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
+    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2, at: None };
     f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false })]);
     let stops = f.tabs(2);
     f.focus_prompt();
@@ -2909,9 +2909,9 @@ fn a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end() {
     f.settle();
     f.zone.sink.reply(1, Ok(()));
     f.settle();
-    assert_eq!(f.calls(), [Call::PromptWith("what is it?".into(), vec![PromptAttachment::Upload { upload: 1 }])]);
+    assert_eq!(f.calls(), [Call::PromptWith("what is it?".into(), vec![PromptAttachment::Upload { upload: 1, at: None }])]);
     f.zone.sink.reply(2, Ok(()));
-    let image = Attachment::Image { id: AttachmentId(1), name: "shot.png".into(), kind: ImageType::Png, bytes: 166 };
+    let image = Attachment::Image { id: AttachmentId(1), name: "shot.png".into(), kind: ImageType::Png, bytes: 166, at: None };
     f.feed(&[added(1, Entry::User { text: "what is it?".into(), attachments: vec![image], point: None, steered: false }), working()]);
     assert!(running(&mut f), "the turn's working row wants the clock");
     f.feed(&[added(2, crate::agent::test_support::agent("A picture.")), ended(StopReason::EndTurn)]);
@@ -3535,7 +3535,7 @@ fn stop_of(f: &mut Fixture) -> Option<String> {
 fn a_tool_calls_line_opens_its_whole_detail_in_the_sheet() {
     use crate::agent::transcript::{AttachmentId, ToolKind, ToolStatus};
     let mut f = Fixture::new();
-    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
+    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2, at: None };
     let call = call_with("c1", "cargo test", ToolKind::Execute, ToolStatus::Completed, vec![cargo_output(&lines_of(40))]);
     f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false }), added(2, call)]);
     f.focus_prompt();

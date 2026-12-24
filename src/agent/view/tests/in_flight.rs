@@ -191,7 +191,7 @@ fn a_file_attached_during_an_upload_waits_for_the_next_prompt() {
     attach(&mut f, Draft::link("late.rs"));
     f.cx.simulate_input("and this?");
     taken(&mut f, 1);
-    let upload = vec![PromptAttachment::Upload { upload: 1 }];
+    let upload = vec![PromptAttachment::Upload { upload: 1, at: None }];
     assert_eq!(f.calls(), [Call::PromptWith("why?".into(), upload)]);
     taken(&mut f, 2);
     assert_eq!((f.draft().as_str(), attached(&mut f)), ("and this?", vec!["late.rs".to_owned()]));

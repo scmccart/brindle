@@ -167,9 +167,10 @@ pub const LOG_LIMIT: usize = 16 * 1024 * 1024;
 /// decision 6).
 pub const LOG_TRIM_TO: usize = 12 * 1024 * 1024;
 
-/// The longest prompt taken, in bytes of UTF-8 (`agents-sessions`
-/// decision 10).
-pub const MAX_PROMPT: usize = 256 * 1024;
+/// The longest prompt taken: shared with Brindle, which measures a paste and
+/// a launch's first prompt by it (OpenSpec change
+/// `agents-prompt-paste-attachment`, decision 9).
+pub use brindle_transcript::MAX_PROMPT;
 
 /// The most text one user, agent or thought entry holds (design decision
 /// 2): streamed text past it continues in a new entry of the same kind.
@@ -1725,6 +1726,7 @@ mod tests {
             .map(|_| Attachment::Link {
                 path: quotes(MAX_PATH),
                 name: quotes(MAX_ATTACHMENT_NAME),
+                at: Some(u64::MAX),
             })
             .collect();
         let events = [

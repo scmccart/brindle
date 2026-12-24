@@ -63,7 +63,7 @@ fn a_waiting_prompt_and_its_image_join_the_running_turn() {
     client.transcript_until(id, "is working", turn_is(TurnState::Working));
     let image = png_bytes(2048, 7);
     client.upload(id, 1, client::UploadKind::Png, "shot.png", &image).unwrap();
-    client.prompt_with(id, "next", vec![client::PromptAttachment::Upload { upload: 1 }]).unwrap();
+    client.prompt_with(id, "next", vec![client::PromptAttachment::Upload { upload: 1, at: None }]).unwrap();
 
     client.send_now(id).unwrap();
     let log = client.transcript_until(id, "has the message in the log", |log| says(log).contains(&"user: next".to_owned()));

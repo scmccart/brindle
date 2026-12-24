@@ -600,7 +600,7 @@ fn a_thoughts_fence_and_a_fence_in_a_list_are_highlighted() {
 fn an_opened_text_attachment_is_highlighted_by_its_name() {
     let mut f = fixture();
     let text = "def a():\n    return 1\n";
-    let kept = Attachment::Text { id: AttachmentId(1), name: "main.py".into(), bytes: text.len() as u64 };
+    let kept = Attachment::Text { id: AttachmentId(1), name: "main.py".into(), bytes: text.len() as u64, at: None };
     f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false })]);
     let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");
     f.cx.simulate_click(row.center(), Modifiers::none());
@@ -701,7 +701,7 @@ fn the_dump_says_each_code_blocks_language_and_how_far_it_has_got() {
 fn the_dump_says_how_far_an_open_attachments_highlight_has_got() {
     let mut f = fixture();
     let text = "def a():\n    return 1\n";
-    let kept = Attachment::Text { id: AttachmentId(1), name: "main.py".into(), bytes: text.len() as u64 };
+    let kept = Attachment::Text { id: AttachmentId(1), name: "main.py".into(), bytes: text.len() as u64, at: None };
     f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false })]);
     assert!(!wait_text(&mut f).contains("--- highlight"), "closed: none");
     let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");

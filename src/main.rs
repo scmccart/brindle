@@ -591,9 +591,9 @@ impl TabKind {
 }
 
 /// The longest first prompt, in bytes of UTF-8: the terminal server's limit
-/// for one prompt (`agents-sessions`), so nothing a launch accepts is
-/// refused by the server for its size.
-pub const PROMPT_LIMIT: usize = 256 * 1024;
+/// for one prompt, the shared constant, so nothing a launch accepts is
+/// refused by the server for its size unless it holds control characters.
+pub const PROMPT_LIMIT: usize = agent::transcript::MAX_PROMPT;
 
 /// A launch's first prompt (`brindle agent -p`): UTF-8 that isn't blank, at
 /// most [`PROMPT_LIMIT`] bytes. Built only by [`FirstPrompt::new`] and

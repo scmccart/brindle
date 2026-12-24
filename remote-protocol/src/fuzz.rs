@@ -507,6 +507,15 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_AGENT_PROMPT,
             format!(r#"{{"req":1,"session":1,"text":"t","attachments":[{{"kind":{value},"path":{value},"name":{value},"upload":{value}}}]}}"#),
         ));
+        // An attachment's place (`agents-prompt-paste-attachment`).
+        cases.push((
+            client::MSG_AGENT_PROMPT,
+            format!(r#"{{"req":1,"session":1,"text":"t","attachments":[{{"kind":"upload","upload":1,"at":{value}}}]}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_PROMPT,
+            format!(r#"{{"req":1,"session":1,"text":"t","attachments":[{{"kind":"link","path":"a","name":"a","at":{value}}}]}}"#),
+        ));
         // Uploads in pieces (`agents-prompt-images`).
         cases.push((
             client::MSG_AGENT_UPLOAD_BEGIN,

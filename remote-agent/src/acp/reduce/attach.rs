@@ -152,14 +152,14 @@ pub fn parts(
     let mut missing = Vec::new();
     for attachment in attachments {
         match attachment {
-            Attachment::Link { path, name } => {
+            Attachment::Link { path, name, .. } => {
                 let path = resolve(path, cwd, store.home.as_deref(), store.windows);
                 parts.push(Part::Link {
                     uri: uri::file(&path, store.windows),
                     name: name.clone(),
                 });
             }
-            Attachment::Text { id, name, bytes } => {
+            Attachment::Text { id, name, bytes, .. } => {
                 let (Some(file), Some(kept)) = (store.file(*id), read.texts.get(id)) else {
                     missing.push(format!("the attached text {name:?}"));
                     continue;
@@ -220,23 +220,25 @@ pub fn cleaned(attachments: Vec<Attachment>) -> Result<Vec<Attachment>, Refused>
     attachments
         .into_iter()
         .map(|attachment| match attachment {
-            Attachment::Link { path, name } => {
+            Attachment::Link { path, name, at } => {
                 let path = clean(&path);
                 if path.len() > MAX_PATH {
                     return Err(Refused::PathTooLong { len: path.len() });
                 }
-                Ok(Attachment::Link { path, name: name_of(&name) })
+                Ok(Attachment::Link { path, name: name_of(&name), at })
             }
-            Attachment::Text { id, name, bytes } => Ok(Attachment::Text {
+            Attachment::Text { id, name, bytes, at } => Ok(Attachment::Text {
                 id,
                 name: name_of(&name),
                 bytes,
+                at,
             }),
-            Attachment::Image { id, name, kind, bytes } => Ok(Attachment::Image {
+            Attachment::Image { id, name, kind, bytes, at } => Ok(Attachment::Image {
                 id,
                 name: name_of(&name),
                 kind,
                 bytes,
+                at,
             }),
         })
         .collect()
@@ -281,6 +283,7 @@ mod tests {
             id: AttachmentId(id),
             name: name.into(),
             bytes,
+            at: None,
         }
     }
 
@@ -288,6 +291,7 @@ mod tests {
         Attachment::Link {
             path: path.into(),
             name: "n".into(),
+            at: None,
         }
     }
 
@@ -314,6 +318,7 @@ mod tests {
             name: format!("shot{id}"),
             kind,
             bytes,
+            at: None,
         }
     }
 
@@ -767,12 +772,13 @@ mod tests {
         let named = Attachment::Link {
             path: "a\u{1b}b".into(),
             name: format!("x\u{7}{}", "é".repeat(200)),
+            at: None,
         };
         assert_eq!(say(&mut agent, "t", vec![named]), Some(Ok(())));
         let Some(Entry::User { attachments, .. }) = agent.entries().pop() else {
             panic!("no user entry");
         };
-        let Attachment::Link { path, name } = &attachments[0] else {
+        let Attachment::Link { path, name, .. } = &attachments[0] else {
             panic!("not a link");
         };
         assert_eq!(path, "a\u{fffd}b");
@@ -780,6 +786,7 @@ mod tests {
         let long = Attachment::Link {
             path: "/".repeat(MAX_PATH + 1),
             name: "n".into(),
+            at: None,
         };
         let mut agent = embeds();
         assert_eq!(say(&mut agent, "t", vec![long]), Some(Err(Refused::PathTooLong { len: MAX_PATH + 1 })));

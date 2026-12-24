@@ -58,7 +58,7 @@ fn user_attachments(log: &Transcript, n: usize) -> Vec<Attachment> {
 }
 
 fn kept_text(id: u64, name: &str, text: &str) -> Attachment {
-    Attachment::Text { id: AttachmentId(id), name: name.into(), bytes: text.len() as u64 }
+    Attachment::Text { id: AttachmentId(id), name: name.into(), bytes: text.len() as u64, at: None }
 }
 
 /// A part's URI ends in the store's file for `id`.
@@ -87,7 +87,7 @@ fn an_attached_text_is_embedded_when_small_and_linked_to_its_kept_file_when_larg
         [
             kept_text(1, "main.rs", small),
             kept_text(2, "cargo test", &large),
-            Attachment::Link { path: "notes.md".into(), name: "notes.md".into() },
+            Attachment::Link { path: "notes.md".into(), name: "notes.md".into(), at: None },
         ]
     );
 
@@ -594,7 +594,7 @@ mod images {
     }
 
     fn upload(upload: u64) -> client::PromptAttachment {
-        client::PromptAttachment::Upload { upload }
+        client::PromptAttachment::Upload { upload, at: None }
     }
 
     fn kept_image(id: u64, name: &str, bytes: usize) -> Attachment {
@@ -603,6 +603,7 @@ mod images {
             name: name.into(),
             kind: brindle_transcript::ImageType::Png,
             bytes: bytes as u64,
+            at: None,
         }
     }
 

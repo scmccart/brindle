@@ -581,21 +581,31 @@ fn attachments(rng: &mut XorShift) -> Vec<Attachment> {
     }
     (0..rng.below(MAX_ATTACHMENTS + 1))
         .map(|_| {
+            // A place in the text or anywhere: the fold carries it unread
+            // (OpenSpec change `agents-prompt-paste-attachment`).
+            let at = match rng.below(4) {
+                0 => Some(rng.below(16) as u64),
+                1 => Some(rng.next()),
+                _ => None,
+            };
             match rng.below(3) {
                 0 => Attachment::Link {
                     path: text(rng),
                     name: text(rng),
+                    at,
                 },
                 1 => Attachment::Text {
                     id: AttachmentId(rng.next()),
                     name: text(rng),
                     bytes: rng.next(),
+                    at,
                 },
                 _ => Attachment::Image {
                     id: AttachmentId(rng.next()),
                     name: text(rng),
                     kind: ImageType::ALL[rng.below(ImageType::ALL.len())],
                     bytes: rng.next(),
+                    at,
                 },
             }
         })
@@ -1794,6 +1804,41 @@ fn the_quota_decoder_never_panics_on_random_or_mutated_values() {
         }
     }
     assert!(decoded > 0 && refused > 0, "{decoded} decoded, {refused} refused");
+}
+
+/// `clean_placed` never panics on any text and places: it refuses exactly
+/// the places `is_place` does, cleans as `clean` does, and puts each place
+/// where the text before it, cleaned as part of the whole, ends.
+#[test]
+fn cleaning_with_places_never_panics_and_keeps_each_place() {
+    const PIECES: [&str; 9] = ["a", "é", "🦀", "\r", "\n", "\r\n", "\t", "\u{1}", "\u{fffc}"];
+    let mut rng = XorShift::new(0x7e57_0a70);
+    let (mut kept, mut refused) = (0usize, 0usize);
+    for _ in 0..6000 {
+        let text: String = (0..rng.below(12)).map(|_| PIECES[rng.below(PIECES.len())]).collect();
+        let places: Vec<u64> = (0..rng.below(4))
+            .map(|_| if rng.chance(20) { rng.next() } else { rng.below(text.len() + 2) as u64 })
+            .collect();
+        let bad = places.iter().copied().find(|at| !is_place(&text, *at));
+        match clean_placed(&text, &places) {
+            Ok((cleaned, moved)) => {
+                assert_eq!((bad, &cleaned), (None, &clean(&text)));
+                assert_eq!(moved.len(), places.len());
+                for (at, moved) in places.iter().zip(moved) {
+                    assert!(is_place(&cleaned, moved), "{text:?} {at} {moved}");
+                    // As many characters before it as there were.
+                    let (at, moved) = (*at as usize, moved as usize);
+                    assert_eq!(text[..at].chars().count(), cleaned[..moved].chars().count(), "{text:?} {at}");
+                }
+                kept += 1;
+            }
+            Err(BadPlace { at }) => {
+                assert_eq!(bad, Some(at));
+                refused += 1;
+            }
+        }
+    }
+    assert!(kept > 0 && refused > 0, "{kept} kept, {refused} refused");
 }
 
 #[test]

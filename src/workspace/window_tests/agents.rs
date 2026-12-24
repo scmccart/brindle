@@ -4093,7 +4093,7 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
         }
         added(n, entry)
     };
-    let attached = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
+    let attached = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2, at: None };
     let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
     let permission = Entry::Permission {
         call: Some("call_1".into()),
