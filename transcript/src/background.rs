@@ -58,7 +58,9 @@ impl Thread {
 
 /// A subagent the agent started (design decision 4): its conversation's
 /// number, the conversation that started it (`None`, the main one), its
-/// name and task, the tool call in its parent's log that started it once
+/// name and task, both as it was started with (OpenSpec change
+/// `agents-start-line-first-task`; an earlier build's record may hold a
+/// later task), the tool call in its parent's log that started it once
 /// linked, and its state. The producer keeps `name` and `task` within its
 /// field bound. Every held subagent has a log (OpenSpec change
 /// `agents-breadcrumb-menus`, decision 5), so nothing here says whether

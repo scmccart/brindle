@@ -198,5 +198,6 @@ Hand the checks to the user, with `scripts/run-throwaway.sh` (on Windows `script
   - two messages to one subagent in a turn show two `Messaged` lines, though Claude resumes it once;
   - of two subagents with one name, a message sent by one's id shows the `Messaged` line, and a press on it opens that one; a message sent to the name shows the plain `SendMessage` row, with a `Messaged` line below it once Claude resumes one of them;
   - a turn stopped while a SendMessage call runs or waits for approval leaves no `Messaged` line for it;
+  - the start line shows the task the subagent was started with, also after each message and loaded again (OpenSpec change `agents-start-line-first-task`);
   - the conversations loaded again show the lines where they were, a message sent by id its plain row, as the load gives the subagent another id;
   - two messages of Claude's in a row, with nothing between them, are two messages, live and loaded again.

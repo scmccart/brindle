@@ -5056,8 +5056,8 @@ mod tests {
     /// `agents-subagent-spawn-line` task 2.2, over task 0.1's capture:
     /// Claude messages the subagent it ran with its SendMessage tool, which
     /// resumes it as `BASE:generation:2` under another name. The session
-    /// holds the one subagent, its first name kept and its task the
-    /// message, whose log goes on with the answer as a message of its own;
+    /// holds the one subagent, its first name and task kept
+    /// (`agents-start-line-first-task`), whose log goes on with the answer as a message of its own;
     /// the main log marks its start, and the call says whom it messaged
     /// and what (`agents-messaged-line-from-call`), with no entry of the
     /// resume's own; and a core restart keeps them.
@@ -5072,7 +5072,7 @@ mod tests {
         };
         assert_eq!((child.thread, child.name.as_str(), child.call), (ThreadId(1), "lister", None));
         assert_eq!(child.state, ChildState::Ended { end: ChildEnd::Completed });
-        assert!(child.task.starts_with("Please count the files and directories"), "{}", child.task);
+        assert!(child.task.starts_with("List the files in the directory"), "the first: {}", child.task);
         assert!(agent.s.children.log(ThreadId(2)).is_none());
         let own = &agent.s.children.log(ThreadId(1)).expect("its log").transcript;
         assert_eq!(*own.turn(), TurnState::Ended { stop: StopReason::EndTurn });
@@ -5092,7 +5092,10 @@ mod tests {
         assert!(!outline(&agent).iter().any(|line| line.starts_with("message ")));
         let sent_by = agent.s.process.book.tools["toolu_01XnjcQQmkMs67SEaAX2CZy6"];
         let Some(Entry::Tool { hint, .. }) = agent.s.transcript.entry(sent_by) else { panic!("no call") };
-        assert_eq!(*hint, Some(ToolHint::Message { thread: ThreadId(1), text: child.task.clone() }));
+        assert!(
+            matches!(hint, Some(ToolHint::Message { thread: ThreadId(1), text }) if text.starts_with("Please count the files and directories")),
+            "{hint:?}"
+        );
         assert_eq!(agent.round_trip(), agent.s);
     }
 
