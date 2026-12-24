@@ -432,6 +432,7 @@ fn entry(rng: &mut XorShift) -> Entry {
                     id: text(rng),
                     name: text(rng),
                     kind: PERMISSION_KINDS[rng.below(PERMISSION_KINDS.len())],
+                    cut: false,
                 })
                 .collect(),
             outcome: rng.chance(3).then(|| outcome(rng)),
@@ -1092,6 +1093,7 @@ fn ask(rng: &mut XorShift) -> Ask {
                 id: "allow".into(),
                 name: "Allow".into(),
                 kind: PERMISSION_KINDS[rng.below(PERMISSION_KINDS.len())],
+                cut: false,
             }],
             outcome: answered.then_some(PermissionOutcome::Cancelled),
         },

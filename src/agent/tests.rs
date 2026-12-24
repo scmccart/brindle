@@ -1679,7 +1679,7 @@ fn a_shown_subagent_is_answered_and_paged_back_in_its_thread() {
         title: "Run ls?".into(),
         description: None,
         asks: None,
-        options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce }],
+        options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce, cut: false }],
         outcome: None,
     };
     let page = vec![

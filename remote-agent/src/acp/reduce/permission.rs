@@ -156,18 +156,29 @@ impl Step<'_> {
         let mut options = Vec::new();
         let mut unknown = Vec::new();
         let mut left_out = 0usize;
+        // An answer names its option by id alone, and ACP gives each option
+        // a unique one: options that share an id can't be told apart by
+        // whichever the person presses, so none of them is offered
+        // (`agents-permission-looks`).
+        // Found in one pass over every option the agent sent (nothing bounds
+        // their number before this), by a set of the ids seen and one of
+        // those seen twice, so the work grows with their number.
+        let mut seen = std::collections::HashSet::new();
+        let mut shared = std::collections::HashSet::new();
+        for option in &request.options {
+            if !seen.insert(option.id.as_str()) {
+                shared.insert(option.id.clone());
+            }
+        }
         for option in request.options {
             match option.kind {
                 OptionKind::Known(kind) => {
-                    if options.len() >= MAX_PERMISSION_OPTIONS || !sendable_id(&option.id) {
+                    if options.len() >= MAX_PERMISSION_OPTIONS || !sendable_id(&option.id) || shared.contains(option.id.as_str()) {
                         left_out += 1;
                         continue;
                     }
-                    options.push(PermissionOption {
-                        id: option.id,
-                        name: cut_at(clean(&option.name), MAX_PERMISSION_NAME).0,
-                        kind,
-                    });
+                    let (name, cut) = cut_at(clean(&option.name), MAX_PERMISSION_NAME);
+                    options.push(PermissionOption { id: option.id, name, kind, cut });
                 }
                 OptionKind::Unknown { name } => {
                     if unknown.len() < MAX_PERMISSION_OPTIONS {
@@ -261,7 +272,7 @@ impl Step<'_> {
                 thread,
                 NoticeLevel::Info, NoticeWeight::Detail,
                 format!(
-                    "permission request {entry}: {left_out} of its options were left out, past {MAX_PERMISSION_OPTIONS} or with an id Brindle can't send back"
+                    "permission request {entry}: {left_out} of its options were left out, past {MAX_PERMISSION_OPTIONS}, with an id Brindle can't send back, or with an id another option has too"
                 ),
             );
         }
@@ -592,12 +603,14 @@ mod tests {
                     PermissionOption {
                         id: "allow-once".into(),
                         name: "ALLOW-ONCE".into(),
-                        kind: PermissionKind::AllowOnce
+                        kind: PermissionKind::AllowOnce,
+                        cut: false,
                     },
                     PermissionOption {
                         id: "reject-once".into(),
                         name: "REJECT-ONCE".into(),
-                        kind: PermissionKind::RejectOnce
+                        kind: PermissionKind::RejectOnce,
+                        cut: false,
                     },
                 ],
                 outcome: None,

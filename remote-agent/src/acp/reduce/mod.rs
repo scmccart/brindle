@@ -6494,6 +6494,102 @@ mod tests {
         assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
     }
 
+    /// OpenSpec change `agents-permission-looks`: an answer names its option
+    /// by id alone, so options that share an id can't be told apart by
+    /// whichever the person presses. ACP gives each option a unique id, so
+    /// every option of a shared id is left out and counted, and a notice
+    /// says why; the others stay.
+    #[test]
+    fn options_that_share_an_id_are_all_left_out() {
+        let mut agent = Agent::ready();
+        agent.turn("ask");
+        let option = |id: &str, name: &str, kind| (id.to_owned(), name.to_owned(), kind);
+        agent.feed(&asking(&[
+            option("no", "No", "reject_once"),
+            option("yes", "Yes, always", "allow_always"),
+            option("yes", "Yes", "allow_once"),
+            option("again", "Allow", "allow_once"),
+        ]));
+        let kept = permission_options(&agent);
+        assert_eq!(kept.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(), ["no", "again"]);
+        assert!(
+            agent.notices().iter().any(|text| text.contains("2 of its options were left out") && text.contains("id another option has")),
+            "{:?}",
+            agent.notices()
+        );
+        // An option of a kind Brindle doesn't show counts too: an answer
+        // naming its id could be either.
+        let mut agent = Agent::ready();
+        agent.turn("ask");
+        agent.feed(&asking(&[option("no", "No", "reject_once"), option("yes", "Strange", "allow_sometimes"), option("yes", "Yes", "allow_once")]));
+        let kept = permission_options(&agent);
+        assert_eq!(kept.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(), ["no"]);
+    }
+
+    /// Many options are told apart by count, not by time: thousands of one
+    /// id are all left out and counted, thousands of different ones keep the
+    /// first 16 and count the rest, and one id repeated among many different
+    /// ones takes out only its own.
+    #[test]
+    fn many_options_are_judged_by_their_ids_alone() {
+        let option = |id: String| (id, "Allow".to_owned(), "allow_once");
+        let mut agent = Agent::ready();
+        agent.turn("ask");
+        let same: Vec<_> = (0..5000).map(|_| option("x".to_owned())).collect();
+        agent.feed(&asking(&same));
+        let answer = agent.sent.iter().rev().find(|line| line["id"] == 90).expect("answered");
+        assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
+        assert!(agent.notices().iter().any(|text| text.contains("5000 of its options were left out")), "{:?}", agent.notices());
+
+        let mut agent = Agent::ready();
+        agent.turn("ask");
+        let different: Vec<_> = (0..5000).map(|n| option(format!("o{n}"))).collect();
+        agent.feed(&asking(&different));
+        assert_eq!(permission_options(&agent).len(), MAX_PERMISSION_OPTIONS);
+        assert!(agent.notices().iter().any(|text| text.contains("4984 of its options were left out")), "{:?}", agent.notices());
+
+        // The first and the last of many share an id; the last is past the
+        // bound, and still takes the first out.
+        let mut agent = Agent::ready();
+        agent.turn("ask");
+        let mut ids: Vec<_> = (0..5000).map(|n| option(format!("o{n}"))).collect();
+        ids.push(option("o0".to_owned()));
+        agent.feed(&asking(&ids));
+        let kept = permission_options(&agent);
+        assert_eq!(kept.len(), MAX_PERMISSION_OPTIONS);
+        assert_eq!(kept[0].id, "o1", "o0 is gone, and so is its twin");
+    }
+
+    /// A request whose options all share ids is answered `cancelled`, as
+    /// one with no id that can be sent back is, so the turn goes on and the
+    /// person can still stop it.
+    #[test]
+    fn a_request_whose_option_ids_all_repeat_is_answered_cancelled() {
+        let mut agent = Agent::ready();
+        agent.turn("ask");
+        let option = |id: &str, name: &str, kind| (id.to_owned(), name.to_owned(), kind);
+        agent.feed(&asking(&[option("x", "No", "reject_once"), option("x", "Yes", "allow_once")]));
+        let answer = agent.sent.iter().rev().find(|line| line["id"] == 90).expect("the request answered");
+        assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
+    }
+
+    /// An option whose name the server cut at its bound says so, so the
+    /// zone can tell nobody that they've read all of it; one of exactly the
+    /// bound is whole.
+    #[test]
+    fn an_option_name_cut_at_its_bound_says_so() {
+        let mut agent = Agent::ready();
+        agent.turn("ask");
+        let option = |id: &str, name: String, kind| (id.to_owned(), name, kind);
+        agent.feed(&asking(&[
+            option("exact", "e".repeat(MAX_PERMISSION_NAME), "allow_once"),
+            option("over", "o".repeat(MAX_PERMISSION_NAME + 1), "allow_always"),
+            option("short", "No".to_owned(), "reject_once"),
+        ]));
+        let kept = permission_options(&agent);
+        assert_eq!(kept.iter().map(|option| (option.id.as_str(), option.cut)).collect::<Vec<_>>(), [("exact", false), ("over", true), ("short", false)]);
+    }
+
     /// A terminal id of 2 KiB is ignored: its output isn't kept (task 4.4).
     #[test]
     fn a_terminal_id_past_its_bound_is_ignored() {

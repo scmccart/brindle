@@ -28,7 +28,7 @@ actions!(
         // Overlays. `Dismiss` asks the view of the layer with focus to
         // close; it closes only when it agrees (by emitting `DismissEvent`).
         Dismiss,
-        // The image view (G44): the previous and next image.
+        // The image view (G45): the previous and next image.
         ImagePrevious,
         ImageNext,
         // Focus scopes: Tab and shift-Tab among a view's listed stops.
@@ -268,7 +268,7 @@ mod tests {
         let sheet = in_context(&bindings, "UiSheet");
         assert_eq!(sheet.len(), 1);
         assert_eq!(sheet[0], layer[0]);
-        // And the image view (G44), which also moves between images.
+        // And the image view (G45), which also moves between images.
         let view: Vec<String> = in_context(&bindings, "UiImageView").into_iter().map(|(_, name)| name).collect();
         assert_eq!(
             view,

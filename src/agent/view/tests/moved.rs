@@ -298,3 +298,27 @@ fn a_request_a_growing_row_moved_far_is_held_back() {
     click(&mut f, at);
     assert_eq!(f.calls(), [Call::Answer(2, Some("allow-once".into()))]);
 }
+
+/// OpenSpec change `agents-permission-looks`: a wrapped option, taller than
+/// a short one, is guarded like it: a click on it right after its request
+/// came under the pointer answers nothing, and one half a second on does.
+#[test]
+fn a_wrapped_option_is_guarded_like_a_short_one() {
+    use super::permission_with_long_options;
+    let mut f = Fixture::new();
+    f.cx.simulate_resize(gpui::size(px(500.), px(900.)));
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, permission_with_long_options())]);
+    let at = f.hit_or_panic("permission:2:allow-always");
+    let wrapped = bounds_of(&mut f, "confirmation-button-1");
+    assert!(wrapped.contains(&at) && wrapped.size.height > bounds_of(&mut f, "confirmation-button-0").size.height, "{wrapped:?}");
+    f.cx.simulate_mouse_move(at, None, Modifiers::none());
+    f.rest();
+    f.calls();
+    f.feed(&[added(3, permission_with_long_options())]);
+    assert_eq!(f.hit_or_panic("permission:3:allow-always"), at, "under the pointer");
+    click(&mut f, at);
+    assert_eq!(f.calls(), []);
+    f.rest();
+    click(&mut f, at);
+    assert_eq!(f.calls(), [Call::Answer(3, Some("allow-always".into()))]);
+}

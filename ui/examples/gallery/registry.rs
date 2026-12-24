@@ -222,6 +222,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
             Confirmation,
             confirmation_destructive_answered
         ),
+        case!("confirmation-long-options-wrap-inside-their-row-and-are-cut-at-six-lines", Confirmation, confirmation_long_options_wrap),
         case!("alert-action-enter-asks-the-owner-by-key", Alert, alert_actions_ask_by_key),
         case!(
             "suggestion-is-the-stop-after-the-prompt-input-and-enter-asks-the-owner",

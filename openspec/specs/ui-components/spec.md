@@ -1827,3 +1827,22 @@ A message scroller SHALL count each scroll by the wheel, its bar, its button, or
 #### Scenario: Told apart from items changing
 - **WHEN** an item grows and another is added, and then the user turns the wheel over the scroller
 - **THEN** the count is unchanged by the first two and higher after the third
+
+### Requirement: A confirmation's long actions wrap
+A requested confirmation's action buttons SHALL wrap a label that is wider than the row on as many lines as it takes, up to six, the last cut with an ellipsis, in a button never wider than the row and as tall as its lines. A label that fits on one line SHALL be drawn as before, in the size's height, side by side with the others. A button SHALL be named by its whole label. Whether a label was cut SHALL be what its button drew in its font and width, not a count of characters; the confirmation SHALL then say the label whole in a line of its detail, above what its owner put there (`Option, in full: …`), and give the button a tooltip with its text, wrapped at 20rem and cut at 800 characters. A label that is whole has neither.
+
+#### Scenario: A label wider than the row
+- **WHEN** a confirmation 400 pixels wide has the actions `No`, a label of 198 characters, and a label of 5,000
+- **THEN** the long labels' buttons are inside the row, the first taller than `No` and the second no more than six lines, and the last action is in the row under them
+
+#### Scenario: Short labels
+- **WHEN** a confirmation has the actions `No` and `Yes`
+- **THEN** both buttons are as tall as the small size, side by side
+
+#### Scenario: A cut label is said whole
+- **WHEN** a confirmation 400 pixels wide has the actions `No`, a label of 198 characters that its button draws whole, and a label of 5,000 characters
+- **THEN** its detail has one line, `Option, in full:` and the 5,000 characters, above the buttons, and the first two have none
+
+#### Scenario: A narrow row
+- **WHEN** the same confirmation is 170 pixels wide
+- **THEN** the label of 198 characters is cut too, and its detail says it whole

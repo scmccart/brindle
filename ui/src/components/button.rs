@@ -13,10 +13,18 @@
 //! ([`interaction`]). The ring shows when the button is focused from the
 //! keyboard ([`shows_ring`]). A tooltip (`.tooltip_for(..)`, [`TooltipFor`])
 //! shows only while the button is enabled.
+//!
+//! Brindle addition (G43): `Button::wrap`, a label that wraps on up to a
+//! number of lines (shadcn's button is `whitespace-nowrap`), for the long
+//! options of a permission request. The owner may ask whether the label was
+//! cut ([`Cut`]), as the font and the width it was drawn in decided.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Refineable, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Window, div,
+    Pixels, Refineable, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas, div,
     prelude::FluentBuilder,
 };
 
@@ -61,7 +69,41 @@ pub struct Button {
     /// Whether it is the nearest collapsible's trigger
     /// ([`Button::collapsible_trigger`]).
     collapsible_trigger: bool,
+    /// The most lines the label wraps on ([`Button::wrap`]).
+    wrap: Option<usize>,
+    /// Where it says whether the wrapped label was cut ([`Button::cut`]).
+    cut: Option<Cut>,
     style: StyleRefinement,
+}
+
+/// Whether a wrapped label was cut at its last lines when it was last laid
+/// out (G43): what the font and the width it was drawn in made of it, not an
+/// estimate from its length. A clone is the same one. The owner keeps it
+/// between frames and reads it when it draws, so what it says is of the
+/// frame before.
+#[derive(Clone, Debug, Default)]
+pub struct Cut(Rc<Cell<bool>>);
+
+impl Cut {
+    /// Whether the label's end is not drawn.
+    pub fn get(&self) -> bool {
+        self.0.get()
+    }
+}
+
+/// Whether text needing `needed` lines is cut at `most`.
+fn is_cut(needed: usize, most: usize) -> bool {
+    needed > most
+}
+
+/// How many lines `text` takes in `width` in the text style `window` draws
+/// with now.
+fn lines_in(text: &SharedString, width: Pixels, window: &Window) -> usize {
+    let style = window.text_style();
+    let size = style.font_size.to_pixels(window.rem_size());
+    let run = style.to_run(text.len());
+    let shaped = window.text_system().shape_text(text.clone(), size, &[run], Some(width), None);
+    shaped.map(|lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum()).unwrap_or(0)
 }
 
 impl Button {
@@ -87,6 +129,8 @@ impl Button {
             name: None,
             dropdown: None,
             collapsible_trigger: false,
+            wrap: None,
+            cut: None,
             style: StyleRefinement::default(),
         }
     }
@@ -125,6 +169,25 @@ impl Button {
     /// [`Collapsible`]: crate::components::Collapsible
     pub fn collapsible_trigger(mut self) -> Self {
         self.collapsible_trigger = true;
+        self
+    }
+
+    /// Lets the label wrap on up to `lines` lines, the last cut with an
+    /// ellipsis, instead of staying on one line (G43): the button is as wide
+    /// as its text up to its row's width, as tall as its lines, and its
+    /// text starts at the left. A label that fits on one line looks as it
+    /// does without this.
+    pub fn wrap(mut self, lines: usize) -> Self {
+        self.wrap = Some(lines.max(1));
+        self
+    }
+
+    /// Has `cut` say whether the wrapped label's end isn't drawn (G43): with
+    /// the label shaped again at the width it was laid out in, in the font
+    /// it is drawn in, and set when a frame is drawn, with the owner's view
+    /// drawn again when that changes.
+    pub fn cut(mut self, cut: &Cut) -> Self {
+        self.cut = Some(cut.clone());
         self
     }
 
@@ -286,6 +349,7 @@ impl RenderOnce for Button {
         // shadcn's `has-[>svg]:px-*`: tighter padding beside an icon.
         let padding_x =
             if self.icon.is_some() || self.trailing_icon.is_some() { style.padding_x_with_icon } else { style.padding_x };
+        let wrap = self.wrap;
         let mut button = div()
             .id(self.id)
             .semantics(&semantics)
@@ -301,6 +365,12 @@ impl RenderOnce for Button {
             .text_size(style.text_size)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
+            // G43: a label that wraps. As tall as its lines and no shorter
+            // than the size's height, never wider than the row, its text at
+            // the left.
+            .when(wrap.is_some(), |d| {
+                d.whitespace_normal().h_auto().min_h(style.height).max_w_full().min_w_0().justify_start().text_left()
+            })
             .text_color(style.foreground)
             .when_some(style.background, |d, background| d.bg(background))
             .when_some(style.border, |d, border| d.border_1().border_color(border))
@@ -362,7 +432,37 @@ impl RenderOnce for Button {
                     .text_color(cx.ui_theme().destructive)
                     .child(label)
                     .into_any_element(),
-                false => label.into_any_element(),
+                false => match wrap {
+                    Some(lines) => {
+                        let measure = self.cut.map(|cut| {
+                            let text = label.clone();
+                            canvas(
+                                move |bounds, window, cx| {
+                                    let now = is_cut(lines_in(&text, bounds.size.width, window), lines);
+                                    if cut.0.replace(now) != now {
+                                        let view = window.current_view();
+                                        cx.defer(move |cx| cx.notify(view));
+                                    }
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                        });
+                        div()
+                            .relative()
+                            .min_w_0()
+                            .py(gpui::px(3.))
+                            .line_clamp(lines)
+                            .text_ellipsis()
+                            .child(label)
+                            .children(measure)
+                            .into_any_element()
+                    }
+                    None => label.into_any_element(),
+                },
             }))
             .children(self.trailing_icon.map(|icon| icon.size(style.icon_size)));
         if let Some(collapsible) = collapsible.filter(|_| !disabled) {

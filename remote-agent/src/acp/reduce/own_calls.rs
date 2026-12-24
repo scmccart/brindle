@@ -324,7 +324,10 @@ impl Step<'_> {
         let (Some(option), None) = (once.next(), once.next()) else {
             return None;
         };
-        sendable_id(&option.id).then(|| option.id.clone())
+        // An answer names its option by id alone: one another option shares
+        // could be either.
+        let alone = request.options.iter().filter(|other| other.id == option.id).count() == 1;
+        (alone && sendable_id(&option.id)).then(|| option.id.clone())
     }
 
     /// A permission request came for call `id` of `thread`'s log. Whoever
@@ -644,7 +647,7 @@ mod tests {
         for (options, why) in [
             (json!([option("always", "allow_always"), option("no", "reject_once")]), "only a lasting one"),
             (json!([option("a", "allow_once"), option("b", "allow_once"), option("no", "reject_once")]), "two"),
-            (json!([option("a", "allow_once"), option("a", "allow_always")]), "one id for two"),
+            (json!([option("a", "allow_once"), option("a", "allow_always"), option("no", "reject_once")]), "one id for two"),
             (json!([option("a", "Allow_Once"), option("no", "reject_once")]), "another case"),
             (json!([option("a", "allow_once\u{200b}"), option("no", "reject_once")]), "a hidden character"),
             (json!([{"optionId": "a", "name": "a", "kind": "allow_once"}, {"optionId": "b", "kind": "allow_once"}]), "one that doesn't read"),

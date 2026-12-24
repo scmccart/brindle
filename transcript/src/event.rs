@@ -1436,6 +1436,10 @@ pub struct PermissionOption {
     /// What the user is shown.
     pub name: String,
     pub kind: PermissionKind,
+    /// The end of `name` was dropped at the producer's bound (or by a cut
+    /// of the entry), so nobody who reads it has read all of it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
 }
 
 /// What choosing an option does, as ACP names it.

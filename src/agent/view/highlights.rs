@@ -505,6 +505,7 @@ impl AgentView {
             | DetailPart::Raw { .. }
             | DetailPart::Input { .. }
             | DetailPart::InputLength { .. }
+            | DetailPart::FromRequest { .. }
             | DetailPart::Mark { .. } => PartLights::Plain,
         }
     }

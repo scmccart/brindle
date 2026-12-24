@@ -6,6 +6,7 @@ use std::time::Duration;
 use gpui::{AnyElement, EntityInputHandler as _, FocusHandle, VisualTestContext, px};
 
 use super::*;
+use crate::agent::tool::INPUT_LINES;
 use crate::agent::test_support::{Call, FAKE_PROFILE, Zone, added, app, ready, set_config, settle, user};
 use crate::agent::transcript::{
     AgentState, Continuation, Conversation, Entry, Event, HoldReason, PermissionOption, PermissionOutcome, Slot, StopReason,
@@ -258,7 +259,7 @@ fn held() -> Slot {
 }
 
 fn permission() -> Entry {
-    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
     Entry::Permission {
         call: Some("call_1".into()),
         title: "Run cargo test?".into(),
@@ -270,6 +271,23 @@ fn permission() -> Entry {
         ],
         outcome: None,
     }
+}
+
+/// Codex's longest option, from its captures: 198 characters.
+const CODEX_OPTION: &str = "Yes, and don't ask again for commands that start with `Get-Content -LiteralPath \"C:\\Users\\user\\AppData\\Local\\brindle-capture-33aa3211\\cache\\attachments\\20261128-18ec3b74e239dba8\\1\" -Tail 5`";
+
+/// A request whose options are a short reject, Codex's long one, an option
+/// of 4,096 characters (the server's bound), and a short allow.
+fn permission_with_long_options() -> Entry {
+    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
+    let Entry::Permission { call, title, description, asks, outcome, .. } = permission() else { unreachable!() };
+    let options = vec![
+        option("reject-once", "No", PermissionKind::RejectOnce),
+        option("allow-always", CODEX_OPTION, PermissionKind::AllowAlways),
+        option("allow-hostile", &"word ".repeat(819), PermissionKind::AllowAlways),
+        option("allow-once", "Yes, proceed", PermissionKind::AllowOnce),
+    ];
+    Entry::Permission { call, title, description, asks, options, outcome }
 }
 
 /// `agents-zone-attention` decision 4: an allow option is destructive, a
@@ -462,7 +480,7 @@ fn a_command_whose_option_is_on_carries_the_on_badge() {
 
 /// The agent's order put allow first: the row turns it round.
 fn permission_allow_first() -> Entry {
-    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
     Entry::Permission {
         call: Some("call_1".into()),
         title: "Run cargo test?".into(),
@@ -3136,7 +3154,7 @@ fn what_a_request_draws_wraps_in_a_narrow_zone() {
         [
             ("the title", shown("item-title", words, runs(words, None), Vec::new())),
             ("the command", shown("code-block-code", "Run?", runs(words, None), Vec::new())),
-            ("its directory", shown("trace-text", "ls", runs("ls", Some(words)), Vec::new())),
+            ("its directory", shown("agent-detail-mark", "ls", runs("ls", Some(words)), Vec::new())),
             ("the raw input", shown("code-block-code", "Read", raw, Vec::new())),
             ("a diff's line", shown("code-line-0", "Write", Asked::default(), vec![ToolItem::Diff(change)])),
             ("a text", shown("agent-permission-detail", "Ask", Asked::default(), vec![text])),
@@ -3156,7 +3174,7 @@ fn what_a_request_draws_wraps_in_a_narrow_zone() {
 fn a_requests_command_is_in_view_with_its_buttons() {
     use crate::agent::transcript::{Ask, Asked, AskedCommand, AskedDir, AskedRun, ThreadId, ToolItem, ToolKind, ToolStatus};
     // Four lines, so its height tells it from the command's block.
-    let forged = "```command\nnpm test\n\n\n#\n```";
+    let forged = "From the request:\n\n```command\nnpm test\n\n\n#\n```";
     let long = format!("{}{forged}", "One short paragraph of the agent's.\n\n".repeat(100));
     let script = format!("rm -rf x\n{}", "# npm test\n".repeat(300));
     for (title, text, command, in_main) in [
@@ -3190,6 +3208,9 @@ fn a_requests_command_is_in_view_with_its_buttons() {
         let code = bounds_of(&mut f, "code-block-code");
         let gap = button.top() - code.bottom();
         assert!(gap > px(0.) && gap < px(120.), "{case}: the command ends at {:?}, the buttons start at {:?}", code.bottom(), button.top());
+        // Brindle's line is right above it, below the agent's own copy.
+        let (said, block) = (bounds_of(&mut f, "agent-from-request"), bounds_of(&mut f, "code-block"));
+        assert!(said.bottom() <= block.top() && block.top() - said.bottom() < px(24.), "{case}: the line {said:?} above the command {block:?}");
         let whole = if command.contains('\n') { code.size.height > px(300. * 16.) } else { code.size.height < px(60.) };
         assert!(whole, "{case}: the last block, at {code:?}, isn't the command's");
     }
@@ -3234,15 +3255,16 @@ fn wheel(f: &mut Fixture, at: gpui::Point<Pixels>, down: f32) {
     f.settle();
 }
 
-/// OpenSpec change `agents-permission-input-scroll`: a raw input longer
-/// than 16 lines as they wrap is in a box of about that height, whose bar
+/// OpenSpec changes `agents-permission-input-scroll` and
+/// `agents-permission-looks`: a raw input longer than 10 lines as they wrap
+/// is in a box of about that height, whose bar
 /// is drawn with no pointer near it, with what follows it in view: the
 /// command and the buttons, or, with no command, the line of its length
 /// right above them. A short one is as it was.
 #[test]
 fn a_long_input_scrolls_in_its_own_box() {
     let lines = (0..312).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
-    let filled = format!("{}rm -rf x", "all is well\n".repeat(17));
+    let filled = format!("{}rm -rf x", "all is well\n".repeat(INPUT_LINES + 1));
     for (input, scrolls) in [
         (lines.as_str(), true),
         (&"words ".repeat(800), true),
@@ -3251,7 +3273,7 @@ fn a_long_input_scrolls_in_its_own_box() {
         (&filled, true),
         (&"\n".repeat(400), false),
         ("ls -la\nmake", false),
-        (&"short\n".repeat(16), false),
+        (&"short\n".repeat(INPUT_LINES), false),
     ] {
         for (command, in_main) in [(None, false), (Some("rm -rf x"), false), (Some("rm -rf x"), true), (None, true)] {
             let case = format!("{:?}, {command:?}, in main: {in_main}", &input[..input.len().min(20)]);
@@ -3261,13 +3283,22 @@ fn a_long_input_scrolls_in_its_own_box() {
             assert_eq!(f.cx.debug_bounds("scroll-area-bar").is_some(), scrolls, "{case}: the bar");
             assert_eq!(content.size.height > view.size.height + px(1.), scrolls, "{case}: {content:?} in {view:?}");
             let line = px(20.);
-            assert!(view.size.height <= line * 18., "{case}: {view:?}");
-            assert!(!scrolls || view.size.height > line * 16., "{case}: {view:?}");
+            assert!(view.size.height <= line * (INPUT_LINES + 2) as f32, "{case}: {view:?}");
+            assert!(!scrolls || view.size.height > line * INPUT_LINES as f32, "{case}: {view:?}");
             let button = bounds_of(&mut f, "confirmation-button-0");
             assert!(view.top() > px(0.) && button.bottom() < px(700.), "{case}: all in view, {view:?} to {button:?}");
             let above = button.top() - view.bottom();
             match command {
-                Some(_) => assert!(bounds_of(&mut f, "code-block-code").top() > view.bottom(), "{case}: the command under it"),
+                Some(_) => {
+                    let command = bounds_of(&mut f, "code-block-code");
+                    assert!(command.top() > view.bottom(), "{case}: the command under it");
+                    // The line right above the command's block, which says
+                    // how long the input is only while its box scrolls.
+                    let (said, block) = (bounds_of(&mut f, "agent-from-request"), bounds_of(&mut f, "code-block"));
+                    assert!(said.bottom() <= block.top() && block.top() - said.bottom() < px(24.), "{case}: {said:?} above {block:?}");
+                    assert!(said.top() >= view.bottom() - px(1.), "{case}: {said:?} under the input's box {view:?}");
+                    assert_eq!(f.cx.debug_bounds("agent-from-request-long").is_some(), scrolls, "{case}: its words");
+                }
                 None => {
                     let said = f.cx.debug_bounds("trace-text").filter(|said| said.top() >= view.bottom() - px(1.) && said.bottom() < button.top());
                     assert_eq!(said.is_some(), scrolls, "{case}: its length by the buttons, {above:?} below it");
@@ -3296,7 +3327,7 @@ fn each_box_that_scrolls_says_so_by_the_buttons() {
         f.cx.simulate_resize(gpui::size(px(700.), px(1200.)));
         f.feed(&[ready(), added(1, user("go")), added(2, call), added(3, ask)]);
         let lines = |f: &mut Fixture| ["agent-input-length-0", "agent-input-length-1"].map(|line| f.cx.debug_bounds(line).is_some());
-        let scrolls = |input: &str| input.lines().count() > 16;
+        let scrolls = |input: &str| input.lines().count() > INPUT_LINES;
         assert_eq!(lines(&mut f), [scrolls(asked), false], "before any change");
         let change = |input: &str| Event::ToolChanged {
             id: EntryId(2),
@@ -4569,7 +4600,7 @@ mod a11y {
         f.feed(&[ready(), added(1, user("go")), added(2, ask)]);
         let tree = f.tree();
         let alert = tree.find(Role::Alert, "Run command?");
-        assert_eq!(spoken(&tree, alert), Some("In /srv/app\nnpm publish"), "{}", tree.outline());
+        assert_eq!(spoken(&tree, alert), Some("In /srv/app\nFrom the request:\nnpm publish"), "{}", tree.outline());
 
         // A subagent's, in the main conversation.
         let Entry::Permission { call, description, options, outcome, .. } = permission() else { unreachable!() };
@@ -4582,7 +4613,7 @@ mod a11y {
         f.feed(&[ready(), added(1, user("go")), Event::Asked(Box::new(Ask { thread: ThreadId(1), entry: EntryId(3), request, call: held }))]);
         let tree = f.tree();
         let alert = tree.find(Role::Alert, "Subagent asks: Run command?");
-        assert_eq!(spoken(&tree, alert), Some("In /srv/app\nnpm publish"), "{}", tree.outline());
+        assert_eq!(spoken(&tree, alert), Some("In /srv/app\nFrom the request:\nnpm publish"), "{}", tree.outline());
     }
 
     /// `Focus in the prompt`: the focused node is a multi-line input named
@@ -4743,4 +4774,171 @@ fn a_press_on_fork_forks_at_once_and_rewind_asks_first() {
     f.press("fork:1");
     assert_eq!(f.calls(), [Call::Fork(Some(1))]);
     assert_eq!(actions_shown(&mut f, 1), (false, false), "the fork out hides the actions");
+}
+
+/// OpenSpec change `agents-permission-looks`: a long option wraps in its
+/// button, which stays inside the zone, whole for Codex's 198 characters;
+/// one of 4,096 characters is cut at a few lines, so the options after it
+/// stay in reach; short ones sit side by side as before. In the conversation
+/// that asked, and in a subagent's request in the main one.
+#[test]
+fn long_options_wrap_and_every_option_stays_in_reach() {
+    use crate::agent::transcript::{Ask, ThreadId};
+    for in_main in [false, true] {
+        for width in [700., 460., 320.] {
+            let mut f = Fixture::new();
+            f.cx.simulate_resize(gpui::size(px(width), px(900.)));
+            f.feed(&[ready(), added(1, user("go"))]);
+            f.feed(&match in_main {
+                true => vec![Event::Asked(Box::new(Ask { thread: ThreadId(1), entry: EntryId(3), request: permission_with_long_options(), call: None }))],
+                false => vec![working(), added(2, permission_with_long_options())],
+            });
+            f.settle();
+            let case = format!("{width}px wide, in main: {in_main}");
+            let zone = bounds_of(&mut f, "message-scroller");
+            let buttons: Vec<_> = ["confirmation-button-0", "confirmation-button-1", "confirmation-button-2", "confirmation-button-3"]
+                .iter()
+                .map(|name| bounds_of(&mut f, name))
+                .collect();
+            for (ix, button) in buttons.iter().enumerate() {
+                assert!(button.left() >= zone.left() && button.right() <= zone.right(), "{case}: option {ix} at {button:?} in {zone:?}");
+                assert!(button.top() >= px(0.) && button.bottom() <= px(900.), "{case}: option {ix} out of view at {button:?}");
+            }
+            let line = buttons[0].size.height;
+            assert!(buttons[1].size.height > line, "{case}: Codex's option wraps: {:?}", buttons[1].size.height);
+            // Whole in a window of ordinary width; in a very narrow one it is
+            // cut too, and the rest is in its tooltip and its name.
+            assert!(width < 460. || buttons[1].size.height < buttons[2].size.height, "{case}: Codex's is whole, the hostile one is cut: {buttons:?}");
+            assert!(buttons[2].size.height <= line * 6., "{case}: the hostile one is bounded at six lines: {:?}", buttons[2].size.height);
+            // Under each other, the short ones first side by side.
+            assert!(buttons[0].right() < buttons[1].left() || buttons[1].top() >= buttons[0].bottom(), "{case}");
+            assert!(buttons[3].top() >= buttons[2].bottom(), "{case}: the last option under the hostile one");
+        }
+    }
+}
+
+/// How many lines `text` takes in `width` as a request's option button
+/// draws it: the chrome's font, medium, at a small button's size.
+fn lines_in(f: &mut Fixture, text: &str, width: gpui::Pixels, rem: gpui::Pixels) -> usize {
+    use brindle_ui::{ActiveFont as _, ActiveTheme as _};
+    f.cx.update(|window, cx| {
+        let style = brindle_ui::button_style(ButtonVariant::Destructive, ButtonSize::Sm, &cx.ui_theme());
+        let size = style.text_size.to_pixels(rem);
+        let font = gpui::Font { weight: gpui::FontWeight::MEDIUM, ..gpui::font(cx.ui_font()) };
+        let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let shaped = window.text_system().shape_text(text.to_string().into(), size, &[run], Some(width), None);
+        shaped.map(|lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum()).unwrap_or(0)
+    })
+}
+
+/// OpenSpec change `agents-permission-looks`, the property of an option's
+/// text: all of it is on its button, or the row says it whole above the
+/// command, in the agent's words (above the call's detail). Whether a button
+/// cut it is what it drew, in the font in use: a text of under 100
+/// characters on seven lines, one of 5,000 with hidden and blank characters,
+/// Codex's, in a wide zone and in narrow ones, in the conversation that
+/// asked and for a subagent's request in the main one.
+#[test]
+fn an_option_cut_on_its_button_is_whole_above_the_command() {
+    use crate::agent::transcript::{Ask, Asked, AskedCommand, AskedRun, ThreadId};
+    let seven = "Allow once\nand the second line\nthe third\nfourth\nfifth\nsixth\nseventh";
+    let hostile = format!("Yes\u{202e}{}no\r\n{}", " ".repeat(600), "word ".repeat(1000));
+    let names = ["No", seven, hostile.as_str(), CODEX_OPTION, "Yes, proceed"];
+    let kinds = [PermissionKind::RejectOnce, PermissionKind::AllowOnce, PermissionKind::AllowAlways, PermissionKind::AllowAlways, PermissionKind::AllowOnce];
+    let buttons = ["confirmation-button-0", "confirmation-button-1", "confirmation-button-2", "confirmation-button-3", "confirmation-button-4"];
+    let lines = [
+        "confirmation-option-in-full-0",
+        "confirmation-option-in-full-1",
+        "confirmation-option-in-full-2",
+        "confirmation-option-in-full-3",
+        "confirmation-option-in-full-4",
+    ];
+    for in_main in [false, true] {
+        for width in [700., 320., 220.] {
+            let options: Vec<PermissionOption> =
+                names.iter().zip(kinds).enumerate().map(|(ix, (name, kind))| PermissionOption { id: format!("o{ix}"), name: (*name).into(), kind, cut: false }).collect();
+            let Entry::Permission { call: named, outcome, .. } = permission() else { unreachable!() };
+            let run = Some(AskedRun::Command(AskedCommand { text: "rm -rf x".into(), cwd: None, cut: false }));
+            let ask = Entry::Permission {
+                call: named,
+                title: "Run command?".into(),
+                description: None,
+                asks: Some(Asked { run, input: Some(r#"{"command": "rm -rf x"}"#.into()) }),
+                options,
+                outcome,
+            };
+            let mut f = Fixture::new();
+            f.cx.simulate_resize(gpui::size(px(width), px(4000.)));
+            f.feed(&[ready(), added(1, user("go"))]);
+            f.feed(&match in_main {
+                true => vec![Event::Asked(Box::new(Ask { thread: ThreadId(1), entry: EntryId(3), request: ask, call: None }))],
+                false => vec![working(), added(2, ask)],
+            });
+            f.settle();
+            f.settle();
+            let detail = if in_main { "agent-ask-detail" } else { "agent-permission-detail" };
+            let case = format!("{width}px wide, in main: {in_main}");
+            let mut cut_ones = 0;
+            for (ix, name) in names.iter().enumerate() {
+                let button = bounds_of(&mut f, buttons[ix]);
+                let label = asked::option_label(name);
+                // The button's text has its width less its paddings and
+                // border.
+                // The conversation's rem is its own: a small button is 2rem.
+                let rem = bounds_of(&mut f, buttons[0]).size.height / 2.;
+                let inner = f.cx.update(|_, cx| {
+                    use brindle_ui::ActiveTheme as _;
+                    let style = brindle_ui::button_style(permission_variant(kinds[ix]), ButtonSize::Sm, &cx.ui_theme());
+                    let border = if style.border.is_some() { px(2.) } else { px(0.) };
+                    button.size.width - style.padding_x.to_pixels(rem) * 2. - border
+                });
+                // The width is known to a pixel or two: a text that needs
+                // more than the lines at the wider guess is cut, and one
+                // that doesn't at the narrower is whole; between them it
+                // may be either, as a word falls.
+                let (wide, narrow) = (lines_in(&mut f, &label, inner + px(2.), rem), lines_in(&mut f, &label, inner - px(2.), rem));
+                let line = f.cx.debug_bounds(lines[ix]);
+                assert!(wide <= brindle_ui::ACTION_LINES || line.is_some(), "{case}: option {ix} is cut ({wide} lines) and not said whole");
+                assert!(narrow > brindle_ui::ACTION_LINES || line.is_none(), "{case}: option {ix} is whole ({narrow} lines) yet said");
+                if let Some(line) = line {
+                    cut_ones += 1;
+                    let detail = bounds_of(&mut f, detail);
+                    assert!(line.bottom() <= detail.top(), "{case}: option {ix}'s line {line:?} is above the detail {detail:?}");
+                    assert!(line.bottom() <= button.top(), "{case}: and above the buttons");
+                }
+            }
+            // The 5,000 characters are cut in any zone; the seven short
+            // lines, in none of these.
+            assert!(cut_ones >= 1, "{case}");
+            assert!(f.cx.debug_bounds(lines[2]).is_some(), "{case}: 5,000 characters are cut");
+            assert!(width < 300. || f.cx.debug_bounds(lines[1]).is_none(), "{case}: seven short lines are whole");
+            assert!(f.cx.debug_bounds(lines[0]).is_none() && f.cx.debug_bounds(lines[4]).is_none(), "{case}: short ones are whole");
+            // Codex's shows whole in a zone of ordinary width.
+            assert!(width < 460. || f.cx.debug_bounds(lines[3]).is_none(), "{case}: Codex's is whole");
+            assert!(width > 250. || f.cx.debug_bounds(lines[3]).is_some(), "{case}: Codex's is cut in a narrow zone");
+        }
+    }
+}
+
+/// OpenSpec change `agents-permission-looks`: an option whose name the
+/// server cut at its bound is said above its request even where its button
+/// shows all that is kept, and the words don't claim that it is whole.
+#[test]
+fn an_option_the_server_cut_is_said_so_above_the_request() {
+    let option = |id: &str, name: &str, kind, cut| PermissionOption { id: id.into(), name: name.into(), kind, cut };
+    let Entry::Permission { call, title, description, asks, outcome, .. } = permission() else { unreachable!() };
+    let options = vec![
+        option("no", "No", PermissionKind::RejectOnce, false),
+        option("always", "Yes, and always", PermissionKind::AllowAlways, true),
+        option("once", "Yes", PermissionKind::AllowOnce, false),
+    ];
+    let mut f = Fixture::new();
+    f.cx.simulate_resize(gpui::size(px(700.), px(900.)));
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, Entry::Permission { call, title, description, asks, options, outcome })]);
+    f.settle();
+    f.settle();
+    assert!(f.cx.debug_bounds("confirmation-option-in-full-0").is_none());
+    let said = bounds_of(&mut f, "confirmation-option-in-full-1");
+    assert!(f.cx.debug_bounds("confirmation-option-in-full-2").is_none());
+    assert!(said.bottom() <= bounds_of(&mut f, "confirmation-button-1").top(), "above the buttons");
 }

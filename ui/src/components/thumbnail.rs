@@ -1,4 +1,4 @@
-//! Gap: G43 of `agents-sent-files`, approved by the user in the mockup of
+//! Gap: G44 of `agents-sent-files`, approved by the user in the mockup of
 //! 2026-12-22. Its counterpart is shadcn's Attachment
 //! (https://ui.shadcn.com/docs/components/attachment), which shows a file as
 //! a box of media, a title and a description and has no picture of its own

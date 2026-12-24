@@ -641,6 +641,7 @@ fn option(id: &str, name: &str, kind: PermissionKind) -> PermissionOption {
         id: id.into(),
         name: name.into(),
         kind,
+        cut: false,
     }
 }
 
@@ -657,6 +658,7 @@ fn asking(asks: Asked) -> Event {
                 id: "allow-once".into(),
                 name: "Allow".into(),
                 kind: PermissionKind::AllowOnce,
+                cut: false,
             }],
             outcome: None,
         },
@@ -2600,6 +2602,7 @@ fn asked_permission() -> Entry {
             id: "allow".into(),
             name: "Allow once".into(),
             kind: PermissionKind::AllowOnce,
+            cut: false,
         }],
         outcome: None,
     }

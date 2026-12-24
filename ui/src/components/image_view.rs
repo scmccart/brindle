@@ -1,4 +1,4 @@
-//! Gap: G44 of `agents-sent-files`, approved by the user in the mockup of
+//! Gap: G45 of `agents-sent-files`, approved by the user in the mockup of
 //! 2026-12-22. Its counterpart is shadcn's Dialog
 //! (https://ui.shadcn.com/docs/components/dialog), which is a panel in the
 //! middle of the window, with Carousel's previous and next buttons

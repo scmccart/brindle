@@ -3269,7 +3269,7 @@ mod tests {
     }
 
     fn request() -> Entry {
-        let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+        let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
         Entry::Permission {
             call: None,
             title: "Run cargo test?".into(),

@@ -485,8 +485,8 @@ pub(super) fn ask_event(thread: u32, entry: u64, title: &str) -> Event {
             description: None,
             asks: None,
             options: vec![
-                PermissionOption { id: "reject-once".into(), name: "Reject".into(), kind: PermissionKind::RejectOnce },
-                PermissionOption { id: "allow-once".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce },
+                PermissionOption { id: "reject-once".into(), name: "Reject".into(), kind: PermissionKind::RejectOnce, cut: false },
+                PermissionOption { id: "allow-once".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce, cut: false },
             ],
             outcome: None,
         },
