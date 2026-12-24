@@ -497,7 +497,8 @@ fn text_len(entry: &Entry) -> usize {
         Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => text.len(),
         // A compaction's summary grows by `Appended` (agents-air-extensions).
         Entry::Compaction { summary, .. } => summary.len(),
-        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } => 0,
+        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. }
+        | Entry::Subagent { .. } | Entry::SubagentMessage { .. } => 0,
     }
 }
 

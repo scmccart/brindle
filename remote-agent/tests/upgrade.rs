@@ -530,7 +530,7 @@ fn says(log: &Transcript) -> Vec<String> {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect()
@@ -938,7 +938,7 @@ fn an_upgrade_keeps_a_tool_calls_file_change_and_its_open_output() {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect();
@@ -1272,7 +1272,7 @@ fn an_upgrade_mid_load_leaves_the_next_core_to_finish_it() {
             | Entry::Tool { .. }
             | Entry::Permission { .. }
             | Entry::Question { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect();

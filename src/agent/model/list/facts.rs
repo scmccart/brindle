@@ -136,6 +136,8 @@ impl Facts {
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Notice { .. }
+            | Entry::Subagent { .. }
+            | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
@@ -178,6 +180,8 @@ impl Facts {
             | Entry::Tool { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
+            | Entry::Subagent { .. }
+            | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
@@ -210,7 +214,7 @@ impl Facts {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => {
                 self.unfinished.remove(&id);
             }

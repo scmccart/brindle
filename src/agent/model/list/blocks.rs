@@ -422,7 +422,8 @@ pub(in crate::agent::model) fn relayed_parent(entries: &[(EntryId, Entry)], id: 
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Thought { .. } | Entry::User { .. } => {
             Some(*own)
         }
-        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } | Entry::Compaction { .. } => None,
+        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } | Entry::Compaction { .. }
+        | Entry::Subagent { .. } | Entry::SubagentMessage { .. } => None,
     })
 }
 
@@ -721,6 +722,9 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
         Entry::Sent { caption, files } => {
             one(BlockBody::Sent { caption: caption.clone().map(Into::into), files: Arc::new(files.clone()) })
         }
+        // Not drawn yet (`agents-subagent-spawn-line`, task 3.2): the
+        // conversation menu has the subagent.
+        Entry::Subagent { .. } | Entry::SubagentMessage { .. } => Vec::new(),
     }
 }
 
@@ -743,7 +747,7 @@ pub(in crate::agent::model) fn render_entry(entry: &Entry) -> Option<(Vec<Part>,
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_) | Entry::Sent { .. }
+        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => return None,
     };
     let render = || if whole { markdown::render_whole(text) } else { markdown::render_cited(text, citations) };
@@ -878,7 +882,7 @@ impl ChatList {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_) | Entry::Sent { .. }
+                    | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                     | Entry::Compaction { .. } => None,
                 };
                 let call_summary = tool::review(tool_entry).as_ref().map(tool::review_words).or_else(|| tool::summary(tool_entry));
@@ -895,7 +899,9 @@ impl ChatList {
             | Entry::Notice { .. }
             | Entry::Compaction { .. }
             | Entry::Question { .. }
-            | Entry::Sent { .. } => ToolDraw::default(),
+            | Entry::Sent { .. }
+            | Entry::Subagent { .. }
+            | Entry::SubagentMessage { .. } => ToolDraw::default(),
         }
     }
 
@@ -931,7 +937,7 @@ impl ChatList {
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => Place::Own,
         }
     }
@@ -985,7 +991,7 @@ impl ChatList {
                         | Entry::Agent { .. }
                         | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_) | Entry::Sent { .. }
+                        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                         | Entry::Compaction { .. },
                         _,
                     ) => false,
@@ -1031,7 +1037,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. } => None,
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. } => None,
         }
     }
 
@@ -1052,7 +1058,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1101,7 +1107,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1117,7 +1123,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1196,6 +1202,9 @@ impl ChatList {
                 Role::Step { drawn: true, pending: self.facts.questions.contains_key(&id).then_some(Ask::Question) }
             }
             Entry::Notice { .. } if context.hides(entry) => Role::Skip,
+            // Nothing is drawn for either yet (`agents-subagent-spawn-line`,
+            // task 3.2), so a run goes on through them.
+            Entry::Subagent { .. } | Entry::SubagentMessage { .. } => Role::Skip,
             Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Notice { .. }
@@ -1477,7 +1486,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         })
     }
@@ -1522,7 +1531,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => return None,
         };
         let table = markdown::table_at(text, start)?;
@@ -1550,7 +1559,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1570,7 +1579,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1594,7 +1603,8 @@ impl ChatList {
                     })
                     .sum(),
                 Entry::Compaction { summary, .. } => summary.len(),
-                Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } => 0,
+                Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. }
+                | Entry::Subagent { .. } | Entry::SubagentMessage { .. } => 0,
             };
         }
         held.rendered = self.rendered.values().flatten().map(|part| markdown::shown_text(&part.block).len()).sum();
@@ -3224,6 +3234,51 @@ mod step_groups {
     use super::super::super::harness::*;
     use super::super::super::*;
     use super::*;
+
+    /// `agents-subagent-spawn-line` 1.1: until its lines are built, a
+    /// subagent's start and a message to it draw no block and cut no run,
+    /// live or in a replay; the dump lists them.
+    #[test]
+    fn a_subagents_entries_draw_nothing_and_a_run_goes_on_through_them() {
+        let call = |id: &str| Entry::tool(id.into(), format!("Read {id}"), ToolKind::Read, ToolStatus::Completed);
+        let messaged = Entry::SubagentMessage {
+            thread: ThreadId(1),
+            name: "lister".into(),
+            task: Some("Now count them".into()),
+            call: Some(EntryId(2)),
+        };
+        let log = [
+            ready(),
+            added(1, user("go")),
+            added(2, call("a")),
+            added(3, Entry::Subagent { thread: ThreadId(1) }),
+            added(4, messaged),
+            added(5, call("b")),
+            added(6, agent("Done.")),
+        ];
+        let mut live = Zone::starting(None);
+        for event in &log {
+            live.feed(std::slice::from_ref(event));
+        }
+        let mut replayed = Zone::starting(None);
+        replayed.replay(&log);
+        for zone in [&live, &replayed] {
+            let drawn: Vec<EntryId> = zone.model.blocks_of(Which::Main).iter().map(|block| block.entry).collect();
+            assert!(!drawn.contains(&EntryId(3)) && !drawn.contains(&EntryId(4)), "{drawn:?}");
+            let titles: Vec<&SharedString> = zone
+                .model
+                .blocks_of(Which::Main)
+                .iter()
+                .filter_map(|block| match &block.body {
+                    BlockBody::Steps { title, .. } => Some(title),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(titles, ["Took 2 steps"]);
+            let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+            assert!(dump.contains("subagent thread=1\n") && dump.contains("subagent-message thread=1 name=\"lister\"\n"), "{dump}");
+        }
+    }
 
     fn read(call: &str) -> Entry {
         Entry::tool(call.into(), format!("Read {call}"), ToolKind::Read, ToolStatus::Completed)

@@ -135,6 +135,8 @@ fn shown(id: EntryId, call: Option<&Entry>, parts: Vec<DetailPart>) -> Vec<Shown
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Sent { .. }
+        | Entry::Subagent { .. }
+        | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. }) => &[],
     };
     parts
@@ -184,6 +186,8 @@ fn copies(call: &Entry) -> Vec<(usize, String)> {
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Sent { .. }
+        | Entry::Subagent { .. }
+        | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => Vec::new(),
     }
 }

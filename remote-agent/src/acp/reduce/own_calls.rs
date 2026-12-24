@@ -259,6 +259,8 @@ impl Step<'_> {
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Sent { .. }
+            | Entry::Subagent { .. }
+            | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         }
     }

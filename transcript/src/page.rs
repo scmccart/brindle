@@ -82,7 +82,9 @@ impl Transcript {
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. }
-                | Entry::Sent { .. } => continue,
+                | Entry::Sent { .. }
+                | Entry::Subagent { .. }
+                | Entry::SubagentMessage { .. } => continue,
             };
             start = start.min(index);
             if let Some(call) = call
@@ -500,8 +502,13 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
             }
         }
         // Sent files as they are now, looked at or not: one event at their
-        // bounds (`agents-mcp-server`).
-        Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } => events.push(Event::Added {
+        // bounds (`agents-mcp-server`). A subagent's start and a message to
+        // one never change.
+        Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Sent { .. }
+        | Entry::Subagent { .. }
+        | Entry::SubagentMessage { .. } => events.push(Event::Added {
             id,
             entry: entry.clone(),
         }),
@@ -1402,6 +1409,34 @@ mod tests {
             ]
         );
         assert_eq!(fold(&replay), Ok(transcript));
+    }
+
+    /// `agents-subagent-spawn-line`: a subagent's start and a message to
+    /// one replay as they are, and a message's call far back doesn't start
+    /// the page, as a waiting request's does: an older page brings it.
+    #[test]
+    fn a_subagents_entries_page_as_they_are_and_reach_back_for_no_call() {
+        let messaged = Entry::SubagentMessage {
+            thread: ThreadId(1),
+            name: "lister".into(),
+            task: None,
+            call: Some(EntryId(1)),
+        };
+        let start = Entry::Subagent { thread: ThreadId(1) };
+        let server = fold(&[
+            added(1, tool("c1")),
+            added(2, agent(&"z".repeat(4000))),
+            added(3, start.clone()),
+            added(4, messaged.clone()),
+        ])
+        .unwrap();
+        assert_eq!(fold(&server.replay()).as_ref(), Ok(&server));
+        let page = server.page(1000);
+        assert_eq!(page[..3], [window(3, 2), added(3, start), added(4, messaged)]);
+        let mut copy = fold(&page).unwrap();
+        let rest = server.fetch(EntryId(3), PAGE_BYTES);
+        copy.prepend(&rest.events, rest.more).unwrap();
+        assert_eq!(copy, server);
     }
 
     #[test]

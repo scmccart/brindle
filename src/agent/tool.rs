@@ -105,7 +105,7 @@ pub fn has_detail(entry: &Entry) -> bool {
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_) | Entry::Sent { .. }
+        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => false,
     }
 }
@@ -599,7 +599,7 @@ pub fn line_title(entry: &Entry) -> String {
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_) | Entry::Sent { .. }
+        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => String::new(),
     }
 }
@@ -776,6 +776,8 @@ pub fn change(call: &Entry, item: usize) -> Option<&FileChange> {
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Sent { .. }
+        | Entry::Subagent { .. }
+        | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => None,
     }
 }

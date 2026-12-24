@@ -1377,6 +1377,10 @@ impl ChatModel {
                 let caption = caption.as_ref().map(|caption| format!(" {caption:?}")).unwrap_or_default();
                 format!("sent files={} state={state}{caption}", files.len())
             }
+            // What the zone holds; it draws neither yet
+            // (`agents-subagent-spawn-line`, task 3.4).
+            Entry::Subagent { thread } => format!("subagent thread={}", thread.0),
+            Entry::SubagentMessage { thread, name, .. } => format!("subagent-message thread={} name={name:?}", thread.0),
         }
     }
 }

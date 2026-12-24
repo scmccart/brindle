@@ -224,7 +224,7 @@ impl Step<'_> {
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_) | Entry::Sent { .. }
+                | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                 | Entry::Compaction { .. },
             )
             | None => return Err(Refused::NotAPrompt { entry }),

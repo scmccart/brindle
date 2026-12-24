@@ -12,6 +12,7 @@
 //! | A permission request | its options' ids, and the start of its other texts, ending in `…`; what it asked, its command marked `cut` | the ends of those texts |
 //! | A notice, a failure, a compaction | the start of its fields, ending in `…`, and the end of a compaction's summary | the rest |
 //! | Sent files | every file's name, size, and why it isn't shown, and the start of the caption and of each path given, ending in `…` | the real paths; files not looked at yet never are |
+//! | A subagent's start, a message to one | the subagent, the call that sent the message, and the start of its name and task, ending in `…` | the rest of those two |
 //!
 //! A cut never changes whether a request was answered, or how:
 //! [`Entry::is_cut_of`], which the fold checks.
@@ -353,6 +354,13 @@ impl Entry {
                     files: SentFiles::Looked { files },
                 }
             }
+            Self::Subagent { thread } => Self::Subagent { thread: *thread },
+            Self::SubagentMessage { thread, name, task, call } => Self::SubagentMessage {
+                thread: *thread,
+                name: start_within(name, text_share),
+                task: task.as_deref().map(|task| start_within(task, text_share)),
+                call: *call,
+            },
         }
     }
 }
@@ -750,6 +758,29 @@ mod tests {
         assert!(files.iter().all(|file| file.state == SentState::NotShown { why: NotShown::TooSlow }));
     }
 
+    /// `agents-subagent-spawn-line` decision 10: as a producer keeps them,
+    /// neither is ever cut; past that, a message keeps its subagent, its
+    /// call, and the start of its texts.
+    #[test]
+    fn a_subagents_entries_keep_the_subagent_and_the_call() {
+        let start = Entry::Subagent { thread: ThreadId(7) };
+        assert_eq!(start.cut_to(LEAST_CUT), start);
+        let messaged = |name: String, task: Option<String>| Entry::SubagentMessage {
+            thread: ThreadId(7),
+            name,
+            task,
+            call: Some(EntryId(3)),
+        };
+        let kept = messaged(quotes(256), Some(quotes(1024)));
+        assert_eq!(kept.cut_to(LEAST_CUT), kept);
+        let large = messaged(quotes(TEXT_CHUNK), Some(quotes(TEXT_CHUNK)));
+        let cut = large.cut_to(LEAST_CUT);
+        assert!(cut.measure() <= LEAST_CUT && cut.is_cut_of(&large), "{}", cut.measure());
+        assert!(matches!(&cut, Entry::SubagentMessage { thread: ThreadId(7), name, task: Some(task), call: Some(EntryId(3)) }
+            if name.ends_with('…') && task.ends_with('…')), "{cut:?}");
+        assert!(!cut.is_cut_of(&start));
+    }
+
     /// Task 2.1's property: every kind of entry, with each field a random
     /// size up to its producer's bound and text that needs escaping, is cut
     /// within any bound from [`LEAST_CUT`] up, to an entry of its kind that
@@ -780,7 +811,15 @@ mod tests {
     /// An entry of the kind `round` names, its fields up to their bounds.
     fn large(rng: &mut XorShift, round: usize) -> Entry {
         let field = TEXT_CHUNK;
-        match round % 11 {
+        match round % 13 {
+            11 => Entry::Subagent { thread: ThreadId(u32::MAX) },
+            // Past what a producer keeps, so it is cut at all.
+            12 => Entry::SubagentMessage {
+                thread: ThreadId(u32::MAX),
+                name: sized(rng, field),
+                task: Some(sized(rng, field)),
+                call: Some(EntryId(u64::MAX)),
+            },
             10 => {
                 let given: Vec<String> = (0..1 + rng.below(MAX_SENT_FILES)).map(|_| sized(rng, 2 * MAX_PATH)).collect();
                 let files = SentPath::all(&given).unwrap_or_default();

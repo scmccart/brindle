@@ -25,7 +25,7 @@ fn questions(log: &Transcript) -> Vec<(u64, Option<QuestionOutcome>)> {
             | Entry::Tool { .. }
             | Entry::Permission { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect()

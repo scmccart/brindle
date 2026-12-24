@@ -150,6 +150,23 @@ fn sent(drawn: &str) -> Entry {
     }
 }
 
+/// A subagent's start, or a message to one with or without a task and a
+/// call, as `drawn` says.
+fn subagent(drawn: &str) -> Entry {
+    let mut rng = XorShift::new(drawn.len() as u64);
+    let thread = ThreadId(rng.below(4) as u32);
+    if rng.chance(3) {
+        return Entry::Subagent { thread };
+    }
+    Entry::SubagentMessage {
+        thread,
+        name: drawn.into(),
+        task: rng.chance(2).then(|| drawn.into()),
+        // One the log may not hold any more, or never did.
+        call: rng.chance(2).then(|| EntryId(rng.below(9) as u64)),
+    }
+}
+
 /// The look that completes the newest entry still looking, when there is
 /// one.
 fn looked(ids: &[(EntryId, Entry)]) -> Option<Event> {
@@ -441,10 +458,15 @@ fn entry(rng: &mut XorShift) -> Entry {
             let level = NOTICE_LEVELS[rng.below(NOTICE_LEVELS.len())];
             let weight = if rng.chance(2) { NoticeWeight::Detail } else { NoticeWeight::Normal };
             let text = text(rng);
-            // Sent files take a third of the notices, from what was drawn,
-            // so the generator's stream stays as it was
-            // (`agents-mcp-server`).
-            if text.len() % 3 == 1 { sent(&text) } else { Entry::Notice { level, weight, text } }
+            // Sent files take a third of the notices, and a subagent's start
+            // or a message to one a quarter of the rest, from what was
+            // drawn, so the generator's stream stays as it was
+            // (`agents-mcp-server`, `agents-subagent-spawn-line`).
+            match text.len() {
+                len if len % 3 == 1 => sent(&text),
+                len if len % 4 == 2 => subagent(&text),
+                _ => Entry::Notice { level, weight, text },
+            }
         }
     }
 }

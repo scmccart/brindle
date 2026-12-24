@@ -264,7 +264,7 @@ fn form_of(asked: AskedForm) -> Result<(String, Form), Why> {
         | Entry::Tool { .. }
         | Entry::Permission { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_) | Entry::Sent { .. }
+        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => Err(Why::Past(Bound::Form)),
     }
 }

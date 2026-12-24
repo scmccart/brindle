@@ -109,7 +109,7 @@ pub(super) fn notice_hidden(entry: &Entry, transcript: Transcript, details: Deta
         | Entry::Tool { .. }
         | Entry::Permission { .. }
         | Entry::Question { .. }
-        | Entry::Failure(_) | Entry::Sent { .. }
+        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => false,
     }
 }

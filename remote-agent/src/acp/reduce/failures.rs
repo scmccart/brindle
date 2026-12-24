@@ -75,7 +75,7 @@ pub(super) fn applies(log: &Transcript, failure: &Failure) -> Applies {
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_) | Entry::Sent { .. }
+        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => None,
     });
     match held {
@@ -169,7 +169,9 @@ mod tests {
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Compaction { .. }
-                | Entry::Sent { .. } => None,
+                | Entry::Sent { .. }
+                | Entry::Subagent { .. }
+                | Entry::SubagentMessage { .. } => None,
             })
             .collect()
     }

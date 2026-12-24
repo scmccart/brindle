@@ -106,7 +106,7 @@ fn failed(entry: &Entry) -> bool {
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_) | Entry::Sent { .. }
+        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => false,
     }
 }
@@ -150,7 +150,10 @@ pub(super) fn commentary_steps(
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Thought { .. }
-            | Entry::Relayed { .. } => {}
+            | Entry::Relayed { .. }
+            // A subagent's lines cut nothing (`agents-subagent-spawn-line`).
+            | Entry::Subagent { .. }
+            | Entry::SubagentMessage { .. } => {}
             Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } | Entry::Compaction { .. } => cut |= !skipped(*id, entry),
         }
     }
@@ -307,6 +310,7 @@ mod tests {
                 Role::Step { drawn: true, pending: outcome.is_none().then_some(Ask::Permission) }
             }
             Entry::Question { outcome, .. } => Role::Step { drawn: true, pending: outcome.is_none().then_some(Ask::Question) },
+            Entry::Subagent { .. } | Entry::SubagentMessage { .. } => Role::Skip,
             Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Notice { .. }

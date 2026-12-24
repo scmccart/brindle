@@ -3152,7 +3152,7 @@ fn text_len(entry: &Entry) -> Option<usize> {
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_) | Entry::Sent { .. }
+        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => None,
     }
 }
@@ -5126,7 +5126,7 @@ mod tests {
                 | Entry::Tool { .. }
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_) | Entry::Sent { .. }
+                | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                 | Entry::Compaction { .. } => None,
             })
             .collect();

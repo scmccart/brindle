@@ -49,6 +49,8 @@
 //! | `PlanAppended` | a [`MAX_PLAN_ID`] id and one `chunks` piece of appended text (`agents-air-codex`) | [`PLAN_APPENDED_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
 //! | `Child` (`agents-air-background-work`, decision 4) | a [`MAX_CHILD_NAME`] name, a [`MAX_CHILD_TASK`] task, a [`MAX_OTHER_NAME`] end, three numbers | [`CHILD_EVENT`] |
+//! | `Added` of a subagent's start (`agents-subagent-spawn-line`, decision 10) | one number | F |
+//! | `Added` of a message to one | a [`MAX_CHILD_NAME`] name, a [`MAX_CHILD_TASK`] task, two numbers | [`SUBAGENT_MESSAGE_EVENT`] |
 //! | `Asked` (`agents-breadcrumb-menus`, decision 4) | a permission request as above, and its tool call cut to [`ASKED_CALL`] | `MAX_EVENT` |
 //! | `AskSettled` | two integers | F |
 //! | `Cut` (its decision 5) | an entry within its log's trim mark | [`CUT_EVENT`] |
@@ -715,6 +717,13 @@ pub const CHILD_RECORD: usize = 2 * (MAX_CHILD_NAME + MAX_CHILD_TASK + MAX_OTHER
 /// The most a `Child` event encodes to.
 pub const CHILD_EVENT: usize = CHILD_RECORD + EVENT_FIELDS;
 
+/// The most a message to a subagent's `Added` encodes to (OpenSpec change
+/// `agents-subagent-spawn-line`, decision 10): the name and the task its
+/// resume sent, escaped, its two numbers, and the field names. A
+/// subagent's start is its number alone, within `EVENT_FIELDS`. The log's
+/// own measure holds both, so a checkpoint has no part for them.
+pub const SUBAGENT_MESSAGE_EVENT: usize = 2 * (MAX_CHILD_NAME + MAX_CHILD_TASK) + 128 + EVENT_FIELDS;
+
 /// What one subagent takes in a checkpoint beside its log: its record,
 /// its ACP session id (at most [`MAX_SESSION_ID`], escaped) and the
 /// reducer's per-subagent state (its thread, open run and counts).
@@ -871,6 +880,10 @@ const _: () = assert!(
     MAX_SEND_FILES == MAX_SENT_FILES && MAX_SEND_PATH == MAX_PATH && MAX_SEND_CAPTION == MAX_SENT_CAPTION
 );
 const _: () = assert!(CHILD_EVENT <= MAX_EVENT);
+// A message to a subagent is no larger than a text entry, and no log's cut
+// ever reaches one.
+const _: () = assert!(SUBAGENT_MESSAGE_EVENT <= MAX_EVENT && SUBAGENT_MESSAGE_EVENT <= ENTRY_LIMIT);
+const _: () = assert!(SUBAGENT_MESSAGE_EVENT + ENTRY_FRAMING <= LEAST_CUT);
 const _: () = assert!(TASK_EVENT <= MAX_EVENT);
 const _: () = assert!(TASK_REMOVED_EVENT <= MAX_EVENT);
 const _: () = assert!(GOAL_EVENT <= MAX_EVENT);
@@ -1042,6 +1055,21 @@ mod tests {
         let event = Event::Child { child };
         assert_fits("child", &event);
         assert!(event.encoded_len() <= CHILD_EVENT, "{}", event.encoded_len());
+
+        // Where it was started and messaged (`agents-subagent-spawn-line`).
+        let start = Entry::Subagent { thread: ThreadId(u32::MAX) };
+        let event = Event::Added { id: EntryId(u64::MAX), entry: start };
+        assert!(event.encoded_len() <= EVENT_FIELDS, "{}", event.encoded_len());
+        let messaged = Entry::SubagentMessage {
+            thread: ThreadId(u32::MAX),
+            name: quotes(MAX_CHILD_NAME),
+            task: Some(quotes(MAX_CHILD_TASK)),
+            call: Some(EntryId(u64::MAX)),
+        };
+        assert_eq!(messaged.cut_to(LEAST_CUT), messaged, "never cut");
+        let event = Event::Added { id: EntryId(u64::MAX), entry: messaged };
+        assert_fits("subagent message", &event);
+        assert!(event.encoded_len() <= SUBAGENT_MESSAGE_EVENT, "{}", event.encoded_len());
 
         let task = BackgroundTask {
             id: quotes(MAX_TASK_ID),
@@ -2147,6 +2175,8 @@ mod tests {
                     files: vec![brindle_transcript::SentPath { name: String::new(), path: String::new() }],
                 },
             },
+            Entry::Subagent { thread: brindle_transcript::ThreadId(1) },
+            Entry::SubagentMessage { thread: brindle_transcript::ThreadId(1), name: String::new(), task: None, call: None },
         ];
         for entry in smallest {
             let mut log = Transcript::new();
@@ -2170,7 +2200,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_) | Entry::Sent { .. }
+                        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                         | Entry::Compaction { .. } => 0,
                     })
                     .sum::<usize>();
@@ -2921,7 +2951,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_) | Entry::Sent { .. }
+                        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                         | Entry::Compaction { .. } => None,
                     });
                     let waiting = s.transcript().entries().find_map(|(id, entry)| match entry {
@@ -2935,7 +2965,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_) | Entry::Sent { .. }
+                        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                         | Entry::Compaction { .. } => None,
                     });
                     let command = match (waiting, s.transcript().slot()) {
@@ -3174,7 +3204,7 @@ mod tests {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_) | Entry::Sent { .. }
+                    | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                     | Entry::Compaction { .. } => None,
                 });
                 let command = match (waiting, s.transcript().slot()) {
