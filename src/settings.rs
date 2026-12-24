@@ -166,6 +166,13 @@ pub const BUILTIN_UI_FAMILIES: &[&str] = &[
 const TERMINAL_FALLBACKS: &[&str] =
     &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Cascadia Mono", "Consolas"];
 
+/// The families GPUI's own fallback stack names, in its order
+/// (`TextSystem::new`, gpui 0.3.0; `.ZedMono` and `.ZedSans` aren't
+/// families on Linux). What `.SystemUIFont` and `monospace` resolved to
+/// before them, so a machine that worked keeps its font.
+const GPUI_FALLBACKS: &[&str] =
+    &["Helvetica", "Segoe UI", "Ubuntu", "Adwaita Sans", "Cantarell", "Noto Sans", "DejaVu Sans", "Arial"];
+
 /// No installed family can be loaded as a text font, so Brindle can't draw
 /// anything: its text is the one line `main` prints before it exits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -589,17 +596,58 @@ fn platform_has_family(text_system: &gpui::TextSystem, family: &str) -> bool {
     std::panic::catch_unwind(resolve).unwrap_or(false)
 }
 
+thread_local! {
+    /// Whether this thread is inside [`can_load_family`]'s probe.
+    static PROBING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn probing_here() -> bool {
+    PROBING.try_with(std::cell::Cell::get).unwrap_or(false)
+}
+
+/// The flag [`PROBING`] set for as long as this lives, which a panic ends
+/// too. It restores what it found, so a probe inside a probe is no end of
+/// the outer one.
+struct Probing {
+    was: bool,
+}
+
+impl Probing {
+    fn start() -> Self {
+        Probing { was: PROBING.replace(true) }
+    }
+}
+
+impl Drop for Probing {
+    fn drop(&mut self) {
+        PROBING.try_with(|probing| probing.set(self.was)).ok();
+    }
+}
+
+/// Puts in front of the panic hook, once, one that says nothing for a panic
+/// on a thread that is probing, and passes every other to the hook it found.
+fn silence_probes() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !probing_here() {
+                previous(info);
+            }
+        }));
+    });
+}
+
 /// Whether the text system can use `family` as a font: [`platform_has_family`]
 /// that says nothing when it panics. The panic hook prints a message and,
 /// with `RUST_BACKTRACE`, a backtrace even when `catch_unwind` takes the
 /// panic, and a family that doesn't load (an emoji font alone, say) is a
-/// refusal Brindle reports in a line of its own.
+/// refusal Brindle reports in a line of its own. Only the panics of the
+/// probing thread are silenced ([`silence_probes`]).
 fn can_load_family(text_system: &gpui::TextSystem, family: &str) -> bool {
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let loads = platform_has_family(text_system, family);
-    std::panic::set_hook(hook);
-    loads
+    silence_probes();
+    let _probing = Probing::start();
+    platform_has_family(text_system, family)
 }
 
 /// The terminal font in `family`: no ligatures, and the installed glyph
@@ -682,14 +730,15 @@ fn installed_of<'a>(wanted: impl Iterator<Item = &'a String> + 'a, installed: &'
 /// The terminal font's family: the first of these that is installed and
 /// that `can_load` accepts: `preferred` (`[font]`'s list), a common
 /// monospace family ([`TERMINAL_FALLBACKS`]), a family named "mono", another
-/// that reads as monospace, a proportional one, one of symbols. `None`
-/// when no installed family loads. Where the first candidate loads, it is
+/// that reads as monospace, one of [`GPUI_FALLBACKS`], a proportional one,
+/// one of symbols. `None` when no installed family loads. Where the first candidate loads, it is
 /// the only one tried.
 fn resolve_family(preferred: &[String], installed: &[String], can_load: impl Fn(&str) -> bool) -> Option<String> {
     let candidates = installed_of(preferred.iter(), installed)
         .chain(TERMINAL_FALLBACKS.iter().filter_map(|want| installed.iter().find(|have| have.as_str() == *want)))
         .chain(installed.iter().filter(|name| offered(name) && Look::of(name) != Look::Symbols && name.to_lowercase().contains("mono")))
         .chain(looking(installed, Look::Monospaced))
+        .chain(GPUI_FALLBACKS.iter().filter_map(|want| installed.iter().find(|have| have.as_str() == *want)))
         .chain(looking(installed, Look::Proportional))
         .chain(looking(installed, Look::Symbols));
     first_loading(candidates, can_load)
@@ -697,12 +746,13 @@ fn resolve_family(preferred: &[String], installed: &[String], can_load: impl Fn(
 
 /// The chrome's family: the first of these that is installed and that
 /// `can_load` accepts: `preferred` (`[ui_font]`'s list), [`BUILTIN_UI_FAMILIES`],
-/// a proportional family, a monospace one, one of symbols. `None` when no
+/// [`GPUI_FALLBACKS`], a proportional family, a monospace one, one of symbols. `None` when no
 /// installed family loads. Where the first candidate loads, it is the only
 /// one tried.
 pub fn resolve_ui_family(preferred: &[String], installed: &[String], can_load: impl Fn(&str) -> bool) -> Option<String> {
     let candidates = installed_of(preferred.iter(), installed)
         .chain(BUILTIN_UI_FAMILIES.iter().filter_map(|want| installed.iter().find(|have| have.as_str() == *want)))
+        .chain(GPUI_FALLBACKS.iter().filter_map(|want| installed.iter().find(|have| have.as_str() == *want)))
         .chain(looking(installed, Look::Proportional))
         .chain(looking(installed, Look::Monospaced))
         .chain(looking(installed, Look::Symbols));
@@ -907,6 +957,53 @@ mod tests {
         assert_eq!(both(&[".ZedMono", ".SystemUIFont", "@MS Gothic", " "], &loads), (None, None));
     }
 
+    /// The probe's silence is a flag of the probing thread alone: set while
+    /// it probes, cleared after it, and cleared by a panic too, and never
+    /// seen by another thread, whose panics the hook passes on.
+    #[test]
+    fn only_the_probing_thread_is_silenced() {
+        assert!(!probing_here());
+        {
+            let _probing = Probing::start();
+            assert!(probing_here());
+            // Another thread, meanwhile, isn't probing.
+            assert!(!thread::spawn(probing_here).join().unwrap());
+            // A probe inside a probe leaves the outer one running.
+            drop(Probing::start());
+            assert!(probing_here());
+        }
+        assert!(!probing_here());
+        let panicked = std::panic::catch_unwind(|| {
+            let _probing = Probing::start();
+            std::panic::resume_unwind(Box::new("a probe's panic"));
+        });
+        assert!(panicked.is_err());
+        assert!(!probing_here(), "a panic clears it too");
+    }
+
+    /// Where nothing of the built-in list is installed, a machine that
+    /// worked before gets the family GPUI's own fallback stack gave
+    /// `.SystemUIFont` and `monospace` (Helvetica, Segoe UI, Ubuntu, Adwaita
+    /// Sans, Cantarell, Noto Sans, DejaVu Sans, Arial, in that order), not
+    /// the first family in the alphabet; a family that can't draw Latin text
+    /// (the probe refuses it: no glyph `m`) isn't one either way.
+    #[test]
+    fn gpuis_fallback_stack_comes_before_any_other_family() {
+        let installed = names(&["Abyssinica SIL", "Adwaita Sans", "Noto Sans Arabic"]);
+        let no_arabic = |family: &str| family != "Noto Sans Arabic";
+        assert_eq!(resolve_ui_family(&[], &installed, no_arabic).as_deref(), Some("Adwaita Sans"));
+        assert_eq!(resolve_family(&[], &installed, no_arabic).as_deref(), Some("Adwaita Sans"));
+        // The stack's order decides among its own families.
+        let installed = names(&["Arial", "Adwaita Sans", "Helvetica", "Zilla Slab"]);
+        assert_eq!(resolve_ui_family(&[], &installed, loads).as_deref(), Some("Helvetica"));
+        assert_eq!(resolve_ui_family(&[], &names(&["Arial", "Adwaita Sans", "Zilla Slab"]), loads).as_deref(), Some("Adwaita Sans"));
+        // A monospace family still comes first in the terminal, and the
+        // chrome still prefers the stack to it.
+        let installed = names(&["Adwaita Sans", "Fira Code"]);
+        assert_eq!(resolve_family(&[], &installed, loads).as_deref(), Some("Fira Code"));
+        assert_eq!(resolve_ui_family(&[], &installed, loads).as_deref(), Some("Adwaita Sans"));
+    }
+
     /// A configured family that can't be loaded gives way to the next,
     /// then to the fallbacks.
     #[test]
@@ -1053,12 +1150,12 @@ mod tests {
         }
     }
 
-    #[cfg(not(windows))]
     /// With each set of few fonts of the investigation behind a real GPUI
     /// `TextSystem`, the families Brindle picks resolve to themselves, and
     /// GPUI's `resolve_font` doesn't panic, where the families it used to
     /// pick (`.SystemUIFont`, `monospace`) do. With no family that loads, no
     /// start is made.
+    #[cfg(not(windows))]
     #[test]
     fn the_families_picked_from_few_fonts_resolve_where_the_old_ones_panicked() {
         let machines: [(&[&'static str], &[&'static str]); 6] = [

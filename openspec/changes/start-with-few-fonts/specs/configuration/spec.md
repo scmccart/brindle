@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: UI font fallback
-When `ui_font.family` is empty or none of its families is installed, the chrome SHALL use the first family of the built-in list (Inter, Cantarell, Ubuntu Sans, Ubuntu, Noto Sans, DejaVu Sans, Liberation Sans, Segoe UI Variable Text, Segoe UI) that is installed and loads. When none does, it SHALL use an installed proportional family that loads, else any installed family that loads. A family that can't draw text, such as an emoji or symbol font, SHALL NOT be chosen.
+When `ui_font.family` is empty or none of its families is installed, the chrome SHALL use the first family of the built-in list (Inter, Cantarell, Ubuntu Sans, Ubuntu, Noto Sans, DejaVu Sans, Liberation Sans, Segoe UI Variable Text, Segoe UI) that is installed and loads, else the first of Helvetica, Adwaita Sans, and Arial that does, else a proportional family that loads, else any that loads. A family that can't draw text, such as an emoji or symbol font, SHALL NOT be chosen.
 
 #### Scenario: Chosen UI font missing
 - **WHEN** the config has `ui_font.family = ["Nonexistent"]`
@@ -12,6 +12,10 @@ When `ui_font.family` is empty or none of its families is installed, the chrome 
 #### Scenario: None of the built-in list installed
 - **WHEN** the installed families are Lato and DejaVu Sans Mono, and the config names no UI font
 - **THEN** the chrome is drawn in Lato
+
+#### Scenario: Script fonts beside a UI font
+- **WHEN** the installed families are Abyssinica SIL, Adwaita Sans, and Noto Sans Arabic, and the config names no UI font
+- **THEN** the chrome is drawn in Adwaita Sans
 
 #### Scenario: Only a monospace family installed
 - **WHEN** the only installed family is DejaVu Sans Mono
