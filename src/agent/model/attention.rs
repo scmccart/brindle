@@ -180,6 +180,8 @@ fn ask_body(row: &AskRow, more: usize) -> String {
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
         | BlockBody::Sent { .. }
+        | BlockBody::Subagent { .. }
+        | BlockBody::SubagentMessage { .. }
         | BlockBody::Steps { .. } => format!("{} asks permission", row.name),
     }
 }

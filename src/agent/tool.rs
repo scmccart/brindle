@@ -684,19 +684,122 @@ pub fn subagent_line(
 ) -> Option<SubagentLine> {
     let child = children.iter().find(|child| child.parent == log && child.call == Some(id))?;
     let failed = status == ToolStatus::Failed || exit_failed;
-    let description = match &child.state {
+    let description = child_words(&child.state, failed);
+    let status = if child.state.is_live() { TraceStatus::Running } else { trace_status(status, exit_failed, working) };
+    Some(SubagentLine { thread: child.thread, status, description })
+}
+
+/// What a subagent's state says in words, for the lines that show one
+/// (OpenSpec change `agents-subagent-spawn-line`, decision 5): `waiting for
+/// approval` while it waits, nothing while it runs, and once it ended
+/// `failed`, `cancelled`, `disconnected` or the end's own name; a completed
+/// one says nothing. `call_failed`: the call its line is drawn on failed,
+/// which says that the call's line is in the error state, so a subagent
+/// that completed says `completed` and one that failed doesn't say it twice
+/// (a line with no call passes `false`).
+pub fn child_words(state: &ChildState, call_failed: bool) -> Option<SharedString> {
+    match state {
         ChildState::Running => None,
         ChildState::Blocked => Some("waiting for approval".into()),
         ChildState::Ended { end } => match end {
-            ChildEnd::Completed => failed.then(|| "completed".into()),
-            ChildEnd::Failed => (!failed).then(|| "failed".into()),
+            ChildEnd::Completed => call_failed.then(|| "completed".into()),
+            ChildEnd::Failed => (!call_failed).then(|| "failed".into()),
             ChildEnd::Cancelled => Some("cancelled".into()),
             ChildEnd::Disconnected => Some("disconnected".into()),
             ChildEnd::Other { name } => Some(name.clone().into()),
         },
+    }
+}
+
+/// A task as a line shows it (decision 5): the text up to its first line
+/// break, as the agent sent it, and nothing for no task or a blank first
+/// line.
+pub fn task_line(task: &str) -> Option<SharedString> {
+    let line = task.split(['\r', '\n']).next().unwrap_or_default();
+    (!line.trim().is_empty()).then(|| line.to_string().into())
+}
+
+/// The line Brindle adds where a subagent was announced (decision 5), which
+/// the view draws with lucide `bot`; a press shows `thread`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpawnLine {
+    Shown {
+        thread: ThreadId,
+        /// The record's name: the first one the agent gave.
+        name: SharedString,
+        /// The record's task, as the agent last sent it ([`task_line`]).
+        task: Option<SharedString>,
+        /// `running` while the subagent runs or waits, `error` once it
+        /// failed, else plain.
+        status: TraceStatus,
+        /// The subagent's state in words ([`child_words`]).
+        description: Option<SharedString>,
+    },
+    /// A call is linked to the subagent: its line is the subagent's, and
+    /// this one draws nothing.
+    Linked,
+    /// No record names the thread (yet), or it is another conversation's:
+    /// nothing is drawn.
+    Unknown,
+}
+
+/// The start line of subagent `thread` in the conversation `log` (`None`:
+/// the main one), from `children`.
+pub fn spawn_line(log: Option<ThreadId>, thread: ThreadId, children: &[Child]) -> SpawnLine {
+    let Some(child) = children.iter().find(|child| child.thread == thread && child.parent == log) else {
+        return SpawnLine::Unknown;
     };
-    let status = if child.state.is_live() { TraceStatus::Running } else { trace_status(status, exit_failed, working) };
-    Some(SubagentLine { thread: child.thread, status, description })
+    if child.call.is_some() {
+        return SpawnLine::Linked;
+    }
+    let status = match &child.state {
+        ChildState::Running | ChildState::Blocked => TraceStatus::Running,
+        ChildState::Ended { end: ChildEnd::Failed } => TraceStatus::Error,
+        ChildState::Ended { end: ChildEnd::Completed | ChildEnd::Cancelled | ChildEnd::Disconnected | ChildEnd::Other { .. } } => {
+            TraceStatus::Plain
+        }
+    };
+    SpawnLine::Shown {
+        thread,
+        name: child.name.clone().into(),
+        task: task_line(&child.task),
+        status,
+        description: child_words(&child.state, false),
+    }
+}
+
+/// The line where a subagent was messaged (decision 6): inert, with the
+/// name and task the resume itself sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageLine {
+    Shown { thread: ThreadId, name: SharedString, task: Option<SharedString> },
+    /// No record names the thread (yet), or it is another conversation's:
+    /// nothing is drawn.
+    Unknown,
+}
+
+/// The line of a message to subagent `thread`, in the conversation `log`
+/// (`None`: the main one), with the `name` and `task` its entry holds. The
+/// record is read only to check the subagent is held and the conversation's
+/// own, whatever its state, and whether a call is linked to it.
+pub fn message_line(log: Option<ThreadId>, thread: ThreadId, name: &str, task: Option<&str>, children: &[Child]) -> MessageLine {
+    if !children.iter().any(|child| child.thread == thread && child.parent == log) {
+        return MessageLine::Unknown;
+    }
+    MessageLine::Shown { thread, name: name.to_string().into(), task: task.and_then(task_line) }
+}
+
+/// A Messaged line's title: `Messaged NAME`.
+pub fn messaged_title(name: &str) -> SharedString {
+    format!("Messaged {name}").into()
+}
+
+/// Whether the start entry of subagent `thread` in the conversation `log`
+/// keeps its step group live: its subagent runs or waits and draws it
+/// ([`spawn_line`] says `Shown`), as a linked call's line does through the
+/// call.
+pub fn spawn_runs(log: Option<ThreadId>, thread: ThreadId, children: &[Child]) -> bool {
+    children.iter().any(|child| child.thread == thread && child.parent == log && child.call.is_none() && child.state.is_live())
 }
 
 /// The line of a backgrounded tool call (decision 7).
@@ -889,6 +992,96 @@ mod tests {
         assert_eq!(subagent_line(None, EntryId(8), (ToolStatus::Completed, false, false), &nested[..0]), None);
         let found = subagent_line(None, EntryId(7), (ToolStatus::Completed, false, false), &[child(None, ChildState::Running)]);
         assert_eq!(found.map(|line| line.thread), Some(ThreadId(4)));
+    }
+
+    fn spawned(name: &str, task: &str, call: Option<u64>, state: ChildState) -> Child {
+        Child { thread: ThreadId(1), parent: None, name: name.into(), task: task.into(), call: call.map(EntryId), state }
+    }
+
+    /// `agents-subagent-spawn-line` 3.1 (decision 5): the start line's
+    /// status and words in each state, on the subagent alone.
+    #[test]
+    fn a_start_line_says_the_subagents_state() {
+        let ended = |end| ChildState::Ended { end };
+        let rows: [(ChildState, TraceStatus, Option<&str>); 7] = [
+            (ChildState::Running, TraceStatus::Running, None),
+            (ChildState::Blocked, TraceStatus::Running, Some("waiting for approval")),
+            (ended(ChildEnd::Completed), TraceStatus::Plain, None),
+            (ended(ChildEnd::Failed), TraceStatus::Error, Some("failed")),
+            (ended(ChildEnd::Cancelled), TraceStatus::Plain, Some("cancelled")),
+            (ended(ChildEnd::Disconnected), TraceStatus::Plain, Some("disconnected")),
+            (ended(ChildEnd::Other { name: "merged".into() }), TraceStatus::Plain, Some("merged")),
+        ];
+        for (state, status, words) in rows {
+            let children = [spawned("Explore", "", None, state.clone())];
+            let SpawnLine::Shown { name, status: got, description, .. } = spawn_line(None, ThreadId(1), &children) else {
+                panic!("{state:?} isn't shown");
+            };
+            assert_eq!((name.as_ref(), got, description.as_deref()), ("Explore", status, words), "{state:?}");
+        }
+    }
+
+    /// A start line is no line while a call is linked, the record isn't
+    /// held, or the subagent is another conversation's; the group stays
+    /// live only for a line that is drawn.
+    #[test]
+    fn a_start_line_draws_only_for_an_unlinked_subagent_of_its_conversation() {
+        let linked = [spawned("tally", "", Some(3), ChildState::Running)];
+        assert_eq!(spawn_line(None, ThreadId(1), &linked), SpawnLine::Linked);
+        assert!(!spawn_runs(None, ThreadId(1), &linked), "the call's line keeps the group live");
+        assert_eq!(spawn_line(None, ThreadId(1), &[]), SpawnLine::Unknown, "no record");
+        let nested = [Child { parent: Some(ThreadId(7)), ..spawned("Explore", "", None, ChildState::Running) }];
+        assert_eq!(spawn_line(None, ThreadId(1), &nested), SpawnLine::Unknown, "another parent");
+        assert!(matches!(spawn_line(Some(ThreadId(7)), ThreadId(1), &nested), SpawnLine::Shown { .. }));
+        assert_eq!(spawn_line(None, ThreadId(2), &[spawned("Explore", "", None, ChildState::Running)]), SpawnLine::Unknown);
+        let running = [spawned("Explore", "", None, ChildState::Running)];
+        assert!(spawn_runs(None, ThreadId(1), &running));
+        assert!(spawn_runs(None, ThreadId(1), &[spawned("Explore", "", None, ChildState::Blocked)]));
+        assert!(!spawn_runs(None, ThreadId(1), &[spawned("Explore", "", None, ChildState::Ended { end: ChildEnd::Failed })]));
+        assert!(!spawn_runs(Some(ThreadId(7)), ThreadId(1), &running), "another conversation's");
+    }
+
+    /// The task as sent: Codex's placeholder kept, a second line cut, no
+    /// task and a blank first line giving none; the record's latest task
+    /// shows while its title keeps the first name.
+    #[test]
+    fn a_start_lines_task_is_as_the_agent_sent_it() {
+        let task = |text: &str| match spawn_line(None, ThreadId(1), &[spawned("List files", text, None, ChildState::Running)]) {
+            SpawnLine::Shown { task, .. } => task.map(|task| task.to_string()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(task("Delegated task for List files").as_deref(), Some("Delegated task for List files"));
+        assert_eq!(task("List the files in src\nthen count them").as_deref(), Some("List the files in src"));
+        assert_eq!(task("List the files\r\nthen").as_deref(), Some("List the files"));
+        assert_eq!(task("  indented  ").as_deref(), Some("  indented  "), "as sent");
+        assert_eq!(task(""), None);
+        assert_eq!(task("\nsecond line only"), None);
+        assert_eq!(task("   "), None);
+        assert_eq!(task_line("a\u{2028}b").as_deref(), Some("a\u{2028}b"), "only real line breaks cut");
+        // A resume: the record kept its name and took the new task.
+        let resumed = [spawned("lister", "Now count them", None, ChildState::Running)];
+        let SpawnLine::Shown { name, task, .. } = spawn_line(None, ThreadId(1), &resumed) else { panic!("not shown") };
+        assert_eq!((name.as_ref(), task.as_deref()), ("lister", Some("Now count them")));
+    }
+
+    /// Decision 6: the Messaged line is titled with its own name and shows
+    /// its own task whatever the record says, and no state; it is drawn for
+    /// a linked subagent and an ended one, and for none the conversation
+    /// doesn't hold.
+    #[test]
+    fn a_messaged_line_is_the_resumes_own() {
+        let held = [spawned("lister", "Now count them", None, ChildState::Ended { end: ChildEnd::Failed })];
+        let line = message_line(None, ThreadId(1), "List files in directory", Some("Then sort them\nand more"), &held);
+        let MessageLine::Shown { thread, name, task } = line else { panic!("not shown") };
+        assert_eq!((thread, name.as_ref(), task.as_deref()), (ThreadId(1), "List files in directory", Some("Then sort them")));
+        assert_eq!(messaged_title("List files in directory"), "Messaged List files in directory");
+        let bare = message_line(None, ThreadId(1), "lister", None, &held);
+        assert!(matches!(bare, MessageLine::Shown { task: None, .. }));
+        let linked = [spawned("tally", "", Some(3), ChildState::Running)];
+        assert!(matches!(message_line(None, ThreadId(1), "tally", None, &linked), MessageLine::Shown { .. }), "linked or not");
+        assert_eq!(message_line(None, ThreadId(1), "lister", None, &[]), MessageLine::Unknown);
+        let nested = [Child { parent: Some(ThreadId(7)), ..spawned("Explore", "", None, ChildState::Running) }];
+        assert_eq!(message_line(None, ThreadId(1), "x", None, &nested), MessageLine::Unknown, "another parent");
     }
 
     /// `agents-air-background-work` 5.3 (decision 7): a backgrounded line

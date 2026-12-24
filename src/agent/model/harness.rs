@@ -246,6 +246,8 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
             BlockBody::Tool { title, .. } | BlockBody::Permission { title, .. } | BlockBody::Steps { title, .. } => {
                 title.to_string()
             }
+            BlockBody::Subagent { name, .. } => name.to_string(),
+            BlockBody::SubagentMessage { name, .. } => crate::agent::tool::messaged_title(name).to_string(),
         })
         .collect()
 }

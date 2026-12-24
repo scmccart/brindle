@@ -120,11 +120,17 @@ pub enum Direction {
 /// `entries` (in id order) that have something to show: with no tool sheet
 /// open, Previous opens the newest and Next nothing; with one open, the
 /// call before or after it, staying put at either end. `None` when there is
-/// nothing to open.
-pub fn step(entries: &[(EntryId, Entry)], open: &ZoneSheet, direction: Direction) -> Option<EntryId> {
+/// nothing to open. A call `messaged` says is drawn as a Messaged line has no
+/// sheet to open (OpenSpec change `agents-subagent-spawn-line`, decision 7).
+pub fn step(
+    entries: &[(EntryId, Entry)],
+    open: &ZoneSheet,
+    direction: Direction,
+    messaged: impl Fn(EntryId) -> bool,
+) -> Option<EntryId> {
     let calls: Vec<EntryId> = entries
         .iter()
-        .filter(|(_, entry)| matches!(entry, Entry::Tool { .. }) && tool::has_detail(entry))
+        .filter(|(id, entry)| matches!(entry, Entry::Tool { .. }) && tool::has_detail(entry) && !messaged(*id))
         .map(|(id, _)| *id)
         .collect();
     let current = match open {
@@ -202,22 +208,34 @@ mod tests {
         ]
     }
 
+    /// `agents-subagent-spawn-line` decision 7: a call drawn as a Messaged
+    /// line has no sheet, so Previous and Next Tool Call pass it over.
+    #[test]
+    fn a_call_drawn_as_a_messaged_line_is_no_stop() {
+        let entries = entries();
+        let messaged = |id: EntryId| id == EntryId(6);
+        let open = |entry| ZoneSheet::Tool { entry: EntryId(entry) };
+        assert_eq!(step(&entries, &ZoneSheet::Closed, Direction::Previous, messaged), Some(EntryId(4)));
+        assert_eq!(step(&entries, &open(4), Direction::Next, messaged), Some(EntryId(4)), "stays at the last stop");
+        assert_eq!(step(&entries, &open(2), Direction::Next, messaged), Some(EntryId(4)));
+    }
+
     #[test]
     fn previous_opens_the_newest_call_with_a_detail_and_steps_back() {
         let entries = entries();
-        assert_eq!(step(&entries, &ZoneSheet::Closed, Direction::Previous), Some(EntryId(6)));
-        assert_eq!(step(&entries, &ZoneSheet::Closed, Direction::Next), None);
+        assert_eq!(step(&entries, &ZoneSheet::Closed, Direction::Previous, |_| false), Some(EntryId(6)));
+        assert_eq!(step(&entries, &ZoneSheet::Closed, Direction::Next, |_| false), None);
         let relayed = ZoneSheet::Relayed { entry: EntryId(5) };
-        assert_eq!(step(&entries, &relayed, Direction::Previous), Some(EntryId(6)), "another sheet: as closed");
+        assert_eq!(step(&entries, &relayed, Direction::Previous, |_| false), Some(EntryId(6)), "another sheet: as closed");
         let open = |entry| ZoneSheet::Tool { entry: EntryId(entry) };
-        assert_eq!(step(&entries, &open(6), Direction::Previous), Some(EntryId(4)), "a call with nothing passed over");
-        assert_eq!(step(&entries, &open(4), Direction::Previous), Some(EntryId(2)));
-        assert_eq!(step(&entries, &open(2), Direction::Previous), Some(EntryId(2)), "stays at the first");
-        assert_eq!(step(&entries, &open(2), Direction::Next), Some(EntryId(4)));
-        assert_eq!(step(&entries, &open(6), Direction::Next), Some(EntryId(6)), "stays at the last");
-        assert_eq!(step(&[], &ZoneSheet::Closed, Direction::Previous), None);
+        assert_eq!(step(&entries, &open(6), Direction::Previous, |_| false), Some(EntryId(4)), "a call with nothing passed over");
+        assert_eq!(step(&entries, &open(4), Direction::Previous, |_| false), Some(EntryId(2)));
+        assert_eq!(step(&entries, &open(2), Direction::Previous, |_| false), Some(EntryId(2)), "stays at the first");
+        assert_eq!(step(&entries, &open(2), Direction::Next, |_| false), Some(EntryId(4)));
+        assert_eq!(step(&entries, &open(6), Direction::Next, |_| false), Some(EntryId(6)), "stays at the last");
+        assert_eq!(step(&[], &ZoneSheet::Closed, Direction::Previous, |_| false), None);
         let task = ZoneSheet::Task { id: "ping".into() };
-        assert_eq!(step(&entries, &task, Direction::Previous), Some(EntryId(6)), "a task's sheet: as closed");
+        assert_eq!(step(&entries, &task, Direction::Previous, |_| false), Some(EntryId(6)), "a task's sheet: as closed");
     }
 
     /// `sheet.kept(held)` with every task held.
@@ -296,8 +314,8 @@ mod tests {
         assert_eq!(kept(&open, |id| id == EntryId(5)), open);
         assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
         let entries = entries();
-        assert_eq!(step(&entries, &open, Direction::Previous), Some(EntryId(6)), "as closed");
-        assert_eq!(step(&entries, &open, Direction::Next), None);
+        assert_eq!(step(&entries, &open, Direction::Previous, |_| false), Some(EntryId(6)), "as closed");
+        assert_eq!(step(&entries, &open, Direction::Next, |_| false), None);
     }
 
     /// `agents-user-bubble-one-part` 1.5: a message's sheet closes when its
@@ -309,8 +327,8 @@ mod tests {
         assert_eq!(kept(&open, |id| id == EntryId(1)), open);
         assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
         let entries = entries();
-        assert_eq!(step(&entries, &open, Direction::Previous), Some(EntryId(6)), "as closed");
-        assert_eq!(step(&entries, &open, Direction::Next), None);
+        assert_eq!(step(&entries, &open, Direction::Previous, |_| false), Some(EntryId(6)), "as closed");
+        assert_eq!(step(&entries, &open, Direction::Next, |_| false), None);
     }
 
     /// `agents-sent-files` 3.3: the image view is one of the zone's sheets,
@@ -323,8 +341,8 @@ mod tests {
         assert_eq!(kept(&open, |id| id == EntryId(5)), open);
         assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
         let entries = entries();
-        assert_eq!(step(&entries, &open, Direction::Previous), Some(EntryId(6)), "as closed");
-        assert_eq!(step(&entries, &open, Direction::Next), None);
+        assert_eq!(step(&entries, &open, Direction::Previous, |_| false), Some(EntryId(6)), "as closed");
+        assert_eq!(step(&entries, &open, Direction::Next, |_| false), None);
     }
 
     /// `agents-air-codex` 3.2: a commentary's sheet closes when its entry
@@ -336,6 +354,6 @@ mod tests {
         assert_eq!(kept(&open, |id| id == EntryId(5)), open);
         assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
         let entries = entries();
-        assert_eq!(step(&entries, &open, Direction::Previous), Some(EntryId(6)), "as closed");
+        assert_eq!(step(&entries, &open, Direction::Previous, |_| false), Some(EntryId(6)), "as closed");
     }
 }

@@ -4028,6 +4028,8 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
             AgentHit::Fork(_) => "fork",
             AgentHit::Thought(_) => "thought",
             AgentHit::Tool(_) => "tool",
+            AgentHit::Subagent(_) => "subagent",
+            AgentHit::SubagentMessage(_) => "subagent-message",
             AgentHit::Steps(_) => "steps",
             AgentHit::Commentary(_) => "commentary",
             AgentHit::CopyCode(_) => "copy-code",

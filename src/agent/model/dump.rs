@@ -1114,17 +1114,7 @@ impl ChatModel {
         }
         for child in children {
             let parent = child.parent.map_or_else(|| "main".to_string(), |parent| parent.0.to_string());
-            let state = match &child.state {
-                ChildState::Running => "running".to_string(),
-                ChildState::Blocked => "blocked".to_string(),
-                ChildState::Ended { end } => match end {
-                    ChildEnd::Completed => "completed".to_string(),
-                    ChildEnd::Failed => "failed".to_string(),
-                    ChildEnd::Cancelled => "cancelled".to_string(),
-                    ChildEnd::Disconnected => "disconnected".to_string(),
-                    ChildEnd::Other { name } => format!("other:{name}"),
-                },
-            };
+            let state = child_state_word(&child.state);
             out.push_str(&format!("--- child thread={} parent={parent} name={:?} state={state}", child.thread.0, child.name));
             if let Some(call) = child.call {
                 out.push_str(&format!(" call={call}"));
@@ -1377,11 +1367,39 @@ impl ChatModel {
                 let caption = caption.as_ref().map(|caption| format!(" {caption:?}")).unwrap_or_default();
                 format!("sent files={} state={state}{caption}", files.len())
             }
-            // What the zone holds; it draws neither yet
-            // (`agents-subagent-spawn-line`, task 3.4).
-            Entry::Subagent { thread } => format!("subagent thread={}", thread.0),
-            Entry::SubagentMessage { thread, name, .. } => format!("subagent-message thread={} name={name:?}", thread.0),
+            // The subagent's name, state and task as its record says now,
+            // and whether a call is linked, so the line's words can be read
+            // without a pointer (`agents-subagent-spawn-line`, decision 13).
+            Entry::Subagent { thread } => match self.threads.children().iter().find(|child| child.thread == *thread) {
+                Some(child) => {
+                    let task = if child.task.is_empty() { String::new() } else { format!(" task={:?}", child.task) };
+                    let linked = if child.call.is_some() { " linked" } else { "" };
+                    format!("subagent thread={} name={:?} state={}{task}{linked}", thread.0, child.name, child_state_word(&child.state))
+                }
+                None => format!("subagent thread={} state=unknown", thread.0),
+            },
+            Entry::SubagentMessage { thread, name, task, call } => {
+                let task = task.as_ref().map(|task| format!(" task={task:?}")).unwrap_or_default();
+                let call = call.map(|call| format!(" call={call}")).unwrap_or_default();
+                format!("subagent-message thread={} name={name:?}{task}{call}", thread.0)
+            }
         }
+    }
+}
+
+/// A subagent's state as the dump's `--- child` and subagent entry lines
+/// say it.
+fn child_state_word(state: &ChildState) -> String {
+    match state {
+        ChildState::Running => "running".to_string(),
+        ChildState::Blocked => "blocked".to_string(),
+        ChildState::Ended { end } => match end {
+            ChildEnd::Completed => "completed".to_string(),
+            ChildEnd::Failed => "failed".to_string(),
+            ChildEnd::Cancelled => "cancelled".to_string(),
+            ChildEnd::Disconnected => "disconnected".to_string(),
+            ChildEnd::Other { name } => format!("other:{name}"),
+        },
     }
 }
 

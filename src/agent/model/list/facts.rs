@@ -51,6 +51,15 @@ pub(in crate::agent::model) struct Facts {
     /// The sends that hold pictures, and how many each (OpenSpec change
     /// `agents-sent-files`, decision 7): what the image view moves through.
     pub pictures: Pictures,
+    /// The subagent start entries and message entries held (OpenSpec change
+    /// `agents-subagent-spawn-line`, decision 4): the lines a subagent's
+    /// record can move, so a change of the record checks these and not the
+    /// whole log.
+    pub lines: BTreeSet<EntryId>,
+    /// Each message entry's call entry, and the message entry that names
+    /// it (decision 6a): a row drawn as its Messaged line. A call is named
+    /// by one entry at most.
+    pub messaged: BTreeMap<EntryId, EntryId>,
 }
 
 /// The sends with pictures, in id order. A conversation may have any number,
@@ -131,13 +140,20 @@ impl Facts {
             }
             Entry::Question { outcome: None, .. } => self.added_question(id, entry),
             Entry::Sent { files, .. } => self.pictures.set(id, shots(files).count()),
+            Entry::Subagent { .. } => {
+                self.lines.insert(id);
+            }
+            Entry::SubagentMessage { call, .. } => {
+                self.lines.insert(id);
+                if let Some(call) = call {
+                    self.messaged.insert(*call, id);
+                }
+            }
             Entry::Question { outcome: Some(_), .. }
             | Entry::Agent { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Notice { .. }
-            | Entry::Subagent { .. }
-            | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
@@ -234,6 +250,15 @@ impl Facts {
         while let Some(first) = self.pictures.mark().1.filter(|first| *first <= through) {
             self.pictures.set(first, 0);
         }
+        self.lines.retain(|id| *id > through);
+        // A message whose call went draws itself at its own place now.
+        self.messaged.retain(|call, message| {
+            let kept = *call > through;
+            if !kept && *message > through {
+                moved.insert(*message);
+            }
+            kept && *message > through
+        });
         let gone: Vec<EntryId> = self.pending.range(..=through).map(|(id, _)| *id).collect();
         for id in gone {
             if let Some(tool) = self.pending.remove(&id).and_then(|pending| pending.tool) {

@@ -192,8 +192,8 @@ impl ChatModel {
         // shown subagent whose record or log went sends the zone back to
         // main, and a subagent's or task's change can move a tool row.
         let unwatch = background.is_some_and(|copy| {
-            self.list.turn_moved();
-            self.subagent_turn_moved();
+            self.list.background_moved();
+            self.subagent_background_moved();
             let back = self.absorb_background(copy, changes.reset);
             // A task's sheet closes with its task gone.
             self.sheet_follows();

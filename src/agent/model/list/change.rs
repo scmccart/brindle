@@ -350,6 +350,15 @@ impl ChatList {
         self.undrawn.rows.extend(self.facts.unfinished.iter().copied());
     }
 
+    /// The background moved (a subagent's record changed): the turn's rows
+    /// are checked at the next draw, and so is each subagent line the list
+    /// holds, which a record's arrival, link, state or task can change
+    /// (OpenSpec change `agents-subagent-spawn-line`, decision 4).
+    pub(in crate::agent::model) fn background_moved(&mut self) {
+        self.turn_moved();
+        self.undrawn.rows.extend(self.facts.lines.iter().copied());
+    }
+
     /// Drops the entries through `through` and everything kept for them;
     /// gives the blocks' splice.
     fn trim(&mut self, through: EntryId) -> Option<Splice> {

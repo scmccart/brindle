@@ -95,6 +95,8 @@ pub fn block_slots(list: List, block: &Block) -> Vec<Option<CodeSlot>> {
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
         | BlockBody::Sent { .. }
+        | BlockBody::Subagent { .. }
+        | BlockBody::SubagentMessage { .. }
         | BlockBody::Steps { .. } => Vec::new(),
     }
 }

@@ -401,6 +401,8 @@ fn detail_of(block: &Block) -> &[ShownPart] {
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
         | BlockBody::Sent { .. }
+        | BlockBody::Subagent { .. }
+        | BlockBody::SubagentMessage { .. }
         | BlockBody::Steps { .. } => &[],
     }
 }
@@ -457,6 +459,8 @@ impl AgentView {
             | BlockBody::Relayed { .. }
             | BlockBody::Commentary { .. }
             | BlockBody::Sent { .. }
+            | BlockBody::Subagent { .. }
+            | BlockBody::SubagentMessage { .. }
             | BlockBody::Steps { .. } => BlockLights::default(),
         }
     }
@@ -527,6 +531,8 @@ impl AgentView {
                 | BlockBody::Compaction { .. }
                 | BlockBody::Relayed { .. }
                 | BlockBody::Sent { .. }
+                | BlockBody::Subagent { .. }
+                | BlockBody::SubagentMessage { .. }
                 | BlockBody::Steps { .. }
                 | BlockBody::Commentary { .. } => {}
             }

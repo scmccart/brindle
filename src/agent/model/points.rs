@@ -211,6 +211,8 @@ pub fn user_part(body: &BlockBody) -> bool {
         | BlockBody::Compaction { .. }
         | BlockBody::Question { .. }
         | BlockBody::Sent { .. }
+        | BlockBody::Subagent { .. }
+        | BlockBody::SubagentMessage { .. }
         | BlockBody::Steps { .. } => false,
     }
 }
