@@ -7,7 +7,7 @@ use crate::actions::{AgentBackToMain, AgentClearGoal, AgentNextSubagent, AgentPa
 use crate::agent::model::Shown;
 use crate::agent::test_support::agent;
 use crate::agent::transcript::{
-    BackgroundTask, Child, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId, ToolKind,
+    BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId, ToolKind,
     ToolStatus,
 };
 
@@ -167,6 +167,130 @@ fn a_subagents_line_follows_the_subagent() {
     f.feed(&[child(1, Some(2), ChildState::Blocked)]);
     let ToolLine::Subagent(waits) = line(&mut f) else { panic!("not a subagent's line") };
     assert_eq!(waits.description.as_deref(), Some("waiting for approval"));
+}
+
+/// A subagent's record naming `name`, sent `task`, started by no call.
+fn lister(thread: u32, task: &str, state: ChildState) -> Event {
+    Event::Child {
+        child: Child { thread: ThreadId(thread), parent: None, name: "lister".into(), task: task.into(), call: None, state },
+    }
+}
+
+fn messaged(thread: u32, task: Option<&str>, call: Option<u64>) -> Entry {
+    Entry::SubagentMessage { thread: ThreadId(thread), name: "helper".into(), task: task.map(Into::into), call: call.map(EntryId) }
+}
+
+/// `agents-subagent-spawn-line` 4.1 (decisions 5 and 7): an unlinked
+/// subagent's start is a line with its task, and a press on the line, or on
+/// its task, shows the subagent's conversation with focus on it, also once
+/// the subagent ended.
+#[test]
+fn a_subagents_start_line_shows_its_task_and_opens_its_conversation() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        lister(1, "List files in directory", ChildState::Running),
+        added(2, Entry::Subagent { thread: ThreadId(1) }),
+    ]);
+    f.calls();
+    assert!(f.hit_names().iter().any(|name| name == "subagent:2"), "{:?}", f.hit_names());
+    assert!(f.cx.debug_bounds("agent-subagent-task").is_some(), "the task is the line's second line");
+    let outline = f.outline();
+    assert!(outline.contains("lister") && outline.contains("List files in directory"), "{outline}");
+    f.press("subagent:2");
+    f.cx.run_until_parked();
+    assert_eq!(f.calls(), [Call::Watch(Some(1))]);
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+    let conversation = f.conversation_handle();
+    assert_eq!(f.focused(), Some(conversation), "focus on the conversation");
+
+    // Back, and the subagent ended: the line still opens it.
+    f.cx.dispatch_action(AgentBackToMain);
+    f.settle();
+    f.calls();
+    f.feed(&[lister(1, "List files in directory", ChildState::Ended { end: ChildEnd::Completed })]);
+    f.press("subagent:2");
+    f.cx.run_until_parked();
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+}
+
+/// A subagent sent no task has no second line; one that waits says so.
+#[test]
+fn a_start_line_with_no_task_has_no_second_line_and_says_when_it_waits() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), lister(1, "", ChildState::Blocked), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+    assert!(f.hit_names().iter().any(|name| name == "subagent:2"));
+    assert!(f.cx.debug_bounds("agent-subagent-task").is_none(), "no task, no second line");
+    f.outline();
+    let tree = crate::test_support::a11y::A11yTree::read(f.cx);
+    let line = tree.find(brindle_ui::a11y::Role::Button, "lister");
+    assert_eq!(line.description.as_deref(), Some("waiting for approval"));
+}
+
+/// A subagent a call started shows the call's line alone.
+#[test]
+fn a_linked_subagent_shows_the_calls_line_and_no_start_line() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, call("call_a", "Agent: explore", ToolStatus::Completed)),
+        child(1, Some(2), ChildState::Running),
+        added(3, Entry::Subagent { thread: ThreadId(1) }),
+    ]);
+    let names = f.hit_names();
+    assert!(names.iter().any(|name| name == "tool:2"), "{names:?}");
+    assert!(!names.iter().any(|name| name.starts_with("subagent:")), "{names:?}");
+}
+
+/// A resume draws a Messaged line at its place with its own task, which a
+/// press follows to the subagent.
+#[test]
+fn a_resume_draws_a_messaged_line_that_opens_the_subagent() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        lister(1, "List files", ChildState::Ended { end: ChildEnd::Completed }),
+        added(2, messaged(1, Some("Now count them"), None)),
+        added(3, agent("Resumed it.")),
+    ]);
+    f.calls();
+    assert!(f.hit_names().iter().any(|name| name == "subagent-message:2"), "{:?}", f.hit_names());
+    assert!(f.cx.debug_bounds("agent-subagent-task").is_some());
+    let outline = f.outline();
+    assert!(outline.contains("Messaged helper") && outline.contains("Now count them"), "{outline}");
+    f.press("subagent-message:2");
+    f.cx.run_until_parked();
+    assert_eq!(f.calls(), [Call::Watch(Some(1))]);
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+}
+
+/// A resume that names its SendMessage call draws the line in the call's
+/// row, with no tool line, and a press on the row shows the subagent.
+#[test]
+fn a_send_message_row_is_the_messaged_line() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        lister(1, "List files", ChildState::Ended { end: ChildEnd::Completed }),
+        added(2, call("c1", "SendMessage", ToolStatus::Completed)),
+        added(3, messaged(1, Some("Now count them"), Some(2))),
+        added(4, agent("Resumed it.")),
+    ]);
+    f.calls();
+    let names = f.hit_names();
+    assert!(names.iter().any(|name| name == "tool:2"), "the call's row keeps its name: {names:?}");
+    assert!(!names.iter().any(|name| name.starts_with("subagent-message:")), "no second line: {names:?}");
+    let outline = f.outline();
+    assert!(outline.contains("Messaged helper") && !outline.contains("SendMessage"), "{outline}");
+    f.press("tool:2");
+    f.cx.run_until_parked();
+    assert_eq!(f.calls(), [Call::Watch(Some(1))]);
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+    assert_eq!(f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().sheet()), ZoneSheet::Closed, "no sheet opened");
 }
 
 /// 6.2 (decision 7): a backgrounded call reads `in background` while its
