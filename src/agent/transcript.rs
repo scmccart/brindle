@@ -48,11 +48,14 @@ pub use brindle_transcript::PointUse;
 pub use brindle_transcript::{
     Ask, BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
 };
-/// Files an agent sent (OpenSpec change `agents-mcp-server`, decision 9).
-pub use brindle_transcript::{NotShown, SentFiles, SentState};
+/// Files an agent sent (OpenSpec change `agents-mcp-server`, decision 9),
+/// and the server's copies of them (`agents-sent-files`, decision 1).
+pub use brindle_transcript::{
+    MAX_PICTURE_PIXELS, MAX_SENT_BYTES, NotKept, NotShown, Original, Picture, SentCopy, SentFile, SentFiles, SentId, SentState, StoreName,
+};
 /// What the zone's tests build them with.
 #[cfg(test)]
-pub use brindle_transcript::{Original, SentFile, SentPath};
+pub use brindle_transcript::SentPath;
 /// The tests' points; the app reads them inside an [`Entry`].
 #[cfg(test)]
 pub use brindle_transcript::Point;

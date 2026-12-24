@@ -60,6 +60,7 @@ mod mention;
 mod options;
 mod paging;
 mod phase;
+pub mod pictures;
 mod plan;
 mod points;
 mod prompt;

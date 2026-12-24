@@ -63,6 +63,10 @@ pub mod login;
 // through, and its zone's end, which the `Agent` entity drains.
 pub mod sink;
 
+// Decoding the pictures an agent sent within limits
+// (`agents-sent-files`).
+mod pictures;
+
 // The zone's view.
 pub mod view;
 
