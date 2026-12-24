@@ -567,8 +567,8 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 
     // SAFETY: two NUL-terminated paths that outlive the call. Without
     // `MOVEFILE_REPLACE_EXISTING` it fails when `to` is there.
-    unsafe { MoveFileExW(&HSTRING::from(from.as_os_str()), &HSTRING::from(to.as_os_str()), MOVE_FILE_FLAGS(0)) }?;
-    Ok(())
+    unsafe { MoveFileExW(&HSTRING::from(from.as_os_str()), &HSTRING::from(to.as_os_str()), MOVE_FILE_FLAGS(0)) }
+        .map_err(brindle_remote_protocol::win::os)
 }
 
 #[cfg(test)]
