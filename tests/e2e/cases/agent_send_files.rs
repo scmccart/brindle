@@ -140,3 +140,97 @@ pub fn local(ctx: &Ctx) -> Result<Outcome> {
     ensure!(!link.exists(), "no link was opened");
     Ok(Outcome::Pass)
 }
+
+/// A PNG of `width` by `height`, one flat colour, with its data stored
+/// without compression: a picture that Brindle's server reads the header of
+/// and its zone decodes, made by the case so that no file is checked in.
+pub(super) fn png(width: u32, height: u32, grey: u8) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for _ in 0..height {
+        raw.push(0);
+        raw.extend(std::iter::repeat_n(grey, width as usize * 3));
+    }
+    let mut zlib = vec![0x78, 0x01, 0x01];
+    zlib.extend((raw.len() as u16).to_le_bytes());
+    zlib.extend((!(raw.len() as u16)).to_le_bytes());
+    zlib.extend(&raw);
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &raw {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    zlib.extend(((b << 16) | a).to_be_bytes());
+    let crc = |bytes: &[u8]| {
+        let mut crc = u32::MAX;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    };
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+        out.extend((data.len() as u32).to_be_bytes());
+        let body: Vec<u8> = kind.iter().chain(data).copied().collect();
+        out.extend(&body);
+        out.extend(crc(&body).to_be_bytes());
+    };
+    let header: Vec<u8> = [width.to_be_bytes().as_slice(), height.to_be_bytes().as_slice(), &[8, 2, 0, 0, 0]].concat();
+    chunk(b"IHDR", &header);
+    chunk(b"IDAT", &zlib);
+    chunk(b"IEND", &[]);
+    out
+}
+
+/// A turn in which the agent sends two pictures and a file between them
+/// (OpenSpec change `agents-sent-files`, task 6.1): the pictures are
+/// thumbnails with their type and size in the dump, a press on the first
+/// opens the image view, which says its place, the right arrow moves to the
+/// second, and in another run Escape closes the view.
+pub fn pictures(ctx: &Ctx) -> Result<Outcome> {
+    let files = ctx.dir.join("pictures");
+    std::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
+    let (a, notes, b) = (files.join("a.png"), files.join("notes.txt"), files.join("b.png"));
+    std::fs::write(&a, png(4, 3, 90)).map_err(|e| e.to_string())?;
+    std::fs::write(&notes, b"hello").map_err(|e| e.to_string())?;
+    std::fs::write(&b, png(3, 4, 200)).map_err(|e| e.to_string())?;
+    let paths = [a.display().to_string(), notes.display().to_string(), b.display().to_string()];
+    let (received, told) = (ctx.dir.join("received.jsonl"), ctx.dir.join("told.jsonl"));
+    let script = sender(&received, &told, &[&paths[0], &paths[1], &paths[2]]).write(ctx, "pictures")?;
+    let profile = format!(
+        "\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\nshare_process = false\n",
+        ctx.fake_agent.display(),
+        script.display()
+    );
+    let run = |label: &'static str| {
+        Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("send them")
+            .wait_for(&format!("agent {:?}", "Sent."))
+            .wait_for_dump("thumbnail=shown")
+            .click_element("sent:4.0")
+            .wait_for_dump("--- image-view entry=4 index=0 at=1 of=2")
+    };
+    // Moving: the right arrow goes to the second picture, skipping the file.
+    let out = run("pictures-move").key("right").wait_for_dump("--- image-view entry=4 index=2 at=2 of=2").dump_at(30.0).run()?;
+    waited(&out)?;
+    let sent = out.dump.agent_sent(4);
+    ensure!(sent.len() == 3, "three files: {sent:?}");
+    ensure!(sent[0].contains("type=png width=4 height=3 thumbnail=shown"), "the first picture: {:?}", sent[0]);
+    ensure!(sent[1].ends_with("bytes=5"), "the file between them has no picture words: {:?}", sent[1]);
+    ensure!(sent[2].contains("type=png width=3 height=4"), "the second picture: {:?}", sent[2]);
+    ensure!(out.dump.agent.iter().any(|line| line.starts_with("entry 4 sent files=3")), "the entry: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent.iter().any(|line| line.starts_with("image-view entry=4 index=2 at=2 of=2 state=")),
+        "the view is at the second picture: {:?}",
+        out.dump.agent
+    );
+    // Closing: Escape ends the view.
+    let out = run("pictures-close").key("escape").dump_at(30.0).run()?;
+    waited(&out)?;
+    ensure!(!out.dump.agent.iter().any(|line| line.starts_with("image-view")), "the view closed: {:?}", out.dump.agent);
+    Ok(Outcome::Pass)
+}

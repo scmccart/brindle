@@ -364,6 +364,15 @@ impl ChatModel {
         self.list.facts().pending.iter().map(|(id, pending)| (*id, pending.buttons.clone())).collect()
     }
 
+    /// Whether anything waits for the person in what the zone shows: a
+    /// permission request or a question of the main conversation, one of a
+    /// subagent's that the main conversation shows, or one of the subagent
+    /// shown. The one place that says so, for whatever covers the
+    /// conversation (the image view).
+    pub fn awaits_answer(&self) -> bool {
+        self.list.facts().asks() > 0 || !self.threads.asks().is_empty() || self.shown_list().facts().asks() > 0
+    }
+
     /// The reconnecting banner over the conversation.
     pub fn banner(&self, endpoint: &str) -> Option<String> {
         match self.session.link() {

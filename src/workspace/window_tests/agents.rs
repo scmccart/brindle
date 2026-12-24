@@ -5200,8 +5200,50 @@ fn a_sent_picture_opens_its_view_which_steps_and_closes() {
         options: vec![allow],
         outcome: None,
     };
+    f.calls(0);
     f.feed(0, &[added(4, request)]);
     assert_eq!(view(&mut f), None, "the request is not hidden: {}", f.w.dump());
+    // Focus went back to where it was, not to the request's buttons, so
+    // the keys that were meant for the picture answer nothing.
+    let focus = f.w.line("focus").unwrap_or_default();
+    assert!(!focus.contains("permission"), "focus: {focus}");
+    for keys in ["enter", "right", "left", "escape", "space"] {
+        f.w.keys(keys);
+    }
+    let answered = f.calls(0).into_iter().filter(|call| matches!(call, Call::Answer(..))).count();
+    assert_eq!(answered, 0, "no key answered the request: {}", f.w.dump());
+}
+
+/// Show in Folder of the image view takes the path a row's link takes: an
+/// original that is as it was sent is shown by the folder opener, and the
+/// view stays open.
+#[cfg(unix)]
+#[test]
+fn show_in_folder_of_the_image_view_shows_the_original() {
+    use gpui::BorrowAppContext as _;
+    let dir = crate::test_support::TempDir::new("sent-view-show");
+    let log = dir.join("shown.txt");
+    let opener = dir.join("opener");
+    crate::test_support::write_executable(&opener, &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n", log.display()));
+    let path = dir.join("a.png").display().to_string();
+    std::fs::write(&path, b"abcd").unwrap();
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.cx.update(|_, cx| {
+        cx.update_global::<Settings, _>(|settings, _| {
+            settings.set_folder_opener(crate::settings::FolderOpener::Program(opener.display().to_string()))
+        })
+    });
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![kept_picture(&path, 1, 640, 480)]))]);
+    f.w.press("1/sent:2.0");
+    assert!(f.w.dump().contains("--- image-view entry=2 index=0"), "{}", f.w.dump());
+    f.w.press("1/image-view:show");
+    let shown = crate::test_support::wait::until("the folder opener ran", std::time::Duration::from_secs(10), || {
+        f.w.settle();
+        std::fs::read_to_string(&log).ok().filter(|shown| !shown.is_empty())
+    });
+    assert_eq!(shown.lines().collect::<Vec<_>>(), [path.as_str()]);
+    assert!(f.w.dump().contains("--- image-view entry=2 index=0"), "the view stays open");
 }
 
 // ---- remembered options (OpenSpec change `agents-option-memory`) ----

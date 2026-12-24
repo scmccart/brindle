@@ -956,12 +956,6 @@ impl ChatModel {
         words
     }
 
-    /// Whether a permission request or a question waits for the person, in
-    /// the conversation shown or the main one.
-    pub fn awaits_answer(&self) -> bool {
-        !self.pending_permissions().is_empty() || !self.shown_pending_permissions().is_empty() || !self.list.facts().questions.is_empty()
-    }
-
     /// What the image view says: the open image's file, state and place, and
     /// where Show in Folder goes.
     pub fn image_facts(&self, place: &Place) -> Option<ImageFacts> {
@@ -1671,6 +1665,56 @@ mod tests {
         assert!(zone.model.awaits_answer());
         assert_eq!(view(&zone), None, "the view closed");
         assert!(!zone.model.open_image(EntryId(2), 0), "and stays closed while it waits");
+    }
+
+    /// Whatever the shown conversation would show that waits for the
+    /// person closes the open view when it arrives, the subagent's request
+    /// that the main conversation shows included, and no picture opens the
+    /// view while it waits; the request is shown once it settles.
+    #[test]
+    fn every_kind_of_request_that_arrives_closes_the_image_view() {
+        use super::super::harness::{added, permission, question, turn};
+        use crate::agent::transcript::{Ask, Child, ChildState, PermissionKind, PermissionOption, ThreadId, TurnState};
+        let open = |zone: &mut Zone| {
+            assert!(zone.model.open_image(EntryId(2), 0), "it opens while nothing waits");
+            assert!(view(zone).is_some());
+        };
+        let subagent = Event::Child {
+            child: Child { thread: ThreadId(1), parent: None, name: "Explore".into(), task: String::new(), call: None, state: ChildState::Running },
+        };
+        let asked = Event::Asked(Box::new(Ask {
+            thread: ThreadId(1),
+            entry: EntryId(3),
+            request: Entry::Permission {
+                call: Some("c1".into()),
+                title: "npm test".into(),
+                description: None,
+                asks: None,
+                options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce }],
+                outcome: None,
+            },
+            call: None,
+        }));
+        // A subagent's, shown in the main conversation, and then settled.
+        let mut zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW)]]);
+        zone.feed(&[subagent]);
+        open(&mut zone);
+        zone.feed(&[asked]);
+        assert_eq!(view(&zone), None, "a subagent's request is not hidden");
+        assert!(zone.model.awaits_answer());
+        assert!(!zone.model.open_image(EntryId(2), 0));
+        zone.feed(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(3) }]);
+        assert!(!zone.model.awaits_answer());
+        open(&mut zone);
+        // One of the main conversation's own.
+        zone.feed(&[turn(TurnState::Blocked), added(3, permission("Run a command"))]);
+        assert_eq!(view(&zone), None, "the conversation's own request");
+        // A question.
+        let mut zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW)]]);
+        open(&mut zone);
+        zone.feed(&[added(3, question(None, "Which one?"))]);
+        assert_eq!(view(&zone), None, "a question");
+        assert!(zone.model.awaits_answer());
     }
 
     /// The dump's `--- sent` line adds a picture's type, size and

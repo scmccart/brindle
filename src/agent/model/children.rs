@@ -544,6 +544,8 @@ impl ChatModel {
         if back {
             self.close_sheet();
         }
+        // A subagent's request that came with this copy covers the view.
+        self.image_follows();
         back
     }
 

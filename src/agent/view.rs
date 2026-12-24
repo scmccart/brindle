@@ -2412,7 +2412,9 @@ impl AgentView {
         let asks = self.asks.iter().map(|((thread, entry, _), _)| (Some(*thread), *entry));
         let mut waiting: Vec<RequestKey> = own.chain(asks).map(|(asker, entry)| RequestKey { drawn_in, asker, entry }).collect();
         waiting.dedup();
-        self.request_guard.end(waiting, self.shown_scroller(cx).read(cx).scrolls())
+        // A sheet or the image view over the zone covers the buttons.
+        let covered = self.sheet_open(cx) || self.agent.read(cx).model().image().is_some();
+        self.request_guard.end(waiting, self.shown_scroller(cx).read(cx).scrolls(), covered)
     }
 
     /// The boxes of the request of `asker`, or of the conversation shown
