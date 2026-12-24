@@ -82,7 +82,7 @@ The server SHALL answer every request the agent sends. A request for a method th
 - **THEN** it receives no error, and the request waits as a question in the log
 
 ### Requirement: The transcript log
-The server SHALL keep each agent session's conversation as a log of entries, whether or not a client is attached: user messages, agent messages, thoughts, tool calls, permission requests with their outcome, questions (form elicitations) with their outcome, and notices, each with an id that stays the same for the session's life, plus the turn state, the agent's own turn and the agent's state. Streamed chunks SHALL merge into one entry, and a tool call's updates SHALL change its entry.
+The server SHALL keep each agent session's conversation as a log of entries, whether or not a client is attached: user messages, agent messages, thoughts, tool calls, permission requests with their outcome, questions (form elicitations) with their outcome, and notices, each with an id that stays the same for the session's life, plus the turn state, the agent's own turn and the agent's state. A message's chunks SHALL merge into one entry, and a tool call's updates SHALL change its entry.
 
 #### Scenario: Chunks merge
 - **WHEN** the agent sends three `agent_message_chunk` updates `Hel`, `lo` and `!` in one turn
@@ -4944,19 +4944,35 @@ A `subagent_spawned` whose id is a held subagent's id, or that id followed by `:
 - **THEN** the session holds a second subagent, announced under that id
 
 ### Requirement: A subagent's resume is marked in its parent's log
-When the agent resumes a held subagent, the server SHALL add a subagent message entry to its parent's log, after what that log already holds, naming the subagent's number and carrying the name and the task the resume sent, each cleaned and bounded as a subagent's are, the task left out when empty. The subagent's record SHALL keep its name, take the new task (none, when the resume sent none) and run again. A muted replay's resume SHALL add none.
+When the agent resumes a held subagent, the server SHALL add a subagent message entry to its parent's log, last, with its number and the resume's task (bounded, none when empty), unless a call that sent it that message still has no resume. A call that failed, was refused or cancelled, or was unfinished when its turn ended SHALL count as having sent none. The record SHALL keep its name, take the new task or none, and run again. A muted replay's resume SHALL add none.
 
 #### Scenario: Resumed with a task
-- **WHEN** subagent `a1` named `lister` has ended, and the agent sends `subagent_spawned` for `a1:generation:2` named `List files in directory` with the task `Now count them`
-- **THEN** subagent 1 runs again named `lister` with the task `Now count them`, the main log gains a message entry naming subagent 1 with the name `List files in directory`, the task `Now count them` and no call, and no subagent entry
+- **WHEN** subagent `a1` named `lister` has ended, and the agent sends `subagent_spawned` for `a1:generation:2` named `List files in directory` with the task `Now count them`, and no call sent it
+- **THEN** subagent 1 runs again named `lister` with the task `Now count them`, and the main log gains a message entry for subagent 1 with that task, and no subagent entry
 
 #### Scenario: Resumed without a task
 - **WHEN** the agent sends `subagent_spawned` for `a1:generation:2` with an empty task
-- **THEN** the main log gains a message entry naming subagent 1 with no task
+- **THEN** the main log gains a message entry for subagent 1 with no task
 
 #### Scenario: Resumed twice
-- **WHEN** the agent resumes `a1` as `a1:generation:2`, writes `again`, then resumes it as `a1:generation:3`
-- **THEN** the main log holds a message entry, the agent message `again`, then a second message entry, each naming subagent 1
+- **WHEN** the agent resumes `a1` as `a1:generation:2`, writes `again`, then resumes it as `a1:generation:3`, neither sent by a call
+- **THEN** the main log holds a message entry, the agent message `again`, then a second message entry
+
+#### Scenario: Sent by a call
+- **WHEN** a SendMessage call names subagent 1 with the message `Now count them`, and the agent resumes `a1` with the task `Now count them`, twice
+- **THEN** the first resume adds no entry, and the second adds a message entry
+
+#### Scenario: Its call failed
+- **WHEN** a SendMessage call naming subagent 1 with the message `Again` fails, and the agent then resumes `a1` with the task `Again`
+- **THEN** the main log gains a message entry for subagent 1
+
+#### Scenario: Its call was refused
+- **WHEN** the user rejects the permission request of a SendMessage call naming subagent 1 with the message `Again`, and the agent then resumes `a1` with the task `Again`
+- **THEN** the main log gains a message entry for subagent 1
+
+#### Scenario: A restart between a call and its resume
+- **WHEN** a SendMessage call names subagent 1 with the message `Again`, the terminal server restarts before the call completes, and the agent then resumes `a1` with the task `Again`
+- **THEN** the main log gains no message entry
 
 ### Requirement: A resumed subagent's answer is a message of its own
 What a subagent says after a resume SHALL be a new entry of its log, never more of the message it ended on before.
@@ -4965,48 +4981,63 @@ What a subagent says after a resume SHALL be a new entry of its log, never more 
 - **WHEN** subagent `a1` said `Three files.` and completed, the agent resumes it, and it says `One folder.`
 - **THEN** `a1`'s log holds the message `Three files.`, then the message `One folder.`
 
-### Requirement: A resume names the SendMessage call that sent it
-At a resume under a generation id on the conversation, the message entry SHALL name the oldest unnamed, unfailed `SendMessage` call (by `_meta.claudeCode.toolName`) of the conversation's turn whose input's `to`, else `recipient`, equals the subagent's first name and whose `message` equals the resume's task, both as the server keeps them. It SHALL name none while such a call's input hasn't come, when two held subagents share that name, nor when the resume has no task.
+### Requirement: A call names the subagent it messaged
+When a `SendMessage` call's input (by `_meta.claudeCode.toolName`) first says whom its message is to, the server SHALL name on the call the one held subagent with that first name (`recipient_kind` `name` or absent) or that session id (`agent`), with the message. With none or several, or another kind, it SHALL name none. A subagent that comes later SHALL NOT change it.
 
-#### Scenario: Claude's SendMessage
-- **WHEN** subagent `a1` named `lister` completed, the agent reports call `toolu_01` with tool name `SendMessage`, its input `to` `lister` and `message` `Now count them`, then resumes `a1` as `a1:generation:2` with the task `Now count them`
-- **THEN** the message entry names subagent 1 and the call `toolu_01`
+#### Scenario: By name
+- **WHEN** subagent `a1` named `lister` is held, and the agent reports a SendMessage call, then its input `to` `lister` with `recipient_kind` `name` and `message` `Now count them`
+- **THEN** the call names subagent 1 with the message `Now count them`, before any resume
 
-#### Scenario: Two different messages
-- **WHEN** the agent sends SendMessage calls to `lister` with `Count them` and then `Sort them`, then resumes `a1` with the task `Sort them`, then with `Count them`
-- **THEN** the first message entry names the second call and the second names the first
-
-#### Scenario: Two identical messages
-- **WHEN** the agent sends two SendMessage calls to `lister` with `Again`, then resumes `a1` twice with the task `Again`
-- **THEN** the first message entry names the first call and the second names the second
-
-#### Scenario: A failed SendMessage
-- **WHEN** a SendMessage call to `lister` with `Again` fails, the agent sends another with `Again`, and then resumes `a1` with the task `Again`
-- **THEN** the message entry names the second call, and the failed one stays a plain call
-
-#### Scenario: The input comes after the resume
-- **WHEN** the agent reports a SendMessage call, resumes `a1` before the call's input, then sends the input naming `lister`
-- **THEN** the message entry names no call, and no later resume names that call
+#### Scenario: By id
+- **WHEN** subagents `a2` and `a3` are both named `twin`, and a SendMessage call's input is `to` `a2` with `recipient_kind` `agent`
+- **THEN** the call names the subagent announced as `a2`
 
 #### Scenario: A shared name
-- **WHEN** two held subagents are named `lister`, and a SendMessage call to `lister` comes before a resume of one of them with its message as the task
-- **THEN** the message entry names no call
+- **WHEN** two held subagents are named `twin`, and a SendMessage call's input is `to` `twin`
+- **THEN** the call names no subagent
+
+#### Scenario: A namesake later
+- **WHEN** a SendMessage call to `lister` names subagent 1, and the agent then announces another subagent named `lister`
+- **THEN** the call still names subagent 1
+
+#### Scenario: Loaded again
+- **WHEN** a load replays into a fresh log a subagent named `lister` under a made-up id, then a SendMessage call with `to` `lister` already in it, and no resume
+- **THEN** the call names the replayed subagent
+
+#### Scenario: Loaded again, by id
+- **WHEN** that load replays a SendMessage call with `to` `a2` and `recipient_kind` `agent`, an id that announced nothing in the replay
+- **THEN** the call names no subagent
 
 #### Scenario: Another agent
-- **WHEN** an agent that sends no `_meta.claudeCode` resumes a held subagent
-- **THEN** the message entry names no call
+- **WHEN** an agent that sends no `_meta.claudeCode` reports a call whose input is `to` `lister` with a `message`
+- **THEN** the call names no subagent
 
-### Requirement: Subagent entries are protocol 4 forms
-A subagent entry SHALL be an entry kind of client protocol 4 carrying the subagent's number and nothing else, so its encoding never grows with the subagent's name, task or state. A subagent message entry SHALL be another kind carrying the subagent's number, the name its resume sent, its task, and the call that sent it, the task and the call each left out when there is none.
+### Requirement: Chunks with two message ids are two messages
+A message, thought or user chunk whose `messageId` differs from the open message's SHALL start a new entry, live and in a replay, in the main log and a subagent's. A chunk without an id SHALL go on with the open message, and an id that follows none SHALL become the open message's.
+
+#### Scenario: Two in a row
+- **WHEN** the agent sends an `agent_message_chunk` `I'll give you the product of 8 and 13.` with message id `m1`, then `104` with `m2`, and nothing between them
+- **THEN** the log holds two agent messages, `I'll give you the product of 8 and 13.` and `104`
+
+#### Scenario: One message in pieces
+- **WHEN** the agent sends the chunks `Hel`, `lo` and `!` with message id `m1`, the second with no id
+- **THEN** the log holds one agent message, `Hello!`
+
+#### Scenario: Across a core restart
+- **WHEN** the agent sent the chunk `One` with message id `m1`, the terminal server restarts, and it sends ` more` with `m1` and then `Two` with `m2`
+- **THEN** the log holds the messages `One more` and `Two`
+
+### Requirement: Subagent entries and messages are protocol 4 forms
+A subagent entry SHALL be an entry kind of client protocol 4 carrying the subagent's number and nothing else, so its encoding never grows with the subagent's name, task or state. A subagent message entry SHALL be another kind carrying the subagent's number and its task, left out when there is none. The subagent a call messaged SHALL be a hint of the call, carrying the subagent's number and the message.
 
 #### Scenario: It decodes
 - **WHEN** a protocol 4 client decodes the event adding a subagent entry naming subagent 3
 - **THEN** it decodes as an added subagent entry naming subagent 3, and encodes back to the same bytes
 
 #### Scenario: A message entry decodes
-- **WHEN** a protocol 4 client decodes the event adding a subagent message entry naming subagent 3 with the name `List files in directory` and the task `Now count them`
+- **WHEN** a protocol 4 client decodes the event adding a subagent message entry for subagent 3 with the task `Now count them`
 - **THEN** it decodes as that entry, and encodes back to the same bytes
 
-#### Scenario: A message entry naming its call
-- **WHEN** a protocol 4 client decodes the event adding a subagent message entry naming subagent 3 and call entry 7
-- **THEN** it decodes as that entry with call 7, and encodes back to the same bytes
+#### Scenario: A call that messaged a subagent
+- **WHEN** a protocol 4 client decodes a tool call's change whose hint names subagent 3 with the message `Now count them`
+- **THEN** it decodes as that hint, and encodes back to the same bytes

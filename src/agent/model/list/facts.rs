@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use gpui::SharedString;
 
 use crate::agent::tool;
-use crate::agent::transcript::{Entry, EntryId};
+use crate::agent::transcript::{Entry, EntryId, ToolHint};
 
 use super::blocks::buttons;
 use crate::agent::model::pictures::shots;
@@ -52,14 +52,11 @@ pub(in crate::agent::model) struct Facts {
     /// `agents-sent-files`, decision 7): what the image view moves through.
     pub pictures: Pictures,
     /// The subagent start entries and message entries held (OpenSpec change
-    /// `agents-subagent-spawn-line`, decision 4): the lines a subagent's
-    /// record can move, so a change of the record checks these and not the
-    /// whole log.
+    /// `agents-subagent-spawn-line`, decision 4), and the calls that
+    /// messaged one (`agents-messaged-line-from-call`, decision 4): the
+    /// lines a subagent's record can move, so a change of the record checks
+    /// these and not the whole log.
     pub lines: BTreeSet<EntryId>,
-    /// Each message entry's call entry, and the message entry that names
-    /// it (decision 6a): a row drawn as its Messaged line. A call is named
-    /// by one entry at most.
-    pub messaged: BTreeMap<EntryId, EntryId>,
 }
 
 /// The sends with pictures, in id order. A conversation may have any number,
@@ -125,6 +122,7 @@ impl Facts {
             Entry::User { .. } => self.last_user = Some(id),
             Entry::Tool { call, .. } => {
                 self.newest_tool.insert(call.clone(), id);
+                self.messages(id, entry);
             }
             Entry::Permission { call, outcome: None, options, .. } => {
                 let tool = call.as_ref().and_then(|call| self.newest_tool.get(call)).copied();
@@ -140,14 +138,8 @@ impl Facts {
             }
             Entry::Question { outcome: None, .. } => self.added_question(id, entry),
             Entry::Sent { files, .. } => self.pictures.set(id, shots(files).count()),
-            Entry::Subagent { .. } => {
+            Entry::Subagent { .. } | Entry::SubagentMessage { .. } => {
                 self.lines.insert(id);
-            }
-            Entry::SubagentMessage { call, .. } => {
-                self.lines.insert(id);
-                if let Some(call) = call {
-                    self.messaged.insert(*call, id);
-                }
             }
             Entry::Question { outcome: Some(_), .. }
             | Entry::Agent { .. }
@@ -189,11 +181,12 @@ impl Facts {
             }
             // Its files were looked at.
             Entry::Sent { files, .. } => self.pictures.set(id, shots(files).count()),
+            // Its input came, and said whom it messages.
+            Entry::Tool { .. } => self.messages(id, entry),
             Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
-            | Entry::Tool { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Subagent { .. }
@@ -201,6 +194,14 @@ impl Facts {
             | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
+    }
+
+    /// Call `id`, a line of its subagent's once it says it messaged one,
+    /// which it never takes back.
+    fn messages(&mut self, id: EntryId, entry: &Entry) {
+        if matches!(entry, Entry::Tool { hint: Some(ToolHint::Message { .. }), .. }) {
+            self.lines.insert(id);
+        }
     }
 
     /// Waiting question `id` and the newest tool entry before it with the
@@ -251,13 +252,6 @@ impl Facts {
             self.pictures.set(first, 0);
         }
         self.lines.retain(|id| *id > through);
-        // A message whose call went draws itself at its own place now.
-        self.messaged.retain(|call, message| {
-            if *call <= through && *message > through {
-                moved.insert(*message);
-            }
-            *message > through
-        });
         let gone: Vec<EntryId> = self.pending.range(..=through).map(|(id, _)| *id).collect();
         for id in gone {
             if let Some(tool) = self.pending.remove(&id).and_then(|pending| pending.tool) {

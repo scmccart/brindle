@@ -746,7 +746,7 @@ impl ChatModel {
         if let Some(line) = tool::subagent_line(log, id, facts, self.threads.children(), self.session.reports()) {
             return ToolLine::Subagent(line);
         }
-        if let Some(MessageLine::Shown { thread, name, task }) = self.list_of(which).call_message(id, log, self.threads.children()) {
+        if let Some(MessageLine { thread, name, task }) = self.list_of(which).call_message(id, self.threads.children()) {
             return ToolLine::Messaged { thread, name, task };
         }
         let backgrounded = matches!(self.list_of(which).held(id), Some(Entry::Tool { backgrounded: true, .. }));
@@ -1436,21 +1436,19 @@ mod tests {
     /// behind (its start entry cut, its record held).
     #[test]
     fn a_press_on_a_subagent_line_shows_the_subagent_even_when_it_ended_or_a_rewind_cut_its_start() {
-        use super::super::harness::{Zone, added, agent, user};
+        use super::super::harness::{Zone, added, agent, sending, user};
         use super::super::BlockBody;
         use crate::agent::tool::RowState;
-        use crate::agent::transcript::{Entry, Event, ToolKind, ToolStatus};
+        use crate::agent::transcript::{Entry, Event, ToolStatus};
         let mut zone = Zone::ready();
         let mut ended = child(1, None, "lister");
         ended.state = ChildState::Ended { end: ChildEnd::Completed };
-        let call = Entry::tool("c1".into(), "SendMessage".into(), ToolKind::Other, ToolStatus::Completed);
-        let message = |call| Entry::SubagentMessage { thread: ThreadId(1), name: "lister".into(), task: None, call };
         zone.feed(&[
             added(1, user("go")),
             Event::Child { child: ended },
-            added(2, call),
-            added(3, message(Some(EntryId(2)))),
-            added(4, message(None)),
+            added(2, sending("c1", 1, "Now count them")),
+            added(3, sending("c2", 1, "Then sort them")),
+            added(4, Entry::SubagentMessage { thread: ThreadId(1), task: None }),
             added(5, Entry::Subagent { thread: ThreadId(1) }),
             added(6, agent("ok")),
         ]);

@@ -128,6 +128,7 @@ mod usage;
 mod harness;
 
 pub(in crate::acp) use children::{Announced, Children, LogSize, ThreadLog, ended_turn};
+pub(in crate::acp) use messages::MessageCalls;
 pub(in crate::acp) use plans::keep_plan_file;
 pub use clear::{Clearing, Via};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
@@ -226,11 +227,28 @@ struct UserParts {
 }
 
 /// The chunk run in progress: chunks of `kind` append to `entry` (decision
-/// 7); a chunk of another kind, any other new entry or a turn's end ends it.
+/// 7); a chunk of another kind or another message, any other new entry or a
+/// turn's end ends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Run {
     pub kind: RunKind,
     pub entry: EntryId,
+    /// The message the chunks are of, once one said.
+    pub message: Option<MessageMark>,
+}
+
+/// An open message's `messageId`, by its digest: only whether the next
+/// chunk's is the same is asked (OpenSpec change
+/// `agents-messaged-line-from-call`, decision 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageMark(pub(in crate::acp) u64);
+
+impl MessageMark {
+    /// FNV-1a, not the standard library's hasher: a checkpoint holds it, and
+    /// the build that reads one may come from another toolchain.
+    fn of(id: &str) -> Self {
+        Self(brindle_remote_protocol::build_id::fnv1a(id.as_bytes()))
+    }
 }
 
 /// One log's entry-making state, to read (OpenSpec change
@@ -1901,10 +1919,13 @@ impl Step<'_> {
             return;
         };
         match log.transcript.apply(&event) {
-            Ok(()) => match thread {
-                Thread::Main => self.out.events.push(event),
-                Thread::Child(child) => self.out.threads.push((child, event)),
-            },
+            Ok(()) => {
+                self.messages_unsent(thread, &event);
+                match thread {
+                    Thread::Main => self.out.events.push(event),
+                    Thread::Child(child) => self.out.threads.push((child, event)),
+                }
+            }
             Err(error) => self.fault = Some(error.to_string()),
         }
     }
@@ -2119,7 +2140,7 @@ impl Step<'_> {
                 },
             );
         }
-        self.set_run(thread, Some(Run { kind, entry: id }));
+        self.set_run(thread, Some(Run { kind, entry: id, message: None }));
     }
 
     fn notice(&mut self, level: NoticeLevel, weight: NoticeWeight, text: String) {
@@ -2139,11 +2160,6 @@ impl Step<'_> {
     }
 
     fn turn(&mut self, state: TurnState) {
-        // A call sent no message of a turn it wasn't in
-        // (`agents-subagent-spawn-line`, decision 6a).
-        if self.running() != running(&state) {
-            self.s.children.messages.clear();
-        }
         self.emit(Event::Turn { state });
     }
 
@@ -2793,20 +2809,15 @@ impl Step<'_> {
                 // While a prompt Brindle sent runs, user-side text is the
                 // agent's; in a replay it is the person's (decision 1).
                 let kind = if self.relaying() { RunKind::Relayed } else { RunKind::User };
-                if kind == RunKind::User {
-                    // A replayed turn's start (`agents-subagent-spawn-line`,
-                    // decision 9).
-                    self.s.children.messages.clear();
-                }
-                self.chunk(Thread::Main, kind, None, content);
+                self.chunk(Thread::Main, kind, None, message.as_deref(), content);
                 self.identify(kind, message);
             }
             Update::AgentChunk { content, phase, message } => {
-                self.chunk(Thread::Main, RunKind::Agent, phase, content);
+                self.chunk(Thread::Main, RunKind::Agent, phase, message.as_deref(), content);
                 self.identify(RunKind::Agent, message);
             }
             Update::ThoughtChunk { content, message } => {
-                self.chunk(Thread::Main, RunKind::Thought, None, content);
+                self.chunk(Thread::Main, RunKind::Thought, None, message.as_deref(), content);
                 self.identify(RunKind::Thought, message);
             }
             Update::Cursor(cursor) => self.cursor(cursor),
@@ -2888,20 +2899,34 @@ impl Step<'_> {
     }
 
     /// A chunk of `kind` in `thread`'s log, an agent message's in `phase`
-    /// (`None` for every other kind).
-    fn chunk(&mut self, thread: Thread, kind: RunKind, phase: Option<MessagePhase>, content: Content) {
-        let text = match content {
-            Content::Text(text) => clean(&text),
-            Content::Other(kind) => placeholder(kind).to_owned(),
-            Content::Link { uri, name, title, description } => match kind {
-                RunKind::Agent => return self.cite(thread, phase, uri, name, title, description),
-                RunKind::User | RunKind::Thought | RunKind::Relayed => placeholder(ContentKind::ResourceLink).to_owned(),
-            },
-        };
-        if text.is_empty() {
+    /// (`None` for every other kind), of `message` when it says which: one
+    /// of another message than the open run's starts its own entry (OpenSpec
+    /// change `agents-messaged-line-from-call`, decision 5). A chunk that
+    /// doesn't say goes on, and the first that does names the run's.
+    fn chunk(&mut self, thread: Thread, kind: RunKind, phase: Option<MessagePhase>, message: Option<&str>, content: Content) {
+        if matches!(&content, Content::Text(text) if text.is_empty()) {
             return;
         }
-        self.text_run_in(thread, kind, phase, &text);
+        let message = message.map(MessageMark::of);
+        let open = self.log(thread).and_then(|log| log.run).filter(|run| run.kind == kind).and_then(|run| run.message);
+        if open.is_some() && message.is_some() && open != message {
+            self.set_run(thread, None);
+        }
+        match content {
+            Content::Text(text) => self.text_run_in(thread, kind, phase, &clean(&text)),
+            Content::Other(what) => self.text_run_in(thread, kind, phase, placeholder(what)),
+            Content::Link { uri, name, title, description } => match kind {
+                RunKind::Agent => self.cite(thread, phase, uri, name, title, description),
+                RunKind::User | RunKind::Thought | RunKind::Relayed => {
+                    self.text_run_in(thread, kind, phase, placeholder(ContentKind::ResourceLink));
+                }
+            },
+        }
+        if let Some(log) = self.log_mut(thread)
+            && let Some(run) = log.run
+        {
+            run.message = message.or(open);
+        }
     }
 
     // --- answers to the core's requests ---------------------------------
@@ -3028,7 +3053,7 @@ impl Step<'_> {
         };
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
-        self.s.children.messages.forget_through(through);
+        self.s.children.messages.forget_through(Thread::Main, through);
         self.s.anchors.forget_through(through);
         self.s.anchors.fit(&self.s.transcript);
         if self.s.process.run.is_some_and(|run| run.entry <= through) {
@@ -3235,6 +3260,135 @@ mod tests {
         agent.feed(&said("b"));
         let kinds: Vec<&str> = agent.entries().iter().map(entry_kind).collect();
         assert_eq!(kinds, ["user", "agent", "agent"]);
+    }
+
+    // --- two messages in a row (agents-messaged-line-from-call, decision 5)
+
+    /// A chunk of `kind` on `session`, of message `id`.
+    fn of_message(session: &str, kind: &str, id: Option<&str>, text: &str) -> String {
+        let mut update = json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+        if let Some(id) = id {
+            update["messageId"] = json!(id);
+        }
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}}).to_string()
+    }
+
+    /// The texts of `log`'s text entries, in order.
+    fn texts(log: &Transcript) -> Vec<String> {
+        log.entries()
+            .filter_map(|(_, entry)| match entry {
+                Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The design's table: another id is another message; a missing one says
+    /// nothing, and one that follows none is the open message's from there.
+    /// Each row's chunks, by id and text, and the messages they are.
+    type Row = (&'static [(Option<&'static str>, &'static str)], &'static [&'static str]);
+    const IN_A_ROW: [Row; 5] = [
+        (&[(Some("a"), "one"), (Some("a"), " more"), (Some("b"), "two")], &["one more", "two"]),
+        (&[(Some("a"), "one"), (None, " more"), (Some("a"), " still"), (None, "."), (Some("b"), "two")], &["one more still.", "two"]),
+        (&[(None, "one"), (Some("a"), " more"), (Some("b"), "two")], &["one more", "two"]),
+        (&[(None, "one"), (None, " more")], &["one more"]),
+        // An empty chunk opens nothing, and a message may come back.
+        (&[(Some("a"), "one"), (Some("b"), ""), (Some("a"), " more"), (Some("b"), "two"), (Some("a"), "three")], &["one more", "two", "three"]),
+    ];
+
+    #[test]
+    fn chunks_with_two_message_ids_are_two_messages_live_and_in_a_replay() {
+        for (chunks, want) in IN_A_ROW {
+            for kind in ["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"] {
+                let mut live = Agent::ready();
+                live.turn("go");
+                let mut loading = Agent::shown_load();
+                for agent in [&mut live, &mut loading] {
+                    let before = texts(&agent.s.transcript).len();
+                    for (id, text) in chunks {
+                        agent.feed(&of_message("s1", kind, *id, text));
+                    }
+                    assert_eq!(texts(&agent.s.transcript)[before..], *want, "{kind} {chunks:?}");
+                }
+            }
+        }
+    }
+
+    /// The mark is in checkpoints, which another toolchain's build may read:
+    /// its digest never changes (FNV-1a's own test values).
+    #[test]
+    fn a_message_mark_is_the_same_in_every_build() {
+        assert_eq!(MessageMark::of("a"), MessageMark(0xaf63_dc4c_8601_ec8c));
+        assert_eq!(MessageMark::of("foobar"), MessageMark(0x8594_4171_f739_67e8));
+    }
+
+    #[test]
+    fn a_subagents_messages_are_told_apart_too() {
+        use brindle_transcript::ThreadId;
+        for (chunks, want) in IN_A_ROW {
+            let mut agent = Agent::ready();
+            agent.turn("go");
+            agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "c1", "name": "n", "task": "t"})));
+            for (id, text) in chunks {
+                agent.feed(&of_message("c1", "agent_message_chunk", *id, text));
+                // What the main conversation says meanwhile changes nothing.
+                agent.feed(&of_message("s1", "agent_message_chunk", Some("m"), "x"));
+            }
+            assert_eq!(texts(&agent.s.children.log(ThreadId(1)).expect("a log").transcript), *want, "{chunks:?}");
+        }
+    }
+
+    /// A link the agent cites goes to its own message, and a message past
+    /// an entry's size goes on in the next as the same one.
+    #[test]
+    fn a_link_and_a_long_message_keep_their_message() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        let link = |id: &str| update(json!({"sessionUpdate": "agent_message_chunk", "messageId": id,
+            "content": {"type": "resource_link", "uri": "https://docs.rs", "name": "docs.rs"}}));
+        agent.feed(&of_message("s1", "agent_message_chunk", Some("a"), "See "));
+        agent.feed(&link("a"));
+        agent.feed(&link("b"));
+        agent.feed(&of_message("s1", "agent_message_chunk", Some("b"), " there"));
+        let said: Vec<(String, usize)> = agent
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Agent { text, citations, .. } => Some((text.clone(), citations.len())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, [("See ".to_owned(), 1), (" there".to_owned(), 1)]);
+        let long = "z".repeat(ENTRY_LIMIT + 10);
+        agent.feed(&of_message("s1", "agent_message_chunk", Some("c"), &long));
+        agent.feed(&of_message("s1", "agent_message_chunk", Some("c"), "end"));
+        agent.feed(&of_message("s1", "agent_message_chunk", Some("d"), "next"));
+        let texts = texts(&agent.s.transcript);
+        let [.., first, second, last] = texts.as_slice() else { panic!() };
+        assert_eq!((first.len(), second.as_str(), last.as_str()), (ENTRY_LIMIT, "zzzzzzzzzzend", "next"));
+    }
+
+    /// The spec's "Across a core restart", for the main log and a
+    /// subagent's.
+    #[test]
+    fn an_open_message_keeps_its_id_across_a_core_restart() {
+        use brindle_transcript::ThreadId;
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "c1", "name": "n", "task": "t"})));
+        for session in ["s1", "c1"] {
+            agent.feed(&of_message(session, "agent_message_chunk", Some("m1"), "One"));
+        }
+        assert_eq!(agent.round_trip(), agent.s);
+        agent.s = agent.round_trip();
+        for session in ["s1", "c1"] {
+            agent.feed(&of_message(session, "agent_message_chunk", Some("m1"), " more"));
+            agent.feed(&of_message(session, "agent_message_chunk", Some("m2"), "Two"));
+        }
+        assert_eq!(texts(&agent.s.transcript), ["go", "One more", "Two"]);
+        assert_eq!(texts(&agent.s.children.log(ThreadId(1)).expect("a log").transcript), ["One more", "Two"]);
     }
 
     #[test]
@@ -4873,16 +5027,18 @@ mod tests {
         assert_eq!(air_replay(codex).s.transcript.children()[0].task, "Delegated task for List files");
     }
 
-    /// The main log's entries as short lines: a call by its title, a
-    /// subagent's start and a message to it by its number, the rest by kind.
+    /// The main log's entries as short lines: a call by its title and the
+    /// subagent it messaged, a subagent's start and a message to it by its
+    /// number, the rest by kind.
     fn outline(agent: &Agent) -> Vec<String> {
         agent
             .entries()
             .iter()
             .map(|entry| match entry {
+                Entry::Tool { hint: Some(ToolHint::Message { thread, .. }), title, .. } => format!("tool {title} to {}", thread.0),
                 Entry::Tool { title, .. } => format!("tool {title}"),
                 Entry::Subagent { thread } => format!("subagent {}", thread.0),
-                Entry::SubagentMessage { thread, name, .. } => format!("message {} {name}", thread.0),
+                Entry::SubagentMessage { thread, .. } => format!("message {}", thread.0),
                 Entry::User { .. }
                 | Entry::Agent { .. }
                 | Entry::Thought { .. }
@@ -4902,10 +5058,11 @@ mod tests {
     /// resumes it as `BASE:generation:2` under another name. The session
     /// holds the one subagent, its first name kept and its task the
     /// message, whose log goes on with the answer as a message of its own;
-    /// the main log marks its start and the message, each where it came,
-    /// and a core restart keeps them.
+    /// the main log marks its start, and the call says whom it messaged
+    /// and what (`agents-messaged-line-from-call`), with no entry of the
+    /// resume's own; and a core restart keeps them.
     #[test]
-    fn the_sendmessage_capture_resumes_its_subagent_and_marks_the_message() {
+    fn the_sendmessage_capture_resumes_its_subagent_and_names_it_in_the_call() {
         use brindle_transcript::{ChildEnd, ChildState, ThreadId};
         let log: &[u8] =
             include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-sendmessage.log");
@@ -4929,25 +5086,13 @@ mod tests {
         assert!(listing.starts_with("Files in") && listing.ends_with("notes.txt (34 bytes)"), "{listing}");
         assert!(count.contains("there is 1 file"), "{count}");
         assert_eq!(
-            outline(&agent)[..6],
-            [
-                "user", "tool ToolSearch", "subagent 1", "tool SendMessage", "message 1 List files in directory",
-                "tool ListAgents",
-            ]
+            outline(&agent)[..5],
+            ["user", "tool ToolSearch", "subagent 1", "tool SendMessage to 1", "tool ListAgents"]
         );
-        // The message names the call that sent it (task 2.6).
-        let sent_by = agent.s.process.book.tools.get("toolu_01XnjcQQmkMs67SEaAX2CZy6").copied();
-        assert!(sent_by.is_some());
-        let messaged = agent.entries().into_iter().find(|entry| matches!(entry, Entry::SubagentMessage { .. }));
-        assert_eq!(
-            messaged,
-            Some(Entry::SubagentMessage {
-                thread: ThreadId(1),
-                name: "List files in directory".into(),
-                task: Some(child.task.clone()),
-                call: sent_by,
-            })
-        );
+        assert!(!outline(&agent).iter().any(|line| line.starts_with("message ")));
+        let sent_by = agent.s.process.book.tools["toolu_01XnjcQQmkMs67SEaAX2CZy6"];
+        let Some(Entry::Tool { hint, .. }) = agent.s.transcript.entry(sent_by) else { panic!("no call") };
+        assert_eq!(*hint, Some(ToolHint::Message { thread: ThreadId(1), text: child.task.clone() }));
         assert_eq!(agent.round_trip(), agent.s);
     }
 

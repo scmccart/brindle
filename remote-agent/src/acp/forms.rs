@@ -917,7 +917,7 @@ pub struct ToolDetail {
     pub parent: Option<String>,
     /// The call is of Claude's own tool that messages a subagent, by its
     /// `_meta.claudeCode.toolName` (OpenSpec change
-    /// `agents-subagent-spawn-line`, decision 6a). An unread name is false.
+    /// `agents-messaged-line-from-call`). An unread name is false.
     pub sends_message: bool,
     /// What its raw input would send with that tool: `Nothing` while it has
     /// no input, and `Unreadable` for the input of any other.
@@ -960,12 +960,21 @@ pub struct SendForm {
 }
 
 /// A message to a subagent as a call's input holds it (OpenSpec change
-/// `agents-subagent-spawn-line`, decision 6a): the name it is to, and its
+/// `agents-messaged-line-from-call`, decision 2): whom it is to, and its
 /// text, a little past the reducer's bound and not yet cleaned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageForm {
-    pub to: String,
+    pub to: Recipient,
     pub text: String,
+}
+
+/// How an agent names the subagent it messages, whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recipient {
+    /// The first name the subagent was given.
+    Name(String),
+    /// The ACP child session id it was announced under.
+    Session(String),
 }
 
 /// One thing a message may say. `Unreadable` is there and isn't it: of

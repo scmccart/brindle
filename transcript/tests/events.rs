@@ -115,7 +115,7 @@ forms!(compaction_status_form, COMPACTION_STATUS_FORMS, CompactionStatus, "Compa
     InProgress, Completed, Failed, Cancelled, Other);
 forms!(compaction_trigger_form, COMPACTION_TRIGGER_FORMS, CompactionTrigger, "CompactionTrigger::":
     Manual, Automatic, Idle, Other);
-forms!(tool_hint_form, TOOL_HINT_FORMS, ToolHint, "ToolHint::": Command, Mcp, Skill, Subagent);
+forms!(tool_hint_form, TOOL_HINT_FORMS, ToolHint, "ToolHint::": Command, Mcp, Skill, Subagent, Message);
 forms!(mode_kind_form, MODE_KIND_FORMS, ModeKind, "ModeKind::": Standard, Plan, AutoReview, FullAccess);
 forms!(plan_body_form, PLAN_BODY_FORMS, PlanBody, "PlanBody::": Items, Markdown);
 forms!(item_status_form, ITEM_STATUS_FORMS, ItemStatus, "ItemStatus::":
@@ -547,13 +547,11 @@ fn held(reason: HoldReason) -> Event {
     }
 }
 
-/// A message to subagent 1, as Claude names one.
-fn messaged(task: Option<&str>, call: Option<u64>) -> Entry {
+/// A message to subagent 1 that no call says it sent.
+fn messaged(task: Option<&str>) -> Entry {
     Entry::SubagentMessage {
         thread: ThreadId(1),
-        name: "List files in directory".into(),
         task: task.map(Into::into),
-        call: call.map(EntryId),
     }
 }
 
@@ -2135,12 +2133,37 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             },
         ),
         // `agents-subagent-spawn-line`, its design decision 11: where a
-        // subagent was started, and resumed with a task, without one, and
-        // by a call the log held.
+        // subagent was started, and resumed with a task and without one, in
+        // the form `agents-messaged-line-from-call` gives them; and its
+        // decision 1's, a call that sent a subagent a message.
         ("added-subagent", added(4, Entry::Subagent { thread: ThreadId(1) })),
-        ("added-subagent-message", added(9, messaged(Some("Now count them"), None))),
-        ("added-subagent-message-bare", added(9, messaged(None, None))),
-        ("added-subagent-message-call", added(9, messaged(Some("Now count them"), Some(7)))),
+        ("added-subagent-message", added(9, messaged(Some("Now count them")))),
+        ("added-subagent-message-bare", added(9, messaged(None))),
+        (
+            "added-tool-hint-message",
+            added(
+                7,
+                hinted(
+                    Entry::tool("toolu_3".into(), "SendMessage".into(), ToolKind::Other, ToolStatus::Completed),
+                    ToolHint::Message { thread: ThreadId(1), text: "Now count them".into() },
+                ),
+            ),
+        ),
+        (
+            "tool-changed-hint-message",
+            Event::ToolChanged {
+                id: id(7),
+                title: None,
+                kind: None,
+                status: None,
+                locations: None,
+                input: Some(Some("{}".into())),
+                result: None,
+                more: None,
+                hint: Some(ToolHint::Message { thread: ThreadId(1), text: "Now count them".into() }),
+                backgrounded: false,
+            },
+        ),
         (
             "task",
             Event::Task {
@@ -2711,6 +2734,20 @@ fn a_subagents_record_with_the_log_field_it_had_decodes_the_same() {
         let mut value = event.to_value();
         value["child"]["log"] = json!(log);
         assert_eq!(Event::from_value(&value), Ok(event.clone()), "{log}");
+    }
+}
+
+/// `agents-messaged-line-from-call`, review N3: a message entry as the build
+/// before it wrote one (#357's fixtures, byte for byte), with a `name` and
+/// the `call` that sent it, is the same entry without them. Checkpoints hold
+/// such entries, so these must go on reading.
+#[test]
+fn a_message_entry_with_the_name_and_call_it_had_decodes_the_same() {
+    let call = r#"{"entry":{"call":7,"name":"List files in directory","task":"Now count them","thread":1,"type":"subagent_message"},"event":"added","id":9}"#;
+    let bare = r#"{"entry":{"name":"List files in directory","thread":1,"type":"subagent_message"},"event":"added","id":9}"#;
+    for (old, task) in [(call, Some("Now count them")), (bare, None)] {
+        let value: Value = serde_json::from_str(old).expect("JSON");
+        assert_eq!(Event::from_value(&value), Ok(added(9, messaged(task))), "{old}");
     }
 }
 

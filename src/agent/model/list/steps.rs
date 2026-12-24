@@ -366,7 +366,7 @@ mod tests {
     }
 
     fn messaged(task: &str) -> Entry {
-        Entry::SubagentMessage { thread: crate::agent::transcript::ThreadId(1), name: "lister".into(), task: Some(task.into()), call: None }
+        Entry::SubagentMessage { thread: crate::agent::transcript::ThreadId(1), task: Some(task.into()) }
     }
 
     /// `agents-subagent-spawn-line` 3.2 (decision 8): B3's order, a line and

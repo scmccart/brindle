@@ -162,9 +162,10 @@ pub fn subagent_open(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// A `send` step of the root SendMessage call `call` as Claude opens it,
-/// then of its input naming subagent `to` and the message `text` (the
-/// resume the call sends comes on its own, in `subagent_spawned`).
-fn send_message(call: &str, to: &str, text: &str) -> [String; 2] {
+/// then of its input naming subagent `to` and the message `text`, and then
+/// of its end (a resume it causes comes on its own, in `subagent_spawned`,
+/// before that).
+fn send_message(call: &str, to: &str, text: &str) -> [String; 3] {
     [
         update_on(
             "s1",
@@ -174,27 +175,31 @@ fn send_message(call: &str, to: &str, text: &str) -> [String; 2] {
         update_on(
             "s1",
             json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
-                   "rawInput": {"to": to, "message": text, "summary": "s", "type": "message"}}),
+                   "rawInput": {"to": to, "message": text, "summary": "s", "type": "message", "recipient": to,
+                                "recipient_kind": "name", "content": text}}),
         ),
+        update_on("s1", json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"})),
     ]
 }
 
 /// `agent-subagent-spawn-line` (OpenSpec change of that name): a subagent
 /// no call started has a line of its own in the main conversation, and a
-/// message to it a line where it was sent, a SendMessage call's row when the
-/// call is known. Each line, pressed, shows the subagent's conversation.
-/// The fake agent announces `lister` with a task and says a line (it keeps
-/// running), has a SendMessage call and a resume of it under
-/// `c1:generation:2` with another name and task, then resumes it under
-/// `c1:generation:3` with no call; the dump holds the three entries
-/// (start 2, call 3, resume 4 naming it, resume 5 naming none), and
-/// the pointer, on each of the start line, the call's row and the second
-/// message's line, shows the subagent, Back to Main Conversation coming
-/// back each time.
+/// message to it a line where it was sent: the row of the SendMessage call
+/// that names it, whether or not it resumes the subagent, and a line of its
+/// own for a resume no call sent (`agents-messaged-line-from-call`). Each
+/// line, pressed, shows the subagent's conversation. The fake agent
+/// announces `lister` with a task and says a line (it keeps running), has a
+/// SendMessage call and a resume of it under `c1:generation:2` with another
+/// name, a second call with no resume, as Claude queues one, and then a
+/// resume under `c1:generation:3` with no call; the dump holds the four
+/// entries (start 2, calls 3 and 4, message 5) and no other message, and
+/// the pointer, on each of their lines, shows the subagent, Back to Main
+/// Conversation coming back each time.
 pub fn subagent_spawn_line(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     std::fs::remove_file(&received).ok();
-    let [call_opened, call_input] = send_message("toolu_1", "lister", "Count them");
+    let [call_opened, call_input, call_done] = send_message("toolu_1", "lister", "Count them");
+    let [queued_opened, queued_input, queued_done] = send_message("toolu_2", "lister", "Sort them");
     let profile = declaring(&received)
         .step("expect session/prompt")
         .step(subagent("c1", "lister", "List files in directory"))
@@ -202,6 +207,10 @@ pub fn subagent_spawn_line(ctx: &Ctx) -> Result<Outcome> {
         .step(call_opened)
         .step(call_input)
         .step(subagent("c1:generation:2", "Counter", "Count them"))
+        .step(call_done)
+        .step(queued_opened)
+        .step(queued_input)
+        .step(queued_done)
         .step(subagent("c1:generation:3", "Again", "Count them again"))
         .step(format!("wait-file {}", gate(ctx, "never").display()))
         .profile(ctx, "spawn-line")?;
@@ -211,12 +220,14 @@ pub fn subagent_spawn_line(ctx: &Ctx) -> Result<Outcome> {
         .no_git_row()
         .first_prompt("go")
         .wait_for("subagent thread=1 name=\"lister\" state=running task=\"Count them again\"")
-        .wait_for("subagent-message thread=1 name=\"Counter\" task=\"Count them\" call=3")
-        .wait_for("subagent-message thread=1 name=\"Again\" task=\"Count them again\"")
+        .wait_for("hint=message thread=1 message=\"Count them\"")
+        .wait_for("hint=message thread=1 message=\"Sort them\"")
+        .wait_for("subagent-message thread=1 name=\"lister\" task=\"Count them again\"")
         .wait_for_dump("hit 1/subagent:2 ")
         .wait_for_dump("hit 1/tool:3 ")
+        .wait_for_dump("hit 1/tool:4 ")
         .wait_for_dump("hit 1/subagent-message:5 ");
-    for element in ["subagent:2", "tool:3", "subagent-message:5"] {
+    for element in ["subagent:2", "tool:3", "tool:4", "subagent-message:5"] {
         run = run
             .click_element(element)
             .wait_for_dump("--- shown thread=1 name=\"lister\"")
@@ -227,7 +238,7 @@ pub fn subagent_spawn_line(ctx: &Ctx) -> Result<Outcome> {
     waited(&out)?;
     let entries = lines(&out, "entry ");
     ensure!(
-        entries.iter().filter(|line| line.contains("subagent-message thread=1")).count() == 2
+        entries.iter().filter(|line| line.contains("subagent-message thread=1")).count() == 1
             && entries.iter().any(|line| line.starts_with("2 subagent thread=1 ")),
         "the entries: {entries:?}"
     );

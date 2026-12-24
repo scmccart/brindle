@@ -150,8 +150,8 @@ fn sent(drawn: &str) -> Entry {
     }
 }
 
-/// A subagent's start, or a message to one with or without a task and a
-/// call, as `drawn` says.
+/// A subagent's start, or a message to one with or without a task, as
+/// `drawn` says.
 fn subagent(drawn: &str) -> Entry {
     let mut rng = XorShift::new(drawn.len() as u64);
     let thread = ThreadId(rng.below(4) as u32);
@@ -160,10 +160,7 @@ fn subagent(drawn: &str) -> Entry {
     }
     Entry::SubagentMessage {
         thread,
-        name: drawn.into(),
         task: rng.chance(2).then(|| drawn.into()),
-        // One the log may not hold any more, or never did.
-        call: rng.chance(2).then(|| EntryId(rng.below(9) as u64)),
     }
 }
 
@@ -366,10 +363,16 @@ fn tool_hint(rng: &mut XorShift) -> ToolHint {
         0 => ToolHint::Command {
             description: short_text(rng),
         },
-        1 => ToolHint::Mcp {
-            server: short_text(rng),
-            tool: short_text(rng),
-        },
+        1 => {
+            // A message to a subagent (`agents-messaged-line-from-call`) in
+            // the MCP call's share, from what was drawn.
+            let (server, tool) = (short_text(rng), short_text(rng));
+            if server.len() % 3 == 1 {
+                ToolHint::Message { thread: ThreadId((tool.len() % 4) as u32), text: server }
+            } else {
+                ToolHint::Mcp { server, tool }
+            }
+        }
         _ => ToolHint::Skill {
             name: short_text(rng),
             path: rng.chance(2).then(|| short_text(rng)),

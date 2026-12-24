@@ -66,7 +66,10 @@
 //!   `agents-prompt-paste-attachment`, its design decision 6, by the same
 //!   rule: the optional `at` on an [`Attachment`];
 //!   `agents-subagent-spawn-line`, its design decision 11, by the same
-//!   rule: [`Entry::Subagent`] and [`Entry::SubagentMessage`]).
+//!   rule: [`Entry::Subagent`] and [`Entry::SubagentMessage`];
+//!   `agents-messaged-line-from-call`, its design decisions 1 and 3, by
+//!   the same rule: [`ToolHint::Message`], and a [`Entry::SubagentMessage`]
+//!   without the name and call it had).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown

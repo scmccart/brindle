@@ -369,7 +369,7 @@ fn shape(event: &Event) -> String {
             Entry::Compaction { compaction, .. } => format!("compaction {compaction}"),
             Entry::Sent { files, .. } => format!("sent {}", files.len()),
             Entry::Subagent { thread } => format!("subagent {}", thread.0),
-            Entry::SubagentMessage { thread, name, .. } => format!("subagent message {} {name}", thread.0),
+            Entry::SubagentMessage { thread, .. } => format!("subagent message {}", thread.0),
         },
         Event::Appended { text, .. } => format!("appended {text}"),
         Event::Cited { citation, .. } => format!("cited {}", citation.uri),

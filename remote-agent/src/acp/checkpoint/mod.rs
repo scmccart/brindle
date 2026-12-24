@@ -557,7 +557,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use brindle_remote_protocol::serde_json::{self, Value, json};
-    use brindle_transcript::{Entry, NoticeWeight, Slot, TEXT_CHUNK};
+    use brindle_transcript::{Entry, NoticeWeight, Slot, TEXT_CHUNK, ToolHint};
 
     use crate::acp::dialect::Dialect;
     use crate::acp::lines::{Lines, Partial};
@@ -756,6 +756,10 @@ mod tests {
         let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
         let mut bad_run = state.clone();
         bad_run["run"] = json!({"kind": "agent", "entry": 99});
+        // Its message's mark is a number, when it is there.
+        let mut bad_mark = state.clone();
+        bad_mark["run"]["message"] = json!("m1");
+        assert_eq!(decode(&rebuild(&bad_mark, &partial), agent.now), Err(Unreadable::Field { name: "run" }));
         let mut bad_permission = state.clone();
         bad_permission["rpc"]["permissions"] = json!([[1, 0]]);
         // The tool calls aren't stored: they are the log's (decision 2).
@@ -1120,13 +1124,16 @@ mod tests {
             })
             .collect();
         assert_eq!(said, ["Looking around", " more"]);
-        // Where each started, and a message to one with the call that sent
-        // it, whole and in a segment (`agents-subagent-spawn-line`, 2.5).
+        // Where each started, a call that messaged one, and a message no
+        // call sent, whole and in a segment
+        // (`agents-messaged-line-from-call`, 2.2).
         stored.saw(agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "m1", "title": "SendMessage",
             "kind": "other", "status": "pending", "rawInput": {"to": "Worker c2", "message": "again"},
             "_meta": {"claudeCode": {"toolName": "SendMessage"}}}))));
-        stored.saw(agent.feed(&on("s1", json!({"sessionUpdate": "subagent_spawned",
-            "subagentSessionId": "c2:generation:2", "name": "Worker", "task": "again"}))));
+        for (generation, task) in [(2, "again"), (3, "once more")] {
+            stored.saw(agent.feed(&on("s1", json!({"sessionUpdate": "subagent_spawned",
+                "subagentSessionId": format!("c2:generation:{generation}"), "name": "Worker", "task": task}))));
+        }
         stored.append(&agent.s);
         let decoded = stored.decode(agent.now);
         assert_eq!(decoded, agent.s);
@@ -1135,14 +1142,15 @@ mod tests {
             .into_iter()
             .filter(|entry| matches!(entry, Entry::Subagent { .. } | Entry::SubagentMessage { .. }))
             .collect();
-        let sent_by = decoded.process.book.tools.get("m1").copied();
-        assert!(sent_by.is_some());
+        let sent_by = decoded.process.book.tools["m1"];
+        let hint = ToolHint::Message { thread: ThreadId(2), text: "again".into() };
+        assert!(matches!(decoded.transcript.entry(sent_by), Some(Entry::Tool { hint: Some(held), .. }) if *held == hint));
         assert_eq!(
             marks,
             [
                 Entry::Subagent { thread: ThreadId(1) },
                 Entry::Subagent { thread: ThreadId(2) },
-                Entry::SubagentMessage { thread: ThreadId(2), name: "Worker".into(), task: Some("again".into()), call: sent_by },
+                Entry::SubagentMessage { thread: ThreadId(2), task: Some("once more".into()) },
             ]
         );
         // A core restart adopts it with the child's log, and the adopted
@@ -1440,35 +1448,94 @@ mod tests {
             Err(Unreadable::Entry { name: "child_permissions", .. })));
     }
 
-    /// `agents-subagent-spawn-line` task 1.3: where a subagent was started
-    /// and messaged reads back, a call a trim took included; an entry
-    /// naming a subagent never announced, a text past its bound, or a call
-    /// that isn't an earlier tool call doesn't, in the main log or a
-    /// subagent's.
+    /// `agents-messaged-line-from-call`, review N3: a checkpoint of the
+    /// build before it (36ac1aa7, as #357 merged it) still reads, whole and
+    /// with a segment: its message entries have a `name` and the `call` that
+    /// sent them, its calls no message hint, and its open run no mark.
     #[test]
-    fn a_subagent_entry_this_core_wouldnt_write_doesnt_read() {
-        use crate::acp::limits::{MAX_CHILD_NAME, MAX_CHILD_TASK};
-        use brindle_transcript::{EntryId, Event, ToolKind, ToolStatus};
+    fn a_checkpoint_with_the_older_message_entries_reads() {
         let mut agent = Agent::ready();
         let mut stored = Stored::whole(&agent.s);
         with_children(&mut stored, &mut agent);
-        let call = Entry::tool("m1".into(), "SendMessage".into(), ToolKind::Other, ToolStatus::Completed);
-        let messaged = |thread: u32, name: usize, task: usize, call: Option<u64>| Entry::SubagentMessage {
-            thread: ThreadId(thread),
-            name: "n".repeat(name),
-            task: Some("t".repeat(task)),
-            call: call.map(EntryId),
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "m1", "title": "SendMessage",
+            "kind": "other", "status": "completed", "rawInput": {"to": "Worker c2", "message": "again"}}))));
+        let sent_by = agent.s.process.book.tools["m1"];
+        let resume = |generation: u32, task: &str| {
+            on("s1", json!({"sessionUpdate": "subagent_spawned", "name": "Worker", "task": task,
+                "subagentSessionId": format!("c2:generation:{generation}")}))
         };
-        // `entries` after what the log holds, in the main log or c1's.
-        let read = |thread: Option<ThreadId>, entries: &[Entry]| {
+        stored.saw(agent.feed(&resume(2, "again")));
+        // The base holds one message and the segment another, so both forms
+        // of a record are read.
+        let mut stored = Stored::whole(&agent.s);
+        stored.saw(agent.feed(&resume(3, "")));
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "agent_message_chunk", "messageId": "a1",
+            "content": {"type": "text", "text": "Asked"}}))));
+        stored.append(&agent.s);
+
+        let mut rewritten = 0;
+        let records: Vec<_> = records(&stored.bytes)
+            .into_iter()
+            .map(|(kind, mut state, partial)| {
+                let key = if state.get("events").is_some() { "events" } else { "log" };
+                for event in state[key].as_array_mut().expect("the log's events") {
+                    assert!(event["entry"].get("hint").is_none(), "{event}");
+                    if event["entry"]["type"] == "subagent_message" {
+                        event["entry"]["name"] = json!("Worker");
+                        if event["entry"].get("task").is_some() {
+                            event["entry"]["call"] = json!(sent_by.0);
+                        }
+                        rewritten += 1;
+                    }
+                }
+                if let Some(run) = state["run"].as_object_mut() {
+                    run.remove("message");
+                }
+                (kind, state, partial)
+            })
+            .collect();
+        assert_eq!((records.len(), rewritten), (2, 2));
+        let adopted = adopt(&chain(&records), false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        assert_eq!(adopted.session.transcript, agent.s.transcript);
+        let mut restored = Agent::with(adopted.session, agent.now);
+        restored.feed(&update(json!({"sessionUpdate": "agent_message_chunk", "messageId": "a1",
+            "content": {"type": "text", "text": " it."}})));
+        assert_eq!(entries(&restored.s).last(), Some(&Entry::agent("Asked it.".to_owned())));
+        assert_eq!(restored.round_trip(), restored.s, "written again in the new form");
+    }
+
+    /// `agents-subagent-spawn-line` task 1.3, in the form
+    /// `agents-messaged-line-from-call` gives it: where a subagent was
+    /// started and messaged, by a call or none, reads back; an entry or a
+    /// call's hint naming a subagent never announced, or with a text past
+    /// its bound, doesn't, in the main log or a subagent's.
+    #[test]
+    fn a_subagent_entry_this_core_wouldnt_write_doesnt_read() {
+        use crate::acp::limits::MAX_CHILD_TASK;
+        use brindle_transcript::{Event, ToolKind, ToolStatus};
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        with_children(&mut stored, &mut agent);
+        let messaged = |thread: u32, task: usize| Entry::SubagentMessage {
+            thread: ThreadId(thread),
+            task: Some("t".repeat(task)),
+        };
+        let sent = |thread: u32, text: usize| {
+            let mut call = Entry::tool("m1".into(), "SendMessage".into(), ToolKind::Other, ToolStatus::Completed);
+            if let Entry::Tool { hint, .. } = &mut call {
+                *hint = Some(ToolHint::Message { thread: ThreadId(thread), text: "t".repeat(text) });
+            }
+            call
+        };
+        // `entry` after what the log holds, in the main log or c1's.
+        let read = |thread: Option<ThreadId>, entry: Entry| {
             let mut session = agent.s.clone();
             let log = match thread {
                 None => &mut session.transcript,
                 Some(thread) => &mut session.children.log_mut(thread).expect("a log").transcript,
             };
-            for entry in entries {
-                log.apply(&Event::Added { id: log.next_id(), entry: entry.clone() }).expect("an entry");
-            }
+            log.apply(&Event::Added { id: log.next_id(), entry }).expect("an entry");
             decode(&encode(&session).expect("it fits").bytes, agent.now).map(|_| ())
         };
         for thread in [None, Some(ThreadId(1))] {
@@ -1476,38 +1543,20 @@ mod tests {
                 None => &agent.s.transcript,
                 Some(thread) => &agent.s.children.log(thread).expect("a log").transcript,
             };
-            // The call `m1`'s entry, and the message's after it.
-            let (at, own) = (log.next_id().0, EntryId(log.next_id().0 + 1));
-            let good = messaged(2, MAX_CHILD_NAME, MAX_CHILD_TASK, Some(at));
-            assert_eq!(read(thread, &[call.clone(), good]), Ok(()));
-            assert_eq!(read(thread, &[Entry::Subagent { thread: ThreadId(2) }]), Ok(()));
+            let refused = Err(Unreadable::Entry { name: "subagents", entry: log.next_id() });
+            for good in [Entry::Subagent { thread: ThreadId(2) }, messaged(2, MAX_CHILD_TASK), sent(2, MAX_CHILD_TASK)] {
+                assert_eq!(read(thread, good), Ok(()));
+            }
             for bad in [
                 Entry::Subagent { thread: ThreadId(3) },
-                messaged(3, 1, 1, None),
-                messaged(1, MAX_CHILD_NAME + 1, 1, None),
-                messaged(1, 1, MAX_CHILD_TASK + 1, None),
-                messaged(1, 1, 1, Some(own.0)),
-                messaged(1, 1, 1, Some(own.0 + 4)),
+                messaged(3, 1),
+                messaged(1, MAX_CHILD_TASK + 1),
+                sent(3, 1),
+                sent(1, MAX_CHILD_TASK + 1),
             ] {
-                let refused = Err(Unreadable::Entry { name: "subagents", entry: own });
-                assert_eq!(read(thread, &[call.clone(), bad.clone()]), refused, "{bad:?}");
+                assert_eq!(read(thread, bad.clone()), refused, "{bad:?}");
             }
-            // An earlier entry that is no call.
-            let said = Entry::agent("hi".to_owned());
-            let refused = Err(Unreadable::Entry { name: "subagents", entry: own });
-            assert_eq!(read(thread, &[said, messaged(1, 1, 1, Some(at))]), refused);
         }
-        // The call trimmed away, the message kept.
-        let mut session = agent.s.clone();
-        let at = session.transcript.next_id();
-        for entry in [call, messaged(1, 1, 1, Some(at.0))] {
-            session.transcript.apply(&Event::Added { id: session.transcript.next_id(), entry }).expect("an entry");
-        }
-        session.transcript.apply(&Event::Trimmed { through: at, dropped: at.0 }).expect("a trim");
-        session.process.run = None;
-        session.process.book = reduce::ToolBook::starting_at(session.transcript.next_id());
-        let restored = decode(&encode(&session).expect("it fits").bytes, agent.now).expect("it reads");
-        assert_eq!(restored.transcript, session.transcript);
     }
 
     /// OpenSpec change `agents-prompt-context`, task 2.5: a held prompt's

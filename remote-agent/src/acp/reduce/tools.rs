@@ -214,7 +214,7 @@ impl Step<'_> {
 
     /// A tool call in `thread`'s log (OpenSpec change
     /// `agents-air-background-work`, decision 3).
-    pub(super) fn tool_call(&mut self, thread: Thread, mut call: ToolCall) {
+    pub(super) fn tool_call(&mut self, thread: Thread, call: ToolCall) {
         let id = bound(clean(&call.call));
         let title = bound(clean(&call.title));
         // What it says of Brindle's own tool, before anything is cut
@@ -234,16 +234,19 @@ impl Step<'_> {
         if let Some(path) = &call.detail.plan_file {
             keep_plan_file(&mut self.s.plan_files, &id, path);
         }
-        if thread == Thread::Main {
-            let said = std::mem::take(&mut call.detail.message);
-            self.message_said(entry, opened && call.detail.sends_message, Some(call.status), said);
+        // A message to a subagent, which a failed call didn't send
+        // (`agents-messaged-line-from-call`, decision 2).
+        if call.status == ToolStatus::Failed {
+            self.s.children.messages.unsent(thread, entry);
+        } else if opened && call.detail.sends_message {
+            self.s.children.messages.opened(thread, entry);
         }
         self.tool_detail(thread, entry, call.detail);
         self.own_call(thread, &id, opened, said);
     }
 
     /// A tool call's update in `thread`'s log.
-    pub(super) fn tool_change(&mut self, thread: Thread, mut change: ToolChange) {
+    pub(super) fn tool_change(&mut self, thread: Thread, change: ToolChange) {
         let id = bound(clean(&change.call));
         let said = self.mcp_said(&id, &change.call, &change.detail.mcp);
         // A cleared field goes back to what a call with none has: its id
@@ -277,9 +280,8 @@ impl Step<'_> {
         if let Some(path) = &change.detail.plan_file {
             keep_plan_file(&mut self.s.plan_files, &id, path);
         }
-        if thread == Thread::Main {
-            let said = std::mem::take(&mut change.detail.message);
-            self.message_said(entry, false, status, said);
+        if status == Some(ToolStatus::Failed) {
+            self.s.children.messages.unsent(thread, entry);
         }
         self.tool_detail(thread, entry, change.detail);
         self.own_call(thread, &id, false, said);
@@ -386,6 +388,7 @@ impl Step<'_> {
     /// event is made: its content, which replaces the entry's only when it
     /// differs; its locations and raw values; and its terminals' output.
     pub(super) fn tool_detail(&mut self, thread: Thread, entry: EntryId, mut detail: ToolDetail) {
+        self.message_hint(thread, entry, &mut detail);
         // A terminal id past `MAX_TERMINAL_ID` is ignored: a cut one could
         // merge two terminals (`agents-event-bounds` decision 3).
         detail.outputs.retain(|form| match form {
@@ -876,6 +879,9 @@ pub(super) fn bounded_hint(hint: ToolHint) -> ToolHint {
             path: path.as_deref().map(path_text),
         },
         ToolHint::Subagent => ToolHint::Subagent,
+        // The server's own, its text already as a task is kept
+        // (`Step::message_hint`).
+        ToolHint::Message { thread, text } => ToolHint::Message { thread, text },
     }
 }
 

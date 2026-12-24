@@ -1262,6 +1262,7 @@ impl ChatModel {
                     Some(ToolHint::Mcp { .. }) => " hint=mcp".into(),
                     Some(ToolHint::Skill { .. }) => " hint=skill".into(),
                     Some(ToolHint::Subagent) => " hint=subagent".into(),
+                    Some(ToolHint::Message { thread, text }) => format!(" hint=message thread={} message={text:?}", thread.0),
                 };
                 // Whether Brindle answered the call's permission itself
                 // (`agents-mcp-server`, task 5.6).
@@ -1378,10 +1379,13 @@ impl ChatModel {
                 }
                 None => format!("subagent thread={} state=unknown", thread.0),
             },
-            Entry::SubagentMessage { thread, name, task, call } => {
+            // The line's own name, the record's.
+            Entry::SubagentMessage { thread, task } => {
                 let task = task.as_ref().map(|task| format!(" task={task:?}")).unwrap_or_default();
-                let call = call.map(|call| format!(" call={call}")).unwrap_or_default();
-                format!("subagent-message thread={} name={name:?}{task}{call}", thread.0)
+                match self.threads.children().iter().find(|child| child.thread == *thread) {
+                    Some(child) => format!("subagent-message thread={} name={:?}{task}", thread.0, child.name),
+                    None => format!("subagent-message thread={} state=unknown{task}", thread.0),
+                }
             }
         }
     }

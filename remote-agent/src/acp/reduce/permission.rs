@@ -38,7 +38,12 @@ impl Step<'_> {
                     .value()
                     .copied()
                     .unwrap_or(ToolStatus::Pending);
-                self.add_tool(thread, id, title, kind, status)
+                let entry = self.add_tool(thread, id, title, kind, status);
+                // A message to a subagent, as `tool_call` holds one.
+                if change.detail.sends_message && status != ToolStatus::Failed {
+                    self.s.children.messages.opened(thread, entry);
+                }
+                entry
             }
         };
         let detail = ToolDetail {
