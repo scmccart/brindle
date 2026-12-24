@@ -116,8 +116,12 @@ Pasting into an agent zone's prompt input with an image on the clipboard and no 
 - **THEN** nothing is attached, and the notice line says the clipboard holds no image
 
 ### Requirement: Attachments in the conversation
-A user message SHALL list its attachments under its text, each as an attachment: a link with its name and its path, a text attachment with its name and size, an image with its name, type and size; one with a place in the text is shown there instead (requirement "A placed attachment in the conversation"). They SHALL add no keyboard stop. A waiting or held prompt's row SHALL say how many attachments it has.
+A user message SHALL list its attachments under its text, inside its bubble, each as an attachment: a link with its name and its path, a text attachment with its name and size, an image with its name, type and size; one with a place in the text is shown there instead (requirement "A placed attachment in the conversation"). They SHALL add no keyboard stop. A waiting or held prompt's row SHALL say how many attachments it has.
 
 #### Scenario: Shown with the message
 - **WHEN** the user sends `why?` with a text attachment `cargo test` and a link to `src/main.rs`
 - **THEN** the user message shows `why?`, an attachment `cargo test` with its size, and `src/main.rs`
+
+#### Scenario: One bubble with its attachment
+- **WHEN** the user sends `hi` with an image attachment `shot.png`
+- **THEN** one bubble holds `hi` and, under it, the attachment `shot.png`, its left edge at one x beside both

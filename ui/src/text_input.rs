@@ -428,8 +428,9 @@ impl EditState {
     /// The owner's edit: `range` becomes `new`, the cursor after what
     /// changed. What `new` repeats of the start and the end of `range` stays
     /// as it was, its tokens included, so an owner can rewrite text around a
-    /// token (a completed word) without losing it. A token elsewhere in
-    /// `range` goes, as in any edit.
+    /// token (a completed word) without losing it. Between them, a `new` with
+    /// as many token characters as there were tokens gives each back (a list
+    /// numbered again); with any other number they go, as in any edit.
     pub fn rewrite(&mut self, range: Range<usize>, new: &str) {
         let start = self.clamp(range.start);
         let old = &self.text[start..self.clamp(range.end).max(start)];
@@ -439,7 +440,16 @@ impl EditState {
         let head = same(&mut old.chars().zip(new.chars()));
         let tail = same(&mut old[head..].chars().rev().zip(new[head..].chars().rev()));
         let range = start + head..start + old.len() - tail;
-        self.replace(range, &new[head..new.len() - tail]);
+        let new = &new[head..new.len() - tail];
+        let held: Vec<InlineToken> =
+            self.tokens().filter(|(at, _)| range.contains(at)).map(|(_, token)| token.clone()).collect();
+        if held.is_empty() || new.matches(TOKEN_CHAR).count() != held.len() {
+            return self.replace(range, new);
+        }
+        let texts: Vec<String> = new.split(TOKEN_CHAR).map(|text| self.lines.normalize(text)).collect();
+        let kept: Vec<u64> = held.iter().map(|token| token.id).collect();
+        self.put(range, &texts.join(TOKEN), held);
+        self.removed.retain(|removed| !kept.contains(removed));
     }
 
     /// Replaces `range` with `new`, as it is, and puts the cursor after it.
@@ -2347,7 +2357,12 @@ mod tests {
         s.rewrite(0..s.text().len(), &text);
         assert_eq!((shown(&s).as_str(), s.take_removed()), ("1 see @src/main.rs  2", vec![]));
         assert_eq!(s.cursor(), 21, "after what changed");
-        // One in what it changes goes, and its character repeated is text.
+        // Changes on both sides of tokens: a list numbered again.
+        let mut s = with_tokens("a. 1\nb. 2\nc");
+        let text = s.text().replace("a. ", "x. ").replace("b. ", "y. ").replace("\nc", "\nz\r\n");
+        s.rewrite(0..s.text().len(), &text);
+        assert_eq!((shown(&s).as_str(), s.take_removed()), ("x. 1\ny. 2\nz\n", vec![]));
+        // Another number of them: they go, and the character given is text.
         s.rewrite(0..s.text().len(), "x\u{FFFC}y");
         assert_eq!((s.take_removed(), s.text()), (vec![1, 2], "x\u{FFFD}y"));
         let mut s = with_tokens("a1");

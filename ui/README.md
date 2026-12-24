@@ -421,8 +421,9 @@ rule, not a convenience.
   `TextAreaEvent::TokensRemoved(ids)` says which are gone after an edit, or
   after the owner's own `set_text`, `rewrite`, or `take_handed` took the text
   around them (a token the owner names itself isn't said). An owner's `replace`
-  and `rewrite` keep the tokens in what the new text repeats of the old one's
-  start and end. `revision()` moves on with every change of the text, the
+  and `rewrite` keep the tokens the new text gives back: those in what it
+  repeats of the old one's start and end, and those between when it holds as
+  many. `revision()` moves on with every change of the text, the
   selection, or the cursor. **`Textarea`**
   (`components/textarea.rs`) is `Input`'s frame around one: the input
   border, the ring while focused, the destructive colour when invalid, at
