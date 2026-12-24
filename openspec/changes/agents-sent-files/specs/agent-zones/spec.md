@@ -28,6 +28,10 @@ Pressing a sent image's thumbnail, or choosing it from the keyboard, SHALL open 
 - **WHEN** the image view is open during a turn and the user presses escape
 - **THEN** the view closes, focus is back where it was, and the turn goes on
 
+#### Scenario: A permission request while it is open
+- **WHEN** the image view is open and the agent asks for permission to run a tool
+- **THEN** the view closes, focus is back where it was, and the request is shown in the conversation as it is without a view
+
 #### Scenario: Another zone
 - **WHEN** the image view is open in one zone of a split tab
 - **THEN** the other zone is uncovered and takes input, and a press in the view gives the view the keys again
@@ -75,7 +79,7 @@ For an agent on the machine Brindle runs on, the file shown SHALL be the origina
 - **THEN** the same download is shown, and nothing is fetched
 
 ### Requirement: Where downloads go
-Downloads SHALL go in `.brindle/sessions` in the home directory on the machine Brindle runs on, or the directory `BRINDLE_SESSIONS_DIR` names, readable by the user alone, in a folder for the session and in it one for each send. A download SHALL have the sent file's name, made safe, and SHALL NOT be executable. On Windows one from a remote SHALL be marked as from another computer. A download that fails, or whose zone closes, SHALL leave no file under that name.
+Downloads SHALL go in `.brindle/sessions` in the home directory on the machine Brindle runs on, or the directory `BRINDLE_SESSIONS_DIR` names, readable by the user alone, in a folder for the session and in it one for each send. A download SHALL have the sent file's name, made safe, and SHALL NOT be executable. A download whose name, after trailing dots and spaces are gone and without regard to case, ends in `.lnk`, `.url`, `.scf`, `.library-ms`, `.searchConnector-ms`, `.search-ms`, `.website`, `.theme`, `.themepack` or another extension of a file that Explorer reads when it only shows it, or is `desktop.ini`, SHALL have `.txt` added to its name on every platform, and its row SHALL say the name it was saved under. On Windows one from a remote SHALL be marked as from another computer. A download that fails, or whose zone closes, SHALL leave no file under that name.
 
 #### Scenario: Two sends of one name
 - **WHEN** a remote's agent sent `chart.csv` twice, and the user presses both links
@@ -88,6 +92,10 @@ Downloads SHALL go in `.brindle/sessions` in the home directory on the machine B
 #### Scenario: A hostile name
 - **WHEN** a file sent from a remote is named `../../.bashrc`
 - **THEN** its download is in the send's folder under a name with no separator and no leading dot
+
+#### Scenario: A shortcut
+- **WHEN** a remote's agent sends `Report.LNK` and `desktop.ini`, and the user presses both links
+- **THEN** they are saved as `Report.LNK.txt` and `desktop.ini.txt`, and each row says `saved as` that name
 
 #### Scenario: The connection is lost
 - **WHEN** the connection to the remote is lost while a file is downloaded

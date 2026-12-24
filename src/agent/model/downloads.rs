@@ -64,16 +64,60 @@ impl FileName {
             name.insert(0, '_');
         }
         let suffix = if count > 1 { format!(" ({count})") } else { String::new() };
+        let tail = if opens_remote_looking(&name) { SHELL_TAIL } else { "" };
         let (stem, extension) = split(&name);
-        let room = MAX_NAME - extension.len() - suffix.len();
+        let room = MAX_NAME - extension.len() - suffix.len() - tail.len();
         let mut end = stem.len().min(room);
         while !stem.is_char_boundary(end) {
             end -= 1;
         }
         // A cut may leave a space or a dot at an end that has no extension.
         let stem = stem[..end].trim_end_matches(['.', ' ']);
-        Self(format!("{stem}{suffix}{extension}"))
+        Self(format!("{stem}{suffix}{extension}{tail}"))
     }
+}
+
+/// What a name of [`SHELL_EXTENSIONS`] gets added, on every platform: a text
+/// file, which Explorer shows with a plain icon and reads nothing of.
+const SHELL_TAIL: &str = ".txt";
+
+/// The extensions of files that Windows' Explorer reads just by showing
+/// them, and that can name another computer (an icon at `\\host\share`, a
+/// library, a search connector), so that showing the folder can give the
+/// user's Windows login to it (OpenSpec change `agents-sent-files`, decision
+/// 9). The first nine are the ones the user named; the rest are the other
+/// shell objects that Microsoft's documentation lists with them: `.pif` is
+/// a shortcut as `.lnk` is (MS10-046), `.shb` and `.shs` are shell scraps,
+/// `.xnk` an Exchange shortcut, `.settingcontent-ms` and `.appref-ms` open
+/// a setting and a ClickOnce application, and `.desklink`, `.mydocs` and
+/// `.zfsendtotarget` are the shell's own folders as files. Lower case.
+const SHELL_EXTENSIONS: [&str; 18] = [
+    ".lnk",
+    ".url",
+    ".scf",
+    ".library-ms",
+    ".searchconnector-ms",
+    ".search-ms",
+    ".website",
+    ".theme",
+    ".themepack",
+    ".pif",
+    ".shb",
+    ".shs",
+    ".xnk",
+    ".settingcontent-ms",
+    ".appref-ms",
+    ".desklink",
+    ".mydocs",
+    ".zfsendtotarget",
+];
+
+/// Whether `name`, trailing dots and spaces already gone, is of a kind that
+/// Explorer reads by showing it: one of [`SHELL_EXTENSIONS`] or
+/// `desktop.ini`, whatever the case.
+fn opens_remote_looking(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower == "desktop.ini" || SHELL_EXTENSIONS.iter().any(|extension| lower.ends_with(extension) && lower.len() > extension.len())
 }
 
 /// `name`'s stem and its extension with the dot; none when it has no short
@@ -314,6 +358,62 @@ mod tests {
         for (sent, name) in table {
             assert_eq!(safe(sent), name, "{sent:?}");
         }
+    }
+
+    /// A file that Explorer reads by showing it, and that can name another
+    /// computer, is saved as text, whatever the case and whatever follows
+    /// its name that Windows drops, on every platform.
+    #[test]
+    fn a_file_that_explorer_reads_by_showing_it_is_saved_as_text() {
+        let table = [
+            ("a.lnk", "a.lnk.txt"),
+            ("a.URL", "a.URL.txt"),
+            ("a.scf", "a.scf.txt"),
+            ("a.library-ms", "a.library-ms.txt"),
+            ("a.searchConnector-ms", "a.searchConnector-ms.txt"),
+            ("a.search-ms", "a.search-ms.txt"),
+            ("a.Website", "a.Website.txt"),
+            ("a.theme", "a.theme.txt"),
+            ("a.themepack", "a.themepack.txt"),
+            ("desktop.ini", "desktop.ini.txt"),
+            ("Desktop.INI", "Desktop.INI.txt"),
+            // What Windows drops from the end is gone first.
+            ("a.lnk. . ", "a.lnk.txt"),
+            ("a.LNK ", "a.LNK.txt"),
+            ("desktop.ini.", "desktop.ini.txt"),
+            // Another folder, a stream, or a device in front.
+            ("/home/u/a.lnk", "a.lnk.txt"),
+            (r"..\..\a.scf", "a.scf.txt"),
+            ("a.lnk:Zone.Identifier", "a.lnk_Zone.Identifier"),
+            ("nul.lnk", "_nul.lnk.txt"),
+            // The rest of the shell's objects that Microsoft lists with them.
+            ("a.pif", "a.pif.txt"),
+            ("a.settingcontent-ms", "a.settingcontent-ms.txt"),
+            ("a.appref-ms", "a.appref-ms.txt"),
+            // What is no such file stays as it is.
+            ("lnk", "lnk"),
+            (".lnk", "_lnk"),
+            ("a.lnk.txt", "a.lnk.txt"),
+            ("a.lnkx", "a.lnkx"),
+            ("a.url.pdf", "a.url.pdf"),
+            ("my-desktop.ini.bak", "my-desktop.ini.bak"),
+            ("desktop.ini.old", "desktop.ini.old"),
+            ("notdesktop.ini", "notdesktop.ini"),
+        ];
+        for (sent, name) in table {
+            assert_eq!(safe(sent), name, "{sent:?}");
+        }
+    }
+
+    /// The text is within the bound however long the name, and a second name
+    /// in a send takes its number before the extension, not after the text.
+    #[test]
+    fn the_text_a_shell_file_gets_fits_the_bound_and_the_numbers() {
+        let long = format!("{}.searchConnector-ms", "é".repeat(200));
+        let name = safe(&long);
+        assert!(name.len() <= MAX_NAME && name.ends_with(".searchConnector-ms.txt"), "{name}");
+        let names = names(["/a/x.lnk", "/b/X.LNK"]);
+        assert_eq!((names[0].as_str(), names[1].as_str()), ("x.lnk.txt", "X (2).LNK.txt"));
     }
 
     /// Whatever the name, it is one plain component within the bound, and

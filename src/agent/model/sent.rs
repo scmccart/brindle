@@ -130,9 +130,18 @@ pub fn rows(files: &SentFiles, place: &Place) -> Vec<SentRow> {
                     // the agent's own is what it said.
                     let at = original.path.as_deref().unwrap_or(&file.path);
                     let tip = tip(place, at);
-                    let (under, show) = match place {
-                        Place::Here => (None, original.path.clone()),
-                        Place::Remote { .. } => (Some(tip.clone()), None),
+                    // A row leads somewhere when the original is on this
+                    // machine and its real path is plain, or when the
+                    // server kept a copy, which a press downloads.
+                    let kept = file.kept().is_some();
+                    let show = match (place, &original.path) {
+                        (Place::Here, Some(path)) => Some(path.clone()),
+                        (Place::Here | Place::Remote { .. }, _) if kept => Some(at.to_string()),
+                        (Place::Here, None) | (Place::Remote { .. }, None | Some(_)) => None,
+                    };
+                    let under = match place {
+                        Place::Here => None,
+                        Place::Remote { .. } => Some(tip.clone()),
                     };
                     SentRow {
                         index,
@@ -205,6 +214,10 @@ enum Note {
     /// The download of it was shown, which is here.
     Downloaded(String),
 }
+
+/// What a row says before the name a download was saved under, when it isn't
+/// the name that was sent.
+pub const SAVED_AS: &str = "saved as";
 
 /// What an original that was shown and isn't as it was sent says.
 pub const CHANGED: &str = "changed since it was sent";
@@ -548,7 +561,16 @@ impl ChatModel {
                     row.showing = Some(RowShowing::Failed);
                 }
                 Some(Note::Changed) => row.under = Some(CHANGED.to_string()),
-                Some(Note::Downloaded(path)) => row.tip = path.clone(),
+                Some(Note::Downloaded(path)) => {
+                    row.tip = path.clone();
+                    // A name that was changed, so that Explorer reads
+                    // nothing of the file by showing it, is said.
+                    let saved = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                    if saved != row.name {
+                        let saved = format!("{SAVED_AS} {saved}");
+                        row.under = Some(row.under.take().map_or(saved.clone(), |under| format!("{under} \u{b7} {saved}")));
+                    }
+                }
                 None => {}
             }
         }
@@ -1424,6 +1446,44 @@ mod tests {
         zone.model.sent_work();
         zone.model.sent_looked(&at, OriginalNow::Elsewhere, Err("it is a link".into()), &place);
         assert!(matches!(zone.model.sent_work(), Some(SentWork::Say(why)) if why.ends_with("it is a link")));
+    }
+
+    /// A remote's file whose copy the server kept is a link like a local one:
+    /// a press downloads it, and its tip says where it was on the remote.
+    #[test]
+    fn a_remotes_file_with_a_kept_copy_is_a_link() {
+        let place = remote(Some("/home/u"));
+        let zone = zone_of(vec![vec![kept("/home/u/out/report.pdf", 1, None)]]);
+        let Some(Entry::Sent { files, .. }) = zone.model.held(EntryId(2)) else { panic!("no send") };
+        let rows = zone.model.sent_rows(Which::Main, EntryId(2), files, &place);
+        assert!(rows[0].show.is_some(), "a press leads to the downloaded file");
+        assert_eq!(rows[0].tip, "A8:~/out/report.pdf");
+        assert_eq!(rows[0].under.as_deref(), Some("A8:~/out/report.pdf"));
+    }
+
+    /// A download whose name was changed (a shell file saved as text) says
+    /// the name it was saved under; one saved as it was sent says nothing.
+    #[test]
+    fn a_download_saved_under_another_name_says_so() {
+        let place = remote(Some("/home/u"));
+        let mut zone = zone_of(vec![vec![kept("/home/u/Doc.lnk", 1, None), kept("/home/u/b.txt", 2, None)]]);
+        for (index, saved, says) in [(0, "/d/Doc.lnk.txt", Some("saved as Doc.lnk.txt")), (1, "/d/b.txt", None)] {
+            let at = download(&mut zone, &place, 2, index);
+            read(&mut zone, 10 + index as u64);
+            zone.model.sent_piece(10 + index as u64, 0, 1, vec![1]);
+            zone.model.sent_work();
+            zone.model.sent_written(&at, Ok(Some(saved.into())));
+            zone.model.sent_work();
+            zone.model.sent_shown(&at, Ok(()));
+            let Some(Entry::Sent { files, .. }) = zone.model.held(EntryId(2)) else { panic!("no send") };
+            let rows = zone.model.sent_rows(Which::Main, EntryId(2), files, &place);
+            assert_eq!(rows[index].tip, saved);
+            let under = rows[index].under.clone().unwrap_or_default();
+            match says {
+                Some(says) => assert!(under.ends_with(says), "{under:?}"),
+                None => assert!(!under.contains(SAVED_AS), "{under:?}"),
+            }
+        }
     }
 
     /// The open image's pieces go ahead of a download's, and those ahead of
