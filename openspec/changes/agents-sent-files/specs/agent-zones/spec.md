@@ -187,7 +187,7 @@ A sent file's row SHALL be a link, for a remote's agent too. Pressing it, or cho
 - **THEN** that program is run with `/p/report.pdf` as its one argument, and `BRINDLE_LINK_OPENER` isn't used
 
 ### Requirement: Showing a sent file from the keyboard
-The `agent_show_sent_file` action SHALL list the files of the conversation shown whose rows are links, the images sent there, and a remote's files too, the newest entry's first, each file once, by its name and its path. Choosing one SHALL do what a press on its row does, and when the file can't be shown the window's notice line SHALL say why as well as the row. The command palette SHALL list the action as Show Sent File in Folder… only while there is such a file. A sent file's row SHALL NOT be a focus stop.
+The `agent_show_sent_file` action SHALL list the files of the conversation shown whose rows are links, a remote's too, and its images, the newest entry's first, each file once, by its name and its path. Choosing one SHALL do what a press on its row does, and when the file can't be shown the window's notice line SHALL say why as well as the row. The command palette SHALL list the action as Show Sent File in Folder… only while there is such a file. A sent file's row SHALL NOT be a focus stop.
 
 #### Scenario: One of several
 - **WHEN** a local agent sent `/p/a.png` and `/p/b.png` together and `/p/c.png` later, and the user runs Show Sent File in Folder…
