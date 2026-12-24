@@ -190,7 +190,7 @@ The config SHALL accept a `[ui_font]` table whose `family` is a list of font fam
 - **THEN** the tab strip, menus and dialogs are drawn in Inter, and the terminals keep the `[font]` family
 
 ### Requirement: UI font fallback
-When `ui_font.family` is empty or none of its families is installed, the chrome SHALL use the first family of the built-in list (Inter, Cantarell, Ubuntu Sans, Ubuntu, Noto Sans, DejaVu Sans, Liberation Sans, Segoe UI Variable Text, Segoe UI) that is installed and loads, else the first of Helvetica, Adwaita Sans, and Arial that does, else a proportional family that loads, else any that loads. A family that can't draw text, such as an emoji or symbol font, SHALL NOT be chosen.
+When `ui_font.family` is empty or none of its families is installed, the chrome SHALL use the first family of the built-in list (Inter, Cantarell, Ubuntu Sans, Ubuntu, Noto Sans, DejaVu Sans, Liberation Sans, Segoe UI Variable Text, Segoe UI) that is installed and loads, else the first of IBM Plex Sans, Lilex, Helvetica, Adwaita Sans, and Arial that does, else a proportional family that does, else any. A family that can't draw text, such as an emoji or symbol font, SHALL NOT be chosen.
 
 #### Scenario: Chosen UI font missing
 - **WHEN** the config has `ui_font.family = ["Nonexistent"]`

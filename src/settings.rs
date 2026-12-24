@@ -167,11 +167,12 @@ const TERMINAL_FALLBACKS: &[&str] =
     &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Cascadia Mono", "Consolas"];
 
 /// The families GPUI's own fallback stack names, in its order
-/// (`TextSystem::new`, gpui 0.3.0; `.ZedMono` and `.ZedSans` aren't
-/// families on Linux). What `.SystemUIFont` and `monospace` resolved to
+/// (`TextSystem::new`, gpui 0.3.0), with the two it reads its own names as:
+/// IBM Plex Sans for `.SystemUIFont` and `.ZedSans`, Lilex for `.ZedMono`.
+/// What `.SystemUIFont` and `monospace` resolved to
 /// before them, so a machine that worked keeps its font.
 const GPUI_FALLBACKS: &[&str] =
-    &["Helvetica", "Segoe UI", "Ubuntu", "Adwaita Sans", "Cantarell", "Noto Sans", "DejaVu Sans", "Arial"];
+    &["IBM Plex Sans", "Lilex", "Helvetica", "Segoe UI", "Ubuntu", "Adwaita Sans", "Cantarell", "Noto Sans", "DejaVu Sans", "Arial"];
 
 /// No installed family can be loaded as a text font, so Brindle can't draw
 /// anything: its text is the one line `main` prints before it exits.
@@ -696,7 +697,7 @@ impl Look {
         let says = |words: &[&str]| words.iter().any(|word| lower.contains(word));
         if says(&["emoji", "symbol", "icon", "dingbat", "wingding", "webding"]) {
             Look::Symbols
-        } else if says(&["mono", "code", "courier", "consol", "fixed", "typewriter"]) {
+        } else if says(&["mono", "code", "courier", "consol", "fixed", "typewriter", "lilex"]) {
             Look::Monospaced
         } else {
             Look::Proportional
@@ -997,6 +998,10 @@ mod tests {
         let installed = names(&["Arial", "Adwaita Sans", "Helvetica", "Zilla Slab"]);
         assert_eq!(resolve_ui_family(&[], &installed, loads).as_deref(), Some("Helvetica"));
         assert_eq!(resolve_ui_family(&[], &names(&["Arial", "Adwaita Sans", "Zilla Slab"]), loads).as_deref(), Some("Adwaita Sans"));
+        // The families GPUI's own names stand for come before the stack.
+        let installed = names(&["Adwaita Sans", "IBM Plex Sans", "Lilex"]);
+        assert_eq!(resolve_ui_family(&[], &installed, loads).as_deref(), Some("IBM Plex Sans"));
+        assert_eq!(resolve_family(&[], &installed, loads).as_deref(), Some("Lilex"));
         // A monospace family still comes first in the terminal, and the
         // chrome still prefers the stack to it.
         let installed = names(&["Adwaita Sans", "Fira Code"]);
