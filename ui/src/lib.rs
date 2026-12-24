@@ -20,6 +20,7 @@ pub mod style;
 pub mod text_area;
 pub mod text_input;
 pub mod theme;
+mod token_rows;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -38,7 +39,7 @@ pub use style::{
     tab_drag_style, tab_list_style, tab_style, toggle_style, tooltip_style,
 };
 pub use text_area::{DEFAULT_MAX_LINES, TextArea, TextAreaEvent, text_area_semantics};
-pub use text_input::{InputNode, TextInput, TextInputEvent, text_input_semantics};
+pub use text_input::{InlineToken, InputNode, TOKEN_CHAR, TextInput, TextInputEvent, text_input_semantics};
 pub use theme::{
     ActiveFont, ActiveTheme, CODE_CONTRAST, GITHUB_DARK_CODE, GITHUB_LIGHT_CODE, Tokens, UiFont, UiTheme, contrast_ratio,
 };

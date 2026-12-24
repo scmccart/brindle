@@ -13,6 +13,8 @@
 //! focuses the area with the cursor at the end of its text; a press on the
 //! text is the area's own.
 //!
+//! Brindle addition (G37): `TextArea::insert_token`, inline tokens in the text, each one unit for the cursor and Backspace, drawn as an inline Attachment (`agents-prompt-paste-attachment`).
+//!
 //! The frame adds no accessibility node: the [`TextArea`] is the multi-line
 //! text input node, named by its owner ([`TextArea::with_name`]).
 

@@ -75,7 +75,7 @@ use brindle_ui::{
 };
 use brindle_ui::{
     ChoicePreview, HoverCard, HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText, InputGroupTextarea,
-    PreviewPlacement, SKELETON_STEPS, TextArea, Textarea, TraceContent, TraceLine, TraceText, input_group_button,
+    InlineToken, PreviewPlacement, SKELETON_STEPS, TextArea, TextAreaEvent, Textarea, TraceContent, TraceLine, TraceText, input_group_button,
 };
 use brindle_ui::{Breadcrumb, BreadcrumbItem};
 use brindle_ui::suggestion::{Suggestion, Suggestions};
@@ -296,6 +296,12 @@ impl Gallery {
             area.set_read_only(true, cx);
             area
         });
+        // Two inline tokens (G37), the second where it wraps whole.
+        let area_tokens = cx.new(|cx| {
+            let mut area = TextArea::new("", cx).with_name("Message with tokens");
+            put_demo_tokens(&mut area, cx);
+            area
+        });
         let group_area = cx.new(|cx| TextArea::new("", cx).with_placeholder("Ask, search or chat…").with_name("Ask"));
         let shell = cx.new(|cx| Select::new(shells(), Some(0), cx).with_name("Shell"));
         let editor = cx.new(|cx| {
@@ -431,6 +437,25 @@ impl Gallery {
             );
             prompt
         });
+        // One with a pasted text's attachment, and its token in the text
+        // (G37), as an agent zone shows a large paste.
+        let token_prompt = cx.new(|cx| {
+            let mut prompt = PromptInput::new(cx);
+            let item = brindle_ui::AttachmentItem {
+                key: "0".into(),
+                icon: Icon::FileText,
+                name: "pasted text".into(),
+                detail: Some("412 lines · 21 KiB".into()),
+                picture: None,
+            };
+            prompt.set_attachments(vec![item], cx);
+            prompt.area().clone().update(cx, |area, cx| {
+                area.insert("look at ", cx);
+                area.insert_token(InlineToken { id: 1, label: DEMO_TOKEN.into() }, cx);
+                area.insert(" and fix it", cx);
+            });
+            prompt
+        });
         // A narrow disabled prompt input with a reason (the layout section),
         // and one beside it with a one-letter reason to measure against.
         let mut reason_prompt = |reason: &'static str| {
@@ -447,6 +472,10 @@ impl Gallery {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let subscriptions = vec![
+            cx.subscribe(&area_tokens, |this, _, event: &TextAreaEvent, _| match event {
+                TextAreaEvent::Changed => {}
+                TextAreaEvent::TokensRemoved(ids) => this.removed_tokens.extend(ids),
+            }),
             // The changes are logged by the option's index now, which the
             // checks compare.
             cx.subscribe(&shell, |this, shell, event: &SelectEvent, cx| {
@@ -552,6 +581,8 @@ impl Gallery {
             area,
             area_invalid,
             area_read_only,
+            area_tokens,
+            removed_tokens: Vec::new(),
             group_area,
             hover: HoverCardState::closed(Instant::now()),
             hover_timer: None,
@@ -581,6 +612,7 @@ impl Gallery {
             conversation_items,
             prompt,
             full_prompt,
+            token_prompt,
             narrow_prompts,
             table_narrow: pages::TABLE_NARROW,
             prompt_log: Vec::new(),

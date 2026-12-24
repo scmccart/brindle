@@ -410,7 +410,20 @@ rule, not a convenience.
   passes a copy key with nothing selected on to the contexts around it
   (the prompt input sets it, so an agent zone's `Copy` copies the
   conversation's selection), and `collapse_selection` clears the
-  selection, keeping the cursor. **`Textarea`**
+  selection, keeping the cursor. Its owner can put inline tokens in the text
+  (G37, `insert_token(InlineToken { id, label })` at the cursor,
+  `remove_token(id)`, `replace_token(id, text)`, and `tokens()`): each is one
+  `TOKEN_CHAR` in `text()`, so the cursor, a selection, word moves, Backspace,
+  and delete take it as one unit; text that arrives any other way never makes
+  one. It is drawn as an `Inline` `Attachment` with a `file-text` icon and
+  wraps whole (`token_rows.rs`, which lays out a line that holds one), copy
+  and the accessible value give its label, and
+  `TextAreaEvent::TokensRemoved(ids)` says which are gone after an edit, or
+  after the owner's own `set_text`, `rewrite`, or `take_handed` took the text
+  around them (a token the owner names itself isn't said). An owner's `replace`
+  and `rewrite` keep the tokens in what the new text repeats of the old one's
+  start and end. `revision()` moves on with every change of the text, the
+  selection, or the cursor. **`Textarea`**
   (`components/textarea.rs`) is `Input`'s frame around one: the input
   border, the ring while focused, the destructive colour when invalid, at
   least 4rem tall, and a press in its padding focuses the area with the
@@ -978,8 +991,9 @@ rule, not a convenience.
     muted description and the owner's actions; `AttachmentState::{Done,
     Uploading, Error}` (uploading shimmers the title at the owner's
     `.shimmer` position, error draws the border and description
-    destructive), `AttachmentSize::{Default, Sm}`, and `.on_press` asking
-    the owner. It takes no focus.
+    destructive), `AttachmentSize::{Default, Sm, Inline}` (`Inline`, G37, the
+    icon and the title alone in a box within a line of text), and `.on_press`
+    asking the owner. It takes no focus.
   - `Thumbnail` (`components/thumbnail.rs`, gap G44): a picture an agent
     sent, as a tile on the `Attachment`'s bordered `rounded-md` box: a
     picture area of the muted colour with the picture contained in it, and
@@ -1850,6 +1864,18 @@ forces it), an *approved gap* (naming the change and gap id), or a
   (`AgentView::git_row` in `src/agent/view.rs`) from `Badge`, `HoverCard`
   and the dock column, so nothing joins "Brindle additions"; `Badge`'s
   `secondary` is the reference's own variant.
+- **G37, inline tokens in a text area** (`agents-prompt-paste-attachment`,
+  approved by the user 2026-12-18): a `<textarea>` holds text alone, and no
+  reference part puts anything inline in one; the Prompt Input's attachments
+  stand above its text. `TextArea::insert_token` puts one unit in the text
+  that stands for something of the owner's (a large paste kept as an
+  attachment, and later a file mention), drawn as an Attachment at
+  `AttachmentSize::Inline`: below the reference's `xs`, whose `size-7` media
+  square is taller than a line of the prompt's text. The icon stands with no
+  square, at `size-3`; the box is `rounded-sm`, 1.25rem high within its line
+  of 1.4rem, `px-1`, and a pixel clear of the text on each side. gpui's shaped
+  text has no inline box, so `token_rows.rs` wraps a line that holds a token
+  itself, with gpui's own line wrapper.
 - **G38, a header with two copy buttons above a table**
   (`agents-table-copy`, approved by the user in the mockup of 2026-12-22):
   AI Elements' Response has no control on a table of its own; Streamdown,
@@ -2134,6 +2160,12 @@ the additions listed for it.
 - `BreadcrumbItem::Menu` (G41): a `DropdownMenu` the owner holds, as an
   item of the trail, with `Breadcrumb::one_line` and `Breadcrumb::cap`
   (the zone's dock line, `agents-breadcrumb-menus`).
+- `TextArea::insert_token` (G37): an inline token in a text area's text, one
+  unit for the cursor and Backspace, whose removal by an edit the owner is
+  told (a large paste's place in the prompt, `agents-prompt-paste-attachment`).
+- `AttachmentSize::Inline` (G37): an attachment within a line of text, its
+  icon and its title alone, no taller than the line and cut at its width (an
+  inline token).
 - `Response::on_copy_table` (G38): a header above each table's head,
   inside its frame, on the `sidebar` surface, with two ghost `Sm` text
   buttons at its end, `Copy Markdown` and `Copy HTML`, that ask the owner

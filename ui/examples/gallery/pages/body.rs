@@ -115,6 +115,7 @@ impl Gallery {
                 self.area.focus_handle(cx),
                 self.area_invalid.focus_handle(cx),
                 self.area_read_only.focus_handle(cx),
+                self.area_tokens.focus_handle(cx),
             ],
             Page::ChoicePreview => named(&["choice-beside", "choice-below"]),
             Page::Label => named(&["airplane"]),
@@ -172,9 +173,10 @@ impl Gallery {
                 stops.extend(prompt.row_stops());
                 stops.extend(prompt.stop_button());
                 // The page's second prompt input, with its ghost text, comes
-                // after the first's stops.
+                // after the first's stops, then its third, with a token.
                 if page == Page::PromptInput {
                     stops.push(self.full_prompt.focus_handle(cx));
+                    stops.push(self.token_prompt.focus_handle(cx));
                 }
                 stops
             }

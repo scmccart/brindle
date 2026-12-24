@@ -199,6 +199,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("card-corners-show-the-surround-over-square-content", Card, card_corners),
         case!("textarea-shift-enter-breaks-the-line-and-up-down-keep-the-column", Textarea, textarea_line_keys),
         case!("textarea-a-press-in-the-frame-focuses-the-area-with-the-cursor-at-the-end", Textarea, textarea_frame_press_focuses),
+        case!("textarea-backspace-over-a-token-removes-it-and-tells-the-owner", Textarea, textarea_backspace_over_a_token),
         case!(
             "prompt-input-blank-enter-asks-nothing-then-enter-submits",
             Conversation,

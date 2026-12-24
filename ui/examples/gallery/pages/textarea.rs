@@ -17,7 +17,55 @@ impl Gallery {
             .child(row("Default", default))
             .child(row("Invalid", div().child(Textarea::new(&self.area_invalid).invalid(true))))
             .child(row("Read only", div().child(Textarea::new(&self.area_read_only))))
+            .child(row("Tokens (G37)", div().child(Textarea::new(&self.area_tokens))))
     }
+}
+
+/// The demo's first token, a pasted text's.
+pub(crate) const DEMO_TOKEN: &str = "pasted text · 412 lines";
+
+/// The Tokens row's text: two pasted texts written around, the second token
+/// too wide for what is left of its row.
+pub(crate) fn put_demo_tokens(area: &mut TextArea, cx: &mut Context<TextArea>) {
+    area.set_text("look at ", cx);
+    area.insert_token(InlineToken { id: 1, label: DEMO_TOKEN.into() }, cx);
+    area.insert(" and compare it with ", cx);
+    area.insert_token(InlineToken { id: 2, label: "pasted text 2 · 1,024 lines".into() }, cx);
+    area.insert(", then fix it", cx);
+}
+
+/// The `text-input` spec's "Moving past a token" and "Backspace over a
+/// token", by their keys through the app's keymap: left passes a token in
+/// one step, and backspace after it takes it out whole, the text around it
+/// staying and the owner told its id.
+pub(crate) async fn textarea_backspace_over_a_token(c: &mut Checker) -> Check {
+    let handle = c.with(|gallery, _, cx| gallery.area_tokens.focus_handle(cx))?;
+    c.focus_handle(&handle).await?;
+    let state = |c: &mut Checker| {
+        c.with(|gallery, _, cx| {
+            let area = gallery.area_tokens.read(cx);
+            let ids: Vec<u64> = area.tokens().map(|(_, token)| token.id).collect();
+            (area.text().to_string(), area.cursor(), ids, gallery.removed_tokens.clone())
+        })
+    };
+    let after = "look at ".len() + brindle_ui::TOKEN_CHAR.len_utf8();
+    c.with(move |gallery, _, cx| gallery.area_tokens.update(cx, |area, cx| area.select(after..after, cx)))?;
+    c.key("left").await?;
+    let (_, cursor, ids, _) = state(c)?;
+    ensure!(cursor == "look at ".len() && ids == [1, 2], "left from after the token went to {cursor}, with tokens {ids:?}");
+    c.key("right").await?;
+    c.key("backspace").await?;
+    let (text, cursor, ids, removed) = state(c)?;
+    ensure!(text.starts_with("look at  and compare it with "), "backspace over the token left {text:?}");
+    ensure!(cursor == "look at ".len(), "backspace over the token left the cursor at {cursor}");
+    ensure!(ids == [2] && removed == [1], "the area holds tokens {ids:?} and said {removed:?} went, not [2] and [1]");
+    // Back as it was.
+    c.with(|gallery, _, cx| {
+        gallery.area_tokens.update(cx, put_demo_tokens);
+    })?;
+    c.tick().await;
+    c.with(|gallery, _, _| gallery.removed_tokens.clear())?;
+    Ok(())
 }
 
 /// The text, cursor and line count of the Textarea page's area.
