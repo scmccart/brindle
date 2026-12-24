@@ -886,6 +886,14 @@ impl ChatModel {
         shots(files).find(|(own, _)| *own == index).map(|(_, shot)| shot)
     }
 
+    /// The newest picture of the conversation shown: its entry, and its place
+    /// there.
+    pub fn newest_image(&self) -> Option<(EntryId, usize)> {
+        let entry = self.shown_list().facts().pictures.newest()?;
+        let Some(Entry::Sent { files, .. }) = self.shown_held(entry) else { return None };
+        shots(files).next_back().map(|(index, _)| (entry, index))
+    }
+
     /// The place of picture `index` of entry `entry` among those of the
     /// conversation shown, from 1, and how many there are.
     fn image_place(&self, entry: EntryId, index: usize) -> (usize, usize) {

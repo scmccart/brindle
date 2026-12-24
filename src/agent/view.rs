@@ -4947,6 +4947,7 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::previous_subagent))
             .on_action(cx.listener(Self::stop_task_palette))
             .on_action(cx.listener(Self::sent_palette))
+            .on_action(cx.listener(Self::open_newest_picture))
             .on_action(cx.listener(Self::pause_goal))
             .on_action(cx.listener(Self::resume_goal))
             .on_action(cx.listener(Self::clear_goal))

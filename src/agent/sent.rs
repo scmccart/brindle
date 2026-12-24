@@ -602,7 +602,7 @@ mod tests {
         let dir = TempDir::new("sent-line");
         let files = [1, 2, 3].map(|id| kept(&dir.join(format!("{id}.png")), id, Some((600, 300))));
         let mut zone = zone_with(&dir, files.to_vec(), &mut cx);
-        let another = futures::executor::block_on(cx.update(|cx| DecodeLine::of(cx)).turn());
+        let another = futures::executor::block_on(cx.update(DecodeLine::of).turn());
         let bytes = png(600, 300);
         zone.agent.update(&mut cx, |agent, cx| agent.open_image(EntryId(2), 0, cx));
         for step in 0..3 {

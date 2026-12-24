@@ -5190,6 +5190,44 @@ fn a_sent_picture_opens_its_view_which_steps_and_closes() {
     assert_eq!(view(&mut f), None);
 }
 
+/// "From the keyboard": `Open Sent Image` opens the newest picture of the
+/// conversation shown, the arrows reach the others, and it is listed only
+/// while there is one. Escape gives focus back to the prompt, also when it
+/// was run a second time from the view.
+#[test]
+fn the_newest_sent_picture_opens_from_the_keyboard() {
+    const COMMAND: &str = "Open Sent Image";
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    let listed = |f: &mut FakeAgents| {
+        f.w.action("open_command_palette");
+        let rows = f.w.palette_labels();
+        f.w.keys("escape");
+        rows.iter().any(|row| row == COMMAND)
+    };
+    let view = |f: &mut FakeAgents| f.w.dump().lines().find(|line| line.starts_with("--- image-view")).map(str::to_string);
+    let mut text = kept_picture("/p/notes.txt", 9, 1, 1);
+    let crate::agent::transcript::SentState::There { copy: crate::agent::transcript::SentCopy::Kept { picture, .. }, .. } = &mut text.state else {
+        panic!("it is there")
+    };
+    *picture = None;
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![text.clone()]))]);
+    assert!(!listed(&mut f), "a file that is no picture");
+    f.w.action("agent_open_sent_image");
+    assert_eq!(view(&mut f), None);
+    let pictures = vec![kept_picture("/p/a.png", 1, 640, 480), kept_picture("/p/b.png", 2, 480, 640), text];
+    f.feed(0, &[added(3, sent_entry(pictures))]);
+    assert!(listed(&mut f));
+    f.w.action("agent_open_sent_image");
+    assert!(view(&mut f).is_some_and(|said| said.contains("entry=3 index=1 at=2 of=2")), "{}", f.w.dump());
+    f.w.keys("left");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=1 of=2")));
+    f.w.action("agent_open_sent_image");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=2 of=2")));
+    f.w.keys("escape");
+    assert_eq!((view(&mut f), f.w.focus()), (None, "agent stop=prompt".into()));
+}
+
 /// A permission request with one button, `Allow`.
 fn allow_request(title: &str) -> Entry {
     let allow = PermissionOption { id: "allow-once".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce, cut: false };

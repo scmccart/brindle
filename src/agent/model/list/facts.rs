@@ -87,11 +87,15 @@ impl Pictures {
         self.by_entry.range(id..).map(|(id, _)| *id).find(|own| *own > id)
     }
 
+    /// The newest entry that has one.
+    pub fn newest(&self) -> Option<EntryId> {
+        self.by_entry.keys().next_back().copied()
+    }
+
     /// Another value once a picture came or went, at either end or in a send
     /// that was still being looked at.
     pub fn mark(&self) -> (usize, Option<EntryId>, Option<EntryId>) {
-        let ends = (self.by_entry.keys().next(), self.by_entry.keys().next_back());
-        (self.all, ends.0.copied(), ends.1.copied())
+        (self.all, self.by_entry.keys().next().copied(), self.newest())
     }
 }
 

@@ -29,6 +29,7 @@ use brindle_ui::{
 };
 
 use super::{AgentView, FocusStops as _, hit_name, item_padding};
+use crate::actions::AgentOpenSentImage;
 use crate::agent::model::pictures::{Thumbnail as Progress, ViewGone};
 use crate::agent::model::sent::{ImageFactState, Looked, SentItem};
 use crate::agent::model::{Block, Direction, Which, more_lines_words, sent, size};
@@ -94,7 +95,11 @@ impl AgentView {
     /// A press on thumbnail `index` of entry `entry`: the view opens, focus
     /// going into it and back, on closing, to what had it.
     fn open_picture(&mut self, entry: EntryId, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let back = window.focused(cx);
+        // One that takes the place of another keeps what had focus before.
+        let back = match self.agent.read(cx).model().image() {
+            Some(_) => self.image.back.take(),
+            None => window.focused(cx),
+        };
         self.agent.update(cx, |agent, cx| agent.open_image(entry, index, cx));
         if self.agent.read(cx).model().image().is_some() {
             self.image.back = back;
@@ -102,6 +107,14 @@ impl AgentView {
             self.request_guard.view_is(ViewGone::Known);
         }
         cx.notify();
+    }
+
+    /// `agent_open_sent_image`, the keyboard's way to the pictures: the newest
+    /// one of the conversation shown opens, and the arrows reach the rest.
+    pub(super) fn open_newest_picture(&mut self, _: &AgentOpenSentImage, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((entry, index)) = self.agent.read(cx).model().newest_image() {
+            self.open_picture(entry, index, window, cx);
+        }
     }
 
     /// Previous or next: focus stays where it is, or goes to the panel when
