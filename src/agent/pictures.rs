@@ -33,7 +33,9 @@ use image::{DynamicImage, Frame, ImageDecoder, ImageError, Limits};
 use crate::agent::model::pictures::scaled;
 use crate::agent::transcript::{ImageType, MAX_PICTURE_PIXELS, Picture, image_size, image_type};
 
-/// The most memory a decoder takes, its output included.
+/// The most memory a decoder takes, its output included. Scaling that down
+/// happens after the decoder's own is gone, and takes at most 128 MiB more (4,096
+/// pixels each way, of 8 bytes).
 pub const MEMORY: u64 = 256 * 1024 * 1024;
 
 /// What of [`MEMORY`] a PNG's colour profile and other extra data may take.

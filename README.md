@@ -1143,11 +1143,17 @@ with its name, which takes its final size before it loads; a press on it
 opens the picture over the zone, scaled to fit and never enlarged, with its
 name and place among the conversation's pictures, previous and next buttons
 (the left and right arrows, `<` and `>`), Show in Folder, and a close button.
+From the keyboard, `Open Sent Image` in the command palette
+(`agent_open_sent_image` for a key of your own) opens the newest one. The
+tooltip of a thumbnail has the whole name and where the picture was sent from.
 Escape, the close button, or a press outside the picture closes it, with focus
 back where it was, and the other zones of a split stay usable. A permission
 request or a question that arrives while the picture is open closes it, so
-that the request isn't hidden, and no thumbnail opens it while one waits. A
-GIF or WebP shows its first frame.
+that the request isn't hidden, and for half a second the keys you were
+pressing for the picture do nothing, so that Escape doesn't stop the turn. A
+GIF or WebP shows its first frame. A picture that would take more than 256 MiB
+to draw, and a lossless WebP of more than about 340 KiB, which may, is an icon
+with its name, and Show in Folder still shows it.
 Every other file is a row, by its name and size, under a line saying how many;
 a press on a row of this machine's shows the file selected in its folder in
 your file manager, and never opens or runs it. From the keyboard, `Show Sent
@@ -1176,9 +1182,9 @@ the mark of a file from the internet, so opening it warns as such a file
 does. A name is made safe by one rule on every platform (a leading dot,
 characters Windows refuses, and trailing dots and spaces are replaced or
 removed, a name too long is cut), and one that Explorer reads by showing it
-(`desktop.ini`, and `.lnk`, `.url`, `.scf`, `.library-ms`,
-`.searchConnector-ms`, `.search-ms`, `.website`, `.theme`, and `.themepack`
-files) is saved with `.txt` added, which the row says (`saved as NAME`). On
+(`desktop.ini`, shortcuts and search connectors such as `.lnk`, `.url`, and
+`.searchConnector-ms`, themes, and other files of that kind) is saved with
+`.txt` added, which the row says (`saved as NAME`). On
 Linux `~/.brindle` is a hidden directory, which a program installed as a snap
 (Ubuntu's Firefox, for one) may not read: the file manager shows and selects
 the file, but copy it out first if such a program can't open it.

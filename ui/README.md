@@ -988,11 +988,13 @@ rule, not a convenience.
     wide) before it loads, so the tile never changes size: a waiting or
     loading tile shows a steady `Skeleton`, a failed one the `Image` icon,
     and the title says which in its accessible name (`thumbnail_name`:
-    `x, loading`, `x`, `x, can't be drawn`). `.on_press` asks the owner;
-    no focus.
+    `x, loading`, `x`, `x, can't be drawn`). `.tip` is its tooltip (a
+    `Tooltip::wide`) and its node's description: what the cut name leaves
+    out. `.on_press` asks the owner; no focus.
   - `ImageView` (`components/image_view.rs`, gap G45, a `Dialog`'s shape
     with the Carousel's buttons): a panel over the whole area of its
-    owner (an agent zone), a header with the file's name, `2 of 3` and a
+    owner (an agent zone), a header with the file's name (`.tip` its
+    tooltip, as the thumbnail's), `2 of 3` and a
     `Show in Folder` button and a close button, and under it the picture
     contained in the room left, with a round outline `previous` and `next`
     button each side (`ArrowLeft`, `ArrowRight`, disabled at an end, as
@@ -2073,7 +2075,8 @@ the additions listed for it.
   where shadcn's button never does (a permission request's long option),
   and `Button::cut`, whether it was cut at its last line.
 - `Tooltip::wide` (G43): a tooltip of a long text at a fixed width, its
-  text wrapped (a long option's whole text).
+  text wrapped (a long option's whole text, a sent picture's name and
+  path).
 - `CodeBlock::scroll_area` (G42): a long code in a Scroll Area under its
   header, which then says how much there is (a permission request's raw
   input, the user's decision of 2026-12-23).

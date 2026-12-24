@@ -38,7 +38,7 @@ use gpui::{
 use crate::a11y::Semantic as _;
 use crate::actions::{Dismiss, ImageNext, ImagePrevious};
 use crate::components::dialog::dialog_semantics;
-use crate::components::{Button, Progress, one_line};
+use crate::components::{Button, Progress, Tooltip, TooltipFor as _, one_line};
 use crate::icon::{Icon, IconElement};
 use crate::primitives::focus_visible::focus_from_pointer;
 use crate::primitives::hit_targets::HitTargetExt;
@@ -104,6 +104,7 @@ type Ask = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 pub struct ImageView {
     id: ElementId,
     name: SharedString,
+    tip: Option<SharedString>,
     place: Option<(usize, usize)>,
     state: ImageViewState,
     note: Option<(SharedString, bool)>,
@@ -123,6 +124,7 @@ impl ImageView {
         Self {
             id: id.into(),
             name: name.into(),
+            tip: None,
             place: None,
             state,
             note: None,
@@ -135,6 +137,12 @@ impl ImageView {
             on_close: None,
             targets: None,
         }
+    }
+
+    /// The tooltip of the name, which a narrow view cuts, as its thumbnail's.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
     }
 
     /// The image is the `at`th of `of`.
@@ -331,7 +339,15 @@ impl RenderOnce for ImageView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().debug_selector(|| "image-view-title".into()).min_w_0().truncate().child(one_line(self.name.clone())))
+                            .child(
+                                div()
+                                    .id("image-view-title")
+                                    .debug_selector(|| "image-view-title".into())
+                                    .min_w_0()
+                                    .truncate()
+                                    .when_some(self.tip, |d, tip| d.tooltip_with(move |_, _| Tooltip::new(tip.clone()).wide()))
+                                    .child(one_line(self.name.clone())),
+                            )
                             .children(place.clone().map(|place| {
                                 div().debug_selector(|| "image-view-place".into()).flex_none().text_color(t.muted_foreground).child(place)
                             })),

@@ -589,6 +589,24 @@ fn thumbnails_wrap_in_a_narrow_zone_and_none_is_cut_off() {
     }
 }
 
+/// A tile's tooltip has the picture's whole name and where it is.
+#[test]
+fn a_thumbnails_tooltip_says_where_the_picture_is() {
+    use crate::test_support::a11y::A11yTree;
+    use brindle_ui::a11y::Role;
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), added(2, sent(None, vec![picture(1)]))]);
+    let at = f.hit_or_panic("sent:2.0");
+    f.cx.simulate_mouse_move(at, None, Modifiers::none());
+    f.cx.executor().advance_clock(Duration::from_secs(1));
+    f.settle();
+    assert!(f.cx.debug_bounds("tooltip").is_some());
+    crate::test_support::a11y::activate(f.cx);
+    f.cx.update(|window, _| window.refresh());
+    let tree = A11yTree::read(f.cx);
+    assert_eq!(tree.find(Role::Button, "1.png, loading").description.as_deref(), Some("1.png\n/p/1.png"), "{}", tree.outline());
+}
+
 /// "Read without a scroll", for a conversation loaded again: its send is
 /// drawn while its files are still being looked at, and its picture is read
 /// once they were, with the same items in view as before.

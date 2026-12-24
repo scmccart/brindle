@@ -16,7 +16,9 @@
 //! `Attachment`'s does. It takes no focus and has no stop of its own: the
 //! owner says how the keyboard reaches it. Its node is a button named by the
 //! file's name and, until the picture shows, its state ([`thumbnail_name`]),
-//! so a person using assistive technology hears both.
+//! so a person using assistive technology hears both. What the tile has no
+//! room for, the whole name and where the file is, is its tooltip and its
+//! node's description ([`Thumbnail::tip`]).
 
 use gpui::{
     App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, ImageSource, RenderOnce, SharedString,
@@ -24,7 +26,7 @@ use gpui::{
 };
 
 use crate::a11y::{Role, Semantic as _, Semantics};
-use crate::components::{Skeleton, one_line};
+use crate::components::{Skeleton, Tooltip, TooltipFor as _, one_line};
 use crate::icon::{Icon, IconElement};
 use crate::theme::ActiveTheme;
 
@@ -75,8 +77,8 @@ pub fn thumbnail_name(title: &str, state: &ThumbnailState) -> SharedString {
 }
 
 /// A tile's node: a button named by [`thumbnail_name`].
-pub fn thumbnail_semantics(name: SharedString) -> Semantics {
-    Semantics::new(Role::Button).name(name)
+pub fn thumbnail_semantics(name: SharedString, tip: Option<SharedString>) -> Semantics {
+    Semantics::new(Role::Button).name(name).maybe_description(tip)
 }
 
 type OnPress = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -88,6 +90,7 @@ pub struct Thumbnail {
     title: SharedString,
     picture: (u32, u32),
     state: ThumbnailState,
+    tip: Option<SharedString>,
     on_press: Option<OnPress>,
 }
 
@@ -95,7 +98,14 @@ impl Thumbnail {
     /// A tile for the file `title`, whose picture is `width` by `height`
     /// pixels, showing `state`.
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, picture: (u32, u32), state: ThumbnailState) -> Self {
-        Self { id: id.into(), title: title.into(), picture, state, on_press: None }
+        Self { id: id.into(), title: title.into(), picture, state, tip: None, on_press: None }
+    }
+
+    /// The tile's tooltip, whole however long it is: what its name, which is
+    /// cut, leaves out.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
     }
 
     /// A press on the tile asks the owner.
@@ -109,7 +119,7 @@ impl RenderOnce for Thumbnail {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let muted = t.muted_foreground;
-        let semantics = thumbnail_semantics(thumbnail_name(&self.title, &self.state));
+        let semantics = thumbnail_semantics(thumbnail_name(&self.title, &self.state), self.tip.clone());
         let height = thumbnail_picture_height(self.picture.0, self.picture.1);
         let picture = match self.state {
             ThumbnailState::Shown(image) => gpui::img(image)
@@ -136,6 +146,7 @@ impl RenderOnce for Thumbnail {
             .border_1()
             .border_color(t.border)
             .text_size(rems(0.75))
+            .when_some(self.tip, |d, tip| d.tooltip_with(move |_, _| Tooltip::new(tip.clone()).wide()))
             .when_some(on_press, |d, on_press| {
                 d.cursor_pointer().on_click(move |event, window, cx| {
                     if event.standard_click() {
@@ -199,6 +210,7 @@ mod tests {
             let pressed = self.pressed.clone();
             div().w(px(400.)).child(
                 Thumbnail::new("tile", self.title, self.picture, self.state.clone())
+                    .tip(format!("{}\n/p/{}", self.title, self.title))
                     .on_press(move |_, _| pressed.set(pressed.get() + 1)),
             )
         }
@@ -280,6 +292,21 @@ mod tests {
         let at = cx.debug_bounds("thumbnail").expect("drawn").center();
         cx.simulate_click(at, Modifiers::none());
         assert_eq!(pressed.get(), 1);
+    }
+
+    /// The name the tile cuts and where the file is are its tooltip, whole.
+    #[test]
+    fn a_tiles_tooltip_says_what_the_tile_cuts() {
+        let mut app = test_support::app();
+        let (cx, _) = tile(&mut app, "a-name-longer-than-the-tile-is-wide.png", (640, 480), ThumbnailState::Loading);
+        let at = cx.debug_bounds("thumbnail").expect("drawn").center();
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let shown = cx.debug_bounds("tooltip").expect("the tooltip");
+        assert!(shown.size.width > TILE_WIDTH, "{shown:?}");
+        let semantics = thumbnail_semantics("a.png".into(), Some("a.png\n/p/a.png".into()));
+        assert_eq!(semantics, Semantics::new(Role::Button).name("a.png").description("a.png\n/p/a.png"));
     }
 
     /// A name holding line breaks is one line high and cut inside the tile.

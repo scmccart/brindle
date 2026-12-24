@@ -35,7 +35,8 @@ pub enum Place {
     /// On the machine Brindle runs on: a file's folder is on this computer.
     Here,
     /// On a remote: a file's folder isn't on this computer, so a row names
-    /// the host and the path there, and is no link.
+    /// the host and the path there, and leads to a download of the server's
+    /// copy.
     Remote {
         /// The endpoint, as the zone's other texts name it.
         host: String,
@@ -61,15 +62,42 @@ pub struct SentRow {
     pub under: Option<String>,
     /// Whether the file can't be shown (its row is in the error state).
     pub error: bool,
-    /// The real path to show in its folder when the row is pressed: only for
-    /// a file of this machine that is there and whose real path is plain.
+    /// The path a press on the row is for: the real one of a file of this
+    /// machine, when it is plain, or where the file was, when the server kept
+    /// a copy to download.
     pub show: Option<String>,
     /// The path in full, for the row's tooltip (on a remote with its host),
     /// or the download's once there is one.
     pub tip: String,
+    /// Where it was sent from, in full, whatever a press came to.
+    pub from: String,
+    /// What a press that showed it came to, where that isn't the file as it
+    /// was sent under its own name.
+    pub came_to: Option<String>,
     /// How a press on it goes, while it does and once it failed.
     pub showing: Option<RowShowing>,
 }
+
+impl SentRow {
+    /// A row that nobody pressed; what depends on its state follows.
+    fn new(index: usize, name: &str, from: String) -> Self {
+        let tip = from.clone();
+        Self { index, name: name.to_string(), description: None, under: None, error: false, show: None, tip, from, came_to: None, showing: None }
+    }
+
+    /// The tooltip of a picture, which has no line for any of it: its whole
+    /// name, where it was sent from, and what a press came to.
+    fn picture_tip(&self) -> String {
+        let came_to = match self.showing {
+            Some(RowShowing::Failed) => self.under.clone(),
+            Some(RowShowing::Downloading { .. }) | None => (self.tip != self.from).then(|| format!("{DOWNLOADED_TO} {}", self.tip)),
+        };
+        [Some(self.name.clone()), Some(self.from.clone()), came_to].into_iter().flatten().collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// What a picture's tooltip says before the path of its download.
+const DOWNLOADED_TO: &str = "downloaded to";
 
 /// How showing a file in its folder goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +120,8 @@ pub enum SentItem {
 pub struct Tile {
     pub index: usize,
     pub name: String,
+    /// Its tooltip: its whole name, which the tile cuts, and where it is.
+    pub tip: String,
     /// Its own width and height, from its header, so the tile has its size
     /// before the picture is here.
     pub size: (u32, u32),
@@ -103,6 +133,8 @@ pub struct Tile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageFacts {
     pub name: String,
+    /// The name's tooltip, as its tile's.
+    pub tip: String,
     pub at: usize,
     pub of: usize,
     pub state: ImageFactState,
@@ -154,14 +186,8 @@ pub fn rows(files: &SentFiles, place: &Place) -> Vec<SentRow> {
             .iter()
             .enumerate()
             .map(|(index, file)| SentRow {
-                index,
-                name: file.name.clone(),
                 description: Some(LOOKING.to_string()),
-                under: None,
-                error: false,
-                show: None,
-                tip: tip(place, &file.path),
-                showing: None,
+                ..SentRow::new(index, &file.name, tip(place, &file.path))
             })
             .collect(),
         SentFiles::Looked { files } => files
@@ -186,27 +212,11 @@ pub fn rows(files: &SentFiles, place: &Place) -> Vec<SentRow> {
                         Place::Here => None,
                         Place::Remote { .. } => Some(tip.clone()),
                     };
-                    SentRow {
-                        index,
-                        name: file.name.clone(),
-                        description: Some(crate::agent::model::size(original.bytes)),
-                        under,
-                        error: false,
-                        show,
-                        tip,
-                        showing: None,
-                    }
+                    SentRow { description: Some(crate::agent::model::size(original.bytes)), under, show, ..SentRow::new(index, &file.name, tip) }
                 }
-                SentState::NotShown { why } => SentRow {
-                    index,
-                    name: file.name.clone(),
-                    description: None,
-                    under: Some(why.words().to_string()),
-                    error: true,
-                    show: None,
-                    tip: tip(place, &file.path),
-                    showing: None,
-                },
+                SentState::NotShown { why } => {
+                    SentRow { under: Some(why.words().to_string()), error: true, ..SentRow::new(index, &file.name, tip(place, &file.path)) }
+                }
             })
             .collect(),
     }
@@ -618,7 +628,10 @@ impl ChatModel {
                     row.error = true;
                     row.showing = Some(RowShowing::Failed);
                 }
-                Some(Note::Changed) => row.under = Some(CHANGED.to_string()),
+                Some(Note::Changed) => {
+                    row.under = Some(CHANGED.to_string());
+                    row.came_to = row.under.clone();
+                }
                 Some(Note::Downloaded(path)) => {
                     row.tip = path.clone();
                     // A name that was changed, so that Explorer reads
@@ -627,6 +640,7 @@ impl ChatModel {
                     if saved != row.name {
                         let saved = format!("{SAVED_AS} {saved}");
                         row.under = Some(row.under.take().map_or(saved.clone(), |under| format!("{under} \u{b7} {saved}")));
+                        row.came_to = Some(saved);
                     }
                 }
                 None => {}
@@ -1007,10 +1021,10 @@ impl ChatModel {
         let note = match row.showing {
             Some(RowShowing::Failed) => row.under.clone().map(|why| (why, true)),
             Some(RowShowing::Downloading { .. }) => row.description.clone().map(|words| (words, false)),
-            None => row.under.clone().filter(|under| under.starts_with(CHANGED) || under.contains(SAVED_AS)).map(|words| (words, false)),
+            None => row.came_to.clone().map(|words| (words, false)),
         };
         let show = self.sent_at(which, entry, &row);
-        Some(ImageFacts { name: row.name, at: image.at, of: image.of, state, show, note })
+        Some(ImageFacts { tip: row.picture_tip(), name: row.name, at: image.at, of: image.of, state, show, note })
     }
 
     /// The items of sent-files entry `entry` of list `which`, in the order
@@ -1023,6 +1037,7 @@ impl ChatModel {
             .map(|row| match tiles.iter().find(|(own, _)| *own == row.index) {
                 Some((_, shot)) => SentItem::Picture(Tile {
                     index: row.index,
+                    tip: row.picture_tip(),
                     name: row.name,
                     size: (shot.picture.width(), shot.picture.height()),
                     thumbnail: self.thumbnail(&shot.copy),
@@ -1637,6 +1652,35 @@ mod tests {
                 None => assert!(!under.contains(SAVED_AS), "{under:?}"),
             }
         }
+    }
+
+    /// A picture has no line for where it is, so its tooltip, on the tile and
+    /// on the view's name, has its whole name, its path and its remote, and
+    /// then what a press came to: two files of one name can be told apart.
+    #[test]
+    fn a_pictures_tooltip_says_where_it_was_sent_from() {
+        let long = format!("{}.png", "chart".repeat(30));
+        let tips = |zone: &Zone, place: &Place| {
+            let Some(Entry::Sent { files, .. }) = zone.model.held(EntryId(2)) else { panic!("no send") };
+            let items = zone.model.sent_items(Which::Main, EntryId(2), files, place);
+            items.into_iter().map(|item| if let SentItem::Picture(tile) = item { tile.tip } else { panic!("a tile") }).collect::<Vec<_>>()
+        };
+        let sends = || vec![vec![kept("/home/u/a/chart.png", 1, NOW), kept(&format!("/home/u/b/{long}"), 2, NOW)]];
+        let mut zone = zone_of(sends());
+        assert_eq!(tips(&zone, &Place::Here), ["chart.png\n/home/u/a/chart.png".to_string(), format!("{long}\n/home/u/b/{long}")]);
+        let place = remote(Some("/home/u"));
+        assert_eq!(tips(&zone, &place)[0], "chart.png\nA8:~/a/chart.png");
+        assert!(zone.model.open_image(EntryId(2), 0));
+        assert_eq!(zone.model.image_facts(&place).map(|facts| facts.tip), Some(tips(&zone, &place)[0].clone()));
+
+        let at = pressed(&zone, &place, 2, 0);
+        zone.model.sent_failed(at.clone(), "no longer kept");
+        assert_eq!(tips(&zone, &place)[0], "chart.png\nA8:~/a/chart.png\nno longer kept");
+        zone.model.press_sent(at.clone(), &place, ShownBy::Row);
+        zone.model.sent_looked(&at, OriginalNow::Elsewhere, Ok(Some("/d/chart.png".into())), &place);
+        zone.model.sent_shown(&at, Ok(()));
+        assert_eq!(tips(&zone, &place)[0], "chart.png\nA8:~/a/chart.png\ndownloaded to /d/chart.png");
+        assert_eq!(zone.model.image_facts(&place).map(|facts| facts.note), Some(None), "it has its own name");
     }
 
     /// A send of pictures says `images`, any other `files`, and its

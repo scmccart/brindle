@@ -4,12 +4,13 @@
 //! with its name and size. Where a remote's file is, and why one isn't
 //! shown, may be long, so it is a muted line under the attachment.
 //!
-//! A row of a file on this machine leads somewhere: a press (or an assistive
-//! technology's click, which gpui turns into a press at the row's centre)
-//! shows the file selected in its folder, and nothing else. It never opens
-//! the file, runs it, or reads it. A row of a remote's file names the host
-//! and the path and isn't pressable, since its folder isn't on this computer.
-//! A file that can't be shown has the error state and says why.
+//! A press on a row (or an assistive technology's click, which gpui turns
+//! into a press at the row's centre) shows the file selected in its folder,
+//! and nothing else: a remote's file, whose row names the host and the path
+//! there, once the server's copy is downloaded. It never opens the file, runs
+//! it, or reads it. A file that can't be shown has the error state and says
+//! why. A picture is a thumbnail, which opens the image view, and what a row
+//! says under its name is its tooltip (OpenSpec change `agents-sent-files`).
 //!
 //! What the rows say is the model's ([`crate::agent::model::sent`]), what a
 //! press found included, and the press is the agent's
@@ -213,6 +214,7 @@ pub(super) fn image_view(this: &AgentView, cx: &mut Context<AgentView>) -> Optio
     let (previous, next, show, close) = (view.clone(), view.clone(), view.clone(), view);
     let part = |part| hit_name(AgentStop::ImageView(Some(part)));
     let mut image = ImageView::new("agent-image-view", facts.name, state)
+        .tip(facts.tip)
         .place(facts.at, facts.of)
         .ends(facts.at > 1, facts.at < facts.of)
         .focus(focus)
@@ -276,7 +278,7 @@ pub(super) fn element(
                 };
                 let view = view.clone();
                 let index = tile.index;
-                let thumbnail = Thumbnail::new(id("thumbnail", index), tile.name, tile.size, state).on_press(move |window, cx| {
+                let thumbnail = Thumbnail::new(id("thumbnail", index), tile.name, tile.size, state).tip(tile.tip).on_press(move |window, cx| {
                     view.update(cx, |view, cx| view.open_picture(entry, index, window, cx)).ok();
                 });
                 tiles.push(div().child(thumbnail).hit_target(hit_name(AgentHit::Sent(entry.0, index))).into_any_element());
