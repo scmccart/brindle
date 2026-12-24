@@ -1,6 +1,7 @@
 //! Whether closing a zone or a tab asks first (design.md decision 12): it
 //! asks only when an agent zone among them is busy, `working` or
-//! `blocked` by the status it shows. Every close path (Close Zone, the
+//! `blocked` by the status it shows, or with a prompt on its way, which no
+//! status shows. Every close path (Close Zone, the
 //! header's ×, its menu, `/exit` typed at an agent zone's prompt, Close Tab,
 //! the tab's ×, a middle click, the tab menu) goes through [`close_plan`]; quitting never does.
 //!
@@ -12,7 +13,7 @@ use crate::zone_tree::ZoneId;
 /// What makes an agent busy for closing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentBusy {
-    /// A turn is running (or the agent is starting).
+    /// A turn is running, the agent is starting, or a prompt is on its way.
     Working,
     /// A permission request waits for the user.
     Blocked,
@@ -53,7 +54,8 @@ pub enum Closing {
     Terminal(ZoneId),
     /// An agent zone, with its title (the agent's name, else its
     /// profile's) and whether it is busy (its model's `close_busy`:
-    /// [`AgentBusy::of`] its status, none while it logs in).
+    /// [`AgentBusy::of`] its status, none while it logs in, and busy with a
+    /// prompt on its way).
     Agent { zone: ZoneId, name: String, busy: Option<AgentBusy> },
 }
 

@@ -1584,6 +1584,44 @@ fn a_command_behind_a_prompt_runs_after_it() {
     assert_eq!((drained(&mut asks), drained(&mut updates)), (vec![AgentAsk::Close], vec![AgentUpdate::ClearDraft]));
 }
 
+/// A clear that goes ahead stops the uploads of a prompt on its way, so
+/// that prompt never reaches the new conversation; its attachment stays. One
+/// the server has already is the server's.
+#[test]
+fn a_clear_stops_the_uploads_of_a_prompt_first() {
+    use crate::agent::model::{Draft, ReplyError};
+    use brindle_remote_protocol::client::UploadKind;
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    zone.clears.set(true);
+    let mut asks = cx.events::<AgentAsk, _>(&zone.agent);
+    zone.feed(&[ready()]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| {
+        agent.attach_draft(Draft::text("out", "x\n"), "the output", cx);
+        assert!(agent.prompt("one", false, cx));
+        agent.prompt("/clear", false, cx);
+    });
+    assert_eq!(drained(&mut asks), [AgentAsk::ConfirmClear]);
+    assert_eq!(zone.take_calls(), [Call::Upload(UploadKind::Text, "out".into(), b"x\n".to_vec())], "it asks, and the upload goes on");
+    zone.agent.update(&mut cx, |agent, cx| agent.clear(cx));
+    zone.sink.reply(1, Err(ReplyError::Failed("upload 1 is incomplete".into())));
+    settle(&cx);
+    assert_eq!(zone.take_calls(), [Call::StopUpload(1), Call::Clear(None)], "never the prompt");
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().attachments().len(), 1));
+
+    // Handed to the server already.
+    let mut zone = Zone::new(None, &mut cx);
+    zone.clears.set(true);
+    zone.feed(&[ready()]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| {
+        assert!(agent.prompt("one", false, cx));
+        agent.clear(cx);
+    });
+    assert_eq!(zone.take_calls(), [Call::Prompt("one".into()), Call::Clear(None)]);
+}
+
 /// Escape, the stop button and `agent_cancel` stop the turn and forget the
 /// remembered enter with one press.
 #[test]

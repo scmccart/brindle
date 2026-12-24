@@ -90,8 +90,9 @@ fn did(ahead: Waits, command: &str, path: Path) -> Did {
     Did { asks: std::iter::from_fn(|| asks.try_recv().ok()).collect(), calls: f.calls(), draft: f.draft() }
 }
 
-/// As before the change wherever an enter reached the zone. Enter and
-/// ctrl-enter on a submitted input didn't, and do now.
+/// As before the change wherever an enter reached the zone, but for the
+/// question before `/clear`. Enter and ctrl-enter on a submitted input
+/// didn't reach it, and do now.
 #[test]
 fn a_command_alone_runs_at_once_on_every_path() {
     let sonnet = || Call::SetOption("model".into(), OptionValue::Choice { value: "sonnet".into() });
@@ -100,12 +101,9 @@ fn a_command_alone_runs_at_once_on_every_path() {
             let ran = |asks: Vec<AgentAsk>, calls: Vec<Call>| Did { asks, calls, draft: String::new() };
             assert_eq!(did(ahead, "/exit", path), ran(vec![AgentAsk::Close], vec![]), "{ahead:?} {path:?}");
             assert_eq!(did(ahead, "/model sonnet", path), ran(vec![], vec![sonnet()]), "{ahead:?} {path:?}");
-            // A starting agent is busy: the window asks first.
-            let clear = match ahead {
-                Waits::LaunchWhileStarting => ran(vec![AgentAsk::ConfirmClear], vec![]),
-                Waits::Launch | Waits::Replaced | Waits::ReplacedWhileUploading | Waits::Retry => ran(vec![], vec![Call::Clear(None)]),
-            };
-            assert_eq!(did(ahead, "/clear", path), clear, "{ahead:?} {path:?}");
+            // The prompt that waits would be stopped: the window asks first,
+            // as it does about `/exit`.
+            assert_eq!(did(ahead, "/clear", path), ran(vec![AgentAsk::ConfirmClear], vec![]), "{ahead:?} {path:?}");
             for refused in ["/exit now", "/model nope"] {
                 let kept = Did { asks: vec![], calls: vec![], draft: refused.into() };
                 assert_eq!(did(ahead, refused, path), kept, "{ahead:?} {path:?}");

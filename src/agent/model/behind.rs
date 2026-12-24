@@ -2,9 +2,11 @@
 //! change `agents-enter-while-sending`): what the input held then, kept
 //! behind the prompt ahead and judged as an enter once that one is taken.
 
+use crate::agent::transcript::AgentState;
+
 use super::ChatModel;
 use super::attach::{Attached, Outgoing};
-use super::phase::PromptStatus;
+use super::phase::{AgentPhase, PromptStatus, SessionLife};
 use super::prompt::{ALREADY_QUEUED, Early, Submit, Why};
 
 /// The remembered enter: a snapshot, so what is typed, pasted or attached
@@ -40,6 +42,29 @@ impl ChatModel {
 
     fn waits_for_answer(&self) -> bool {
         self.in_flight() || self.sending().is_some()
+    }
+
+    /// Whether a live agent's prompt waits for its answer, uploads included
+    /// and the link down or up: closing or clearing would stop it. Only the
+    /// question asked before those reads it, never the status shown.
+    pub(super) fn prompt_on_its_way(&self) -> bool {
+        match self.session.phase() {
+            AgentPhase::Live(AgentState::Starting { .. } | AgentState::Ready { .. }) => {
+                self.session.life() == SessionLife::Open && self.waits_for_answer()
+            }
+            AgentPhase::Connecting
+            | AgentPhase::NotStarted(_)
+            | AgentPhase::Lost { .. }
+            | AgentPhase::Broken { .. }
+            | AgentPhase::Live(
+                AgentState::Choosing { .. }
+                | AgentState::LoggingIn { .. }
+                | AgentState::LoginRequired { .. }
+                | AgentState::Failed { .. }
+                | AgentState::Exited { .. }
+                | AgentState::Lost { .. },
+            ) => false,
+        }
     }
 
     /// Whether the prompt an enter now would be behind was typed: its text
@@ -155,6 +180,7 @@ mod tests {
     use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
     use brindle_ui::TOKEN_CHAR;
 
+    use crate::agent::close::AgentBusy;
     use crate::agent::commands::ZoneRun;
     use crate::agent::transcript::{Event, LoginKind, LoginMethod, Slot};
 
@@ -261,8 +287,12 @@ mod tests {
         then_two(&mut zone);
         assert_eq!(zone.model.submit("two and three", false), Submit::Nothing(Why::AlreadyQueued));
         assert_eq!(zone.model.refusal(), Some(ALREADY_QUEUED), "as behind a held prompt");
+        // An empty slot doesn't take the line away while the enter waits.
+        zone.feed(&[queue(Slot::Empty)]);
+        assert_eq!(zone.model.refusal(), Some(ALREADY_QUEUED));
         zone.model.replied(1, Ok(()));
         assert_eq!(zone.model.release(), Some(Submit::Send("two".into())), "as it was at its enter");
+        assert_eq!(zone.model.refusal(), None);
     }
 
     /// The markers and the plain attachments are those of the enter, none
@@ -362,6 +392,47 @@ mod tests {
         zone.model.submit_rest("/exit", &[], false);
         zone.model.replied(1, Err("no".into()));
         assert_eq!(zone.model.release(), None, "it stays in the input");
+    }
+
+    /// A prompt that waits, uploads included, is asked about before a close
+    /// or a clear, until its answer; the status the zone shows, which its
+    /// dots and notices follow, doesn't change for it.
+    #[test]
+    fn a_prompt_on_its_way_is_asked_about_and_shows_no_status() {
+        let mut zone = Zone::ready();
+        assert_eq!(zone.model.close_busy(), None);
+        let shown = zone.model.shown_status();
+        zone.model.attach(Draft::text("a", "first")).unwrap();
+        zone.model.submit("one", false);
+        zone.model.start_send("one");
+        zone.model.uploading(1);
+        assert_eq!(zone.model.close_busy(), Some(AgentBusy::Working), "uploading");
+        zone.model.replied(1, Ok(()));
+        zone.model.sent(2, zone.model.sent_prompt("one", false));
+        assert_eq!(zone.model.close_busy(), Some(AgentBusy::Working), "submitted");
+        assert_eq!(zone.model.shown_status(), shown);
+        zone.model.replied(2, Ok(()));
+        assert_eq!(zone.model.close_busy(), None, "answered");
+
+        // One whose answer was lost waits for the replay.
+        let mut zone = sent_one();
+        zone.model.set_link(Link::Reconnecting);
+        zone.model.replied(1, Err(ReplyError::Unanswered("gone".into())));
+        assert_eq!(zone.model.close_busy(), Some(AgentBusy::Working));
+
+        // Never for an agent that is gone or needs a login.
+        type End = fn(&mut Zone);
+        let ends: [End; 4] = [
+            |zone| drop(zone.feed(&[login_required()])),
+            |zone| drop(zone.feed(&[agent_state(AgentState::Exited { code: Some(1), stderr: String::new() })])),
+            |zone| drop(zone.model.ended()),
+            |zone| drop(zone.model.lost("gone")),
+        ];
+        for end in ends {
+            let mut zone = sent_one();
+            end(&mut zone);
+            assert_eq!(zone.model.close_busy(), None);
+        }
     }
 
     /// The other prompts that can be ahead: a launch's, a predicted one, and

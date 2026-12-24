@@ -2192,7 +2192,8 @@ impl Agent {
     fn run_zone_command(&mut self, run: ZoneRun, cx: &mut Context<Self>) {
         match run {
             ZoneRun::Exit => cx.emit(AgentAsk::Close),
-            // A busy agent's work would stop: the window asks first.
+            // A busy agent's work would stop, or a prompt on its way: the
+            // window asks first.
             ZoneRun::Clear => match self.model.close_busy() {
                 None => self.clear(cx),
                 Some(_) => cx.emit(AgentAsk::ConfirmClear),
@@ -2206,8 +2207,11 @@ impl Agent {
     /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
     /// OpenSpec change `agents-clear-rename`), carrying the restart a new
     /// zone of the profile would run, should the agent refuse a second
-    /// conversation; a refusal goes to the window's notice line.
+    /// conversation; a refusal goes to the window's notice line. A prompt
+    /// still uploading is stopped first, as escape stops it, or it would go
+    /// to the new conversation; one the server has is the server's.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.stop_send(cx);
         let send = |this: &mut Self, restart: Option<AgentRestartRequest>, cx: &mut Context<Self>| {
             // Its steps show once the agent starts the new conversation; a
             // clear not sent or refused drops them.

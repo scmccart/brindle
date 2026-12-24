@@ -46,6 +46,48 @@ fn an_enter_before_the_answer_queues_its_prompt_at_the_answer() {
     real.stop();
 }
 
+/// `/clear`, confirmed, during a prompt's upload: the upload stops, and
+/// that prompt never reaches the new conversation, whose first prompt is
+/// the next one entered, with the attachment left in the row.
+#[test]
+fn a_clear_during_an_upload_leaves_the_new_conversation_without_its_prompt() {
+    let Some(mut real) = Real::new("behind-clear", None, None, |files| {
+        let mut steps = embedding(files);
+        steps.extend(["expect session/new".into(), r#"respond {"sessionId":"s2"}"#.into()]);
+        steps.extend(["expect session/prompt".into(), stop("end_turn")]);
+        steps
+    }) else {
+        return;
+    };
+    real.until(&["--- prompt status=ready"]);
+    real.answers.hold();
+    real.attach_output("echo a", "a-out");
+    real.cx.simulate_input("one");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&["--- prompt status=sending"]);
+    real.cx.simulate_keystrokes("ctrl-a");
+    real.cx.simulate_input("/clear");
+    let mut asks = real.cx.events::<crate::agent::AgentAsk, _>(&real.agent);
+    real.cx.simulate_keystrokes("enter");
+    assert_eq!(asks.try_recv().ok(), Some(crate::agent::AgentAsk::ConfirmClear));
+    // As the window's confirmation does.
+    real.agent.update(real.cx, |agent, cx| agent.clear(cx));
+    settle(real.cx);
+    real.answers.let_go();
+    let received = real.files.received();
+    real.until_that("the new conversation", |dump| {
+        dump.contains("--- prompt status=ready") && super::sessions::record(&received).iter().filter(|message| message["method"] == "session/new").count() == 2
+    });
+    assert_eq!(real.prompts_sent(), Vec::<String>::new());
+    real.cx.simulate_input("two");
+    real.cx.simulate_keystrokes("enter");
+    let dump = real.until(&["user attachments=1 \"two\"", ENDED]);
+    assert_eq!(entries(&dump).len(), 1, "{dump}");
+    let prompts = prompt_parts(&real.files.received());
+    assert_eq!(prompts.iter().map(|parts| embedded(parts)).collect::<Vec<_>>(), [["a-out"]], "one prompt, with what was left");
+    real.stop();
+}
+
 /// The spec's "Two prompts with uploads": entered while the first prompt's
 /// text uploads, the second goes after it with its own.
 #[test]

@@ -98,7 +98,7 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `src/tray/start.rs` | whether Brindle starts a tray (`start_plan`), the Windows copy's plan, directory and set-aside names, and which glyph a taskbar theme shows |
 | `src/agent/transcript.rs` | the app's one door to `brindle-transcript` (its re-exports), and the status a live or listed agent session's activity shows |
 | `src/agent/spawn.rs` | what an agent session's start asks for: its command, directory and environment, local or remote |
-| `src/agent/close.rs` | whether closing zones asks first (a working or blocked agent among them), and the question's words |
+| `src/agent/close.rs` | whether closing zones asks first (a working or blocked agent, or one with a prompt on its way, among them), and the question's words |
 | `src/server/agent.rs` | client-side agent session outcomes (`NotSent`, `ReplyError`, `StartFailure`), decoded sink payloads (`ConversationPage`, `AttachmentChunk`, `FoundFiles`), the protocol 4 gate (`agent_start`), and `SPAWN_AGENT`/`AGENT_RESTART` request structs (`Keeping`, `AgentSpawnRequest`, `AgentRestartRequest`) |
 | `src/server/client/endpoint_env.rs` | which environment a remote start runs in: the messages that start a program, the endpoint's environments from `RELAY_HOST`, the login shell's or the SSH session's for each start, the request's over it, and the fallback line's words |
 | `src/server/client/upload.rs` | a connection's uploads: one at a time, the others waiting their turn; an upload's begin, then its pieces one at a time as the writer takes each, then its end; what a stop and a lost link do |
