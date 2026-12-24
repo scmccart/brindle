@@ -392,7 +392,7 @@ mod tests {
             part,
             start: 0,
             last: true,
-            body: BlockBody::UserText { text: text.to_string().into(), shown: UserShown::Whole, attached: Vec::new() },
+            body: BlockBody::UserText { text: text.to_string().into(), shown: UserShown::Whole, attached: Vec::new(), chips: Vec::new() },
             inset: Inset::None,
         }
     }

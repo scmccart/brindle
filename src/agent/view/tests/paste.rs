@@ -1,0 +1,312 @@
+//! A large paste is attached with a marker in the prompt input's text
+//! (OpenSpec change `agents-prompt-paste-attachment`, tasks 5.1 to 5.3): the
+//! text goes to the server as an attachment placed where the marker stood;
+//! the marker and the attachment are one, whichever of them the person
+//! removes.
+
+use gpui::ClipboardItem;
+
+use super::*;
+use crate::agent::AttachNotice;
+use crate::agent::model::Draft;
+use crate::agent::test_support::agent;
+use crate::server::agent::ReplyError;
+use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
+
+/// `count` lines, each ending in a line break.
+fn lines_of(count: usize) -> String {
+    (1..=count).map(|n| format!("{n}\n")).collect()
+}
+
+fn paste(f: &mut Fixture, text: &str) {
+    f.cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    f.cx.dispatch_action(brindle_ui::TextInputPaste);
+    f.settle();
+}
+
+fn names(f: &mut Fixture) -> Vec<String> {
+    f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).attachments().iter().map(|item| item.name.to_string()).collect())
+}
+
+fn details(f: &mut Fixture) -> Vec<Option<String>> {
+    f.view.read_with(f.cx, |view, cx| {
+        view.prompt.read(cx).attachments().iter().map(|item| item.detail.as_ref().map(|detail| detail.to_string())).collect()
+    })
+}
+
+/// The labels of the input's tokens, each with its character's offset.
+fn tokens(f: &mut Fixture) -> Vec<(usize, String)> {
+    f.view.read_with(f.cx, |view, cx| {
+        view.prompt.read(cx).area().read(cx).tokens().map(|(at, token)| (at, token.label.to_string())).collect()
+    })
+}
+
+fn said(refused: &mut futures::channel::mpsc::UnboundedReceiver<AttachNotice>) -> Vec<String> {
+    std::iter::from_fn(|| refused.try_recv().ok()).map(|AttachNotice(text)| text).collect()
+}
+
+/// The token character as the input holds it.
+const TOKEN: char = brindle_ui::TOKEN_CHAR;
+
+/// Task 5.2: a 300-line paste after `why? ` leaves a marker and an
+/// attachment, the notice naming them; the same text pasted at once again
+/// goes in as text in the marker's place, the attachment gone.
+#[test]
+fn a_large_paste_is_attached_and_the_same_paste_again_inserts_it() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let mut notices = f.cx.events::<AttachNotice, _>(&f.zone.agent);
+    let big = lines_of(300);
+    f.cx.simulate_input("why? ");
+    paste(&mut f, &big);
+    assert_eq!(f.draft(), format!("why? {TOKEN}"));
+    assert_eq!(tokens(&mut f), [(5, "pasted text · 300 lines".to_string())]);
+    assert_eq!(names(&mut f), ["pasted text"]);
+    assert_eq!(details(&mut f), [Some("300 lines · 1.1 KiB".to_string())]);
+    assert_eq!(
+        said(&mut notices),
+        ["the pasted text (300 lines, 1.1 KiB) is attached as \"pasted text\"; paste again to insert it as text"]
+    );
+
+    paste(&mut f, &big);
+    assert_eq!(f.draft(), format!("why? {big}"), "inserted as text, in the marker's place");
+    assert!(tokens(&mut f).is_empty());
+    assert!(names(&mut f).is_empty(), "the attachment went with its marker");
+    assert!(said(&mut notices).is_empty());
+}
+
+/// Task 5.2: a key between the two pastes makes the second a new one; the
+/// attachments are numbered.
+#[test]
+fn a_key_between_two_pastes_makes_a_second_attachment() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let big = lines_of(300);
+    paste(&mut f, &big);
+    f.cx.simulate_keystrokes("x");
+    paste(&mut f, &big);
+    assert_eq!(f.draft(), format!("{TOKEN}x{TOKEN}"));
+    assert_eq!(names(&mut f), ["pasted text", "pasted text 2"]);
+    assert_eq!(tokens(&mut f).len(), 2);
+
+    // A paste of other text, then the first text again: nothing to undo.
+    paste(&mut f, "other");
+    paste(&mut f, &big);
+    assert_eq!(names(&mut f).len(), 3);
+}
+
+/// Task 5.2: backspace over the marker removes its attachment, and the
+/// remove mark of the attachment removes its marker.
+#[test]
+fn the_marker_and_its_attachment_are_removed_together() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let big = lines_of(300);
+    paste(&mut f, &big);
+    f.cx.simulate_keystrokes("x");
+    paste(&mut f, &big);
+    f.cx.simulate_keystrokes("backspace");
+    f.settle();
+    assert_eq!(f.draft(), format!("{TOKEN}x"), "the second marker went");
+    assert_eq!(names(&mut f), ["pasted text"], "with its attachment");
+
+    let key = f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().attachments()[0].key);
+    f.zone.agent.update(f.cx, |agent, cx| agent.remove_attachment(key, cx));
+    f.settle();
+    assert_eq!(f.draft(), "x", "the marker went with the attachment");
+    assert!(names(&mut f).is_empty());
+
+    // Clear Attachments takes the markers too.
+    paste(&mut f, &big);
+    f.cx.dispatch_action(crate::actions::AgentClearAttachments);
+    f.settle();
+    assert_eq!(f.draft(), "x");
+    assert!(tokens(&mut f).is_empty());
+}
+
+/// Task 5.2: a paste of 2 KiB goes in as text, as it always did.
+#[test]
+fn a_small_paste_goes_in_as_text() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let small = "x".repeat(2048);
+    paste(&mut f, &small);
+    assert_eq!((f.draft(), names(&mut f)), (small, Vec::<String>::new()));
+}
+
+/// Task 5.2: one past 5 MiB and a ninth attachment are refused on the notice
+/// line; nothing is attached and no marker is left.
+#[test]
+fn a_paste_that_cant_be_attached_is_refused_and_leaves_no_marker() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let mut notices = f.cx.events::<AttachNotice, _>(&f.zone.agent);
+    paste(&mut f, &"x".repeat(6 * 1024 * 1024));
+    assert_eq!(said(&mut notices), ["the pasted text is 6 MiB, and an attachment takes at most 5 MiB"]);
+    assert_eq!((f.draft(), names(&mut f)), (String::new(), Vec::<String>::new()));
+    for n in 0..8 {
+        f.zone.agent.update(f.cx, |agent, cx| agent.attach_draft(Draft::link(&format!("f{n}.rs")), "it", cx));
+    }
+    paste(&mut f, &lines_of(300));
+    assert_eq!(said(&mut notices), ["a prompt takes at most 8 attachments"]);
+    assert_eq!((f.draft(), names(&mut f).len(), tokens(&mut f).len()), (String::new(), 8, 0));
+}
+
+/// Task 5.2: a second paste that would pass the prompt's bound leaves the
+/// attachment, and the notice line says so.
+#[test]
+fn a_second_paste_past_the_prompt_bound_stays_attached() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let mut notices = f.cx.events::<AttachNotice, _>(&f.zone.agent);
+    // 300 short lines, and a prompt text that leaves them no room.
+    let big = lines_of(300);
+    let text = "a".repeat(crate::agent::transcript::MAX_PROMPT - 100);
+    f.view.update(f.cx, |view, cx| view.prompt.update(cx, |prompt, cx| prompt.set_text(&text, cx)));
+    paste(&mut f, &big);
+    assert_eq!(names(&mut f), ["pasted text"]);
+    said(&mut notices);
+    paste(&mut f, &big);
+    assert_eq!(names(&mut f), ["pasted text"], "it stays");
+    assert_eq!(tokens(&mut f).len(), 1);
+    assert_eq!(
+        said(&mut notices),
+        ["inserting \"pasted text\" would pass the 256 KiB a prompt's text takes, so it stays attached"]
+    );
+}
+
+/// A prompt of text around a marker goes to the server with the text split
+/// at the marker: the prompt's text has no marker character, and the
+/// attachment its place.
+#[test]
+fn a_prompt_with_a_marker_sends_the_attachment_where_it_stood() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.cx.simulate_input("look at ");
+    paste(&mut f, &lines_of(300));
+    f.cx.simulate_input(" and fix it");
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    let calls = f.calls();
+    let [Call::Upload(UploadKind::Text, name, bytes)] = &calls[..] else { panic!("an upload first: {calls:?}") };
+    assert_eq!((name.as_str(), bytes.len()), ("pasted text", lines_of(300).len()));
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    let calls = f.calls();
+    assert_eq!(
+        calls,
+        [Call::PromptWith("look at  and fix it".into(), vec![PromptAttachment::Upload { upload: 1, at: Some(8) }])]
+    );
+    // The prompt is on its way: the input holds it until the server takes it.
+    assert_eq!(f.draft(), format!("look at {TOKEN} and fix it"));
+    f.zone.sink.reply(2, Ok(()));
+    f.settle();
+    assert_eq!(f.draft(), "", "the prompt left, its marker with it");
+    assert!(tokens(&mut f).is_empty());
+    assert!(names(&mut f).is_empty());
+}
+
+/// A marker alone is a prompt: its text is empty and the attachment goes
+/// alone.
+#[test]
+fn a_marker_alone_is_sent_as_a_prompt_of_no_text() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    paste(&mut f, &lines_of(300));
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    assert_eq!(f.calls().last(), Some(&Call::PromptWith(String::new(), vec![PromptAttachment::Upload { upload: 1, at: Some(0) }])));
+}
+
+/// While the prompt is on its way: a marker the person deletes leaves the
+/// attachment in the prompt, which is taken whole; text typed since stays.
+#[test]
+fn a_marker_deleted_while_its_prompt_is_on_its_way_keeps_the_prompt_whole() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.cx.simulate_input("look ");
+    paste(&mut f, &lines_of(300));
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    f.calls();
+    f.cx.simulate_keystrokes("backspace");
+    f.settle();
+    assert!(tokens(&mut f).is_empty(), "the person deleted it");
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    let calls = f.calls();
+    assert_eq!(
+        calls,
+        [Call::PromptWith("look ".into(), vec![PromptAttachment::Upload { upload: 1, at: Some(5) }])],
+        "the prompt goes as the person sent it"
+    );
+    f.zone.sink.reply(2, Ok(()));
+    f.settle();
+    assert!(names(&mut f).is_empty(), "taken with its prompt");
+}
+
+/// A prompt the server refuses keeps its text, its marker and its
+/// attachment as they were.
+#[test]
+fn a_refused_prompt_keeps_its_marker_and_its_attachment() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.cx.simulate_input("look ");
+    paste(&mut f, &lines_of(300));
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    f.calls();
+    f.zone.sink.reply(2, Err(ReplyError::Failed("no".into())));
+    f.settle();
+    assert_eq!(f.draft(), format!("look {TOKEN}"));
+    assert_eq!(tokens(&mut f).len(), 1);
+    assert_eq!(names(&mut f), ["pasted text"]);
+    let _ = agent;
+}
+
+/// The cursor after `why` puts the marker there, the rest of the text after
+/// it.
+#[test]
+fn the_marker_goes_at_the_cursor_in_the_middle_of_the_text() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.cx.simulate_input("why?");
+    f.cx.simulate_keystrokes("left");
+    paste(&mut f, &lines_of(300));
+    assert_eq!(f.draft(), format!("why{TOKEN}?"));
+    assert_eq!(tokens(&mut f)[0].0, 3);
+}
+
+/// A pointer press in the zone between two pastes makes the second a new
+/// one, though it leaves the cursor where it was.
+#[test]
+fn a_pointer_press_between_two_pastes_makes_a_second_attachment() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let big = lines_of(300);
+    paste(&mut f, &big);
+    let at = f.hit_or_panic("prompt");
+    f.cx.simulate_click(at, gpui::Modifiers::none());
+    f.settle();
+    paste(&mut f, &big);
+    assert_eq!(names(&mut f), ["pasted text", "pasted text 2"]);
+}
+
+/// An input that takes no text takes no paste, large or small, and attaches
+/// nothing.
+#[test]
+fn a_read_only_input_takes_no_paste() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.view.update(f.cx, |view, cx| {
+        view.prompt.update(cx, |prompt, cx| prompt.set_status(brindle_ui::PromptStatus::Disabled, cx))
+    });
+    f.settle();
+    paste(&mut f, &lines_of(300));
+    paste(&mut f, "small");
+    assert_eq!((f.draft(), names(&mut f)), (String::new(), Vec::<String>::new()));
+}

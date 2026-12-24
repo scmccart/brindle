@@ -645,10 +645,27 @@ impl EditState {
         a.min(b)..a.max(b)
     }
 
-    /// Debug description for `--dump-screen-after`.
+    /// Debug description for `--dump-screen-after`: each inline token shows
+    /// as its label in double brackets (`[[pasted text · 300 lines]]`); the
+    /// cursor and selection are byte offsets in the text as held, a token's
+    /// character three bytes.
     pub fn describe(&self) -> String {
         let sel = self.selection();
-        format!("text={:?} cursor={} selection={}..{}", self.text, self.head, sel.start, sel.end)
+        let mut labels = self.tokens().map(|(_, token)| token.label.as_ref());
+        let mut shown = String::with_capacity(self.text.len());
+        for piece in self.text.split_inclusive(TOKEN_CHAR) {
+            match piece.strip_suffix(TOKEN_CHAR) {
+                Some(before) => {
+                    shown.push_str(before);
+                    match labels.next() {
+                        Some(label) => shown.push_str(&format!("[[{label}]]")),
+                        None => shown.push(TOKEN_CHAR),
+                    }
+                }
+                None => shown.push_str(piece),
+            }
+        }
+        format!("text={shown:?} cursor={} selection={}..{}", self.head, sel.start, sel.end)
     }
 }
 
@@ -2065,6 +2082,15 @@ mod tests {
         let mut s = EditState::new("split");
         s.move_to(4, false);
         assert_eq!(s.describe(), "text=\"split\" cursor=4 selection=4..4");
+    }
+
+    /// A token shows as its label in double brackets; the offsets stay the
+    /// text's.
+    #[test]
+    fn describe_names_each_token() {
+        let mut s = EditState::multiline("look at ");
+        s.insert_token(InlineToken { id: 1, label: "pasted text · 300 lines".into() });
+        assert_eq!(s.describe(), "text=\"look at [[pasted text · 300 lines]]\" cursor=11 selection=11..11");
     }
 
     /// b43 #2: the placeholder shows only for no text and no composition,

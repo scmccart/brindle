@@ -79,7 +79,7 @@ use crate::agent::model::{ALLOWED_BY_BRINDLE, ZoneSheet, CompactionTone, Inset, 
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
 use crate::agent::transcript::{Attachment, EntryId, GoalAction, HoldReason, NoticeLevel, PermissionKind, PermissionOutcome, Severity, ThreadId};
-use crate::agent::{Agent, AgentAsk, AgentUpdate, AttachRefused};
+use crate::agent::{Agent, AgentAsk, AgentUpdate, AttachNotice};
 use crate::directory_palette::directory_label;
 use crate::server::homes::home_of;
 use crate::settings::Settings;
@@ -384,7 +384,9 @@ pub fn attachment_items(
         .map(|Attached { key, draft }| {
             let (icon, picture) = match draft {
                 Draft::Link { .. } => (Icon::FileText, None),
-                Draft::Text { .. } => (Icon::Terminal, None),
+                // A pasted text reads as the file-text its marker is.
+                Draft::Text { marker: Some(_), .. } => (Icon::FileText, None),
+                Draft::Text { marker: None, .. } => (Icon::Terminal, None),
                 Draft::Image { bytes, .. } => (Icon::Image, picture(bytes)),
             };
             AttachmentItem {
@@ -449,8 +451,8 @@ impl Pictures {
     }
 }
 
-/// What the clipboard holds, for [`model::paste_plan`]: its text and its
-/// first image's bytes. GPUI's name for the image's format isn't kept: the
+/// What the clipboard holds, for [`model::paste_plan`]: its text, the text
+/// as the prompt input would insert it, and its first image's bytes. GPUI's name for the image's format isn't kept: the
 /// bytes decide (`agents-prompt-images`, decision 2).
 pub fn clipboard_of(item: Option<ClipboardItem>) -> model::Clipboard {
     let Some(item) = item else { return model::Clipboard::default() };
@@ -458,7 +460,9 @@ pub fn clipboard_of(item: Option<ClipboardItem>) -> model::Clipboard {
         gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
         gpui::ClipboardEntry::String(_) | gpui::ClipboardEntry::ExternalPaths(_) => None,
     });
-    model::Clipboard { text: item.text(), image }
+    let text = item.text();
+    let inline = text.as_deref().map(brindle_ui::text_input::many_lines).unwrap_or_default();
+    model::Clipboard { text, inline, image }
 }
 
 /// The draft key a remove mark's item key names.
@@ -619,9 +623,10 @@ fn list_edit(key: LineKey, text: &str, selection: Range<usize>) -> Option<LineEd
 /// A queued prompt's text as its row shows it, its attachments counted
 /// after it (`next · 2 attachments`).
 fn counted(text: &SharedString, attachments: usize) -> SharedString {
-    match model::attachment_count(attachments) {
-        Some(count) => format!("{text} · {count}").into(),
-        None => text.clone(),
+    match (model::attachment_count(attachments), text.is_empty()) {
+        (Some(count), true) => count.into(),
+        (Some(count), false) => format!("{text} · {count}").into(),
+        (None, _) => text.clone(),
     }
 }
 
@@ -894,6 +899,9 @@ pub struct AgentView {
     /// (OpenSpec change `agents-user-bubble-one-part`, decision 6).
     sheet_copy: FocusHandle,
     prompt: Entity<PromptInput>,
+    /// The paste that just attached its text, while nothing has come between
+    /// it and the next (`agents-prompt-paste-attachment`, decision 5).
+    last_paste: Option<model::LastPaste>,
     /// The first frame with an editable input was asked to stamp the
     /// start's `typable` time (`agents-fast-start`, decision 11).
     typable_asked: bool,
@@ -1242,6 +1250,16 @@ impl AgentView {
             focused_in(&git_focus, window, cx),
         ];
         subscriptions.extend([
+            // Nothing may come between two pastes for the second to insert
+            // the text: not a key but a paste, a press (the zone's capture
+            // listener), or the input losing focus (decision 5).
+            cx.on_focus_out(&prompt_focus, window, |this, _, _, _| this.last_paste = None),
+            cx.observe_keystrokes(|this, event, _, _| {
+                let paste = event.action.as_deref().is_some_and(|action| action.partial_eq(&TextInputPaste));
+                if model::ends_second_paste(event.keystroke.is_modifier_key(), paste) {
+                    this.last_paste = None;
+                }
+            }),
             cx.subscribe_in(&agent, window, |this, _, update: &AgentUpdate, _, cx| this.on_update(update, cx)),
             cx.observe_in(&agent, window, |this, _, window, cx| this.sync(window, cx)),
             // The continue offer reads the config's profiles: an edit can
@@ -1260,15 +1278,20 @@ impl AgentView {
                 let MenuEvent::Selected(key) = event;
                 this.choose_background(key, window, cx);
             }),
-            cx.subscribe(&area, |this, _, _: &TextAreaEvent, cx| {
+            cx.subscribe(&area, |this, _, event: &TextAreaEvent, cx| {
                 this.agent.update(cx, |agent, cx| agent.seen(cx));
+                // A token the person deleted takes its attachment with it.
+                if let TextAreaEvent::TokensRemoved(ids) = event {
+                    this.agent.update(cx, |agent, cx| agent.tokens_removed(ids, cx));
+                }
             }),
             // The completion list follows the text and the cursor (OpenSpec
             // change `agents-commands`): any change of the area's.
             cx.observe(&area, |this, area, cx| {
                 let area = area.read(cx);
                 let (text, cursor, composing) = (area.text().to_string(), area.cursor(), area.composing());
-                this.agent.update(cx, |agent, cx| agent.typed(&text, cursor, composing, cx));
+                let tokens: Vec<u64> = area.tokens().map(|(_, token)| token.id).collect();
+                this.agent.update(cx, |agent, cx| agent.typed_marked(&text, &tokens, cursor, composing, cx));
             }),
             // Before any action or text input takes it: a key meant for the
             // picture that a request just closed does nothing.
@@ -1319,6 +1342,7 @@ impl AgentView {
             sheet_stop: cx.focus_handle(),
             sheet_copy: cx.focus_handle(),
             prompt,
+            last_paste: None,
             typable_asked: false,
             messages: Vec::new(),
             permissions: Vec::new(),
@@ -2085,6 +2109,14 @@ impl AgentView {
             AgentUpdate::SetDraftAt(text, cursor) => {
                 self.prompt.update(cx, |prompt, cx| prompt.set_text_at(text, *cursor, cx));
             }
+            AgentUpdate::TakeTokens(ids) => {
+                let area = self.prompt.read(cx).area().clone();
+                area.update(cx, |area, cx| {
+                    for id in ids {
+                        area.remove_token(*id, cx);
+                    }
+                });
+            }
         }
     }
 
@@ -2774,9 +2806,16 @@ impl AgentView {
     /// Enter with the input's `text`: one that goes is taken out of the
     /// input once the server took it, whatever was typed around it by then.
     fn send(&mut self, text: &str, composing: bool, cx: &mut Context<Self>) {
-        if self.agent.update(cx, |agent, cx| agent.prompt(text, composing, cx)) {
+        let tokens = self.tokens(cx);
+        if self.agent.update(cx, |agent, cx| agent.prompt_marked(text, &tokens, composing, cx)) {
             self.prompt.update(cx, |prompt, cx| prompt.hand_over(cx));
         }
+    }
+
+    /// The ids of the prompt input's inline tokens, in the order of their
+    /// characters in its text.
+    fn tokens(&self, cx: &App) -> Vec<u64> {
+        self.prompt.read(cx).area().read(cx).tokens().map(|(_, token)| token.id).collect()
     }
 
     fn cancel(&mut self, _: &AgentCancel, _: &mut Window, cx: &mut Context<Self>) {
@@ -2900,16 +2939,58 @@ impl AgentView {
     }
 
     /// Paste in the prompt input, before the text area takes it (a capture
-    /// listener; OpenSpec change `agents-prompt-images`, decision 6): a
-    /// clipboard with text pastes it as before, through the text area; an
-    /// image alone is attached, and the text area never sees the paste.
+    /// listener; OpenSpec changes `agents-prompt-images`, decision 6, and
+    /// `agents-prompt-paste-attachment`, decisions 1 and 5): the same text
+    /// again right after one that was attached is inserted in its marker's
+    /// place; a large text is attached, with a marker at the cursor; an
+    /// image alone is attached; any other text pastes through the text area.
+    /// The text area never sees a paste that is taken here.
     fn paste(&mut self, _: &TextInputPaste, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.prompt.read(cx).area().read(cx).is_focused(window) {
+        let area = self.prompt.read(cx).area().clone();
+        if !area.read(cx).is_focused(window) {
             return;
         }
-        if let model::Paste::Image(draft) = model::paste_plan(clipboard_of(cx.read_from_clipboard()), false) {
-            cx.stop_propagation();
-            self.agent.update(cx, |agent, cx| agent.attach_draft(draft, model::PASTED_IMAGE, cx));
+        let clipboard = clipboard_of(cx.read_from_clipboard());
+        let (text, selection, revision, takes_text) = {
+            let area = area.read(cx);
+            (area.text().to_string(), area.selection(), area.revision(), !area.read_only())
+        };
+        let room = model::PasteRoom { text: &text, selection, takes_text };
+        let last = self.last_paste.take();
+        let drafts = self.agent.read(cx).model().drafts();
+        match model::second_paste(last.as_ref(), revision, &clipboard, &room, &drafts) {
+            model::SecondPaste::Inline { marker, text } => {
+                if self.agent.update(cx, |agent, cx| agent.inline_paste(marker, cx)) {
+                    cx.stop_propagation();
+                    area.update(cx, |area, cx| area.replace_token(marker.0, &text, cx));
+                    return;
+                }
+            }
+            model::SecondPaste::TooLong { name } => {
+                cx.stop_propagation();
+                self.agent.update(cx, |agent, cx| agent.stays_attached(&name, cx));
+                return;
+            }
+            model::SecondPaste::No => {}
+        }
+        match model::paste_plan(clipboard, false, &room) {
+            model::Paste::Attach { text, lines, why } => {
+                cx.stop_propagation();
+                let Some(pasted) = self.agent.update(cx, |agent, cx| agent.attach_paste(&text, lines, why, cx)) else { return };
+                let token = brindle_ui::InlineToken { id: pasted.marker.0, label: pasted.labels.marker.into() };
+                if area.update(cx, |area, cx| area.insert_token(token, cx)) {
+                    let revision = area.read(cx).revision();
+                    self.last_paste = Some(model::LastPaste { marker: pasted.marker, revision });
+                } else {
+                    // Not in the text, so not an attachment.
+                    self.agent.update(cx, |agent, cx| agent.tokens_removed(&[pasted.marker.0], cx));
+                }
+            }
+            model::Paste::Image(draft) => {
+                cx.stop_propagation();
+                self.agent.update(cx, |agent, cx| agent.attach_draft(draft, model::PASTED_IMAGE, cx));
+            }
+            model::Paste::Text(_) | model::Paste::Nothing | model::Paste::Refused(_) => {}
         }
     }
 
@@ -2920,17 +3001,19 @@ impl AgentView {
     }
 
     fn paste_image_now(&mut self, cx: &mut Context<Self>) {
-        match model::paste_plan(clipboard_of(cx.read_from_clipboard()), true) {
+        let room = model::PasteRoom { text: "", selection: 0..0, takes_text: false };
+        match model::paste_plan(clipboard_of(cx.read_from_clipboard()), true, &room) {
             model::Paste::Image(draft) => {
                 self.agent.update(cx, |agent, cx| agent.attach_draft(draft, model::PASTED_IMAGE, cx));
             }
-            model::Paste::Refused(why) => self.agent.update(cx, |_, cx| cx.emit(AttachRefused(why.text()))),
-            model::Paste::Text(_) | model::Paste::Nothing => {}
+            model::Paste::Refused(why) => self.agent.update(cx, |_, cx| cx.emit(AttachNotice(why.text()))),
+            model::Paste::Text(_) | model::Paste::Attach { .. } | model::Paste::Nothing => {}
         }
     }
 
     fn copy_queued(&mut self, _: &CopyQueuedPrompt, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.agent.read(cx).model().queued_text().map(str::to_string) {
+        // A prompt of an attachment alone has no text to copy.
+        if let Some(text) = self.agent.read(cx).model().queued_text().filter(|text| !text.is_empty()).map(str::to_string) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -4280,7 +4363,7 @@ fn block_element(
         // (`agents-chat-selection`), then, when it was trimmed, how many
         // lines are left and the button for the whole of it, then its
         // attachments' rows.
-        BlockBody::UserText { text, shown, attached } => {
+        BlockBody::UserText { text, shown, attached, chips: _ } => {
             let content = SelectableText::new(id("user-text"), 0, text.clone())
                 .selected(selecting.first())
                 .on_press(selecting.on_press(&view, entry, part))
@@ -4919,6 +5002,7 @@ impl Render for AgentView {
             // press and leave the keyboard in no stop.
             // A press that no text took clears the conversation's selection
             // (`agents-chat-selection`, decision 10).
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.last_paste = None))
             .on_any_mouse_down({
                 let view = cx.weak_entity();
                 move |_, window, cx| {

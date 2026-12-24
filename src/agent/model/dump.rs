@@ -852,23 +852,26 @@ impl ChatModel {
         let mut out = String::new();
         for (index, attachment) in attachments.iter().enumerate() {
             out.push_str(&format!("--- attached entry={id} index={index} "));
+            // Where it stands in the message's text, when it has a place
+            // (`agents-prompt-paste-attachment`, decision 7).
+            let at = attachment.at().map_or(String::new(), |at| format!(" at={at}"));
             match attachment {
                 Attachment::Text { id: kept, name, bytes, .. } => {
                     let state = self.row_state(id, index);
-                    out.push_str(&format!("kind=text id={} name={name:?} bytes={bytes} state={}", kept.0, state.name()));
+                    out.push_str(&format!("kind=text id={} name={name:?} bytes={bytes}{at} state={}", kept.0, state.name()));
                     attached_state(&mut out, state);
                 }
                 Attachment::Image { id: kept, name, kind, bytes, .. } => {
                     let state = self.row_state(id, index);
                     out.push_str(&format!(
-                        "kind=image id={} type={} name={name:?} bytes={bytes} state={}",
+                        "kind=image id={} type={} name={name:?} bytes={bytes}{at} state={}",
                         kept.0,
                         kind.name(),
                         state.name()
                     ));
                     attached_state(&mut out, state);
                 }
-                Attachment::Link { path, name, .. } => out.push_str(&format!("kind=link path={path:?} name={name:?}")),
+                Attachment::Link { path, name, .. } => out.push_str(&format!("kind=link path={path:?} name={name:?}{at}")),
             }
             out.push('\n');
         }
@@ -953,12 +956,22 @@ impl ChatModel {
     /// holding its text.
     fn draft_lines(&self) -> String {
         let mut out = String::new();
+        let places = self.marked_places();
         for (index, draft) in self.drafts().iter().enumerate() {
             match draft {
-                Draft::Text { name, text } => out.push_str(&format!(
-                    "--- draft index={index} kind=text name={name:?} bytes={} {text:?}\n",
-                    text.len()
-                )),
+                // A pasted text says its lines, and a marked one where its
+                // token stands in the text the prompt sends
+                // (`agents-prompt-paste-attachment`, decision 3).
+                Draft::Text { name, text, lines, marker } => {
+                    let lines = lines.map_or(String::new(), |lines| format!(" lines={lines}"));
+                    let at = marker
+                        .and_then(|marker| places.iter().find(|mark| mark.marker == marker))
+                        .map_or(String::new(), |mark| format!(" at={}", mark.at));
+                    out.push_str(&format!(
+                        "--- draft index={index} kind=text name={name:?} bytes={}{lines}{at} {text:?}\n",
+                        text.len()
+                    ));
+                }
                 Draft::Link { path, name } => {
                     out.push_str(&format!("--- draft index={index} kind=link path={path:?} name={name:?}\n"));
                 }
@@ -2235,6 +2248,28 @@ mod tests {
         let sending = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(sending.ends_with("--- prompt status=sending sent=1024 total=2150\n"), "{sending}");
         assert!(line(&zone).contains("--- prompt status=sending sent=1024 total=2150\n"));
+    }
+
+    /// `agents-prompt-paste-attachment` 4.5: a pasted text's `--- draft`
+    /// line says its lines and where its marker stands in the input's text,
+    /// and a sent message's `--- attached` line where its attachment stands.
+    #[test]
+    fn the_dump_shows_where_a_pasted_text_stands() {
+        use crate::agent::transcript::{Attachment, AttachmentId};
+        let mut zone = Zone::ready();
+        let marker = zone.model.attach_paste("one\ntwo\n", 2).unwrap().marker;
+        zone.model.attach(Draft::text("out", "x")).unwrap();
+        zone.model.typed_marked(&format!("look at {} now", brindle_ui::TOKEN_CHAR), &[marker.0], 8, false);
+        let dump = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- draft index=0 kind=text name=\"pasted text\" bytes=8 lines=2 at=8 \"one\\ntwo\\n\"\n"), "{dump}");
+        assert!(dump.contains("--- draft index=1 kind=text name=\"out\" bytes=1 \"x\"\n"), "{dump}");
+
+        let kept = Attachment::Text { id: AttachmentId(4), name: "pasted text".into(), bytes: 8, at: Some(8) };
+        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at: Some(0) };
+        zone.feed(&[added(1, user_with("look at  now", vec![kept, link]))]);
+        let dump = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- attached entry=1 index=0 kind=text id=4 name=\"pasted text\" bytes=8 at=8 state=closed\n"), "{dump}");
+        assert!(dump.contains("--- attached entry=1 index=1 kind=link path=\"src/a.rs\" name=\"a.rs\" at=0\n"), "{dump}");
     }
 
     /// `agents-session-info` decision 9: the usage line after the option

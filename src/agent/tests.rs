@@ -1469,7 +1469,7 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
     use gpui::TestAppContext;
     let mut cx = app();
     let mut zone = Zone::new(None, &mut cx);
-    let mut refused = cx.events::<AttachRefused, _>(&zone.agent);
+    let mut refused = cx.events::<AttachNotice, _>(&zone.agent);
     zone.feed(&[ready()]);
     settle(&cx);
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -1535,7 +1535,7 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
         assert!(!agent.attach_draft(Draft::link("ninth"), "ninth", cx));
     });
     settle(&cx);
-    assert_eq!(drained(&mut refused), [AttachRefused("a prompt takes at most 8 attachments".into())]);
+    assert_eq!(drained(&mut refused), [AttachNotice("a prompt takes at most 8 attachments".into())]);
 }
 
 /// `agents-file-mentions` 4.4: typing an `@` word sends a search, its

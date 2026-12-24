@@ -6,6 +6,7 @@ use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{AgentState, Slot};
 use brindle_remote_protocol::client::OptionValue;
 
+use super::attach::{Mark, Outgoing, outgoing};
 use super::{ChatModel, SessionHandle};
 use super::phase::{AgentPhase, DisabledWhy, Link, PromptStatus, SessionLife};
 use super::queue::NEEDS_LOGIN;
@@ -286,6 +287,18 @@ impl ChatModel {
     /// server queues it); while a turn runs with the slot taken it keeps
     /// the text with the reason; with no turn, a held prompt doesn't block.
     pub fn submit(&mut self, draft: &str, composing: bool) -> Submit {
+        self.submit_marked(draft, &[], composing)
+    }
+
+    /// [`ChatModel::submit`] with the input's inline tokens (OpenSpec change
+    /// `agents-prompt-paste-attachment`, decision 3): `draft` holds a token
+    /// character in each one's place and `tokens` are their ids in order.
+    /// The prompt is the text with them taken out, and each marked
+    /// attachment goes at the place its token stood. A token alone is a
+    /// prompt: its text is empty and its attachment goes alone.
+    pub fn submit_marked(&mut self, draft: &str, tokens: &[u64], composing: bool) -> Submit {
+        let Outgoing { text: draft, marks } = outgoing(draft, tokens);
+        let draft = draft.as_str();
         // An option command is Brindle's (OpenSpec change `agents-commands`,
         // decision 6): carried out during a turn too, never queued.
         if !composing && let Some(local) = self.local(draft) {
@@ -316,7 +329,7 @@ impl ChatModel {
                 }
             };
         }
-        let why = self.prompt_refusal(draft, composing);
+        let why = self.prompt_refusal(draft, !marks.is_empty(), composing);
         match why {
             Some(why) => {
                 if why == Why::AlreadyQueued {
@@ -326,8 +339,11 @@ impl ChatModel {
             }
             None => {
                 self.refusal = None;
-                // A command goes without the whitespace typed before it.
+                // A command goes without the whitespace typed before it,
+                // and what the places are counted from goes with it.
                 let text = commands::command_text(draft).unwrap_or(draft).to_string();
+                let cut = draft.len() - text.len();
+                self.outbox.set_places(marks.iter().map(|mark| Mark { at: mark.at.saturating_sub(cut), ..*mark }).collect());
                 if self.prompt_status() == PromptStatus::Starting && self.session.handle() == SessionHandle::Starting {
                     self.early = Early::Typed(text);
                     return Submit::Held;
@@ -348,7 +364,7 @@ impl ChatModel {
     /// (OpenSpec change `agents-clear-rename`, decision 7).
     fn zone_submit(&mut self, run: ZoneRun, draft: &str) -> Submit {
         let forwarded = matches!(run, ZoneRun::Rename(Some(_))) && self.zone_offers().rename == Some(RenameRoute::AgentCommand);
-        let why = if forwarded { self.prompt_refusal(draft, false) } else { None };
+        let why = if forwarded { self.prompt_refusal(draft, false, false) } else { None };
         match why {
             Some(why) => {
                 if why == Why::AlreadyQueued {
@@ -363,11 +379,12 @@ impl ChatModel {
         }
     }
 
-    /// Why prompt `draft` can't be sent now, if it can't.
-    fn prompt_refusal(&self, draft: &str, composing: bool) -> Option<Why> {
+    /// Why prompt `draft` can't be sent now, if it can't. A prompt of no
+    /// text is blank unless it `marked`: holds an attachment's token.
+    fn prompt_refusal(&self, draft: &str, marked: bool, composing: bool) -> Option<Why> {
         if composing {
             Some(Why::Composing)
-        } else if draft.trim().is_empty() {
+        } else if draft.trim().is_empty() && !marked {
             Some(Why::Blank)
         } else {
             match self.prompt_status() {
@@ -593,6 +610,30 @@ mod tests {
         assert_eq!(zone.model.submit("again", false), Submit::Nothing(Why::AlreadyQueued));
         zone.feed(&[queue(Slot::Empty), ready()]);
         assert_eq!(zone.model.submit("again", false), Submit::Send("again".into()));
+    }
+
+    /// `agents-prompt-paste-attachment`: a draft of one token alone is a
+    /// prompt of no text, on each path a prompt takes: held until the
+    /// session runs, sent at once, and sent while a turn runs.
+    #[test]
+    fn a_token_alone_is_sent_held_and_queued() {
+        use super::super::attach::SendStep;
+        let token = brindle_ui::TOKEN_CHAR.to_string();
+        let mut zone = Zone::starting(None);
+        zone.model.attach_paste("pasted\n", 1).unwrap();
+        assert_eq!(zone.model.submit_marked(&token, &[1], false), Submit::Held, "held, its text empty");
+        assert_eq!(zone.model.submit_marked(&token, &[1], false), Submit::Nothing(Why::AlreadyQueued));
+        zone.feed(&[agent_state(AgentState::starting())]);
+        assert_eq!(zone.model.session_running().first, Some(First::SendTyped(String::new())));
+        assert!(matches!(zone.model.start_send(""), SendStep::Upload(_)), "the attachment goes alone");
+
+        // During a turn it is queued, as any prompt is.
+        let mut zone = Zone::ready();
+        zone.feed(&[turn(TurnState::Working)]);
+        zone.model.attach_paste("pasted\n", 1).unwrap();
+        assert_eq!(zone.model.submit_marked(&token, &[1], false), Submit::Send(String::new()));
+        // And what is no more than white space still isn't one.
+        assert_eq!(zone.model.submit_marked(" \n", &[], false), Submit::Nothing(Why::Blank));
     }
 
     /// Decision 6: a typed prompt refused by an older core's NotReady is held

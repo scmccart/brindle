@@ -18,7 +18,9 @@ use crate::agent::transcript::{
     PermissionKind, PermissionOption, PermissionOutcome, SentFiles, Severity, ThreadId, ToolKind, ToolStatus,
 };
 
-use super::super::attach::AttachedState;
+use brindle_ui::TOKEN_CHAR;
+
+use super::super::attach::{AttachedState, placed_label};
 use super::super::failure::{ShownAction, shown_actions};
 use super::facts::Rows;
 use super::{ChatList, Context};
@@ -49,8 +51,11 @@ pub enum BlockBody {
     /// sent, `text` what the bubble shows of its text (all of it, or up to
     /// where `shown` says it was cut, [`user_trim`]), and `attached` its
     /// attachments' rows under the text, in order (OpenSpec change
-    /// `agents-prompt-context`, decision 9).
-    UserText { text: SharedString, shown: UserShown, attached: Vec<AttachedRow> },
+    /// `agents-prompt-context`, decision 9). An attachment with a place in
+    /// the text is a chip there instead (`agents-prompt-paste-attachment`,
+    /// decision 7): `text` holds a [`TOKEN_CHAR`] at its place, and `chips`
+    /// the attachments, in the order of those characters; it is no row.
+    UserText { text: SharedString, shown: UserShown, attached: Vec<AttachedRow>, chips: Vec<PlacedChip> },
     /// One top-level Markdown block of an agent message, or a run of a long
     /// table's rows or list's items that `continues` the part before it
     /// (OpenSpec change `agents-markdown-long-blocks`, decision 4).
@@ -156,6 +161,15 @@ pub struct AttachedRow {
     pub index: usize,
     pub attachment: Attachment,
     pub state: AttachedState,
+}
+
+/// A user message's attachment that stands in its text (OpenSpec change
+/// `agents-prompt-paste-attachment`, decision 7): which of its attachments,
+/// and the chip's words ([`placed_label`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedChip {
+    pub index: usize,
+    pub label: SharedString,
 }
 
 /// How much of a user message its bubble shows (OpenSpec change
@@ -530,9 +544,11 @@ pub(super) fn user_block(id: EntryId, text: &str, attachments: &[Attachment], ro
         // A cut at a line break shows no blank line after its last line.
         UserShown::Trimmed { end, .. } => text[..end].strip_suffix('\n').unwrap_or(&text[..end]),
     };
+    let (drawn, chips) = place_chips(kept, attachments);
     let attached = attachments
         .iter()
         .enumerate()
+        .filter(|(index, _)| !chips.iter().any(|chip| chip.index == *index))
         .map(|(index, attachment)| AttachedRow {
             index,
             attachment: attachment.clone(),
@@ -544,9 +560,44 @@ pub(super) fn user_block(id: EntryId, text: &str, attachments: &[Attachment], ro
         part: 0,
         start: 0,
         last: true,
-        body: BlockBody::UserText { text: kept.to_string().into(), shown, attached },
+        body: BlockBody::UserText { text: drawn, shown, attached, chips },
         inset: Inset::None,
     }
+}
+
+/// `text`, the part of a user message its bubble shows, with a
+/// [`TOKEN_CHAR`] at the place of each attachment that has one in it, and
+/// those attachments as chips in the order of their characters (by place,
+/// then by position in the list). An attachment whose place the text doesn't
+/// reach (cut by the trim, or past it) has no chip, and stays a row. Text
+/// that holds a token character of its own, which a chip would take for its
+/// own, shows U+FFFD there when there are chips.
+pub fn place_chips(text: &str, attachments: &[Attachment]) -> (SharedString, Vec<PlacedChip>) {
+    let mut placed: Vec<(usize, usize)> = attachments
+        .iter()
+        .enumerate()
+        .filter_map(|(index, attachment)| {
+            let at = usize::try_from(attachment.at()?).ok()?;
+            (at <= text.len() && text.is_char_boundary(at)).then_some((at, index))
+        })
+        .collect();
+    if placed.is_empty() {
+        return (text.to_string().into(), Vec::new());
+    }
+    placed.sort();
+    let mut drawn = String::with_capacity(text.len() + placed.len() * TOKEN_CHAR.len_utf8());
+    let mut from = 0;
+    for (at, _) in &placed {
+        drawn.push_str(&text[from..*at].replace(TOKEN_CHAR, "\u{FFFD}"));
+        drawn.push(TOKEN_CHAR);
+        from = *at;
+    }
+    drawn.push_str(&text[from..].replace(TOKEN_CHAR, "\u{FFFD}"));
+    let chips = placed
+        .into_iter()
+        .map(|(_, index)| PlacedChip { index, label: placed_label(&attachments[index]).into() })
+        .collect();
+    (drawn.into(), chips)
 }
 
 /// The block that stands for user message `id`'s whole text in the zone's
@@ -561,7 +612,7 @@ pub(super) fn sheet_block(whole: Option<&(EntryId, SharedString)>, id: EntryId) 
         part: 0,
         start: 0,
         last: true,
-        body: BlockBody::UserText { text: text.clone(), shown: UserShown::Whole, attached: Vec::new() },
+        body: BlockBody::UserText { text: text.clone(), shown: UserShown::Whole, attached: Vec::new(), chips: Vec::new() },
         inset: Inset::None,
     })
 }
@@ -1561,7 +1612,7 @@ mod tests {
     /// The text and cut of the one block user message `text` is drawn as.
     fn user_shown(text: &str) -> (String, UserShown) {
         let blocks = drawn(EntryId(1), &user(text), false);
-        let [Block { part: 0, start: 0, last: true, body: BlockBody::UserText { text, shown, attached }, .. }] = blocks.as_slice()
+        let [Block { part: 0, start: 0, last: true, body: BlockBody::UserText { text, shown, attached, .. }, .. }] = blocks.as_slice()
         else {
             panic!("one block: {blocks:?}")
         };
@@ -1632,6 +1683,54 @@ mod tests {
         let lead = format!("\n{}", "x".repeat(20 * 1024));
         let UserShown::Trimmed { end, .. } = user_trim(&lead) else { panic!("cut") };
         assert_eq!(end, USER_TRIM_BYTES);
+    }
+
+    /// `agents-prompt-paste-attachment` decision 7: a placed attachment is a
+    /// chip in the text, at its place, in the order of the places; one with
+    /// no place, or a place the text doesn't reach, stays a row under it.
+    #[test]
+    fn a_placed_attachment_is_a_chip_in_the_text_and_no_row() {
+        use crate::agent::transcript::AttachmentId;
+        let kept = |id: u64, name: &str, at: Option<u64>| Attachment::Text { id: AttachmentId(id), name: name.into(), bytes: 21 * 1024, at };
+        let link = |at: Option<u64>| Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into(), at };
+        let attachments = [kept(1, "pasted text", Some(8)), link(None), kept(2, "pasted text 2", Some(0)), link(Some(99))];
+        let block = user_block(EntryId(1), "look at  and fix it", &attachments, &[]);
+        let BlockBody::UserText { text, attached, chips, .. } = &block.body else { panic!("a user text") };
+        assert_eq!(text.as_ref(), format!("{TOKEN_CHAR}look at {TOKEN_CHAR} and fix it"));
+        let labels: Vec<_> = chips.iter().map(|chip| (chip.index, chip.label.as_ref())).collect();
+        assert_eq!(labels, [(2, "pasted text 2 · 21 KiB"), (0, "pasted text · 21 KiB")]);
+        let rows: Vec<_> = attached.iter().map(|row| row.index).collect();
+        assert_eq!(rows, [1, 3], "no place, and past the text");
+
+        // Unplaced messages are as they were; a token character typed in
+        // the text isn't taken for a chip.
+        let plain = user_block(EntryId(1), "hi", &[link(None)], &[]);
+        let BlockBody::UserText { text, chips, attached, .. } = &plain.body else { panic!("a user text") };
+        assert_eq!((text.as_ref(), chips.len(), attached.len()), ("hi", 0, 1));
+        let stray = user_block(EntryId(1), &format!("a{TOKEN_CHAR}b"), &[kept(1, "n", Some(1))], &[]);
+        let BlockBody::UserText { text, .. } = &stray.body else { panic!("a user text") };
+        assert_eq!(text.as_ref(), format!("a{TOKEN_CHAR}\u{fffd}b"));
+
+        // Only a chip: an empty message.
+        let alone = user_block(EntryId(1), "", &[kept(1, "pasted text", Some(0))], &[]);
+        let BlockBody::UserText { text, chips, attached, .. } = &alone.body else { panic!("a user text") };
+        assert_eq!((text.as_ref(), chips.len(), attached.len()), (TOKEN_CHAR.to_string().as_str(), 1, 0));
+    }
+
+    /// A bubble cut at 200 lines shows the chips whose places it reaches; a
+    /// place past the cut is a row, so nothing is hidden.
+    #[test]
+    fn a_trimmed_bubble_lists_a_placed_attachment_past_its_end() {
+        use crate::agent::transcript::AttachmentId;
+        let text: String = (0..300).map(|n| format!("l{n}\n")).collect();
+        let at = |at: usize| Attachment::Text { id: AttachmentId(1), name: "pasted text".into(), bytes: 4, at: Some(at as u64) };
+        let end = text.find("l200").unwrap();
+        let before = user_block(EntryId(1), &text, &[at(3)], &[]);
+        let BlockBody::UserText { chips, attached, .. } = &before.body else { panic!("a user text") };
+        assert_eq!((chips.len(), attached.len()), (1, 0));
+        let past = user_block(EntryId(1), &text, &[at(end + 10)], &[]);
+        let BlockBody::UserText { chips, attached, .. } = &past.body else { panic!("a user text") };
+        assert_eq!((chips.len(), attached.len()), (0, 1), "listed, not hidden");
     }
 
     /// Decision 6's words: the count of lines a bubble leaves out and the

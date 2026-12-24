@@ -11,7 +11,7 @@ pub use brindle_transcript::{
     PROMPT_IMAGES, UPLOAD_LIMIT, DiffLine, Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, image_type,
     LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
     PermissionOption, PermissionOutcome, SendingHow, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
-    StartStage, Transcript, TurnState, Window, clean, image_size,
+    StartStage, Transcript, TurnState, Window, clean, cleaned_len, image_size,
 };
 /// The longest prompt text the server takes (OpenSpec change
 /// `agents-prompt-paste-attachment`): what a launch's first prompt is

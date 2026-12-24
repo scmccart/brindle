@@ -39,7 +39,7 @@ use crate::agent::conversations::ZoneAt;
 use crate::agent::commands::OptionPick;
 use crate::agent::model::Offer;
 use crate::agent::model::sent::SentAt;
-use crate::agent::{Agent, AttachRefused, OptionRefused};
+use crate::agent::{Agent, AttachNotice, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
 use crate::icon::model::{AppIcon, LauncherIcons, WindowIconState};
@@ -1786,7 +1786,7 @@ impl Workspace {
                 let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 this.send_output(tab, send, window, cx);
             }),
-            cx.subscribe(view, |this, _, AttachRefused(text): &AttachRefused, cx| this.show_notice(text.clone(), cx)),
+            cx.subscribe(view, |this, _, AttachNotice(text): &AttachNotice, cx| this.show_notice(text.clone(), cx)),
             cx.subscribe_in(view, window, |this, view, ask: &ConversationAsk, window, cx| {
                 let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 this.on_conversation_ask(tab, ask, window, cx);
