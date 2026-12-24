@@ -487,6 +487,26 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 28fd63677083
 
+### fonts-none
+- Asserts: with a fontconfig file that lists an empty directory (`FONTCONFIG_FILE`, on the child alone), Brindle exits with status 1 and no dump, its log has one `brindle:` line naming `fonts-dejavu-core`, `dejavu-sans-fonts`, and `ttf-dejavu` and no panic, and the server's listing is empty, so no terminal server started.
+- Verdict: KEEP
+- Why: Added with `start-with-few-fonts`, judged by its author alone, not by the audit's two judges. The font set is read from the real fontconfig by GPUI's text system in a launched process, and the exit status, the stderr line, and "no terminal server started" are what a real launch does: more than a unit test of the choice (`src/settings.rs::settings_start_with_one_usable_font_and_are_refused_with_none`, `the_families_picked_from_few_fonts_resolve_where_the_old_ones_panicked`) can show, since `main`'s refusal and the order of the launch are not in them.
+- Lower tier: none for the launch's order and the exit; the choice itself is in `src/settings.rs`.
+- Harness: n/a
+- Join held by: n/a
+- Confidence: medium
+- Hash: 44f412240189
+
+### fonts-lone-monospace
+- Asserts: with DejaVu Sans Mono as the only installed family (a fontconfig file on the child alone), Brindle starts, the dump's `--- fonts` line has it for the terminal and the chrome, and a shell's output is on the screen; it skips where the font file isn't installed.
+- Verdict: KEEP
+- Why: Added with `start-with-few-fonts`, judged by its author alone. It is the start that used to panic in GPUI's first layout (the chrome's `.SystemUIFont` doesn't resolve), and only a launched app on a real font database shows that the first frames draw. The pure choice is unit-tested in `src/settings.rs`, and a fake text system there shows the choice resolves, but not the window drawing text in it.
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Confidence: medium
+- Hash: 51b6f7b4a13e
+
 
 ## Batch: server
 
