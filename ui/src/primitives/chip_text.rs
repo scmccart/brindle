@@ -161,6 +161,7 @@ fn used_width(lines: &[LaidLine], room: Option<Pixels>) -> Pixels {
         .map(|line| match line {
             LaidLine::Text(line) if line.wrap_boundaries().is_empty() => line.unwrapped_layout.width,
             LaidLine::Text(line) => room.unwrap_or(line.unwrapped_layout.width),
+            LaidLine::Tokens(_, rows) if rows.len() > 1 => room.unwrap_or_else(|| rows.iter().filter_map(|row| row.pieces.last()).map(end).fold(px(0.), Pixels::max)),
             LaidLine::Tokens(_, rows) => rows.iter().filter_map(|row| row.pieces.last()).map(end).fold(px(0.), Pixels::max),
         })
         .fold(px(0.), Pixels::max)

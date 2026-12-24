@@ -119,14 +119,30 @@ fn token_rows(
         from = at + TOKEN_CHAR.len_utf8();
     }
     fragments.push(LineFragment::text(&line[from..]));
+    // gpui's wrapper adds up single characters' widths, which a kerning font
+    // makes wider than the text shaped whole, and the owner sizes a box by
+    // the shaped width: a line that fits shaped is one row, whatever the
+    // wrapper's sum says.
+    let shaped = |range: Range<usize>| {
+        let runs = runs_in(runs, range.clone());
+        window.text_system().shape_line(line[range].to_string().into(), font_size, &runs, None).width()
+    };
     let mut ends: Vec<usize> = match (width, runs.first()) {
-        (Some(width), Some(run)) => window
-            .text_system()
-            .line_wrapper(run.font.clone(), font_size)
-            .wrap_line(&fragments, width, IndentAdjustment::NoIndent)
-            .map(|boundary| boundary.ix)
-            .collect(),
-        (None, _) | (_, None) => Vec::new(),
+        (Some(width), Some(run))
+            if wraps(
+                boxes.iter().map(|(_, width)| *width).sum::<Pixels>()
+                    + texts_between(&boxes, line.len()).into_iter().map(shaped).sum::<Pixels>(),
+                width,
+            ) =>
+        {
+            window
+                .text_system()
+                .line_wrapper(run.font.clone(), font_size)
+                .wrap_line(&fragments, width, IndentAdjustment::NoIndent)
+                .map(|boundary| boundary.ix)
+                .collect()
+        }
+        (Some(_), Some(_)) | (None, _) | (_, None) => Vec::new(),
     };
     ends.push(line.len());
     let mut start = 0;
@@ -155,6 +171,28 @@ fn token_rows(
             TokenRow { range, pieces }
         })
         .collect()
+}
+
+/// The slack, in pixels, between a line's width shaped whole and the room it
+/// is given: layout rounds.
+const FIT_SLACK: f32 = 1.;
+
+/// Whether a line `total` wide, as shaped, needs more than one row in `width`.
+pub(crate) fn wraps(total: Pixels, width: Pixels) -> bool {
+    total > width + px(FIT_SLACK)
+}
+
+/// The byte ranges of a line of `len` bytes that are text: before, between
+/// and after the token boxes at `boxes`' offsets.
+fn texts_between(boxes: &[(usize, Pixels)], len: usize) -> Vec<Range<usize>> {
+    let mut ranges = Vec::with_capacity(boxes.len() + 1);
+    let mut from = 0;
+    for &(at, _) in boxes {
+        ranges.push(from..at);
+        from = at + TOKEN_CHAR.len_utf8();
+    }
+    ranges.push(from..len);
+    ranges.into_iter().filter(|range| !range.is_empty()).collect()
 }
 
 /// The part of `runs` that styles bytes `range` of their text.
@@ -255,4 +293,28 @@ fn token_row_stops(row: &TokenRow, base: usize, wraps: bool) -> WrapRow {
     }
     stops.push((at, f32::from(end)));
     WrapRow { start: base + row.range.start, end: base + row.range.end, wraps, stops }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line that fits shaped is one row, with a pixel of slack for layout's
+    /// rounding; one past that wraps.
+    #[test]
+    fn a_line_that_fits_shaped_is_not_wrapped() {
+        assert!(!wraps(px(200.), px(200.)));
+        assert!(!wraps(px(200.5), px(200.)));
+        assert!(wraps(px(201.5), px(200.)));
+    }
+
+    /// The texts around the boxes, none empty.
+    #[test]
+    fn the_texts_between_boxes_are_the_line_without_them() {
+        let boxes = [(2, px(10.)), (2 + TOKEN_CHAR.len_utf8(), px(10.))];
+        let len = 2 + 2 * TOKEN_CHAR.len_utf8() + 3;
+        assert_eq!(texts_between(&boxes, len), [0..2, len - 3..len]);
+        assert_eq!(texts_between(&[], 4), vec![0..4]);
+        assert!(texts_between(&[], 0).is_empty());
+    }
 }

@@ -1890,9 +1890,8 @@ forces it), an *approved gap* (naming the change and gap id), or a
   attachment placed in the text by where it stood in the prompt, drawn in
   the user's bubble with the message's own text around it, at the same
   `Inline` size through `token_rows::chip_box`, which the text area's token
-  shares, so there is no second layout or styling. It adds no keyboard stop
-  (the attachment's own row and the sheet stay the keyboard's way in), and a
-  press on it opens the sheet as the listed attachment does.
+  shares, so there is no second layout or styling. It adds no keyboard stop,
+  and a press on it opens the sheet as the listed attachment does.
 - **G38, a header with two copy buttons above a table**
   (`agents-table-copy`, approved by the user in the mockup of 2026-12-22):
   AI Elements' Response has no control on a table of its own; Streamdown,

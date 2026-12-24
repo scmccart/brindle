@@ -56,8 +56,10 @@ impl Gallery {
         }
         // A placed attachment inside a message's text (G37): the compact
         // chip in the line, which stays one line high beside plain text.
+        // The room is twice the row, so no font's text with a chip passes the
+        // bubble's 80%: a row that wraps here wrapped though it fitted.
         let chips = div()
-            .w(px(LAYOUT_ROW))
+            .w(px(LAYOUT_ROW * 2.))
             .flex()
             .flex_col()
             .child(
@@ -76,6 +78,21 @@ impl Gallery {
                     records,
                 )),
             );
+        // Sentences whose letter pairs a font kerns: shaped whole they are
+        // narrower than the sum of their letters, and still one line.
+        let mut chips = chips;
+        for (ix, sentence) in KERNED.iter().enumerate() {
+            chips = chips.child(Message::new(SharedString::from(format!("chips-kern-{ix}")), MessageFrom::User).child(recorded(
+                ChipText::new(
+                    SharedString::from(format!("chips-kern-text-{ix}")),
+                    0,
+                    sentence.replace('#', &brindle_ui::TOKEN_CHAR.to_string()),
+                    vec!["a.rs".into()],
+                ),
+                &format!("chips:kern-{ix}"),
+                records,
+            )));
+        }
         div()
             .flex()
             .flex_col()
@@ -115,6 +132,11 @@ pub(crate) async fn message_parts_line_up(c: &mut Checker) -> Check {
     Ok(())
 }
 
+/// Sentences with a chip (`#`) that a kerning font makes narrower shaped than
+/// by their letters' sum.
+const KERNED: [&str; 4] =
+    ["Take a look at # and tell me why", "Look at #, then Verify. Today", "Try # again, Yes?", "why does Type # fail, Tom?"];
+
 /// The spec's "A placed attachment in a message's text" (G37): the chip is
 /// drawn inside the text's line, which is no taller than a plain line of
 /// text, and the text with it is wider by the chip's width.
@@ -126,5 +148,13 @@ pub(crate) async fn message_chip_sits_in_the_line(c: &mut Checker) -> Check {
         "the line with a chip is {with:?}, taller than the plain line {plain:?}"
     );
     ensure!(with.size.width > px(100.), "the line with a chip is only {with:?} wide");
+    for (ix, sentence) in KERNED.iter().enumerate() {
+        let kerned = c.recorded(&format!("chips:kern-{ix}"))?;
+        ensure!(
+            (kerned.size.height - plain.size.height).abs() <= HALF,
+            "{:?} is {kerned:?} high, not a plain line's {plain:?}: it wrapped though the room was spare",
+            sentence
+        );
+    }
     Ok(())
 }
