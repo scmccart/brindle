@@ -937,7 +937,7 @@ impl ChatList {
     /// is a redraw of these entries ([`ChatList::background_moved`]).
     pub(in crate::agent::model) fn line_draw(&self, entry: &Entry, context: &Context) -> Option<BlockBody> {
         match entry {
-            Entry::Subagent { thread } => match tool::spawn_line(context.thread, *thread, context.children) {
+            Entry::Subagent { thread } => match tool::spawn_line(context.thread, *thread, context.children, context.reports()) {
                 SpawnLine::Shown { thread, name, task, status, description } => {
                     Some(BlockBody::Subagent { thread, name, task, status, description })
                 }
@@ -3586,12 +3586,32 @@ mod step_groups {
             BlockBody::Subagent { status, description, .. } => (*status, description.as_ref().map(|words| words.to_string())),
             other => panic!("{other:?}"),
         };
-        assert_eq!(status(&zone), (TraceStatus::Running, None));
+        assert_eq!(status(&zone), (TraceStatus::Running, Some("running".into())));
         zone.feed(&[lister(1, None, ChildState::Blocked)]);
         assert_eq!(status(&zone), (TraceStatus::Running, Some("waiting for approval".into())));
         zone.feed(&[lister(1, None, ChildState::Ended { end: ChildEnd::Failed })]);
         assert_eq!(status(&zone), (TraceStatus::Error, Some("failed".into())));
         assert_drawn_afresh(&zone.model);
+    }
+
+    /// The word `running` follows the session as the group does (review
+    /// S5): a session that is lost leaves the line at rest with no word,
+    /// and a respawn that finds the subagent running says it again.
+    #[test]
+    fn a_start_lines_running_word_goes_when_the_session_cant_report() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), lister(1, None, ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+        let status = |zone: &Zone| match own(&zone.model, 2) {
+            BlockBody::Subagent { status, description, .. } => (*status, description.as_ref().map(|words| words.to_string())),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(status(&zone), (TraceStatus::Running, Some("running".into())));
+        zone.model.lost("gone");
+        assert_eq!(status(&zone), (TraceStatus::Plain, None), "lost");
+        assert_drawn_afresh(&zone.model);
+        zone.model.respawning();
+        zone.feed(&[ready(), lister(1, None, ChildState::Running)]);
+        assert_eq!(status(&zone), (TraceStatus::Running, Some("running".into())), "back");
     }
 
     /// Decision 6a with a prepended page: a message held without its call

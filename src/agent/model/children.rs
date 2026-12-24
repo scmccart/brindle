@@ -743,7 +743,7 @@ impl ChatModel {
             Which::Subagent => self.threads.shown().thread(),
         };
         let facts = (status, exit_failed, works);
-        if let Some(line) = tool::subagent_line(log, id, facts, self.threads.children()) {
+        if let Some(line) = tool::subagent_line(log, id, facts, self.threads.children(), self.session.reports()) {
             return ToolLine::Subagent(line);
         }
         if let Some(MessageLine::Shown { thread, name, task }) = self.list_of(which).call_message(id, log, self.threads.children()) {

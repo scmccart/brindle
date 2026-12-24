@@ -117,6 +117,14 @@ impl Session {
         self.life
     }
 
+    /// Whether the session can still report on a subagent: the agent's
+    /// phase is live and the session open. Once it is lost, broken, or
+    /// ended, no event will end a record that still reads running
+    /// (`agents-subagent-spawn-line`, review S5).
+    pub(super) fn reports(&self) -> bool {
+        matches!(self.phase, AgentPhase::Live(_)) && self.life == SessionLife::Open
+    }
+
     pub(super) fn handle(&self) -> SessionHandle {
         self.handle
     }

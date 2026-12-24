@@ -665,10 +665,12 @@ pub struct SubagentLine {
     pub thread: ThreadId,
     /// `running` while the subagent runs or waits, whatever the call says
     /// (Claude ends a backgrounded Agent call long before its subagent);
-    /// then the call's own status.
+    /// then the call's own status. While the session can't report
+    /// (`reports` false), a record that still reads running counts as
+    /// ended without a word, so the call's own status.
     pub status: TraceStatus,
-    /// The subagent's state while it isn't running and the call's status
-    /// doesn't say it (`waiting for approval`, `failed`, `cancelled`).
+    /// The subagent's state in words while the call's status doesn't say
+    /// it (`running`, `waiting for approval`, `failed`, `cancelled`).
     pub description: Option<SharedString>,
 }
 
@@ -681,17 +683,20 @@ pub fn subagent_line(
     id: EntryId,
     (status, exit_failed, working): (ToolStatus, bool, bool),
     children: &[Child],
+    reports: bool,
 ) -> Option<SubagentLine> {
     let child = children.iter().find(|child| child.parent == log && child.call == Some(id))?;
     let failed = status == ToolStatus::Failed || exit_failed;
-    let description = child_words(&child.state, failed);
-    let status = if child.state.is_live() { TraceStatus::Running } else { trace_status(status, exit_failed, working) };
+    let live = child.state.is_live() && reports;
+    let description = if live || !child.state.is_live() { child_words(&child.state, failed) } else { None };
+    let status = if live { TraceStatus::Running } else { trace_status(status, exit_failed, working) };
     Some(SubagentLine { thread: child.thread, status, description })
 }
 
 /// What a subagent's state says in words, for the lines that show one
-/// (OpenSpec change `agents-subagent-spawn-line`, decision 5): `waiting for
-/// approval` while it waits, nothing while it runs, and once it ended
+/// (OpenSpec change `agents-subagent-spawn-line`, decision 5): `running`
+/// while it runs and `waiting for approval` while it waits (the callers say
+/// nothing for a record whose session can't report), and once it ended
 /// `failed`, `cancelled`, `disconnected` or the end's own name; a completed
 /// one says nothing. `call_failed`: the call its line is drawn on failed,
 /// which says that the call's line is in the error state, so a subagent
@@ -699,7 +704,7 @@ pub fn subagent_line(
 /// (a line with no call passes `false`).
 pub fn child_words(state: &ChildState, call_failed: bool) -> Option<SharedString> {
     match state {
-        ChildState::Running => None,
+        ChildState::Running => Some("running".into()),
         ChildState::Blocked => Some("waiting for approval".into()),
         ChildState::Ended { end } => match end {
             ChildEnd::Completed => call_failed.then(|| "completed".into()),
@@ -744,16 +749,20 @@ pub enum SpawnLine {
 }
 
 /// The start line of subagent `thread` in the conversation `log` (`None`:
-/// the main one), from `children`.
-pub fn spawn_line(log: Option<ThreadId>, thread: ThreadId, children: &[Child]) -> SpawnLine {
+/// the main one), from `children`; `reports`: the session can still report
+/// on its subagents (`Context::reports`).
+pub fn spawn_line(log: Option<ThreadId>, thread: ThreadId, children: &[Child], reports: bool) -> SpawnLine {
     let Some(child) = children.iter().find(|child| child.thread == thread && child.parent == log) else {
         return SpawnLine::Unknown;
     };
     if child.call.is_some() {
         return SpawnLine::Linked;
     }
+    // A record that still reads running, in a session that can't report, is
+    // a line at rest with no word (review S5): nothing will end it.
     let status = match &child.state {
-        ChildState::Running | ChildState::Blocked => TraceStatus::Running,
+        ChildState::Running | ChildState::Blocked if reports => TraceStatus::Running,
+        ChildState::Running | ChildState::Blocked => TraceStatus::Plain,
         ChildState::Ended { end: ChildEnd::Failed } => TraceStatus::Error,
         ChildState::Ended { end: ChildEnd::Completed | ChildEnd::Cancelled | ChildEnd::Disconnected | ChildEnd::Other { .. } } => {
             TraceStatus::Plain
@@ -764,7 +773,7 @@ pub fn spawn_line(log: Option<ThreadId>, thread: ThreadId, children: &[Child]) -
         name: child.name.clone().into(),
         task: task_line(&child.task),
         status,
-        description: child_words(&child.state, false),
+        description: (reports || !child.state.is_live()).then(|| child_words(&child.state, false)).flatten(),
     }
 }
 
@@ -982,10 +991,10 @@ mod tests {
             state,
         };
         let line = |log, status, children: &[Child]| {
-            subagent_line(log, EntryId(7), (status, false, false), children).map(|line| (line.status, line.description))
+            subagent_line(log, EntryId(7), (status, false, false), children, true).map(|line| (line.status, line.description))
         };
         let rows: [(ChildState, ToolStatus, TraceStatus, Option<&str>); 8] = [
-            (ChildState::Running, ToolStatus::Completed, TraceStatus::Running, None),
+            (ChildState::Running, ToolStatus::Completed, TraceStatus::Running, Some("running")),
             (ChildState::Blocked, ToolStatus::Completed, TraceStatus::Running, Some("waiting for approval")),
             (ChildState::Ended { end: ChildEnd::Completed }, ToolStatus::Completed, TraceStatus::Plain, None),
             (ChildState::Ended { end: ChildEnd::Completed }, ToolStatus::Failed, TraceStatus::Error, Some("completed")),
@@ -1001,9 +1010,14 @@ mod tests {
         let nested = [child(Some(2), ChildState::Running)];
         assert_eq!(line(None, ToolStatus::Completed, &nested), None, "another log's call");
         assert_eq!(line(Some(ThreadId(2)), ToolStatus::Completed, &nested).map(|line| line.0), Some(TraceStatus::Running));
-        assert_eq!(subagent_line(None, EntryId(8), (ToolStatus::Completed, false, false), &nested[..0]), None);
-        let found = subagent_line(None, EntryId(7), (ToolStatus::Completed, false, false), &[child(None, ChildState::Running)]);
+        assert_eq!(subagent_line(None, EntryId(8), (ToolStatus::Completed, false, false), &nested[..0], true), None);
+        let found = subagent_line(None, EntryId(7), (ToolStatus::Completed, false, false), &[child(None, ChildState::Running)], true);
         assert_eq!(found.map(|line| line.thread), Some(ThreadId(4)));
+        // A session that can't report: the call's own status, no word.
+        for state in [ChildState::Running, ChildState::Blocked] {
+            let gone = subagent_line(None, EntryId(7), (ToolStatus::Completed, false, false), &[child(None, state.clone())], false);
+            assert_eq!(gone.map(|line| (line.status, line.description)), Some((TraceStatus::Plain, None)), "{state:?}");
+        }
     }
 
     fn spawned(name: &str, task: &str, call: Option<u64>, state: ChildState) -> Child {
@@ -1016,7 +1030,7 @@ mod tests {
     fn a_start_line_says_the_subagents_state() {
         let ended = |end| ChildState::Ended { end };
         let rows: [(ChildState, TraceStatus, Option<&str>); 7] = [
-            (ChildState::Running, TraceStatus::Running, None),
+            (ChildState::Running, TraceStatus::Running, Some("running")),
             (ChildState::Blocked, TraceStatus::Running, Some("waiting for approval")),
             (ended(ChildEnd::Completed), TraceStatus::Plain, None),
             (ended(ChildEnd::Failed), TraceStatus::Error, Some("failed")),
@@ -1026,11 +1040,20 @@ mod tests {
         ];
         for (state, status, words) in rows {
             let children = [spawned("Explore", "", None, state.clone())];
-            let SpawnLine::Shown { name, status: got, description, .. } = spawn_line(None, ThreadId(1), &children) else {
+            let SpawnLine::Shown { name, status: got, description, .. } = spawn_line(None, ThreadId(1), &children, true) else {
                 panic!("{state:?} isn't shown");
             };
             assert_eq!((name.as_ref(), got, description.as_deref()), ("Explore", status, words), "{state:?}");
         }
+        // A session that can't report says nothing of a record still running.
+        for state in [ChildState::Running, ChildState::Blocked] {
+            let children = [spawned("Explore", "", None, state.clone())];
+            let SpawnLine::Shown { status, description, .. } = spawn_line(None, ThreadId(1), &children, false) else { panic!("shown") };
+            assert_eq!((status, description), (TraceStatus::Plain, None), "{state:?}");
+        }
+        let ended = [spawned("Explore", "", None, ChildState::Ended { end: ChildEnd::Cancelled })];
+        let SpawnLine::Shown { description, .. } = spawn_line(None, ThreadId(1), &ended, false) else { panic!("shown") };
+        assert_eq!(description.as_deref(), Some("cancelled"), "an ended record keeps its word");
     }
 
     /// A start line is no line while a call is linked, the record isn't
@@ -1039,13 +1062,13 @@ mod tests {
     #[test]
     fn a_start_line_draws_only_for_an_unlinked_subagent_of_its_conversation() {
         let linked = [spawned("tally", "", Some(3), ChildState::Running)];
-        assert_eq!(spawn_line(None, ThreadId(1), &linked), SpawnLine::Linked);
+        assert_eq!(spawn_line(None, ThreadId(1), &linked, true), SpawnLine::Linked);
         assert!(!spawn_runs(None, ThreadId(1), &linked), "the call's line keeps the group live");
-        assert_eq!(spawn_line(None, ThreadId(1), &[]), SpawnLine::Unknown, "no record");
+        assert_eq!(spawn_line(None, ThreadId(1), &[], true), SpawnLine::Unknown, "no record");
         let nested = [Child { parent: Some(ThreadId(7)), ..spawned("Explore", "", None, ChildState::Running) }];
-        assert_eq!(spawn_line(None, ThreadId(1), &nested), SpawnLine::Unknown, "another parent");
-        assert!(matches!(spawn_line(Some(ThreadId(7)), ThreadId(1), &nested), SpawnLine::Shown { .. }));
-        assert_eq!(spawn_line(None, ThreadId(2), &[spawned("Explore", "", None, ChildState::Running)]), SpawnLine::Unknown);
+        assert_eq!(spawn_line(None, ThreadId(1), &nested, true), SpawnLine::Unknown, "another parent");
+        assert!(matches!(spawn_line(Some(ThreadId(7)), ThreadId(1), &nested, true), SpawnLine::Shown { .. }));
+        assert_eq!(spawn_line(None, ThreadId(2), &[spawned("Explore", "", None, ChildState::Running)], true), SpawnLine::Unknown);
         let running = [spawned("Explore", "", None, ChildState::Running)];
         assert!(spawn_runs(None, ThreadId(1), &running));
         assert!(spawn_runs(None, ThreadId(1), &[spawned("Explore", "", None, ChildState::Blocked)]));
@@ -1058,7 +1081,7 @@ mod tests {
     /// shows while its title keeps the first name.
     #[test]
     fn a_start_lines_task_is_as_the_agent_sent_it() {
-        let task = |text: &str| match spawn_line(None, ThreadId(1), &[spawned("List files", text, None, ChildState::Running)]) {
+        let task = |text: &str| match spawn_line(None, ThreadId(1), &[spawned("List files", text, None, ChildState::Running)], true) {
             SpawnLine::Shown { task, .. } => task.map(|task| task.to_string()),
             other => panic!("{other:?}"),
         };
@@ -1072,7 +1095,7 @@ mod tests {
         assert_eq!(task_line("a\u{2028}b").as_deref(), Some("a\u{2028}b"), "only real line breaks cut");
         // A resume: the record kept its name and took the new task.
         let resumed = [spawned("lister", "Now count them", None, ChildState::Running)];
-        let SpawnLine::Shown { name, task, .. } = spawn_line(None, ThreadId(1), &resumed) else { panic!("not shown") };
+        let SpawnLine::Shown { name, task, .. } = spawn_line(None, ThreadId(1), &resumed, true) else { panic!("not shown") };
         assert_eq!((name.as_ref(), task.as_deref()), ("lister", Some("Now count them")));
     }
 

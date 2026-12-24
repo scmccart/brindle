@@ -170,7 +170,7 @@ impl Context<'_> {
     /// group live or works for it; a respawn that finds it running brings
     /// it back (`agents-subagent-spawn-line` review S5).
     pub fn reports(&self) -> bool {
-        matches!(self.session.phase(), super::phase::AgentPhase::Live(_)) && self.session.life() == super::phase::SessionLife::Open
+        self.session.reports()
     }
 
     /// Whether `entry` is a notice the zone doesn't draw.

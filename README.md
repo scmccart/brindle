@@ -1505,7 +1505,8 @@ tab (Rename Tab) renames its conversation too, when the agent takes a title.
 
 An agent that works through subagents shows each as a line in the conversation,
 where it started and where it was messaged again: the subagent's name, what
-state it is in (it says `waiting for approval` while it asks), and under it the
+state it is in (`running` while it works, `waiting for approval` while it
+asks, and nothing once it completed), and under it the
 task it was given. A press on the line shows the subagent's own conversation,
 and so does a press on its row in the conversation menu (the conversation
 button in the line under the prompt) or Next Subagent and Previous Subagent;

@@ -162,7 +162,10 @@ fn a_subagents_line_follows_the_subagent() {
         })
     };
     let ToolLine::Subagent(running) = line(&mut f) else { panic!("not a subagent's line") };
-    assert_eq!((running.thread, running.status, running.description), (ThreadId(1), TraceStatus::Running, None));
+    assert_eq!(
+        (running.thread, running.status, running.description.as_deref()),
+        (ThreadId(1), TraceStatus::Running, Some("running"))
+    );
     f.hit_starting("tool:2");
     f.feed(&[child(1, Some(2), ChildState::Blocked)]);
     let ToolLine::Subagent(waits) = line(&mut f) else { panic!("not a subagent's line") };
@@ -200,7 +203,8 @@ fn a_subagents_start_line_shows_its_task_and_opens_its_conversation() {
     f.outline();
     let tree = crate::test_support::a11y::A11yTree::read(f.cx);
     let line = tree.find(brindle_ui::a11y::Role::Button, "lister");
-    assert_eq!(line.description.as_deref(), Some("List files in directory"));
+    // The state's word first (review N12, decision 5), then the task.
+    assert_eq!(line.description.as_deref(), Some("running. List files in directory"));
     assert!(tree.try_find(brindle_ui::a11y::Role::Button, "List files in directory").is_none(), "no second button");
     f.press("subagent:2");
     f.cx.run_until_parked();

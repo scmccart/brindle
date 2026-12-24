@@ -1988,7 +1988,8 @@ forces it), an *approved gap* (naming the change and gap id), or a
   close button), the Carousel's two buttons and the Progress bar; see its
   entry above.
 - **G46, a subagent's task under its line** (`agents-subagent-spawn-line`,
-  awaiting the user's answer): shadcn's Subagent opens a collapsible with the
+  approved by the user 2026-12-24: one button per subagent line, the task as
+  its description): shadcn's Subagent opens a collapsible with the
   task, but Brindle's press shows the subagent's conversation and the task
   is a second line of the trigger. `Marker::repeats_a_press` makes the
   pressed task text no button of its own for assistive technology, since

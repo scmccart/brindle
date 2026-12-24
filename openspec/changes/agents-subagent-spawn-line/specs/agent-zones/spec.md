@@ -3,11 +3,15 @@
 ## ADDED Requirements
 
 ### Requirement: A subagent's start line
-A subagent entry SHALL be drawn, while no call is linked to its subagent, as a line with the `bot` icon titled with the subagent's name: running while the subagent runs or waits, saying `waiting for approval` while it waits; once it ends, plain when it completed, in the error state saying `failed` when it failed, and plain saying `cancelled`, `disconnected` or the end's own name otherwise.
+A subagent entry SHALL be drawn, while no call is linked to its subagent, as a line with the `bot` icon titled with the subagent's name: running while the subagent runs or waits and the session can still report on it, saying `running` while it runs and `waiting for approval` while it waits; once it ends, plain when it completed, in the error state saying `failed` when it failed, and plain saying `cancelled`, `disconnected` or the end's own name otherwise.
 
 #### Scenario: Running
 - **WHEN** the main conversation holds a subagent entry for subagent `Explore`, which runs and no call is linked to
-- **THEN** the conversation shows a line with the `bot` icon reading `Explore`, in the running state
+- **THEN** the conversation shows a line with the `bot` icon reading `Explore`, in the running state and saying `running`
+
+#### Scenario: Running, and the session is gone
+- **WHEN** the session is lost while subagent `Explore`'s record still reads running
+- **THEN** its start line is plain and says nothing, and says `running` again if a respawned session finds it running
 
 #### Scenario: Waiting
 - **WHEN** subagent `Explore`'s conversation holds a pending permission request
@@ -227,3 +231,18 @@ A subagent no call is linked to SHALL have its start line in its parent's conver
 #### Scenario: A subagent no call is linked to
 - **WHEN** subagent `Explore` runs and no call in the main conversation is linked to it
 - **THEN** the main conversation shows `Explore`'s start line, and the conversation menu lists it
+
+### Requirement: A subagent's tool line
+A tool call a subagent is linked to, or that the agent marks as a subagent's, SHALL be drawn with the `bot` icon. While the subagent it started runs or waits and the session can report on it, the line SHALL show the running state, whatever the call's own status, saying `running` or `waiting for approval`; otherwise it SHALL show the call's own status, saying `failed` or `cancelled` when the subagent did.
+
+#### Scenario: A background subagent's line
+- **WHEN** the Agent call `call_1` started subagent `Explore`, its own status is completed, and `Explore` still runs
+- **THEN** `call_1`'s line shows the running state and says `running`
+
+#### Scenario: A forked skill's line
+- **WHEN** the Skill call `call_2` is linked to the forked skill `tally`, which still runs
+- **THEN** `call_2`'s line has the `bot` icon, shows the running state and says `running`
+
+#### Scenario: The session is gone
+- **WHEN** the session is lost while the Agent call `call_1`'s subagent `Explore` still reads running
+- **THEN** `call_1`'s line shows the call's own status and says nothing
