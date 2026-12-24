@@ -243,7 +243,7 @@ fn the_fake_agent_calls_the_server_it_is_given_from_its_script() {
 
 /// An agent that names its MCP calls as Claude's adapter does, by the name
 /// that adapter gives itself, offering a load; its record kept.
-fn as_claude(dir: &Path, name: &str) -> (AgentScript, PathBuf) {
+pub(super) fn as_claude(dir: &Path, name: &str) -> (AgentScript, PathBuf) {
     let mut script = AgentScript::new(dir, name);
     let record = script.record();
     let info = json!({"name": "@agentclientprotocol/claude-agent-acp", "version": "0.119.2"});
@@ -253,7 +253,7 @@ fn as_claude(dir: &Path, name: &str) -> (AgentScript, PathBuf) {
 }
 
 /// Its line that opens call `c1` of `send_files` on `server`.
-fn own_call(server: &str, input: &Value) -> String {
+pub(super) fn own_call(server: &str, input: &Value) -> String {
     let name = format!("mcp__{server}__send_files");
     update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "A call", "status": "pending", "name": name,
         "rawInput": input, "_meta": {"claudeCode": {"toolName": name}}}))
@@ -523,11 +523,16 @@ fn a_stuck_look_holds_up_nothing_but_its_own_session() {
     fs::write(&behind, "x").unwrap();
     let behind = behind.to_str().unwrap();
 
-    // Both of the session's connections, so both places.
+    // Both of the session's connections: one is looked at, and the other
+    // waits for it.
     let began = Instant::now();
     let mut first = stuck_server.start();
     let mut second = stuck_server.start();
-    let calls = [first.send_files(&[&fine, behind, &fine], None), second.send_files(&[behind], None)];
+    let earlier = first.send_files(&[&fine, behind, &fine], None);
+    until("the core takes the first call", TIMEOUT, || {
+        core_messages(&dir).iter().any(|message| message.contains("its agent sends 3 file(s)")).then_some(())
+    });
+    let calls = [earlier, second.send_files(&[behind], None)];
     // Another session's isn't held up by them, nor is a search.
     let mut mcp = other_server.start();
     assert_eq!(mcp.sent(&[&fine]), ("Shown: a.png".into(), false));
@@ -540,7 +545,7 @@ fn a_stuck_look_holds_up_nothing_but_its_own_session() {
     assert_eq!(second.told(calls[1]), (slow.into(), true));
     let log = client.transcript_until(stuck, "has what was found", sent_entries(1));
     assert_eq!(sent(&log)[0].1[1].state, SentState::NotShown { why: NotShown::TooSlow });
-    // The threads are still held: the session's next call waits its time
+    // The thread is still held: the session's next call waits its time
     // out, and the others go on.
     let next = first.send_files(&[&fine], None);
     assert_eq!(mcp.sent(&[&fine]), ("Shown: a.png".into(), false));

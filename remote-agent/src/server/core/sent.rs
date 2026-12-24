@@ -1,7 +1,9 @@
 //! What the core decides of the files an agent sends (OpenSpec change
 //! `agents-mcp-server`, design decision 10): where a path the agent gave
 //! is, which paths are refused by their text alone, what a file that was
-//! looked at becomes in the entry, and what the agent is told of it.
+//! looked at becomes in the entry, and what the agent is told of it. A file
+//! that is there is copied, and what became of that is said too, with
+//! whether it is a picture (`agents-sent-files`, decisions 1, 3 and 6).
 //!
 //! The paths are hostile. [`refusal`] judges one before anything looks at
 //! it, and is given to `follow_links` as the check of what each link leads
@@ -21,7 +23,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use brindle_remote_protocol::tools::FileAnswer;
 use brindle_transcript::{
-    MAX_PATH, NotShown, Original, SentCopy, SentFile, SentPath, SentState, path_refusal, plain_path,
+    MAX_PATH, NotKept, NotShown, Original, Picture, SentCopy, SentFile, SentId, SentPath, SentState, StoreName,
+    image_size, image_type, path_refusal, plain_path,
 };
 
 use crate::server::platform::PathStyle;
@@ -72,9 +75,72 @@ pub struct Seen {
     pub modified: Option<SystemTime>,
 }
 
+/// What a file's first bytes say it is. A name or an extension never does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contents {
+    Picture(Picture),
+    /// An image that isn't drawn, and why.
+    Image(Undrawn),
+    /// Anything else, an SVG among it, or a file nothing was read of.
+    File,
+}
+
+/// Why an image isn't drawn, whatever becomes of its copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Undrawn {
+    TooManyPixels,
+    /// Its header doesn't say its dimensions, or says that it has none.
+    NoSize,
+}
+
+/// What a file that starts with `head` is: at most
+/// [`PICTURE_HEAD`](brindle_transcript::PICTURE_HEAD) bytes of it, which are
+/// anyone's.
+pub fn contents(head: &[u8]) -> Contents {
+    let Some(kind) = image_type(head) else {
+        return Contents::File;
+    };
+    match image_size(head) {
+        None => Contents::Image(Undrawn::NoSize),
+        Some((width, height)) => match Picture::new(kind, width, height) {
+            Some(picture) => Contents::Picture(picture),
+            None => Contents::Image(Undrawn::TooManyPixels),
+        },
+    }
+}
+
+/// `file`, which is there, with what became of its copy: kept under a name
+/// in a store, or why not. The agent is told that an image isn't a picture,
+/// and why, so that it can send another; any other file is a link anyway.
+pub fn copied(file: SentFile, contents: Contents, copy: Result<(StoreName, SentId), NotKept>) -> (SentFile, FileAnswer) {
+    let told = match (contents, &copy) {
+        (Contents::File, _) | (Contents::Picture(_), Ok(_)) => FileAnswer::Shown,
+        (Contents::Picture(_) | Contents::Image(_), Err(NotKept::TooLarge)) => FileAnswer::LinkTooLarge,
+        (Contents::Image(Undrawn::TooManyPixels), _) => FileAnswer::LinkPixels,
+        (Contents::Image(Undrawn::NoSize), _) => FileAnswer::LinkNoSize,
+        (Contents::Picture(_), Err(NotKept::NoRoom)) => FileAnswer::LinkNoRoom,
+        (Contents::Picture(_), Err(NotKept::TooSlow)) => FileAnswer::LinkTooSlow,
+        (Contents::Picture(_), Err(NotKept::Failed | NotKept::Gone)) => FileAnswer::LinkFailed,
+    };
+    let picture = match contents {
+        Contents::Picture(picture) => Some(picture),
+        Contents::Image(_) | Contents::File => None,
+    };
+    let copy = match copy {
+        Ok((store, id)) => SentCopy::Kept { store, id, picture },
+        Err(why) => SentCopy::NotKept { why },
+    };
+    let SentFile { name, path, state } = file;
+    let state = match state {
+        SentState::There { original, .. } => SentState::There { original, copy },
+        SentState::NotShown { why } => SentState::NotShown { why },
+    };
+    (SentFile { name, path, state }, told)
+}
+
 /// What `look` became, `seen` being what following its path came to: the
-/// entry's file, and what the agent is told of it. `seen` isn't asked for a
-/// path refused by its text.
+/// entry's file, not copied yet, and what the agent is told of it. `seen`
+/// isn't asked for a path refused by its text.
 pub fn looked(look: Look, seen: impl FnOnce(&str) -> Result<Seen, Stopped<NotShown>>) -> (SentFile, FileAnswer) {
     let Look { file, at } = look;
     let path = match at {
@@ -88,7 +154,8 @@ pub fn looked(look: Look, seen: impl FnOnce(&str) -> Result<Seen, Stopped<NotSho
                 bytes,
                 modified: modified.and_then(nanoseconds),
             };
-            (SentFile::new(file, SentState::There { original, copy: SentCopy::default() }), FileAnswer::Shown)
+            let copy = SentCopy::NotKept { why: NotKept::TooSlow };
+            (SentFile::new(file, SentState::There { original, copy }), FileAnswer::Shown)
         }
         Err(stopped) => {
             let (why, told) = match stopped {
@@ -446,15 +513,78 @@ mod tests {
         assert_eq!(told, FileAnswer::Shown);
         assert_eq!((file.name.as_str(), file.path.as_str()), ("link.png", "~/link.png"));
         let original = Original { path: Some("/real/a.png".into()), bytes: 2048, modified: Some(1_766_448_000_123_456_700) };
-        assert_eq!(file.state, SentState::There { original, copy: SentCopy::default() });
+        // Until it is copied it has no copy, as when time runs out then.
+        let copy = SentCopy::NotKept { why: NotKept::TooSlow };
+        assert_eq!(file.state, SentState::There { original, copy: copy.clone() });
 
         // A real path that can't be shown as it is, and no time.
         let look = plan(&["/p/a"], LINUX).remove(0);
         let (file, _) = looked(look, |_| Ok(Seen { path: "/p/\u{202e}a".into(), bytes: 0, modified: None }));
         let original = Original { path: None, bytes: 0, modified: None };
-        assert_eq!(file.state, SentState::There { original, copy: SentCopy::default() });
+        assert_eq!(file.state, SentState::There { original, copy });
         assert_eq!(nanoseconds(UNIX_EPOCH - Duration::from_nanos(500)), Some(-500));
         assert_eq!(nanoseconds(UNIX_EPOCH + Duration::from_secs(1 << 35)), None);
+    }
+
+    /// A PNG's first bytes, of `width` by `height` pixels.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &width.to_be_bytes(), &height.to_be_bytes()].concat()
+    }
+
+    /// The spec's "Which sent files are images": by the bytes alone, and
+    /// never decoded.
+    #[test]
+    fn a_files_bytes_say_whether_it_is_a_picture() {
+        let picture = |width, height| Picture::new(brindle_transcript::ImageType::Png, width, height).unwrap();
+        assert_eq!(contents(&png(640, 480)), Contents::Picture(picture(640, 480)));
+        assert_eq!(contents(&png(10_000, 5_000)), Contents::Picture(picture(10_000, 5_000)));
+        assert_eq!(contents(&png(10_000, 5_001)), Contents::Image(Undrawn::TooManyPixels));
+        assert_eq!(contents(&png(60_000, 60_000)), Contents::Image(Undrawn::TooManyPixels));
+        assert_eq!(contents(&png(0, 480)), Contents::Image(Undrawn::NoSize));
+        assert_eq!(contents(&png(640, 480)[..20]), Contents::Image(Undrawn::NoSize));
+        for file in [&b""[..], b"#!/bin/sh\n", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", b"%PDF-1.7", b"BM\0\0", b"\x89PN"] {
+            assert_eq!(contents(file), Contents::File);
+        }
+    }
+
+    /// Decision 6, and the spec's "What send_files says of pictures".
+    #[test]
+    fn the_agent_is_told_when_an_image_isnt_a_picture() {
+        let store = StoreName::new("20261223-00ab34cd56ef7890").unwrap();
+        let there = || looked(plan(&["/p/a.png"], LINUX).remove(0), |_| {
+            Ok(Seen { path: "/p/a.png".into(), bytes: 9, modified: None })
+        }).0;
+        let kept = || Ok((store.clone(), SentId(7)));
+        let drawn = contents(&png(640, 480));
+        for (what, copy, told) in [
+            (drawn, kept(), FileAnswer::Shown),
+            (drawn, Err(NotKept::TooLarge), FileAnswer::LinkTooLarge),
+            (drawn, Err(NotKept::NoRoom), FileAnswer::LinkNoRoom),
+            (drawn, Err(NotKept::TooSlow), FileAnswer::LinkTooSlow),
+            (drawn, Err(NotKept::Failed), FileAnswer::LinkFailed),
+            (contents(&png(60_000, 60_000)), kept(), FileAnswer::LinkPixels),
+            (contents(&png(60_000, 60_000)), Err(NotKept::TooLarge), FileAnswer::LinkTooLarge),
+            (contents(&png(0, 0)), kept(), FileAnswer::LinkNoSize),
+            // Any other file is a link, whatever became of its copy.
+            (Contents::File, kept(), FileAnswer::Shown),
+            (Contents::File, Err(NotKept::TooLarge), FileAnswer::Shown),
+            (Contents::File, Err(NotKept::Failed), FileAnswer::Shown),
+        ] {
+            let (file, answer) = copied(there(), what, copy.clone());
+            assert_eq!(answer, told, "{what:?}");
+            let SentState::There { original, copy: held } = &file.state else {
+                panic!("{file:?}");
+            };
+            assert_eq!((original.bytes, file.name.as_str()), (9, "a.png"));
+            match copy {
+                Ok((store, id)) => {
+                    assert_eq!(file.kept(), Some((&store, id)));
+                    let drawn = matches!(held, SentCopy::Kept { picture: Some(_), .. });
+                    assert_eq!(drawn, matches!(what, Contents::Picture(_)));
+                }
+                Err(why) => assert_eq!(*held, SentCopy::NotKept { why }),
+            }
+        }
     }
 
     /// The agent's one answer: whatever stops a path after its text was

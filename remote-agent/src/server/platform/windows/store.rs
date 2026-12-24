@@ -16,6 +16,7 @@ use std::time::UNIX_EPOCH;
 
 use brindle_remote_protocol::win;
 
+use super::files::open_regular;
 use crate::server::platform::Listed;
 
 /// Whether paths on this host are Windows paths.
@@ -117,18 +118,32 @@ pub fn seal(file: &Path) -> io::Result<()> {
     fs::set_permissions(file, permissions)
 }
 
+/// Starts a copy of a file an agent sent (OpenSpec change
+/// `agents-sent-files`, decision 3) as `part`, with the store directory's
+/// private DACL, and gives it open: it is written through that handle alone.
+/// One that a core left there goes first.
+pub fn begin_copy(part: &Path) -> io::Result<fs::File> {
+    remove(part)?;
+    OpenOptions::new().write(true).create_new(true).open(part)
+}
+
+/// Gives the complete copy `out`, written as `part`, the name `file`,
+/// read-only. It isn't written to disk first: it is worth nothing after a
+/// reboot, which ends its session.
+pub fn finish_copy(out: fs::File, part: &Path, file: &Path) -> io::Result<()> {
+    drop(out);
+    remove(file)?;
+    fs::rename(part, file)?;
+    let mut permissions = fs::symlink_metadata(file)?.permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(file, permissions)
+}
+
 /// At most `limit` bytes of `file` from byte `offset` (none past its end),
-/// and its whole length, refusing a link.
+/// and its whole length, refusing a link and anything but a regular file.
 pub fn read_range(file: &Path, offset: u64, limit: u64) -> io::Result<(Vec<u8>, u64)> {
-    let mut input = OpenOptions::new()
-        .read(true)
-        .custom_flags(OPEN_REPARSE_POINT)
-        .open(file)?;
-    let metadata = input.metadata()?;
-    if metadata.file_type().is_symlink() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "it is a link"));
-    }
-    let total = metadata.len();
+    let mut input = open_regular(file)?;
+    let total = input.metadata()?.len();
     let mut bytes = Vec::new();
     if offset < total {
         input.seek(SeekFrom::Start(offset))?;
@@ -142,15 +157,9 @@ pub fn write_marker(file: &Path, text: &str) -> io::Result<()> {
     fs::write(file, text)
 }
 
-/// Reads at most `limit` bytes of `file`, refusing a link.
+/// Reads at most `limit` bytes of `file`, refusing what [`read_range`] does.
 pub fn read(file: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let input = OpenOptions::new()
-        .read(true)
-        .custom_flags(OPEN_REPARSE_POINT)
-        .open(file)?;
-    if input.metadata()?.file_type().is_symlink() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "it is a link"));
-    }
+    let input = open_regular(file)?;
     let mut bytes = Vec::new();
     input.take(limit).read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -284,6 +293,29 @@ mod tests {
         remove_dir(&dir).unwrap();
         remove_dir(&dir).unwrap();
         assert!(list(&dir).unwrap().is_empty());
+    }
+
+    /// `agents-sent-files`, task 2.2: a copy is private while it is written
+    /// and once it has its name, read-only then, and replaces what was left
+    /// under either name.
+    #[test]
+    fn a_copy_gets_its_name_once_it_is_whole() {
+        let temp = TempDir::new("store-copy");
+        let dir = temp.0.join("s");
+        make_private(&dir).unwrap();
+        let (part, file) = (dir.join("7.part"), dir.join("7"));
+        write_once(&part, b"half").unwrap();
+        write_once(&file, b"old").unwrap();
+        let mut out = begin_copy(&part).unwrap();
+        out.write_all(b"copied").unwrap();
+        assert!(inherits_private(&part));
+        finish_copy(out, &part, &file).unwrap();
+        assert!(!part.exists() && inherits_private(&file));
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+        assert_eq!(read(&file, 100).unwrap(), b"copied");
+        assert!(read(&dir, 1).is_err(), "a directory isn't read");
+        remove_dir(&dir).unwrap();
+        assert!(!dir.exists());
     }
 
     /// Task 1.4: an upload's file grows by its pieces, private while it

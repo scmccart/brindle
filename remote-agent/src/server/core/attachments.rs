@@ -21,9 +21,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use brindle_remote_protocol::build_id;
 use brindle_remote_protocol::client::UploadKind;
 use brindle_transcript::{
-    Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, UPLOAD_LIMIT, image_type,
+    Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, StoreName, UPLOAD_LIMIT, image_type,
 };
 
 use crate::acp::reduce::Store;
@@ -116,11 +117,7 @@ pub fn store_name(now: u64, random: u64) -> String {
 /// sweep looks at, so it never removes anything else in a directory a
 /// config names.
 pub fn is_store_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() == 25
-        && bytes[..8].iter().all(u8::is_ascii_digit)
-        && bytes[8] == b'-'
-        && bytes[9..].iter().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    StoreName::new(name).is_some()
 }
 
 /// The day `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).
@@ -143,9 +140,36 @@ pub fn marker_text(until: u64) -> String {
     format!("{until}\n")
 }
 
+/// The marker of a store of sent files (`agents-sent-files`, decision 2):
+/// past from the start, since the store goes with its session, and with the
+/// [`owner`] that wrote it, since only that core knows its sessions. An
+/// older core can't read it, and takes the store for one with no marker.
+pub fn owned_marker(owner: &str) -> String {
+    format!("0 {owner}\n")
+}
+
+/// The core that serves `server_dir` on `host`, as a marker names it. Other
+/// cores may sweep the same directory: one of another server directory, or
+/// one on a machine that has the same home.
+pub fn owner(host: &str, server_dir: &str) -> String {
+    format!("{:016x}", build_id::fnv1a(format!("{host}\0{server_dir}").as_bytes()))
+}
+
+/// What a store's marker says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marker {
+    /// When the store may go, in seconds since the epoch.
+    pub until: u64,
+    /// Whose word it is, when it is for that core alone.
+    pub owner: Option<String>,
+}
+
 /// A marker read back; `None` when it isn't one.
-pub fn parse_marker(text: &str) -> Option<u64> {
-    text.trim().parse().ok()
+pub fn parse_marker(text: &str) -> Option<Marker> {
+    let mut words = text.split_whitespace();
+    let until = words.next()?.parse().ok()?;
+    let owner = words.next().map(str::to_owned);
+    words.next().is_none().then_some(Marker { until, owner })
 }
 
 /// What an upload is (`agents-prompt-images`, decision 1): a text, or an
@@ -697,7 +721,7 @@ fn unreferenced(
 
 /// The id a store's file is named by: a decimal number from 1, written
 /// as [`Store::file`] names it.
-fn file_id(name: &str) -> Option<AttachmentId> {
+pub fn file_id(name: &str) -> Option<AttachmentId> {
     let id: u64 = name.parse().ok()?;
     (id > 0 && id.to_string() == name).then_some(AttachmentId(id))
 }
@@ -707,23 +731,36 @@ fn file_id(name: &str) -> Option<AttachmentId> {
 pub struct Found {
     /// Its path.
     pub dir: String,
-    /// Its marker's time, when it has a readable one.
-    pub marker: Option<u64>,
+    /// Its marker, when it has a readable one.
+    pub marker: Option<Marker>,
     /// When it, or the newest file in it, was last written.
     pub newest: Option<u64>,
+}
+
+impl Found {
+    /// Whether it holds the files an agent sent, and not attachments: only
+    /// such a store's marker names its owner.
+    pub fn is_sent(&self) -> bool {
+        self.marker.as_ref().is_some_and(|marker| marker.owner.is_some())
+    }
 }
 
 /// The store directories of `found` a sweep at `now` removes (decision 4):
 /// each whose marker's time has passed, and each with no marker (its core
 /// died before its session ended) whose newest file is older than
-/// [`DEFAULT_KEEP_DAYS`]; never a live session's.
-pub fn sweep(found: &[Found], live: &BTreeSet<String>, now: u64) -> Vec<Step> {
+/// [`DEFAULT_KEEP_DAYS`]; never a live session's. A marker with an owner
+/// counts only when that is `own`, this core, which must know all of its
+/// sessions; to any other it is no marker.
+pub fn sweep(found: &[Found], live: &BTreeSet<String>, own: Option<&str>, now: u64) -> Vec<Step> {
     found
         .iter()
         .filter(|found| !live.contains(&found.dir))
         .filter(|found| {
             let due = found
                 .marker
+                .as_ref()
+                .filter(|marker| marker.owner.is_none() || marker.owner.as_deref() == own)
+                .map(|marker| marker.until)
                 .or_else(|| found.newest.map(|newest| newest + u64::from(DEFAULT_KEEP_DAYS) * DAY));
             due.is_some_and(|due| due <= now)
         })
@@ -865,8 +902,17 @@ mod tests {
 
     #[test]
     fn a_marker_round_trips() {
-        assert_eq!(parse_marker(&marker_text(42)), Some(42));
-        assert_eq!(parse_marker("soon"), None);
+        assert_eq!(parse_marker(&marker_text(42)), Some(Marker { until: 42, owner: None }));
+        for none in ["soon", "", "-1", "1 a b", "a 1"] {
+            assert_eq!(parse_marker(none), None, "{none:?}");
+        }
+        let own = owner("a8", "/run/user/1000/brindle");
+        assert_eq!(parse_marker(&owned_marker(&own)), Some(Marker { until: 0, owner: Some(own.clone()) }));
+        // Read whole by a sweep, and no time to a core that knows no owner.
+        assert!(owned_marker(&own).len() <= 64 && owned_marker(&own).trim().parse::<u64>().is_err());
+        for other in [owner("a9", "/run/user/1000/brindle"), owner("a8", "/tmp/brindle"), owner("a8/run/user", "/1000/brindle")] {
+            assert_ne!(other, own);
+        }
     }
 
     // --- uploads ---------------------------------------------------------
@@ -1315,9 +1361,9 @@ mod tests {
     #[test]
     fn a_sweep_removes_what_is_past_its_time_and_never_a_live_sessions() {
         let now = 100 * DAY;
-        let found = |dir: &str, marker, newest| Found {
+        let found = |dir: &str, until: Option<u64>, newest| Found {
             dir: dir.into(),
-            marker,
+            marker: until.map(|until| Marker { until, owner: None }),
             newest,
         };
         let dirs = [
@@ -1330,14 +1376,34 @@ mod tests {
             found("/a/live", None, Some(0)),
         ];
         let live = BTreeSet::from(["/a/live".to_owned()]);
-        let removed: Vec<_> = sweep(&dirs, &live, now)
-            .into_iter()
-            .map(|step| match step {
-                Step::RemoveDir { dir } => dir,
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(removed, ["/a/past", "/a/at", "/a/old-unmarked"]);
+        assert_eq!(swept(&dirs, &live, Some("me"), now), ["/a/past", "/a/at", "/a/old-unmarked"]);
+    }
+
+    fn swept(found: &[Found], live: &BTreeSet<String>, own: Option<&str>, now: u64) -> Vec<String> {
+        let removed = sweep(found, live, own, now).into_iter().map(|step| match step {
+            Step::RemoveDir { dir } => dir,
+            other => panic!("{other:?}"),
+        });
+        removed.collect()
+    }
+
+    /// `agents-sent-files`, decision 2, and the spec's "Two terminal servers
+    /// and one directory": a store of sent files goes at its own core's next
+    /// sweep when no session has it, and at another's only once it is old.
+    #[test]
+    fn a_store_of_sent_files_goes_at_its_own_cores_sweep_alone() {
+        let now = 100 * DAY;
+        let of = |dir: &str, owner: &str, newest| Found {
+            dir: dir.into(),
+            marker: parse_marker(&owned_marker(owner)),
+            newest: Some(newest),
+        };
+        let dirs =
+            [of("/a/left", "me", now), of("/a/live", "me", now), of("/a/theirs", "other", now), of("/a/old", "other", now - 15 * DAY)];
+        let live = BTreeSet::from(["/a/live".to_owned()]);
+        assert_eq!(swept(&dirs, &live, Some("me"), now), ["/a/left", "/a/old"]);
+        // One that doesn't know all of its own sessions yet spares them.
+        assert_eq!(swept(&dirs, &live, None, now), ["/a/old"]);
     }
 
     #[test]

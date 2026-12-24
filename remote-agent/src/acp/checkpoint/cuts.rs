@@ -8,7 +8,9 @@
 //! entry by entry, with requests open in them. So are the files the agent
 //! sends with Brindle's own tool, its calls, and the starts whose tokens
 //! take them (OpenSpec change `agents-mcp-server`): a token takes files
-//! while its start is the conversation's, and never again.
+//! while its start is the conversation's, and never again. The copies its
+//! entries name (`agents-sent-files`) are read back with the store that
+//! numbered them, and no number is given twice.
 
 use std::collections::BTreeSet;
 
@@ -16,11 +18,12 @@ use brindle_remote_protocol::client::Reply;
 use brindle_remote_protocol::serde_json::{Value, json};
 use brindle_remote_protocol::tools::{FileAnswer, ToolToken};
 use brindle_transcript::{
-    Entry, EntryId, NotShown, Original, PermissionOutcome, SentFile, SentPath, SentState, Thread, Transcript,
+    Entry, EntryId, ImageType, NotKept, NotShown, Original, PermissionOutcome, Picture, SentCopy, SentFile, SentPath,
+    SentState, StoreName, Thread, Transcript,
 };
 
 use crate::acp::reduce::{Command, Input, Output, Phase, blocked_apart, check_children, over};
-use crate::acp::reduce::{SentCall, TOOL, ToolAnswer, ToolServer, ToolSupply, Which};
+use crate::acp::reduce::{SentCall, SentStore, TOOL, ToolAnswer, ToolServer, ToolSupply, Which};
 use crate::acp::rpc::{Ask, Purpose};
 
 use super::harness::*;
@@ -70,6 +73,8 @@ struct Cuts {
     shown_apart: usize,
     refused: usize,
     looked: usize,
+    /// The copies named after each step, together.
+    named: usize,
     /// The requests for the tool itself that Brindle allowed.
     allowed: usize,
 }
@@ -92,6 +97,7 @@ impl Run {
     fn ready(closes: bool) -> Self {
         let mut agent = Agent::new();
         agent.s.set_tools(true);
+        *agent.s.sent_store_mut() = StoreName::new("20261223-00ab34cd56ef7890").map(SentStore::new);
         agent.spawned();
         let mut run = Self {
             stored: Stored::whole(&agent.s),
@@ -333,13 +339,13 @@ impl Run {
                 if rng.below(3) == 0 {
                     (SentFile::new(path, SentState::NotShown { why: NotShown::Missing }), FileAnswer::NotFound)
                 } else {
-                    let original = Original { path: None, bytes: 1, modified: None };
-                    (SentFile::new(path, SentState::There { original, copy: Default::default() }), FileAnswer::Shown)
+                    let answer = if rng.below(4) == 0 { FileAnswer::LinkTooLarge } else { FileAnswer::Shown };
+                    (self.copied(rng, path), answer)
                 }
             })
             .collect();
         let answers: Vec<FileAnswer> = files.iter().map(|(_, answer)| *answer).collect();
-        let shows = now && told.is_none() && answers.contains(&FileAnswer::Shown);
+        let shows = now && told.is_none() && answers.iter().any(|answer| answer.is_shown());
         let out = self.step(Input::ToolSent(SentCall { token: &token, call, caption: Some("Done"), files }));
         let sent = |event: &Event| matches!(event, Event::Added { entry: Entry::Sent { .. }, .. });
         let main = out.events.iter().filter(|event| sent(event)).count();
@@ -350,6 +356,19 @@ impl Run {
         self.cuts.shown += main;
         self.cuts.shown_apart += apart;
         self.cuts.refused += usize::from(!now);
+    }
+
+    /// A file that is there, with a copy in the session's store or without
+    /// one (`agents-sent-files`).
+    fn copied(&mut self, rng: &mut XorShift, path: SentPath) -> SentFile {
+        let copy = match self.agent.s.sent_store_mut() {
+            Some(store) if rng.below(4) > 0 => {
+                let picture = Picture::new(ImageType::Png, 1 + rng.below(9_000) as u32, rng.below(9_000) as u32);
+                SentCopy::Kept { store: store.name.clone(), id: store.take(1), picture }
+            }
+            Some(_) | None => SentCopy::NotKept { why: NotKept::ALL[rng.below(NotKept::ALL.len())] },
+        };
+        SentFile::new(path, SentState::There { original: Original { path: None, bytes: 1, modified: None }, copy })
     }
 
     /// An entry of a replayed send, in the main log or a subagent's.
@@ -373,11 +392,7 @@ impl Run {
         let Some(look) = left.get(rng.below(left.len())) else {
             return;
         };
-        let files: Vec<SentFile> = look
-            .paths
-            .iter()
-            .map(|path| SentFile::new(SentPath::new(path), SentState::NotShown { why: NotShown::Missing }))
-            .collect();
+        let files: Vec<SentFile> = look.paths.iter().map(|path| self.copied(rng, SentPath::new(path))).collect();
         let entry = if rng.below(4) == 0 { EntryId(look.entry.0 + 1) } else { look.entry };
         self.step(Input::ToolLooked(vec![crate::acp::reduce::EntryLooked { thread: look.thread, entry, files }]));
         let now = self.agent.s.to_look_at().len();
@@ -682,6 +697,8 @@ impl Run {
                 || read.tools() != session.tools()
                 || read.own_calls != session.own_calls
                 || read.to_look_at() != session.to_look_at()
+                || read.sent_store() != session.sent_store()
+                || read.sent_named() != session.sent_named()
             {
                 return Err(format!("{how} reads as another session"));
             }
@@ -697,6 +714,13 @@ impl Run {
             return Err(format!("a subagent's record and its waiting requests differ: {thread} is {state:?}"));
         }
         check_children(session);
+        // A copy that an entry names was numbered by this session's store,
+        // so its next number never is one that is in use.
+        let next = session.sent_store().map_or(0, |store| store.next);
+        self.cuts.named += session.sent_named().len();
+        if session.sent_named().iter().any(|id| id.0 == 0 || id.0 >= next) {
+            return Err("a copy is named that the store didn't number".into());
+        }
         if self.no_process() && !over(session) {
             return Err("a start outlives its process".into());
         }
@@ -764,6 +788,7 @@ fn whatever_cuts_the_log_the_next_checkpoint_reads_and_every_request_is_answered
         total.shown_apart += run.cuts.shown_apart;
         total.refused += run.cuts.refused;
         total.looked += run.cuts.looked;
+        total.named += run.cuts.named;
         total.allowed += run.cuts.allowed;
     }
     assert!(failures.is_empty(), "{failures:#?}");
@@ -776,7 +801,7 @@ fn whatever_cuts_the_log_the_next_checkpoint_reads_and_every_request_is_answered
         "and every cut of a subagent's log: {total:?}"
     );
     assert!(
-        total.shown > 100 && total.shown_apart > 20 && total.refused > 50 && total.looked > 20 && total.allowed > 20,
+        total.shown > 100 && total.shown_apart > 20 && total.refused > 50 && total.looked > 20 && total.allowed > 20 && total.named > 100,
         "and every way of a sent file: {total:?}"
     );
 }

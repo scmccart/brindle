@@ -42,10 +42,11 @@ use crate::server::event_loop::{EventLoop, Interest, Token};
 /// How long a server that said hello may take to say more.
 const SAY_LIMIT: Duration = Duration::from_secs(5);
 
-/// How long a call's connection waits for its answer: longer than the files
-/// are looked at (`looks::LOOK_TIME`), so only a holder that takes nothing
-/// ends it.
-const ANSWER_LIMIT: Duration = Duration::from_secs(15);
+/// How long a call's connection waits for its answer: longer than a call
+/// takes (`looks::CALL_TIME`), so only a holder that takes nothing ends it.
+const ANSWER_LIMIT: Duration = Duration::from_secs(35);
+
+const _: () = assert!(ANSWER_LIMIT.as_secs() > super::looks::CALL_TIME.as_secs());
 
 /// How long a refused connection, or an answered one, gets to read what it
 /// was told and close.

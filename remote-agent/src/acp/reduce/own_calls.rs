@@ -164,7 +164,7 @@ fn is_running(status: ToolStatus) -> bool {
 
 impl AgentSession {
     /// Whether the agent is telling of a conversation that this log takes.
-    fn replaying(&self) -> bool {
+    pub fn replaying(&self) -> bool {
         matches!(self.phase, Phase::Loading { replay: Replay::Shown, end: ReplayEnd::Open, .. })
     }
 }
@@ -264,7 +264,8 @@ impl Step<'_> {
     }
 
     /// A replayed call's files, in its place: still to be looked at, as they
-    /// are now, which the core's shell starts ([`super::Output::look`]).
+    /// are now, which the core's shell starts once the load is over
+    /// ([`super::Output::look`]).
     fn send_again(&mut self, thread: Thread, caption: Option<String>, files: Vec<SentPath>) {
         let paths = files.iter().map(|file| file.path.clone()).collect();
         let entry = self.add_in(thread, Entry::Sent { caption, files: SentFiles::Looking { files } });
@@ -1004,15 +1005,13 @@ mod tests {
             (CODEX, "brindle-6b3b13e5", codex_fork, "s2", 3),
         ] {
             let mut agent = loading(name, server);
-            let mut looks = Vec::new();
             for mut line in replay(log, session) {
                 line["params"]["sessionId"] = json!("s1");
-                looks.extend(agent.feed(&line.to_string()).look);
+                assert_eq!(agent.feed(&line.to_string()).look, [], "not before the newest is known");
             }
             let sent = sent_in(agent.s.transcript());
             assert_eq!(sent.len(), sends, "{name} {session}");
             assert!(sent.iter().all(|sent| *sent == (vec!["C:\\proj\\chart.png".into()], Some("CAPTION".into()), true)));
-            assert_eq!(looks, agent.s.to_look_at(), "each is looked at, once");
             // Right after its call, and before what was said next.
             for at in kinds(&agent).iter().enumerate().filter(|(_, kind)| **kind == "sent").map(|(at, _)| at) {
                 assert_eq!(kinds(&agent)[at - 1], "tool");
@@ -1020,7 +1019,9 @@ mod tests {
             }
             // Nothing of it is left once the load is answered.
             let id = agent.load_id();
-            agent.feed(&result(id, json!({})));
+            let mut looks = agent.feed(&result(id, json!({}))).look;
+            assert_eq!(looks.len(), sends);
+            assert_eq!(looks, agent.s.to_look_at(), "each is looked at, once");
             assert!(agent.s.own_calls.0.is_empty());
             // And what is found completes the entry.
             let ToLookAt { thread, entry, paths } = looks.remove(0);
@@ -1107,7 +1108,6 @@ mod tests {
     /// paths, in one read of the agent's output.
     #[test]
     fn thirty_sends_in_one_replay_are_all_shown_again() {
-        let mut agent = loading(CLAUDE, SERVER);
         let files: Vec<String> = (0..20).map(|n| format!("/{}/{n}.png", "\"".repeat(4_000))).collect();
         let lines: Vec<String> = (0..30)
             .flat_map(|n| {
@@ -1116,11 +1116,21 @@ mod tests {
                 [update(call), update(end)]
             })
             .collect();
-        let out = agent.feed(&lines.join("\n"));
-        assert_eq!(out.look.len(), 30);
-        assert_eq!(out.look, agent.s.to_look_at());
-        assert_eq!(sent_in(agent.s.transcript()).len(), 30);
-        assert!(agent.s.own_calls.0.is_empty());
+        // An agent that dies during the load leaves them to be looked at too.
+        for dies in [true, false] {
+            let mut agent = loading(CLAUDE, SERVER);
+            assert_eq!(agent.feed(&lines.join("\n")).look, []);
+            assert_eq!(sent_in(agent.s.transcript()).len(), 30);
+            assert!(agent.s.own_calls.0.is_empty());
+            let look = if dies {
+                agent.exit().look
+            } else {
+                let id = agent.load_id();
+                agent.feed(&result(id, json!({}))).look
+            };
+            assert_eq!(look.len(), 30);
+            assert_eq!(look, agent.s.to_look_at());
+        }
     }
 
     fn spawn_child(agent: &mut Agent, session: &str) -> ThreadId {

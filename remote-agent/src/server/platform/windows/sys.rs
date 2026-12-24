@@ -22,9 +22,19 @@ pub fn random_u64() -> Option<u64> {
     random_bytes().map(u64::from_ne_bytes)
 }
 
+/// This machine's name, if it has one that is text.
+pub fn host_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok().filter(|name| !name.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_machine_has_a_name() {
+        assert!(host_name().is_some());
+    }
 
     #[test]
     fn random_bytes_differ_each_time() {
