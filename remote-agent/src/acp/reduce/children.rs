@@ -305,9 +305,9 @@ impl Step<'_> {
     /// log's first, relayed entry when sent, and its start is marked in
     /// `from`'s log (`agents-subagent-spawn-line`, decision 3); one already
     /// announced (a repeat, or a resumed generation `BASE:generation:N` of a
-    /// held base, its decision 3a) keeps its first name, takes the new task
-    /// and runs again (decision 3b), or stays blocked while a request of its
-    /// own waits, and its parent's log marks the message with the task it
+    /// held base, its decision 3a) keeps its first name and task and runs
+    /// again (decision 3b), or stays blocked while a request of its own
+    /// waits, and its parent's log marks the message with the task it
     /// sent, unless a call did; a generation of a base that isn't held keeps
     /// nothing.
     pub(super) fn subagent_spawned(&mut self, from: Thread, form: SpawnForm) {
@@ -337,7 +337,9 @@ impl Step<'_> {
             // sent it, which is its line already
             // (`agents-messaged-line-from-call`, decision 3).
             let parent = Thread::of(held.parent);
-            let child = Child { task: task.clone(), state, ..held.clone() };
+            // The record keeps what it was started with, name and task
+            // (`agents-start-line-first-task`): this one is its message's.
+            let child = Child { state, ..held.clone() };
             self.set_child(child);
             if !self.s.children.messages.take(thread, &task) {
                 let task = (!task.is_empty()).then_some(task);
@@ -998,7 +1000,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spawn_again_runs_the_child_again_with_its_first_name_and_the_new_task() {
+    fn a_spawn_again_runs_the_child_again_with_its_first_name_and_task() {
         let mut agent = Agent::ready();
         agent.turn("go");
         agent.feed(&on("s1", spawned("c1", "Explore", None)));
@@ -1007,7 +1009,7 @@ mod tests {
         let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
         assert_eq!(
             (child.name.as_str(), child.task.as_str(), &child.state),
-            ("Explore", "Explore again's task", &ChildState::Running)
+            ("Explore", "Explore's task", &ChildState::Running)
         );
         assert_eq!(*child_log(&agent, 1).turn(), TurnState::Working);
         assert_eq!(agent.s.transcript.children().len(), 1, "the same thread");
@@ -1047,7 +1049,7 @@ mod tests {
         let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
         assert_eq!(
             (child.name.as_str(), child.task.as_str(), &child.state),
-            ("lister", "List files in directory's task", &ChildState::Running)
+            ("lister", "lister's task", &ChildState::Running)
         );
         assert_eq!(*child_log(&agent, 1).turn(), TurnState::Working);
         assert_eq!(agent.s.transcript.children().len(), 1, "no second record");
@@ -1183,21 +1185,52 @@ mod tests {
         assert_eq!(agent.s.children.thread("a1:generation:0"), Some(ThreadId(2)));
     }
 
+    /// `agents-start-line-first-task`: the record keeps the name and the
+    /// task it was started with, whichever of the two has none, under the
+    /// held id or a generation of it; the resume's own is its message's.
     #[test]
-    fn a_resume_with_no_task_blanks_the_records_task_and_keeps_its_name() {
+    fn a_resume_keeps_the_records_first_name_and_task() {
+        let sent = |id: &str, name: &str, task: &str| {
+            on("s1", json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": id, "name": name, "task": task,
+                "capabilities": {}}))
+        };
+        for (first, next) in [("List them", "Count them"), ("List them", ""), ("", "Count them"), ("", "")] {
+            for id in ["c1:generation:2", "c1"] {
+                let mut agent = Agent::ready();
+                agent.turn("go");
+                agent.feed(&sent("c1", "lister", first));
+                agent.feed(&on("s1", state("c1", "completed")));
+                agent.feed(&sent(id, "Again", next));
+                let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
+                assert_eq!(
+                    (child.name.as_str(), child.task.as_str(), &child.state),
+                    ("lister", first, &ChildState::Running),
+                    "{next:?} on {id}"
+                );
+                assert_eq!(agent.s.transcript.children().len(), 1);
+                let task = (!next.is_empty()).then(|| next.to_owned());
+                assert_eq!(marks(&agent.s.transcript)[1], Entry::SubagentMessage { thread: ThreadId(1), task });
+                assert_eq!(agent.round_trip(), agent.s);
+            }
+        }
+    }
+
+    /// The same, for a record an earlier build saved with a later task: it
+    /// reads as it is and keeps that one.
+    #[test]
+    fn a_saved_records_later_task_is_kept_as_it_is() {
         let mut agent = Agent::ready();
         agent.turn("go");
         agent.feed(&on("s1", spawned("c1", "lister", None)));
-        agent.feed(&on("s1", state("c1", "completed")));
-        let no_task = json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "c1:generation:2",
-            "name": "Again", "task": "", "capabilities": {}});
-        agent.feed(&on("s1", no_task));
-        let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
-        assert_eq!(
-            (child.name.as_str(), child.task.as_str(), &child.state),
-            ("lister", "", &ChildState::Running)
-        );
-        assert_eq!(agent.s.transcript.children().len(), 1);
+        let held = agent.s.transcript.child(ThreadId(1)).expect("a record").clone();
+        let later = Child { task: "Count them".into(), ..held };
+        agent.s.transcript.apply(&Event::Child { child: later.clone() }).expect("a record");
+        agent.s = agent.round_trip();
+        assert_eq!(agent.s.transcript.child(ThreadId(1)), Some(&later));
+        // What a client reads of it when it attaches.
+        agent.client = agent.s.transcript.clone();
+        agent.feed(&on("s1", spawned("c1:generation:2", "Again", None)));
+        assert_eq!(agent.s.transcript.child(ThreadId(1)), Some(&later));
     }
 
     // --- the entries of the parent's log (agents-subagent-spawn-line) ------

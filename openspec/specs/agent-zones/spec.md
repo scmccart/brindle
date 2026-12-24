@@ -5878,7 +5878,7 @@ A subagent entry SHALL be drawn, while no call is linked to its subagent, as a l
 - **THEN** its start line is in the error state and says `failed`
 
 ### Requirement: A subagent's task on its start line
-A subagent's start line SHALL show beneath its title the subagent's task exactly as the agent last sent it, up to its first line break, cut to the line's width. A subagent with no task SHALL have no second line. The zone SHALL NOT supply, change or leave out a task the agent sent.
+A subagent's start line SHALL show beneath its title the task the subagent was started with, exactly as the agent sent it, up to its first line break, cut to the line's width. A later message to the subagent SHALL NOT change it. A subagent started with no task SHALL have no second line. The zone SHALL NOT supply, change or leave out a task the agent sent.
 
 #### Scenario: Claude's task
 - **WHEN** the agent announces subagent `Explore` with the task `List the files in src`
@@ -5889,12 +5889,16 @@ A subagent's start line SHALL show beneath its title the subagent's task exactly
 - **THEN** its start line reads `List files` with `Delegated task for List files` beneath it
 
 #### Scenario: No task
-- **WHEN** the agent announces subagent `Explore` with no task
-- **THEN** its start line is one line reading `Explore`
+- **WHEN** the agent announces subagent `Explore` with no task, and later resumes it with the task `Now count them`
+- **THEN** its start line is one line reading `Explore`, before and after the resume
 
 #### Scenario: Resumed with a new task
-- **WHEN** subagent `lister` ended, and the agent resumes it under a generation id named `List files in directory` with the task `Now count them`
-- **THEN** its start line reads `lister`, in the running state, with `Now count them` beneath it
+- **WHEN** subagent `lister`, started with the task `List the files`, ended, and the agent resumes it under a generation id named `List files in directory` with the task `Now count them`
+- **THEN** its start line reads `lister`, in the running state, with `List the files` beneath it
+
+#### Scenario: Loaded again
+- **WHEN** that conversation is loaded again, and the agent replays `lister` with the task `List the files` and no resume
+- **THEN** its start line reads `lister` with `List the files` beneath it, as before the load
 
 ### Requirement: A line where a subagent was messaged
 A subagent message entry SHALL be drawn, at its place, as a line with the `bot` icon reading `Messaged NAME`, `NAME` the subagent's name as the conversation menu shows it, with the task it holds beneath it under the start line's rule, and no task line when it holds none. The line SHALL show no state of the subagent, SHALL be drawn whether or not a call is linked to the subagent, and SHALL count as one step.
