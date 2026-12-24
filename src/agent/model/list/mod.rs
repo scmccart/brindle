@@ -238,10 +238,16 @@ impl ChatList {
         self.whole = entry.and_then(|id| self.whole_of(id));
     }
 
-    /// User message `id`'s whole text, as one shared string.
+    /// User message `id`'s whole text, as one shared string, its placed
+    /// attachments as their labels.
     fn whole_of(&self, id: EntryId) -> Option<(EntryId, SharedString)> {
         let at = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         match &self.entries[at].1 {
+            // A placed attachment reads as its label in its place, as the
+            // bubble's chip and a copy of it give it.
+            Entry::User { text, attachments, .. } if attachments.iter().any(|attachment| attachment.at().is_some()) => {
+                Some((id, blocks::labelled_text(text, attachments).into()))
+            }
             Entry::User { text, .. } => Some((id, text.clone().into())),
             Entry::Agent { .. }
             | Entry::Thought { .. }

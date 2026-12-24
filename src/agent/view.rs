@@ -902,6 +902,9 @@ pub struct AgentView {
     /// The paste that just attached its text, while nothing has come between
     /// it and the next (`agents-prompt-paste-attachment`, decision 5).
     last_paste: Option<model::LastPaste>,
+    /// When a large paste last attached or inserted its text, for
+    /// [`model::paste_repeats`].
+    large_paste_at: Option<Instant>,
     /// The first frame with an editable input was asked to stamp the
     /// start's `typable` time (`agents-fast-start`, decision 11).
     typable_asked: bool,
@@ -1343,6 +1346,7 @@ impl AgentView {
             sheet_copy: cx.focus_handle(),
             prompt,
             last_paste: None,
+            large_paste_at: None,
             typable_asked: false,
             messages: Vec::new(),
             permissions: Vec::new(),
@@ -2966,18 +2970,25 @@ impl AgentView {
         if !area.read(cx).is_focused(window) {
             return;
         }
+        let now = cx.background_executor().now();
+        if model::paste_repeats(self.large_paste_at, now) {
+            // A held key's repeat after a large paste: nothing more.
+            cx.stop_propagation();
+            return;
+        }
         let clipboard = clipboard_of(cx.read_from_clipboard());
         let (text, selection, revision, takes_text) = {
             let area = area.read(cx);
             (area.text().to_string(), area.selection(), area.revision(), !area.read_only())
         };
-        let room = model::PasteRoom { text: &text, selection, takes_text };
+        let room = model::PasteRoom { text: &text, selection: selection.clone(), takes_text };
         let last = self.last_paste.take();
-        let drafts = self.agent.read(cx).model().drafts();
-        match model::second_paste(last.as_ref(), revision, &clipboard, &room, &drafts) {
+        let second = model::second_paste(last.as_ref(), revision, &clipboard, &room, self.agent.read(cx).model().pasteable());
+        match second {
             model::SecondPaste::Inline { marker, text } => {
                 if self.agent.update(cx, |agent, cx| agent.inline_paste(marker, cx)) {
                     cx.stop_propagation();
+                    self.large_paste_at = Some(now);
                     area.update(cx, |area, cx| area.replace_token(marker.0, &text, cx));
                     return;
                 }
@@ -2992,7 +3003,11 @@ impl AgentView {
         match model::paste_plan(clipboard, false, &room) {
             model::Paste::Attach { text, lines, why } => {
                 cx.stop_propagation();
-                let Some(pasted) = self.agent.update(cx, |agent, cx| agent.attach_paste(&text, lines, why, cx)) else { return };
+                // The chips the paste replaces go with their attachments.
+                let replacing: Vec<u64> =
+                    area.read(cx).tokens().filter(|(at, _)| selection.contains(at)).map(|(_, token)| token.id).collect();
+                let Some(pasted) = self.agent.update(cx, |agent, cx| agent.attach_paste(&text, lines, why, &replacing, cx)) else { return };
+                self.large_paste_at = Some(now);
                 let token = brindle_ui::InlineToken { id: pasted.marker.0, label: pasted.labels.marker.into() };
                 if area.update(cx, |area, cx| area.insert_token(token, cx)) {
                     let revision = area.read(cx).revision();
@@ -3724,8 +3739,9 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
     // A message's author and, on its first part while the tree is
     // active, its text.
     let model = this.agent.read(cx).model();
-    let (agent, text) = (model.agent_label(), model.message_text_of(which, block.entry));
-    let speech = |from| message_speech(from, &agent, block.part == 0, a11y_active, text);
+    // A placed attachment is spoken as its label, in its place.
+    let (agent, text) = (model.agent_label(), a11y_active.then(|| model.message_copy_of(which, block.entry)).flatten());
+    let speech = |from| message_speech(from, &agent, block.part == 0, a11y_active, text.as_deref());
     let speech = (speech(MessageFrom::User), speech(MessageFrom::Assistant));
     // A waiting question's card, from the view's controls (OpenSpec change
     // `agents-form-elicitation`, decision 10): the main conversation's

@@ -34,7 +34,16 @@ pub enum Why {
     /// `/clear` where the server can't clear, or while a clear is under
     /// way: the text stays, with the reason.
     NoClear,
+    /// A Brindle command with a pasted text's marker in the input
+    /// (`agents-prompt-paste-attachment`): it doesn't run, which would drop
+    /// the attachment; the text stays, with the reason.
+    CommandWithPaste,
 }
+
+/// The words for a Brindle command kept because a pasted text's marker is in
+/// the input with it.
+pub const COMMAND_WITH_PASTE: &str =
+    "a Brindle command takes no pasted text: take its marker out of the input, or send the text to the agent as a prompt";
 
 /// The words for a prompt kept because one is already queued.
 pub const ALREADY_QUEUED: &str = "a prompt is already queued";
@@ -302,6 +311,12 @@ impl ChatModel {
         // An option command is Brindle's (OpenSpec change `agents-commands`,
         // decision 6): carried out during a turn too, never queued.
         if !composing && let Some(local) = self.local(draft) {
+            // None of Brindle's commands takes an attachment, and running
+            // one would drop the paste without a word.
+            if !marks.is_empty() {
+                self.refusal = Some(COMMAND_WITH_PASTE.into());
+                return Submit::Nothing(Why::CommandWithPaste);
+            }
             return match local {
                 Local::Set { option, name, value } => {
                     self.refusal = None;
@@ -343,7 +358,7 @@ impl ChatModel {
                 // and what the places are counted from goes with it.
                 let text = commands::command_text(draft).unwrap_or(draft).to_string();
                 let cut = draft.len() - text.len();
-                self.outbox.set_places(marks.iter().map(|mark| Mark { at: mark.at.saturating_sub(cut), ..*mark }).collect());
+                self.outbox.submit(marks.iter().map(|mark| Mark { at: mark.at.saturating_sub(cut), ..*mark }).collect());
                 if self.prompt_status() == PromptStatus::Starting && self.session.handle() == SessionHandle::Starting {
                     self.early = Early::Typed(text);
                     return Submit::Held;
@@ -620,7 +635,7 @@ mod tests {
         use super::super::attach::SendStep;
         let token = brindle_ui::TOKEN_CHAR.to_string();
         let mut zone = Zone::starting(None);
-        zone.model.attach_paste("pasted\n", 1).unwrap();
+        zone.model.attach_paste("pasted\n", 1, &[]).unwrap();
         assert_eq!(zone.model.submit_marked(&token, &[1], false), Submit::Held, "held, its text empty");
         assert_eq!(zone.model.submit_marked(&token, &[1], false), Submit::Nothing(Why::AlreadyQueued));
         zone.feed(&[agent_state(AgentState::starting())]);
@@ -630,7 +645,7 @@ mod tests {
         // During a turn it is queued, as any prompt is.
         let mut zone = Zone::ready();
         zone.feed(&[turn(TurnState::Working)]);
-        zone.model.attach_paste("pasted\n", 1).unwrap();
+        zone.model.attach_paste("pasted\n", 1, &[]).unwrap();
         assert_eq!(zone.model.submit_marked(&token, &[1], false), Submit::Send(String::new()));
         // And what is no more than white space still isn't one.
         assert_eq!(zone.model.submit_marked(" \n", &[], false), Submit::Nothing(Why::Blank));

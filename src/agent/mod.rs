@@ -2397,8 +2397,15 @@ impl Agent {
     /// marker (`agents-prompt-paste-attachment`, decisions 3 and 4): the
     /// notice line says so, or why it couldn't be, and the input's token is
     /// the view's to put in.
-    pub fn attach_paste(&mut self, text: &str, lines: usize, why: model::Large, cx: &mut Context<Self>) -> Option<model::Pasted> {
-        match self.model.attach_paste(text, lines) {
+    pub fn attach_paste(
+        &mut self,
+        text: &str,
+        lines: usize,
+        why: model::Large,
+        replacing: &[u64],
+        cx: &mut Context<Self>,
+    ) -> Option<model::Pasted> {
+        match self.model.attach_paste(text, lines, replacing) {
             Ok(pasted) => {
                 cx.emit(AttachNotice(model::attached_notice(&pasted.name, lines, text.len() as u64, why)));
                 cx.notify();

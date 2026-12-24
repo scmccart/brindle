@@ -2257,7 +2257,7 @@ mod tests {
     fn the_dump_shows_where_a_pasted_text_stands() {
         use crate::agent::transcript::{Attachment, AttachmentId};
         let mut zone = Zone::ready();
-        let marker = zone.model.attach_paste("one\ntwo\n", 2).unwrap().marker;
+        let marker = zone.model.attach_paste("one\ntwo\n", 2, &[]).unwrap().marker;
         zone.model.attach(Draft::text("out", "x")).unwrap();
         zone.model.typed_marked(&format!("look at {} now", brindle_ui::TOKEN_CHAR), &[marker.0], 8, false);
         let dump = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);

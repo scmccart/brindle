@@ -10,7 +10,6 @@ use super::*;
 use crate::agent::AttachNotice;
 use crate::agent::transcript::EntryId;
 use crate::agent::model::Draft;
-use crate::agent::test_support::agent;
 use crate::server::agent::ReplyError;
 use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
@@ -20,6 +19,8 @@ fn lines_of(count: usize) -> String {
 }
 
 fn paste(f: &mut Fixture, text: &str) {
+    // A person's next press, not a held key's repeat.
+    f.cx.executor().advance_clock(std::time::Duration::from_millis(500));
     f.cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
     f.cx.dispatch_action(brindle_ui::TextInputPaste);
     f.settle();
@@ -66,7 +67,7 @@ fn a_large_paste_is_attached_and_the_same_paste_again_inserts_it() {
     assert_eq!(details(&mut f), [Some("300 lines · 1.1 KiB".to_string())]);
     assert_eq!(
         said(&mut notices),
-        ["the pasted text (300 lines, 1.1 KiB) is attached as \"pasted text\"; paste again to insert it as text"]
+        ["the pasted text (300 lines, 1.1 KiB) is attached as \"pasted text\"; pasting again right away inserts it as text"]
     );
 
     paste(&mut f, &big);
@@ -221,8 +222,9 @@ fn a_marker_alone_is_sent_as_a_prompt_of_no_text() {
     assert_eq!(f.calls().last(), Some(&Call::PromptWith(String::new(), vec![PromptAttachment::Upload { upload: 1, at: Some(0) }])));
 }
 
-/// While the prompt is on its way: a marker the person deletes leaves the
-/// attachment in the prompt, which is taken whole; text typed since stays.
+/// While the prompt is on its way: a marker the person deletes takes its
+/// attachment from the row, and the prompt, which is taken whole, is as it
+/// was sent; text typed since stays.
 #[test]
 fn a_marker_deleted_while_its_prompt_is_on_its_way_keeps_the_prompt_whole() {
     let mut f = Fixture::new();
@@ -235,6 +237,7 @@ fn a_marker_deleted_while_its_prompt_is_on_its_way_keeps_the_prompt_whole() {
     f.cx.simulate_keystrokes("backspace");
     f.settle();
     assert!(tokens(&mut f).is_empty(), "the person deleted it");
+    assert!(names(&mut f).is_empty(), "the row lost it with its token");
     f.zone.sink.reply(1, Ok(()));
     f.settle();
     let calls = f.calls();
@@ -246,6 +249,154 @@ fn a_marker_deleted_while_its_prompt_is_on_its_way_keeps_the_prompt_whole() {
     f.zone.sink.reply(2, Ok(()));
     f.settle();
     assert!(names(&mut f).is_empty(), "taken with its prompt");
+}
+
+/// A fixture over a zone whose session doesn't run yet, so enter holds.
+fn starting() -> Fixture {
+    let mut app = app();
+    let zone = Zone::starting(None, &mut app);
+    Fixture::over(zone, app)
+}
+
+/// Review B1: a prompt held until the session runs takes the paste it was
+/// sent with, and a paste made after enter waits in the input for the next
+/// prompt.
+#[test]
+fn a_held_prompt_leaves_a_paste_made_after_its_enter_for_the_next_prompt() {
+    let mut f = starting();
+    f.cx.simulate_input("look at ");
+    paste(&mut f, "first\n".repeat(300).as_str());
+    f.cx.simulate_keystrokes("enter");
+    assert!(f.calls().is_empty(), "held");
+    f.cx.simulate_input(" and");
+    paste(&mut f, "second\n".repeat(300).as_str());
+    f.zone.sink.running();
+    f.feed(&[ready()]);
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    let calls = f.calls();
+    let Some(Call::PromptWith(text, attachments)) = calls.last() else { panic!("a prompt last") };
+    assert_eq!((text.as_str(), attachments.len()), ("look at ", 1));
+    assert_eq!(attachments, &[PromptAttachment::Upload { upload: 1, at: Some(8) }]);
+    f.zone.sink.reply(2, Ok(()));
+    f.settle();
+    assert_eq!(f.draft(), format!(" and{TOKEN}"), "the second paste is the next prompt's");
+    assert_eq!(names(&mut f), ["pasted text 2"]);
+}
+
+/// Review B1: the chip of a held prompt deleted before the session runs
+/// doesn't change what was sent: its attachment goes, and nothing empty.
+#[test]
+fn a_held_prompt_goes_with_its_attachment_when_its_chip_is_deleted() {
+    let mut f = starting();
+    paste(&mut f, &lines_of(300));
+    f.cx.simulate_keystrokes("enter");
+    f.cx.simulate_keystrokes("backspace");
+    f.settle();
+    assert!(tokens(&mut f).is_empty());
+    f.zone.sink.running();
+    f.feed(&[ready()]);
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    assert_eq!(f.calls().last(), Some(&Call::PromptWith(String::new(), vec![PromptAttachment::Upload { upload: 1, at: Some(0) }])));
+}
+
+/// Review S1: while a prompt's upload runs, a paste for the next prompt is
+/// its own: pasted again at once it goes in as text, not attached again,
+/// and the chip of the first, deleted, doesn't change its send.
+#[test]
+fn a_paste_during_an_upload_is_the_next_prompts_own() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let big = lines_of(300);
+    f.cx.simulate_input("look ");
+    paste(&mut f, &big);
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    f.cx.simulate_input(" next ");
+    paste(&mut f, &big);
+    paste(&mut f, &big);
+    assert_eq!(names(&mut f), ["pasted text"], "the second paste was inserted, not attached again");
+    assert_eq!(tokens(&mut f).len(), 1, "only the first prompt's chip is left");
+    assert_eq!(f.draft(), format!("look {TOKEN} next {big}"));
+}
+
+/// Review S3: a Brindle command with a chip in the input doesn't run: the
+/// zone isn't closed, the draft and its attachment stay, and the line
+/// beside the input says why.
+#[test]
+fn a_brindle_command_with_a_chip_keeps_the_draft_and_says_why() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    paste(&mut f, &lines_of(300));
+    f.cx.simulate_input("/exit");
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(f.draft(), format!("{TOKEN}/exit"));
+    assert_eq!(names(&mut f), ["pasted text"]);
+    assert!(f.reason().is_some_and(|why| why.contains("pasted text")), "{:?}", f.reason());
+    assert!(f.calls().is_empty());
+}
+
+/// Review N8: a paste that follows a large one within a held key's repeat
+/// does nothing, where a person's second press inserts the text.
+#[test]
+fn a_repeat_of_the_paste_key_does_nothing_after_a_large_paste() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let big = lines_of(300);
+    paste(&mut f, &big);
+    f.cx.write_to_clipboard(ClipboardItem::new_string(big.clone()));
+    f.cx.executor().advance_clock(std::time::Duration::from_millis(30));
+    f.cx.dispatch_action(brindle_ui::TextInputPaste);
+    f.settle();
+    assert_eq!((f.draft(), names(&mut f).len()), (TOKEN.to_string(), 1), "neither inserted nor attached again");
+    // The first repeat of a held key comes after the system's delay.
+    f.cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    f.cx.dispatch_action(brindle_ui::TextInputPaste);
+    f.settle();
+    assert_eq!(f.draft(), big, "a press after a while inserts it");
+}
+
+/// Review N9: a paste over a selected chip replaces it, so at the limit it
+/// is no ninth attachment, and it takes the name the chip leaves.
+#[test]
+fn a_paste_over_a_selected_chip_replaces_its_attachment() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    paste(&mut f, &lines_of(300));
+    for n in 0..7 {
+        let link = Draft::link(&format!("f{n}.rs"));
+        f.zone.agent.update(f.cx, |agent, cx| agent.attach_draft(link, "f.rs", cx));
+    }
+    assert_eq!(names(&mut f).len(), 8);
+    f.cx.simulate_keystrokes("ctrl-a");
+    paste(&mut f, &"other\n".repeat(300));
+    assert_eq!(names(&mut f).len(), 8, "the chip's attachment went, the new one took its place");
+    assert!(names(&mut f).contains(&"pasted text".to_string()), "{:?}", names(&mut f));
+    assert_eq!(tokens(&mut f).len(), 1);
+}
+
+/// Review N13: the input losing focus between two pastes makes the second a
+/// new one.
+#[test]
+fn losing_focus_between_two_pastes_makes_a_second_attachment() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let big = lines_of(300);
+    paste(&mut f, &big);
+    // Focus listeners run for an active window only.
+    f.cx.update(|window, _| window.activate_window());
+    f.settle();
+    let other = f.cx.update(|_, cx| cx.focus_handle());
+    f.focus(&other);
+    // The focus listeners run with the next frame.
+    f.cx.update(|window, cx| window.draw(cx).clear(cx));
+    f.settle();
+    f.focus_prompt();
+    f.settle();
+    paste(&mut f, &big);
+    assert_eq!(names(&mut f), ["pasted text", "pasted text 2"]);
 }
 
 /// A prompt the server refuses keeps its text, its marker and its
@@ -266,7 +417,6 @@ fn a_refused_prompt_keeps_its_marker_and_its_attachment() {
     assert_eq!(f.draft(), format!("look {TOKEN}"));
     assert_eq!(tokens(&mut f).len(), 1);
     assert_eq!(names(&mut f), ["pasted text"]);
-    let _ = agent;
 }
 
 /// The cursor after `why` puts the marker there, the rest of the text after
