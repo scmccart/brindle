@@ -61,7 +61,13 @@ impl Place {
         store::make_private(&self.dir)?;
         match store::write_new(&self.dir.join(attachments::MARKER), self.marker.as_bytes()) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            other => other,
+            Err(error) => {
+                // One that was made and not written, on a full disk, would be
+                // taken for a whole one, and the store for another core's.
+                store::remove(&self.dir.join(attachments::MARKER)).ok();
+                Err(error)
+            }
+            Ok(()) => Ok(()),
         }
     }
 }
