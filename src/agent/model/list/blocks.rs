@@ -36,6 +36,9 @@ pub struct PermissionButton {
     pub id: SharedString,
     pub name: SharedString,
     pub kind: PermissionKind,
+    /// The end of `name` was dropped at the server's bound: what is shown
+    /// of it is not all of it.
+    pub cut: bool,
 }
 
 /// What a block draws.
@@ -512,7 +515,7 @@ pub(in crate::agent::model) fn buttons(options: &[PermissionOption]) -> Vec<Perm
     let allow = options.iter().filter(|o| is_allow(o.kind));
     reject
         .chain(allow)
-        .map(|o| PermissionButton { id: o.id.clone().into(), name: asked::written_out(&o.name).into(), kind: o.kind })
+        .map(|o| PermissionButton { id: o.id.clone().into(), name: asked::written_out(&o.name).into(), kind: o.kind, cut: o.cut })
         .collect()
 }
 

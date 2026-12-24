@@ -140,6 +140,10 @@ pub struct ConfirmationAction {
     pub variant: ButtonVariant,
     pub focus: Option<FocusHandle>,
     pub disabled: bool,
+    /// The label is only the start of what the agent sent (its end was
+    /// dropped at a bound), so it is said above with words that don't claim
+    /// it is whole ([`in_full`]).
+    pub incomplete: bool,
 }
 
 impl ConfirmationAction {
@@ -152,7 +156,15 @@ impl ConfirmationAction {
             variant: ButtonVariant::Outline,
             focus: None,
             disabled: false,
+            incomplete: false,
         }
+    }
+
+    /// Marks the label as the start of a longer text: it is said above in
+    /// the detail whether or not its button cut it.
+    pub fn incomplete(mut self, incomplete: bool) -> Self {
+        self.incomplete = incomplete;
+        self
     }
 
     /// A disabled action is drawn muted, is no stop and asks nothing.
@@ -204,8 +216,14 @@ pub fn action_tip(label: &str, cut: bool) -> Option<SharedString> {
 
 /// The line that says a cut label whole, in the detail above the owner's
 /// children.
-pub fn in_full(label: &str) -> SharedString {
-    format!("Option, in full: {label}").into()
+///
+/// A label the owner has only the start of (`incomplete`) says so instead,
+/// since nobody who reads it has read all of it.
+pub fn in_full(label: &str, incomplete: bool) -> SharedString {
+    match incomplete {
+        true => format!("Option (the rest of it isn't kept): {label}").into(),
+        false => format!("Option, in full: {label}").into(),
+    }
 }
 
 type OnAction = Rc<dyn Fn(&ItemKey, &mut Window, &mut App) + 'static>;
@@ -364,8 +382,11 @@ impl RenderOnce for Confirmation {
         let cuts: Vec<Cut> = self
             .actions
             .iter()
-            .map(|action| {
-                let id = ElementId::NamedChild(Arc::new(self.id.clone()), format!("cut-{}", action.key.as_str()).into());
+            .enumerate()
+            .map(|(ix, action)| {
+                // By place as well as key: options an agent keyed alike
+                // each have their own.
+                let id = ElementId::NamedChild(Arc::new(self.id.clone()), format!("cut-{ix}-{}", action.key.as_str()).into());
                 window.use_keyed_state(id, cx, |_, _| Cut::default()).read(cx).clone()
             })
             .collect();
@@ -374,11 +395,11 @@ impl RenderOnce for Confirmation {
             .iter()
             .zip(&cuts)
             .enumerate()
-            .filter(|(_, (_, cut))| cut.get())
+            .filter(|(_, (action, cut))| cut.get() || action.incomplete)
             .map(|(ix, (action, _))| {
                 div()
                     .debug_selector(move || format!("confirmation-option-in-full-{ix}"))
-                    .child(TraceText::new(in_full(&action.label)))
+                    .child(TraceText::new(in_full(&action.label, action.incomplete)))
                     .into_any_element()
             })
             .collect();
@@ -669,13 +690,19 @@ mod tests {
     struct Long {
         labels: Vec<String>,
         width: f32,
+        /// A key every action has, when the owner gives the same to all.
+        key: Option<&'static str>,
+        /// The actions whose label is not whole as it was given.
+        incomplete: Vec<usize>,
     }
 
     impl Render for Long {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let mut confirmation = Confirmation::new("permission", "Run?", ConfirmationState::Requested);
             for (ix, label) in self.labels.iter().enumerate() {
-                confirmation = confirmation.action(ConfirmationAction::new(label.clone()).key(format!("option-{ix}")));
+                let key = self.key.map_or_else(|| format!("option-{ix}"), str::to_owned);
+                confirmation = confirmation
+                    .action(ConfirmationAction::new(label.clone()).key(key).incomplete(self.incomplete.contains(&ix)));
             }
             // With a detail, as a request has, the buttons sit in the footer.
             div().w(px(self.width)).child(confirmation.child(div().h(px(10.))))
@@ -692,7 +719,7 @@ mod tests {
         let hostile = "word ".repeat(1000);
         let mut app = test_support::app();
         let labels = vec!["No".to_string(), codex.to_string(), "Yes".to_string(), hostile.clone(), "Last".to_string()];
-        let (_, cx) = app.add_window_view(move |_, _| Long { labels, width: 400. });
+        let (_, cx) = app.add_window_view(move |_, _| Long { labels, width: 400., key: None, incomplete: Vec::new() });
         cx.simulate_resize(gpui::size(px(800.), px(2000.)));
         cx.run_until_parked();
         let row = cx.debug_bounds("item-actions").expect("the buttons");
@@ -725,7 +752,7 @@ mod tests {
     #[test]
     fn short_actions_are_as_they_were() {
         let mut app = test_support::app();
-        let (_, cx) = app.add_window_view(|_, _| Long { labels: vec!["No".into(), "Yes".into()], width: 400. });
+        let (_, cx) = app.add_window_view(|_, _| Long { labels: vec!["No".into(), "Yes".into()], width: 400., key: None, incomplete: Vec::new() });
         cx.simulate_resize(gpui::size(px(800.), px(600.)));
         cx.run_until_parked();
         let (a, b) = (button_at(cx, 0), button_at(cx, 1));
@@ -760,7 +787,7 @@ mod tests {
         for (width, says) in [(400., [false, false, true]), (700., [false, false, true]), (170., [false, true, true])] {
             let mut app = test_support::app();
             let labels = vec!["No".to_string(), codex.to_string(), hostile.clone()];
-            let (_, cx) = app.add_window_view(move |_, _| Long { labels, width });
+            let (_, cx) = app.add_window_view(move |_, _| Long { labels, width, key: None, incomplete: Vec::new() });
             cx.simulate_resize(gpui::size(px(800.), px(4000.)));
             // The frame after the first one draws what the first one found.
             cx.run_until_parked();
@@ -776,7 +803,37 @@ mod tests {
                 assert!(line.bottom() <= buttons.top(), "{line:?} above {buttons:?}");
             }
         }
-        assert_eq!(in_full("Yes, always").as_ref(), "Option, in full: Yes, always");
+        assert_eq!(in_full("Yes, always", false).as_ref(), "Option, in full: Yes, always");
+        assert_eq!(in_full("Yes, always", true).as_ref(), "Option (the rest of it isn't kept): Yes, always");
+    }
+
+    /// Options the owner keyed alike keep a state each, by their place: the
+    /// long one is cut and said, the short one that shares its key is not.
+    #[test]
+    fn two_actions_with_one_key_are_each_judged_by_their_own_button() {
+        let mut app = test_support::app();
+        let labels = vec!["word ".repeat(1000), "Allow".to_string()];
+        let (_, cx) = app.add_window_view(move |_, _| Long { labels, width: 400., key: Some("same"), incomplete: Vec::new() });
+        cx.simulate_resize(gpui::size(px(800.), px(4000.)));
+        cx.run_until_parked();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("confirmation-option-in-full-0").is_some(), "the long one is said whole");
+        assert!(cx.debug_bounds("confirmation-option-in-full-1").is_none(), "the short one is not said, though its key is the same");
+    }
+
+    /// A label the owner has only the start of is said above even where its
+    /// button draws all of it, in words that don't claim it is whole.
+    #[test]
+    fn a_label_that_is_not_whole_is_said_so_even_where_its_button_shows_all() {
+        let mut app = test_support::app();
+        let labels = vec!["No".to_string(), "Yes, and always".to_string(), "Allow".to_string()];
+        let (_, cx) = app.add_window_view(move |_, _| Long { labels, width: 700., key: None, incomplete: vec![1] });
+        cx.simulate_resize(gpui::size(px(800.), px(4000.)));
+        cx.run_until_parked();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("confirmation-option-in-full-0").is_none());
+        assert!(cx.debug_bounds("confirmation-option-in-full-1").is_some(), "the cut one is said, though it fits");
+        assert!(cx.debug_bounds("confirmation-option-in-full-2").is_none());
     }
 
         type Places = Vec<(ItemKey, Bounds<Pixels>)>;

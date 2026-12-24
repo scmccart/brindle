@@ -259,7 +259,7 @@ fn held() -> Slot {
 }
 
 fn permission() -> Entry {
-    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
     Entry::Permission {
         call: Some("call_1".into()),
         title: "Run cargo test?".into(),
@@ -279,7 +279,7 @@ const CODEX_OPTION: &str = "Yes, and don't ask again for commands that start wit
 /// A request whose options are a short reject, Codex's long one, an option
 /// of 4,096 characters (the server's bound), and a short allow.
 fn permission_with_long_options() -> Entry {
-    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
     let Entry::Permission { call, title, description, asks, outcome, .. } = permission() else { unreachable!() };
     let options = vec![
         option("reject-once", "No", PermissionKind::RejectOnce),
@@ -480,7 +480,7 @@ fn a_command_whose_option_is_on_carries_the_on_badge() {
 
 /// The agent's order put allow first: the row turns it round.
 fn permission_allow_first() -> Entry {
-    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
     Entry::Permission {
         call: Some("call_1".into()),
         title: "Run cargo test?".into(),
@@ -4853,7 +4853,7 @@ fn an_option_cut_on_its_button_is_whole_above_the_command() {
     for in_main in [false, true] {
         for width in [700., 320., 220.] {
             let options: Vec<PermissionOption> =
-                names.iter().zip(kinds).enumerate().map(|(ix, (name, kind))| PermissionOption { id: format!("o{ix}"), name: (*name).into(), kind }).collect();
+                names.iter().zip(kinds).enumerate().map(|(ix, (name, kind))| PermissionOption { id: format!("o{ix}"), name: (*name).into(), kind, cut: false }).collect();
             let Entry::Permission { call: named, outcome, .. } = permission() else { unreachable!() };
             let run = Some(AskedRun::Command(AskedCommand { text: "rm -rf x".into(), cwd: None, cut: false }));
             let ask = Entry::Permission {
@@ -4915,4 +4915,27 @@ fn an_option_cut_on_its_button_is_whole_above_the_command() {
             assert!(width > 250. || f.cx.debug_bounds(lines[3]).is_some(), "{case}: Codex's is cut in a narrow zone");
         }
     }
+}
+
+/// OpenSpec change `agents-permission-looks`: an option whose name the
+/// server cut at its bound is said above its request even where its button
+/// shows all that is kept, and the words don't claim that it is whole.
+#[test]
+fn an_option_the_server_cut_is_said_so_above_the_request() {
+    let option = |id: &str, name: &str, kind, cut| PermissionOption { id: id.into(), name: name.into(), kind, cut };
+    let Entry::Permission { call, title, description, asks, outcome, .. } = permission() else { unreachable!() };
+    let options = vec![
+        option("no", "No", PermissionKind::RejectOnce, false),
+        option("always", "Yes, and always", PermissionKind::AllowAlways, true),
+        option("once", "Yes", PermissionKind::AllowOnce, false),
+    ];
+    let mut f = Fixture::new();
+    f.cx.simulate_resize(gpui::size(px(700.), px(900.)));
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, Entry::Permission { call, title, description, asks, options, outcome })]);
+    f.settle();
+    f.settle();
+    assert!(f.cx.debug_bounds("confirmation-option-in-full-0").is_none());
+    let said = bounds_of(&mut f, "confirmation-option-in-full-1");
+    assert!(f.cx.debug_bounds("confirmation-option-in-full-2").is_none());
+    assert!(said.bottom() <= bounds_of(&mut f, "confirmation-button-1").top(), "above the buttons");
 }

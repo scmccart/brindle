@@ -153,7 +153,7 @@ pub(super) fn thought(text: &str) -> Entry {
 }
 
 pub(super) fn option(id: &str, name: &str, kind: PermissionKind) -> PermissionOption {
-    PermissionOption { id: id.into(), name: name.into(), kind }
+    PermissionOption { id: id.into(), name: name.into(), kind, cut: false }
 }
 
 pub(super) fn permission(title: &str) -> Entry {

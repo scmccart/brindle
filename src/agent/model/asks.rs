@@ -217,8 +217,8 @@ mod tests {
             call: call.map(str::to_string),
             title: "npm test".into(),
             options: vec![
-                PermissionOption { id: "allow".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce },
-                PermissionOption { id: "reject".into(), name: "Deny".into(), kind: PermissionKind::RejectOnce },
+                PermissionOption { id: "allow".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce, cut: false },
+                PermissionOption { id: "reject".into(), name: "Deny".into(), kind: PermissionKind::RejectOnce, cut: false },
             ],
             outcome: None,
             description: None,

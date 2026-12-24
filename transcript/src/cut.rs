@@ -227,6 +227,7 @@ impl Entry {
                     .iter()
                     .map(|option| PermissionOption {
                         name: start_within(&option.name, limit / 384),
+                        cut: option.cut || escaped_len(&option.name) > limit / 384,
                         ..option.clone()
                     })
                     .take_while(|option| {
@@ -587,6 +588,7 @@ mod tests {
             id: format!("{n:02}{}", quotes(1022)),
             name: quotes(4 * 1024),
             kind: PermissionKind::AllowOnce,
+            cut: false,
         };
         for outcome in [
             None,
@@ -814,6 +816,7 @@ mod tests {
                         id: sized(rng, 1024),
                         name: sized(rng, 4 * 1024),
                         kind: PermissionKind::RejectAlways,
+                        cut: false,
                     })
                     .collect(),
                 outcome: (rng.below(2) == 0).then(|| PermissionOutcome::Selected { option: sized(rng, 1024) }),

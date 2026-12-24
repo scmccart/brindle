@@ -648,7 +648,10 @@ rule, not a convenience.
     characters; a cut one is said whole in a line of the confirmation's
     detail above the owner's children (`in_full`, `Option, in full: …`) and
     in a tooltip (`action_tip`, at most `TIP_LEN`), and the button is named
-    by the whole label.
+    by the whole label. A label the owner has only the start of
+    (`ConfirmationAction::incomplete`) is said above either way, as `Option
+    (the rest of it isn't kept): …`. A button's state is kept by its place
+    and key, so actions an agent keyed alike each have their own.
     `.spoken(text)` gives its alert node the text its detail shows, since a
     code block's text is no node of its own; nothing drawn changes.
     A double click asks once, where shadcn's button would run its handler

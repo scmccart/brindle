@@ -2834,6 +2834,7 @@ mod tests {
                     id: "allow".into(),
                     name: "Allow".into(),
                     kind: PermissionKind::AllowOnce,
+                    cut: false,
                 }],
                 outcome: None,
             },

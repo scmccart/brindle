@@ -3675,7 +3675,7 @@ fn ask_element(
         confirmation = confirmation.description(description.clone());
     }
     for option in options.iter() {
-        let mut action = ConfirmationAction::new(asked::option_label(&option.name))
+        let mut action = ConfirmationAction::new(asked::option_label(&option.name)).incomplete(option.cut)
             .key(ItemKey::new(option.id.clone()))
             .variant(permission_variant(option.kind));
         if let Some((_, handle)) = handles.iter().find(|(own, _)| *own == option.id) {
@@ -4384,7 +4384,7 @@ fn block_element(
                 confirmation = confirmation.description(description.clone());
             }
             for option in options.iter().filter(|_| outcome.is_none()) {
-                let mut action = ConfirmationAction::new(asked::option_label(&option.name))
+                let mut action = ConfirmationAction::new(asked::option_label(&option.name)).incomplete(option.cut)
                     .key(ItemKey::new(option.id.clone()))
                     .variant(permission_variant(option.kind));
                 if let Some((_, handle)) = handles.iter().find(|(own, _)| *own == option.id) {

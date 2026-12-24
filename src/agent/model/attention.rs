@@ -882,6 +882,7 @@ mod tests {
                     id: name.to_string().into(),
                     name: name.to_string().into(),
                     kind: PermissionKind::AllowOnce,
+                    cut: false,
                 })
                 .collect()
         };
@@ -1017,7 +1018,7 @@ mod tests {
                 title: title.into(),
                 description: None,
                 asks: None,
-                options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce }],
+                options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce, cut: false }],
                 outcome: None,
             },
             call: None,

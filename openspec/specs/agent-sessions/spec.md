@@ -4709,11 +4709,23 @@ Until the new agent has started, a continue SHALL follow the session's close pol
 - **THEN** the first session ends with no agent started, and the second's agent starts with the session detached
 
 ### Requirement: A permission request's options are bounded
-A request SHALL keep at most its first 16 options; an option whose id is empty, longer than 1 KiB or holds a control character SHALL be left out, since its id must be sent back unchanged; an option's name SHALL be cut at 4 KiB. When options were left out the log SHALL say how many, and a request left with no option is answered `cancelled`, as one offering none is.
+A request SHALL keep at most its first 16 options; an option whose id is empty, longer than 1 KiB or holds a control character SHALL be left out, since its id must be sent back unchanged; so SHALL every option whose id another option of the request has too, since an answer names its option by id alone and ACP gives each option a unique one (so the choice can't be told apart, whichever the person presses); an option's name SHALL be cut at 4 KiB, and the option SHALL say that its name was cut. When options were left out the log SHALL say how many, and a request left with no option is answered `cancelled`, as one offering none is. A request's own option, answered by Brindle for its own tool, SHALL be one whose id no other option has.
 
 #### Scenario: No option left
 - **WHEN** the agent asks permission with one option, whose id is empty
 - **THEN** the agent receives `cancelled`, and the log says one option was left out
+
+#### Scenario: Two options with one id
+- **WHEN** the agent asks permission with `no`, then `Yes, always` and `Yes`, both with the id `yes`, then `again`
+- **THEN** the request is shown with `no` and `again` only, and the log says 2 options were left out
+
+#### Scenario: Every option shares an id
+- **WHEN** the agent asks permission with two options of the id `x`
+- **THEN** the agent receives `cancelled`, and the log says 2 options were left out
+
+#### Scenario: A name cut at its bound
+- **WHEN** an option's name is 4,097 bytes
+- **THEN** the option is kept with its name cut at 4 KiB and says it was cut, and an option of exactly 4 KiB doesn't
 
 ### Requirement: A permission request whose agent can't be answered
 When the agent process that asked can no longer receive a choice, because it exited, was lost with its holder, was hung up to be started again, or its session's ACP handling failed, the request SHALL be recorded as cancelled in the log at that moment, and the agent SHALL receive `cancelled` for it if it is still running. The log's pending permission requests SHALL always be exactly the ones the agent is waiting on.
