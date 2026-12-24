@@ -412,12 +412,11 @@ mod tests {
         let temp = TempDir::new("sent-sparse");
         let place = place(&temp);
         let (mut from, path) = sent(&temp, b"");
-        let sized = |len: u64| fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(len).unwrap();
-        sized(MAX_SENT_BYTES + 1);
+        // As small as shows it: Windows takes the room for all of it.
+        fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(MAX_SENT_BYTES + 1).unwrap();
         assert_eq!(copy(&place, room_with(&place, 0, 0), &mut from, 1, NEVER, NOTHING).0, Err(NotKept::TooLarge));
         assert!(!place.dir.exists());
-        // No more than its first bytes are read of a larger one.
-        sized(1 << 40);
+        // No more than its first bytes are read, whatever length is asked for.
         from.seek(SeekFrom::Start(0)).unwrap();
         assert_eq!(head(&mut from, 1 << 40).unwrap().len(), PICTURE_HEAD);
     }
