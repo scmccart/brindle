@@ -1572,8 +1572,8 @@ In an agent zone's dump, a sent-files entry's `--- entry` line SHALL give its ki
 The pointer steps SHALL take a sent file's row as `@sent:ENTRY.INDEX`.
 
 #### Scenario: A click on a row
-- **WHEN** `BRINDLE_FOLDER_OPENER` records its argument, entry 4 holds the sent file `/p/a.png`, and Brindle runs with `--click @sent:4.0`
-- **THEN** the program was run once, with `/p/a.png`
+- **WHEN** `BRINDLE_FOLDER_OPENER` records its argument, entry 4 holds the sent file `/p/report.pdf`, and Brindle runs with `--click @sent:4.0`
+- **THEN** the program was run once, with `/p/report.pdf`
 
 ### Requirement: Brindle's own approval in the dump
 In an agent zone's dump, the `--- entry` line of a tool call whose permission Brindle answered SHALL add `allowed-by=brindle`.
@@ -1581,3 +1581,17 @@ In an agent zone's dump, the `--- entry` line of a tool call whose permission Br
 #### Scenario: Allowed by Brindle
 - **WHEN** Brindle allowed a call of its own `send_files`, and the dump is taken
 - **THEN** that call's `--- entry` line has `allowed-by=brindle`, and the dump has no pending permission
+
+### Requirement: Sent pictures in the dump
+In an agent zone's dump, a sent image's `--- sent` line SHALL add its type, its dimensions, and its thumbnail's state (`waiting`, `loading`, `shown`, or `failed`), and the line of a file being shown in its folder SHALL add `showing=downloading|failed`. No line SHALL hold a file's bytes. `--wait-for` SHALL match these lines.
+
+#### Scenario: A thumbnail
+- **WHEN** an agent sent `a.png`, a PNG of 640 by 480 pixels, its thumbnail shows, and the dump is taken
+- **THEN** its `--- sent` line has `type=png width=640 height=480 thumbnail=shown`
+
+### Requirement: The image view in the dump
+While an agent zone's image view is open, the dump SHALL print `--- image-view entry=N index=N at=N of=N state=loading|shown|failed name="NAME"`. The pointer steps SHALL take a thumbnail as `@sent:ENTRY.INDEX`, and the view's buttons as `@image-view:previous`, `@image-view:next`, `@image-view:show`, and `@image-view:close`.
+
+#### Scenario: The view is open
+- **WHEN** the user opened the second of three sent images, `b.png`, and the dump is taken once it shows
+- **THEN** the dump has a line `--- image-view entry=N index=1 at=2 of=3 state=shown name="b.png"`
