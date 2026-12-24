@@ -167,7 +167,7 @@ The app names the `image` crate directly at the version in the lockfile, with no
 
 ### 10. What restarts and moves do
 
-- **Core restart or upgrade:** entries are in the session's checkpoint, and copies are on disk. A live call whose copies were cut short is sent again by the tool process, and a `Looking` entry starts again. The temporary file is removed when the store is adopted.
+- **Core restart or upgrade:** entries are in the session's checkpoint, and copies are on disk. A live call whose copies were cut short is sent again by the tool process, and a `Looking` entry starts again. The temporary file is removed when the store is adopted. A copy's number says how old its send is, and a `Looking` entry gets its numbers when it is started, so after a restart in the middle of a reload the entries still to be copied count as newer than the ones that were. A later send that needs room may then remove a newer file of that reload before an older one.
 - **Brindle crash:** nothing is lost. The zone reads again, finished downloads are found by their names, and an unfinished one starts over at the next press.
 - **Clear and rewind:** the copies of the entries cut go. A clear keeps the session's store name. Downloads stay until the sweep.
 - **Fork, a conversation loaded again, a restore after a reboot:** a new session with a store of its own. The files are copied as they are then. A download made before is under the old session's name, so a press makes a new one.

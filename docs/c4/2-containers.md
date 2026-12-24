@@ -40,7 +40,7 @@ flowchart TB
         core.lock, core.sock, core.log and each holder's lock, socket and log`")]:::container
         kept[("`**Kept attachments**
         *[Container: files, user only]*
-        Texts and images attached to agent prompts`")]:::container
+        Texts and images attached to agent prompts, and copies of the files agents sent`")]:::container
     end
 
     programs["`**Shells and terminal programs**
@@ -98,7 +98,7 @@ flowchart TB
 
 - **Brindle's MCP server** is started by the agent, not by Brindle, from what the conversation's `session/new`, `session/load` or `session/resume` gave it, and ends with the agent. It holds no files and never opens one; on a remote endpoint it runs there, and reaches that endpoint's core. A local profile whose command crosses into another system (`wsl.exe`, `docker exec`) runs the agent where this program isn't, and has no tool. The agent is told the server's name, which the core keeps in `mcp-server-name` beside the usage ledger, and a token that ends with the start.
 - **The server directory on Windows** holds the locks and logs only. The core and the holders listen on named pipes, named from the directory's path and the user's SID.
-- **Kept attachments** sit under the cache directory's `attachments` unless the profile's `attachments_dir` names another place. A remote agent's are kept on its endpoint, by that endpoint's core.
+- **Kept attachments** sit under the cache directory's `attachments` unless the profile's `attachments_dir` names another place. A remote agent's are kept on its endpoint, by that endpoint's core. The copies of the files an agent sent are in a store of their own there, which the agent isn't told of and which goes with its session.
 
 Not drawn:
 

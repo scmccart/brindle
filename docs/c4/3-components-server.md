@@ -90,8 +90,8 @@ flowchart TB
         *[Component: acp/]*
         Pure. See the next diagram.`"]:::component
         tools["`**Tool server and sent files**
-        *[Component: server/core/tool_server.rs, tool_conns.rs, sent_files.rs, looks.rs, sent.rs, tools.rs]*
-        Names Brindle's MCP server and gives each start its token; takes the tool process's connections, which can hand over one call; looks at a call's files on bounded threads, without reading them, and answers`"]:::component
+        *[Component: server/core/tool_server.rs, tool_conns.rs, sent_files.rs, sent_copies.rs, copies.rs, looks.rs, sent.rs, tools.rs]*
+        Names Brindle's MCP server and gives each start its token; takes the tool process's connections, which can hand over one call; looks at a call's files on bounded threads, keeps a copy of each for the session's life, and answers`"]:::component
         commands["`**Agent commands**
         *[Component: server/core/commands.rs]*
         The terminals an agent asks for, run as PTYs on the agent's own holder`"]:::component

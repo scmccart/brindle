@@ -10,13 +10,13 @@ This change starts once `agents-mcp-server` is merged and archived. Nothing here
 
 ## 2. Copying and serving
 
-- [ ] 2.1 Add what a copy becomes to `server/core/sent.rs`, and to `server/core/copies.rs` the room of a session and of the host, eviction, a send larger than the room, and which entry is copied next; give `looks.rs` one thread a session and the time for copying; verify with unit tests, including a replay's entries newest first and a newer send's copies never removed for an older one
-- [ ] 2.2 Copy in the worker that looks at files, from the open handle through a temporary name into the second store, within 30 s a call; verify with real-process tests in `remote-agent/tests/mcp/` for a normal send, an oversized file, a full store, a file that grows, eviction, and a session closed while copying
-- [ ] 2.3 Serve reads of the sent store, and remove copies on trim, clear, rewind, and session end; verify with real-process tests, one asserting that no session request names the sent store, one that a sweep removes a store that a killed core left, and one that another core's sweep leaves it
-- [ ] 2.4 Test a core restart and an upgrade with sent files; verify in `remote-agent/tests/upgrade.rs` that the entry appears once and its bytes read back
-- [ ] 2.5 Change the tool's description and its answer for an image that isn't a picture; verify with `server/mcp/protocol.rs`'s tests and a real-process test of an image over 50 MiB
-- [ ] 2.6 Update `process R8`'s bounds for the worker and the "Kept attachments" entry of `docs/code-map.md`; verify the entry names the second store, why it is separate, and when it goes
-- [ ] 2.7 Run on Windows what only Windows can show of the copies: their access, a read-only copy removed and replaced, a copy that another program holds open, and the host's name in the marker; verify that `cargo test -p brindle-remote-agent --bin brindle-remote store` and `--test mcp` pass there
+- [x] 2.1 Add what a copy becomes to `server/core/sent.rs`, and to `server/core/copies.rs` the room of a session and of the host, eviction, a send larger than the room, and which entry is copied next; give `looks.rs` one thread a session and the time for copying; verify with unit tests, including a replay's entries newest first and a newer send's copies never removed for an older one
+- [x] 2.2 Copy in the worker that looks at files, from the open handle through a temporary name into the second store, within 30 s a call; verify with real-process tests in `remote-agent/tests/mcp/` for a normal send, an oversized file, a full store, a file that grows, eviction, and a session closed while copying
+- [x] 2.3 Serve reads of the sent store, and remove copies on trim, clear, rewind, and session end; verify with real-process tests, one asserting that no session request names the sent store, one that a sweep removes a store that a killed core left, and one that another core's sweep leaves it
+- [x] 2.4 Test a core restart and an upgrade with sent files; verify in `remote-agent/tests/upgrade.rs` that the entry appears once and its bytes read back
+- [x] 2.5 Change the tool's description and its answer for an image that isn't a picture; verify with `server/mcp/protocol.rs`'s tests and a real-process test of an image over 50 MiB
+- [x] 2.6 Update `process R8`'s bounds for the worker and the "Kept attachments" entry of `docs/code-map.md`; verify the entry names the second store, why it is separate, and when it goes
+- [ ] 2.7 Run on Windows what only Windows can show of the copies: their access, a read-only copy removed and replaced, a copy that another program holds open, and the host's name in the marker; verify that `cargo test -p brindle-remote-agent --bin brindle-remote store`, `--bin brindle-remote sent_copies`, and `--test mcp` pass there (2026-12-23: type-checked only)
 
 ## 3. The zone's model
 
