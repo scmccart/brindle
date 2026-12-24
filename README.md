@@ -1557,7 +1557,10 @@ never cut.
   removing it removes the attachment, and removing the attachment removes the
   chip. Paste again at once, with no key, click or focus change between, and
   the chip is replaced by the text itself, typed in (a paste that would pass
-  the prompt's bound says so on the notice line, and the chip stays). Sent, the agent gets the text before the chip, the pasted text
+  the prompt's bound says so on the notice line, and the chip stays; a held
+  key's repeats within 100 ms do nothing). A Brindle command such as `/exit`
+  with a chip in the input doesn't run, and the line beside the input says
+  why. Sent, the agent gets the text before the chip, the pasted text
   as an attachment (embedded, or a link to its kept file for an agent that
   takes no embedded context, or over 64 KiB), then the text after it, in that
   order, and the message shows the chip in its place; a press on the chip
