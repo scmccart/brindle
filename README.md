@@ -1152,15 +1152,20 @@ read, on another computer, took too long to look at, or a hidden character in
 its path), and a file that has gone, or become a link, since says so when
 pressed.
 
-The agent may send any file you can read, without a question: a row names it
-in your own conversation, and that is all that happens, since nothing is
-opened, run, or sent on, and the answer the agent gets holds no contents. The
-terminal server looks up each file's size and time on the agent's host and
-reads none of it. It never follows a link onto another computer or looks at a
+The agent may send any file you can read, without a question. A row names it
+in your own conversation, and the terminal server on the agent's host keeps a
+copy of a file of up to 50 MiB, so that you still get what was sent when the
+file changes. The copy is readable by you alone, the agent isn't told where it
+is, and it goes when the session ends. It is under the attachments directory,
+so an agent that is held back only by a rule about paths could look for it
+there. Nothing is opened, run, or sent on, and the answer the agent gets holds
+no contents. The terminal server never follows a link onto another computer or looks at a
 network path (`\\host\share`), and on Windows a OneDrive folder whose list isn't on the
-computer yet can make your OneDrive connect to get it. The agent is told only
+computer yet can make your OneDrive connect to get it, as copying a file that
+is only online makes it download the file. The agent is told only
 `Shown: NAME` or `Not shown: NAME (not found, or not a readable file)` for
-each file, and no size, time, real path, or contents; a session may call the
+each file, and why an image can only be a link (such as `over 50 megapixels`),
+but no size, time, real path, or contents; a session may call the
 tool 30 times in 10 minutes. A conversation that is loaded again (a fork, a
 continued conversation, a restore) shows the files its calls sent as they are
 now: one that has gone shows as not found.
