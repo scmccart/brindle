@@ -2014,16 +2014,24 @@ impl ZoneTreeView {
             // focus for itself; the zone's own press rule (`AgentView`'s
             // root) then keeps focus in its prompt when nothing under the
             // press took it, so this tree's tracked focus never takes it.
-            ZoneContent::Agent(_) => div()
+            // A press the zone holds back (on a request that just came under
+            // the pointer, `agents-moved-request-guard`) does nothing, here
+            // as in the zone.
+            ZoneContent::Agent(agent) => div()
                 .id(("agent-zone", id.0 as usize))
                 .size_full()
                 .min_w_0()
                 .min_h_0()
-                .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    if this.active != id {
-                        this.focus_zone(id, window, cx);
-                    }
-                }))
+                .capture_any_mouse_down({
+                    let agent = agent.clone();
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        let left = event.button == gpui::MouseButton::Left;
+                        let held_back = left && agent.read(cx).holds_back_press(event.position, cx);
+                        if this.active != id && !held_back {
+                            this.focus_zone(id, window, cx);
+                        }
+                    })
+                })
                 // An agent zone's names are recorded in its zone's scope,
                 // so a step can qualify them (`2/stop`).
                 .child(hit_scope(id.0.to_string(), zone.content.element()))
@@ -3499,6 +3507,8 @@ mod tests {
         events.extend([Event::Turn { state: TurnState::Working }, added(3, request())]);
         let (zone, mut tab, view) = agent_tab(&mut app, &events);
         zone.take_calls();
+        // Half a second after it came (`agents-moved-request-guard`).
+        tab.cx.executor().advance_clock(std::time::Duration::from_millis(500));
         click(&mut tab, "confirmation-button-0");
         assert_eq!(zone.take_calls(), [Call::Answer(3, Some("reject-once".into()))]);
         assert_eq!(stop(&mut tab, &view).as_deref(), Some("permission:3:reject-once"), "the button took focus");
@@ -3527,6 +3537,47 @@ mod tests {
         let view = tree_view.read_with(cx, |view, _| view.zones[&z2].content.agent_view().cloned()).expect("an agent zone");
         assert_eq!(tree_view.read_with(cx, |view, _| view.active), z2, "the press made it the active zone");
         assert_eq!(cx.update(|window, cx| view.read(cx).focused_stop(window, cx)).as_deref(), Some("prompt"));
+    }
+
+    /// OpenSpec change `agents-moved-request-guard`: a press held back in an
+    /// inactive zone does nothing there either. Its zone stays inactive and
+    /// focus stays where it is, until the request has been there half a
+    /// second.
+    #[test]
+    fn a_press_held_back_leaves_an_inactive_agent_zone_inactive() {
+        let mut app = crate::agent::test_support::app();
+        // A working agent's mark in the zone's header is in its colours.
+        app.update(|cx| Settings::set_ui_theme(&Theme::default(), cx));
+        let mut zone = AgentZone::new(None, &mut app);
+        let agent = zone.agent.clone();
+        let terminal = app.update(|cx| {
+            let config = Settings::get(cx).config.clone();
+            cx.new(|cx| Terminal::message("", Theme::default(), &config, cx))
+        });
+        let (z1, z2) = (ZoneId(1), ZoneId(2));
+        let mut tree = ZoneTree::new(z1);
+        tree.split(z1, SplitAxis::Horizontal, z2);
+        let spec = || ZoneSpec { profile: Profile::default_shell(), host: Host::Local, theme: Theme::default(), font_size: None };
+        let zones = vec![(z1, spec(), ZoneStart::Terminal(terminal)), (z2, spec(), ZoneStart::Agent(agent))];
+        let (tree_view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, z1, Starts::Server, window, cx));
+        settle(cx);
+        let focused = cx.update(|window, cx| window.focused(cx));
+        let mut events = conversation();
+        events.extend([Event::Turn { state: TurnState::Working }, added(3, request())]);
+        zone.feed(&events);
+        settle(cx);
+        zone.take_calls();
+        let at = cx.debug_bounds("confirmation-button-0").expect("drawn").center();
+        cx.simulate_click(at, Modifiers::none());
+        settle(cx);
+        assert_eq!(zone.take_calls(), []);
+        assert_eq!(tree_view.read_with(cx, |view, _| view.active), z1, "the zone stays inactive");
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), focused);
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.simulate_click(at, Modifiers::none());
+        settle(cx);
+        assert_eq!(zone.take_calls(), [Call::Answer(3, Some("reject-once".into()))]);
+        assert_eq!(tree_view.read_with(cx, |view, _| view.active), z2);
     }
 
     /// The spec's "Too small to split" (e2e `zone-menu-too-small`, task 2.2
