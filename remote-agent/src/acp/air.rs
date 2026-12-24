@@ -25,7 +25,8 @@ use brindle_transcript::{
 use brindle_remote_protocol::client::RowState;
 use brindle_remote_protocol::serde_json::{Map, Value};
 
-use super::limits::{FIELD_LIMIT, MAX_SUGGESTION};
+use super::forms::{MessageForm, Said};
+use super::limits::{FIELD_LIMIT, MAX_CHILD_NAME, MAX_CHILD_TASK, MAX_SUGGESTION};
 
 /// One AIR record as a reader found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -773,6 +774,43 @@ pub fn parent_tool_use(meta: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether a call is of Claude's SendMessage tool, by its
+/// `_meta.claudeCode.toolName` alone (OpenSpec change
+/// `agents-subagent-spawn-line`, decision 6a): never by its title.
+pub fn sends_message(meta: &Value) -> bool {
+    meta.get("claudeCode").and_then(|code| code.get("toolName")).and_then(Value::as_str) == Some("SendMessage")
+}
+
+/// What a call's raw input sends to a subagent as SendMessage's does (the
+/// same decision): whom it is to, `to` or else `recipient`, a name kept
+/// whole, and its `message`. Claude opens the call with no input or an
+/// empty one, which says nothing yet; both names at odds, a name that isn't
+/// one, or no message is an input that doesn't read. The text is kept a
+/// little past the reducer's bound, so a huge one costs no more.
+pub fn message(raw_input: &Value) -> Said<MessageForm> {
+    let fields = match raw_input {
+        Value::Null => return Said::Nothing,
+        Value::Object(fields) if fields.is_empty() => return Said::Nothing,
+        Value::Object(fields) => fields,
+        Value::String(_) | Value::Array(_) | Value::Bool(_) | Value::Number(_) => return Said::Unreadable,
+    };
+    let to = match (fields.get("to"), fields.get("recipient")) {
+        (Some(to), Some(recipient)) if to != recipient => return Said::Unreadable,
+        (Some(to), _) | (None, Some(to)) => to,
+        (None, None) => return Said::Unreadable,
+    };
+    let name = to
+        .as_str()
+        .filter(|name| !name.is_empty() && name.len() <= MAX_CHILD_NAME && !name.chars().any(char::is_control));
+    match (name, fields.get("message").and_then(Value::as_str)) {
+        (Some(name), Some(text)) => Said::Is(MessageForm {
+            to: name.to_owned(),
+            text: text.get(..text.floor_char_boundary(MAX_CHILD_TASK + 4)).unwrap_or(text).to_owned(),
+        }),
+        (Some(_) | None, _) => Said::Unreadable,
+    }
+}
+
 /// ExitPlanMode's plan file, from the call's raw input's `planFilePath`
 /// (`agents-air-background-work`, decision 11): a non-empty path of at
 /// most `MAX_PATH` bytes, kept whole, since a cut one would name another
@@ -1504,7 +1542,7 @@ mod tests {
         }
     }
 
-    const KEYS: [&str; 54] = [
+    const KEYS: [&str; 58] = [
         "customAnswer", "_askUserQuestionCustomAnswer", "questionId", "isCustomAnswer", "codex",
         "jetbrains", "air", "version", "diffPatch", "format", "text", "permission", "title",
         "description", "recommendedValue", "reasoningEfforts", "values", "recommended",
@@ -1513,7 +1551,7 @@ mod tests {
         "commandTitle", "mcp", "kind", "skillPath", "phase", "commandAction", "configId", "value",
         "resetValue", "contentDelta", "subagent", "asyncTasks", "backgrounded", "goal", "objective",
         "status", "tokensUsed", "tokenBudget", "timeUsedSeconds", "updatedAt", "controlMethod",
-        "claudeCode", "parentToolUseId",
+        "claudeCode", "parentToolUseId", "toolName", "to", "recipient", "message",
     ];
 
     /// Arbitrary JSON, its keys mostly the readers' own.
@@ -1571,6 +1609,10 @@ mod tests {
             let _ = backgrounded(&meta);
             let _ = parent_tool_use(&meta);
             let _ = plan_file(&meta);
+            let _ = sends_message(&meta);
+            if let Said::Is(form) = message(&meta) {
+                assert!(!form.to.is_empty());
+            }
             if let Some(control) = goal_control(&meta) {
                 assert!(control.actions().len() <= GoalAction::ALL.len());
             }
@@ -1752,6 +1794,50 @@ mod tests {
         ] {
             assert_eq!(plan_file(&none), None);
         }
+    }
+
+    /// `agents-subagent-spawn-line` decision 6a, over the capture's lines 25
+    /// and 26: the tool is told by its structured name alone, and its input
+    /// says whom the message is to and what it says.
+    #[test]
+    fn a_message_to_a_subagent_reads_by_the_tools_name_and_its_input() {
+        assert!(sends_message(&json!({"claudeCode": {"toolName": "SendMessage"}})));
+        for other in [
+            json!({"claudeCode": {"toolName": "Bash"}}),
+            json!({"claudeCode": {"toolName": "sendmessage"}}),
+            json!({"claudeCode": {"toolName": ["SendMessage"]}}),
+            json!({"claudeCode": {}}),
+            json!({"toolName": "SendMessage"}),
+            json!(null),
+        ] {
+            assert!(!sends_message(&other), "{other}");
+        }
+        let is = |to: &str, text: &str| Said::Is(MessageForm { to: to.into(), text: text.into() });
+        let captured = json!({"to": "lister", "message": "Please count the files", "summary": "Ask lister to count the files",
+            "type": "message", "recipient": "lister", "recipient_kind": "name", "content": "Please count…"});
+        assert_eq!(message(&captured), is("lister", "Please count the files"));
+        assert_eq!(message(&json!({"recipient": "lister", "message": ""})), is("lister", ""));
+        assert_eq!(message(&json!({"to": "lister", "message": "Go"})), is("lister", "Go"));
+        // Not come yet.
+        assert_eq!(message(&json!({})), Said::Nothing);
+        assert_eq!(message(&json!(null)), Said::Nothing);
+        for odd in [
+            json!({"to": "lister", "recipient": "other", "message": "Go"}),
+            json!({"to": "lister", "recipient": null, "message": "Go"}),
+            json!({"to": "", "message": "Go"}),
+            json!({"to": 7, "message": "Go"}),
+            json!({"to": "a\nb", "message": "Go"}),
+            json!({"to": "x".repeat(MAX_CHILD_NAME + 1), "message": "Go"}),
+            json!({"to": "lister"}),
+            json!({"to": "lister", "message": ["Go"]}),
+            json!({"message": "Go"}),
+            json!({"command": "ls"}),
+            json!("lister"),
+        ] {
+            assert_eq!(message(&odd), Said::Unreadable, "{odd}");
+        }
+        let long = message(&json!({"to": "lister", "message": "é".repeat(MAX_CHILD_TASK)}));
+        assert!(matches!(long, Said::Is(form) if form.text.len() == MAX_CHILD_TASK + 4));
     }
 
     // --- session management (agents-air-session-management) -------------

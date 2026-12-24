@@ -21,6 +21,7 @@ use crate::acp::limits::{
     MAX_FULL_LOGS, MAX_OTHER_NAME, MAX_SESSION_ID, SHORT_ENTRY_LIMIT, SHORT_LOG_LIMIT, SHORT_LOG_TRIM_TO,
 };
 
+use super::messages::MessageCalls;
 use super::text::{bound, cut_at};
 use super::{Moment, Run, RunKind, Step, ToolBook};
 
@@ -117,6 +118,10 @@ pub(in crate::acp) struct Children {
     /// Whether the main log said a subagent past [`MAX_CHILDREN`] wasn't
     /// kept: said once a session, checkpointed with the rest.
     pub(in crate::acp) full_said: bool,
+    /// The turn's calls that may have sent a subagent a message, until its
+    /// resume takes its own (`agents-subagent-spawn-line`, decision 6a);
+    /// memory only.
+    pub(in crate::acp) messages: MessageCalls,
 }
 
 impl Default for Children {
@@ -128,6 +133,7 @@ impl Default for Children {
             muted: BTreeSet::new(),
             ends: 0,
             full_said: false,
+            messages: MessageCalls::default(),
         }
     }
 }
@@ -235,8 +241,15 @@ impl Children {
             log.run = None;
             log.book = ToolBook::starting_at(log.transcript.next_id());
         }
-        self.muted.clear();
+        self.replay_over();
         self.full_said = false;
+    }
+
+    /// A load's replay is over: the sessions a muted one announced name
+    /// nothing any more, and a shown one's calls sent nothing live.
+    pub(super) fn replay_over(&mut self) {
+        self.muted.clear();
+        self.messages.clear();
     }
 }
 
@@ -289,12 +302,13 @@ impl Step<'_> {
 
     /// `subagent_spawned`, sent on `from`'s session (decisions 3 and 4): a
     /// new child gets a record, `Running`, a log, and its prompt as the
-    /// log's first, relayed entry when sent; one already announced (a
-    /// repeat, or a resumed generation `BASE:generation:N` of a held base,
-    /// `agents-subagent-spawn-line` decision 3a) keeps its first name,
-    /// takes the new task and runs again (decision 3b), or stays blocked
-    /// while a request of its own waits; a generation of a base that isn't
-    /// held keeps nothing.
+    /// log's first, relayed entry when sent, and its start is marked in
+    /// `from`'s log (`agents-subagent-spawn-line`, decision 3); one already
+    /// announced (a repeat, or a resumed generation `BASE:generation:N` of a
+    /// held base, its decision 3a) keeps its first name, takes the new task
+    /// and runs again (decision 3b), or stays blocked while a request of its
+    /// own waits, and its parent's log marks the message with the name and
+    /// task it sent; a generation of a base that isn't held keeps nothing.
     pub(super) fn subagent_spawned(&mut self, from: Thread, form: SpawnForm) {
         if !usable_session(&form.child) {
             return;
@@ -317,10 +331,26 @@ impl Step<'_> {
                 Some(_) => (ChildState::Blocked, TurnState::Blocked),
                 None => (ChildState::Running, TurnState::Working),
             };
-            let child = Child { task, state, ..held.clone() };
+            // Its line goes in its parent's log, whichever session resumed
+            // it (`agents-subagent-spawn-line`, decision 3).
+            let parent = Thread::of(held.parent);
+            let child = Child { task: task.clone(), state, ..held.clone() };
+            // The conversation's own call that sent it, for a generation of
+            // a subagent of its own (decision 6a).
+            let resumed = !self.s.children.sessions.contains_key(&form.child);
+            let call = if resumed && from == Thread::Main && parent == Thread::Main {
+                self.take_message(&child.name, &task)
+            } else {
+                None
+            };
             self.set_child(child);
+            let task = (!task.is_empty()).then_some(task);
+            self.add_in(parent, Entry::SubagentMessage { thread, name, task, call });
             if let Some(announced) = self.s.children.announced_mut(thread) {
                 announced.ended = None;
+                // What it says from here on answers this message: it is no
+                // part of what it said before.
+                announced.log.run = None;
             }
             self.child_turn(thread, turn);
             return;
@@ -359,6 +389,9 @@ impl Step<'_> {
             call: None,
             state: ChildState::Running,
         });
+        // Where it started, in the conversation that announced it
+        // (`agents-subagent-spawn-line`, decision 3).
+        self.add_in(from, Entry::Subagent { thread });
         let child = Thread::Child(thread);
         if let Some(prompt) = form.prompt {
             let (prompt, _) = cut_at(clean(&prompt), size.entry_limit());
@@ -469,6 +502,7 @@ impl Step<'_> {
         for thread in running {
             self.end_child(thread, ChildEnd::Disconnected);
         }
+        self.s.children.messages.clear();
         self.lose_tasks();
     }
 
@@ -1162,6 +1196,191 @@ mod tests {
             ("lister", "", &ChildState::Running)
         );
         assert_eq!(agent.s.transcript.children().len(), 1);
+    }
+
+    // --- the entries of the parent's log (agents-subagent-spawn-line) ------
+
+    fn started(thread: u32) -> Entry {
+        Entry::Subagent { thread: ThreadId(thread) }
+    }
+
+    /// A message to `thread` as [`spawned`] resumes it under `name`.
+    fn messaged(thread: u32, name: &str) -> Entry {
+        Entry::SubagentMessage {
+            thread: ThreadId(thread),
+            name: name.into(),
+            task: Some(format!("{name}'s task")),
+            call: None,
+        }
+    }
+
+    /// What the main log says of subagents.
+    fn marks(log: &Transcript) -> Vec<Entry> {
+        log.entries()
+            .map(|(_, entry)| entry.clone())
+            .filter(|entry| matches!(entry, Entry::Subagent { .. } | Entry::SubagentMessage { .. }))
+            .collect()
+    }
+
+    /// Decision 3: a new subagent's start is one entry after what its
+    /// parent's log held; the record goes before it.
+    #[test]
+    fn a_new_subagents_start_is_marked_after_what_the_log_held() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", text("I'll look.")));
+        let out = agent.feed(&on("s1", spawned("c1", "Explore", Some("List the files."))));
+        assert!(matches!(out.events.as_slice(), [Event::Child { .. }, Event::Added { entry: Entry::Subagent { .. }, .. }]), "{out:?}");
+        agent.feed(&tool_call("t1", "echo done", "completed"));
+        agent.feed(&on("s1", spawned("c2", "Plan", None)));
+        agent.feed(&on("s1", spawned("c3", "Review", None)));
+        let entries = agent.entries();
+        let [.., said, first, Entry::Tool { .. }, second, third] = entries.as_slice() else {
+            panic!("{entries:?}")
+        };
+        assert_eq!((said, first), (&Entry::agent("I'll look.".to_owned()), &started(1)));
+        assert_eq!((second, third), (&started(2), &started(3)));
+        // Its end adds nothing.
+        agent.feed(&on("s1", state("c1", "completed")));
+        assert_eq!(marks(&agent.s.transcript).len(), 3);
+        assert_eq!(agent.round_trip(), agent.s);
+    }
+
+    /// The spec's "Resumed twice": each resume, under the held id or a
+    /// generation of it, is a message with the name and task it sent, where
+    /// it happened, and never a second start.
+    #[test]
+    fn each_resume_is_a_message_with_its_own_name_and_task_where_it_happened() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "lister", None)));
+        agent.feed(&on("s1", state("c1", "completed")));
+        let out = agent.feed(&on("s1", spawned("c1:generation:2", "List files in directory", Some("How many?"))));
+        assert!(matches!(out.events.as_slice(), [Event::Child { .. }, Event::Added { entry: Entry::SubagentMessage { .. }, .. }]), "{out:?}");
+        agent.feed(&on("s1", text("again")));
+        agent.feed(&on("s1", spawned("c1:generation:3", "Count", None)));
+        // One still running, by its own id.
+        agent.feed(&on("s1", spawned("c1", "Once more", None)));
+        let entries = agent.entries();
+        let [.., start, first, said, second, third] = entries.as_slice() else {
+            panic!("{entries:?}")
+        };
+        assert_eq!((start, first), (&started(1), &messaged(1, "List files in directory")));
+        assert_eq!(*said, Entry::agent("again".to_owned()));
+        assert_eq!((second, third), (&messaged(1, "Count"), &messaged(1, "Once more")));
+        assert_eq!(agent.s.transcript.child(ThreadId(1)).map(|child| child.name.as_str()), Some("lister"));
+        assert_eq!(agent.round_trip(), agent.s);
+    }
+
+    /// Its texts are cleaned and cut as a record's are, and an empty task is
+    /// none.
+    #[test]
+    fn a_messages_name_and_task_are_bounded_and_an_empty_task_is_none() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "lister", None)));
+        let resume = |name: &str, task: &str| on("s1", json!({"sessionUpdate": "subagent_spawned",
+            "subagentSessionId": "c1:generation:2", "name": name, "task": task, "capabilities": {}}));
+        agent.feed(&resume("again", ""));
+        let long = format!("\u{7}{}", "é".repeat(MAX_CHILD_TASK));
+        agent.feed(&resume(&long, &long));
+        let marks = marks(&agent.s.transcript);
+        assert_eq!(marks[1], Entry::SubagentMessage { thread: ThreadId(1), name: "again".into(), task: None, call: None });
+        let Entry::SubagentMessage { name, task: Some(task), .. } = &marks[2] else { panic!("{marks:?}") };
+        assert_eq!((name, task), (&child_field(&long, MAX_CHILD_NAME), &child_field(&long, MAX_CHILD_TASK)));
+        assert!(name.starts_with("\u{fffd}é") && name.len() <= MAX_CHILD_NAME && task.len() <= MAX_CHILD_TASK);
+        assert_eq!(agent.round_trip(), agent.s);
+    }
+
+    /// Nothing the server doesn't keep is marked: a generation of no held
+    /// base, the conversation's own session, a muted replay's subagent or
+    /// its generation, and a subagent past the bound.
+    #[test]
+    fn an_announcement_that_isnt_kept_marks_nothing() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("zz:generation:2", "Orphan", None)));
+        agent.feed(&on("s1", spawned("s1", "Impostor", None)));
+        agent.s.children.muted.insert("old".into());
+        agent.feed(&on("s1", spawned("old", "Again", None)));
+        assert!(marks(&agent.s.transcript).is_empty(), "{:?}", agent.entries());
+        for n in 0..=MAX_CHILDREN {
+            agent.feed(&on("s1", spawned(&format!("c{n}"), "Worker", None)));
+        }
+        assert_eq!(marks(&agent.s.transcript).len(), MAX_CHILDREN);
+        let mut muted = Agent::muted_load();
+        muted.feed(&on("s1", spawned("old", "Explore", None)));
+        muted.feed(&on("s1", spawned("old:generation:2", "Again", None)));
+        assert!(marks(&muted.s.transcript).is_empty(), "{:?}", muted.entries());
+    }
+
+    /// A nested subagent's start and messages are its parent's, in the
+    /// parent's log, whichever session resumes it.
+    #[test]
+    fn a_nested_subagents_entries_are_in_its_parents_log() {
+        let mut agent = Agent::ready();
+        agent.turn("nest");
+        agent.feed(&on("s1", spawned("c1", "Outer", None)));
+        let out = agent.feed(&on("c1", spawned("c2", "Inner", None)));
+        assert!(out.threads.iter().any(|(thread, event)| *thread == ThreadId(1)
+            && matches!(event, Event::Added { entry: Entry::Subagent { thread: ThreadId(2) }, .. })), "{out:?}");
+        agent.feed(&on("c1", spawned("c2:generation:2", "Again", None)));
+        agent.feed(&on("s1", spawned("c2:generation:3", "From main", None)));
+        assert_eq!(marks(&agent.s.transcript), [started(1)]);
+        assert_eq!(marks(child_log(&agent, 1)), [started(2), messaged(2, "Again"), messaged(2, "From main")]);
+        assert!(marks(child_log(&agent, 2)).is_empty());
+        assert_eq!(agent.round_trip(), agent.s);
+    }
+
+    /// A message streamed across a spawn or a resume goes on in a new entry
+    /// after it, as across a tool call. So does the subagent's own across
+    /// its resume: what it says next answers the new message.
+    #[test]
+    fn a_message_streamed_across_a_spawn_or_a_resume_continues_after_it() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", text("one")));
+        agent.feed(&on("s1", spawned("c1", "lister", None)));
+        agent.feed(&on("s1", text("two")));
+        agent.feed(&on("c1", text("Three")));
+        agent.feed(&on("s1", text(" more")));
+        agent.feed(&on("c1", text(" files.")));
+        agent.feed(&on("s1", spawned("c1:generation:2", "Again", None)));
+        agent.feed(&on("c1", text("One folder.")));
+        agent.feed(&on("s1", text("three")));
+        let entries = agent.entries();
+        let said = |text: &str| Entry::agent(text.to_owned());
+        assert_eq!(
+            entries[entries.len() - 5..],
+            [said("one"), started(1), said("two more"), messaged(1, "Again"), said("three")]
+        );
+        let own: Vec<Entry> = child_log(&agent, 1).entries().map(|(_, entry)| entry.clone()).collect();
+        assert_eq!(own, [said("Three files."), said("One folder.")]);
+    }
+
+    /// A rewind cuts the entries from its point on and keeps the earlier
+    /// ones, the record and log of each subagent staying either way.
+    #[test]
+    fn a_rewind_keeps_the_entries_before_its_point_with_their_logs() {
+        let mut agent = Agent::managing();
+        agent.feed(&on("s1", spawned("c1", "Before", None)));
+        let id = agent.turn("three");
+        agent.feed(&update(json!({"sessionUpdate": "cursor_update", "cursorId": "c3",
+            "capabilities": {"fork": {}, "rewind": {}},
+            "anchor": {"type": "agent_message", "messageId": "m2", "position": "after"}})));
+        agent.feed(&on("s1", spawned("c1:generation:2", "Again", None)));
+        agent.feed(&on("s1", spawned("c2", "After", None)));
+        agent.end(id, "end_turn");
+        assert_eq!(marks(&agent.s.transcript), [started(1), messaged(1, "Again"), started(2)]);
+        let entry = agent.user_entry("three");
+        assert_eq!(agent.cmd(Command::Rewind { req: 7, entry }).reply, Some(Ok(())));
+        let id = agent.last("_session/rewind")["id"].as_u64().expect("an id");
+        agent.feed(&result(id, json!({"rewound": true})));
+        assert_eq!(marks(&agent.s.transcript), [started(1)]);
+        for thread in [1, 2] {
+            assert!(agent.s.thread_log(ThreadId(thread)).is_some(), "{thread}: its conversation still opens");
+        }
+        assert_eq!(agent.round_trip(), agent.s);
     }
 
     #[test]

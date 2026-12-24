@@ -160,9 +160,9 @@ impl Step<'_> {
         self.cancel_from(entry);
         self.emit(Event::Rewound { from: entry });
         self.forget_from(entry);
-        // The subagents can't be placed against the cut, since no entry of
-        // the log marks a spawn: all are forgotten
-        // (`agents-air-background-work`).
+        // All the subagents are forgotten, whatever the cut took of where
+        // they started and were messaged: one that started before it may
+        // have worked after it (`agents-air-background-work`).
         self.forget_children();
         self.notice(NoticeLevel::Info, NoticeWeight::Normal, REWOUND.to_owned());
         // A turn a cut request blocked waits on nothing now.

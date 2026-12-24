@@ -103,6 +103,7 @@ mod info;
 mod lifecycle;
 mod list;
 mod login;
+mod messages;
 mod options;
 mod own_calls;
 mod permission;
@@ -2138,6 +2139,11 @@ impl Step<'_> {
     }
 
     fn turn(&mut self, state: TurnState) {
+        // A call sent no message of a turn it wasn't in
+        // (`agents-subagent-spawn-line`, decision 6a).
+        if self.running() != running(&state) {
+            self.s.children.messages.clear();
+        }
         self.emit(Event::Turn { state });
     }
 
@@ -2787,6 +2793,11 @@ impl Step<'_> {
                 // While a prompt Brindle sent runs, user-side text is the
                 // agent's; in a replay it is the person's (decision 1).
                 let kind = if self.relaying() { RunKind::Relayed } else { RunKind::User };
+                if kind == RunKind::User {
+                    // A replayed turn's start (`agents-subagent-spawn-line`,
+                    // decision 9).
+                    self.s.children.messages.clear();
+                }
                 self.chunk(Thread::Main, kind, None, content);
                 self.identify(kind, message);
             }
@@ -3017,6 +3028,7 @@ impl Step<'_> {
         };
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
+        self.s.children.messages.forget_through(through);
         self.s.anchors.forget_through(through);
         self.s.anchors.fit(&self.s.transcript);
         if self.s.process.run.is_some_and(|run| run.entry <= through) {
@@ -4688,7 +4700,8 @@ mod tests {
         assert_eq!(agent.notices()[2], said("async_task_progress"));
         agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "c1", "name": "n", "task": "t"})));
         agent.feed(&update(json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "b1", "name": "n", "taskType": "shell"})));
-        assert_eq!(agent.entries().len(), before + 3);
+        // The three notices, and where the subagent started.
+        assert_eq!(agent.entries().len(), before + 4);
         assert!(matches!(agent.s.phase(), Phase::Ready { .. }));
     }
 
@@ -4744,8 +4757,13 @@ mod tests {
         let bytes = crate::acp::checkpoint::encode(&shown.s).expect("it fits").bytes;
         let restored = crate::acp::checkpoint::decode(&bytes, shown.now).expect("it reads");
         assert_eq!(restored, shown.s);
-        // A muted replay keeps no record: the kept log has its subagents.
+        // Its start is where it was announced, before the root's later calls
+        // (`agents-subagent-spawn-line`, decision 9).
+        assert_eq!(outline(&shown), ["notice", "user", "subagent 1", "tool echo done", "agent"]);
+        // A muted replay keeps no record: the kept log has its subagents,
+        // and where they started.
         let muted = play(true);
+        assert!(!outline(&muted).iter().any(|line| line.starts_with("subagent ")), "{:?}", outline(&muted));
         assert!(muted.s.transcript.children().is_empty());
         assert!(muted.s.children.sessions.is_empty() && muted.s.children.muted.is_empty());
     }
@@ -4755,10 +4773,33 @@ mod tests {
     /// its state said, and a log holding its own traffic and nothing of
     /// the root's; it is linked only where one of its calls names a call
     /// the root's log holds (B6's second fork, the Skill call), and its
-    /// permission requests wait in its log (B3, B5).
+    /// permission requests wait in its log (B3, B5). The main log marks
+    /// where each started, once, also one a call is linked to later
+    /// (`agents-subagent-spawn-line`, task 2.4).
     #[test]
     fn the_subagent_captures_give_each_child_its_record_and_log() {
         use brindle_transcript::{ChildEnd, ChildState, ThreadId};
+        // What the main log holds around each start. Claude's first message
+        // is its Remote Control greeting, before the prompt.
+        let places: [(&str, &[&str]); 5] = [
+            (
+                "claude-agent-acp-0.117.1-air-subagent",
+                &["agent", "user", "subagent 1", "tool echo done", "permission", "agent"],
+            ),
+            (
+                "claude-agent-acp-0.117.1-air-subagent-child",
+                &["agent", "user", "subagent 1", "tool echo done", "permission", "agent"],
+            ),
+            (
+                "claude-agent-acp-0.117.1-air-forked-skill",
+                &["agent", "user", "subagent 1", "agent", "user", "tool Load skill: tally", "subagent 2", "agent"],
+            ),
+            (
+                "claude-agent-acp-0.117.1-air-subagent-parallel",
+                &["agent", "user", "subagent 1", "subagent 2", "agent", "agent"],
+            ),
+            ("codex-acp-2.14.0-air-subagent-codex", &["tool Guardian Review", "subagent 1", "tool wait", "agent"]),
+        ];
         /// A capture, and per child its name, whether it is linked, and
         /// how many of its permission requests were answered.
         type Case = (&'static str, &'static [&'static str], &'static [bool], &'static [usize]);
@@ -4821,7 +4862,93 @@ mod tests {
                 }
             }
             assert!(agent.s.rpc().children_waiting().is_empty(), "{name}");
+            let (_, place) = places.iter().find(|(capture, _)| *capture == name).expect("its place");
+            let outline = outline(&agent);
+            assert!(outline.ends_with(&place.iter().map(|line| (*line).to_owned()).collect::<Vec<_>>()), "{name}: {outline:?}");
+            assert_eq!(outline.iter().filter(|line| line.starts_with("subagent ")).count(), names.len(), "{name}");
+            assert!(!outline.iter().any(|line| line.starts_with("message ")), "{name}: {outline:?}");
         }
+        // Codex's placeholder task is kept as it was sent.
+        let (_, codex) = BACKGROUND_CAPTURES.iter().find(|(name, _)| name.ends_with("subagent-codex")).expect("a capture");
+        assert_eq!(air_replay(codex).s.transcript.children()[0].task, "Delegated task for List files");
+    }
+
+    /// The main log's entries as short lines: a call by its title, a
+    /// subagent's start and a message to it by its number, the rest by kind.
+    fn outline(agent: &Agent) -> Vec<String> {
+        agent
+            .entries()
+            .iter()
+            .map(|entry| match entry {
+                Entry::Tool { title, .. } => format!("tool {title}"),
+                Entry::Subagent { thread } => format!("subagent {}", thread.0),
+                Entry::SubagentMessage { thread, name, .. } => format!("message {} {name}", thread.0),
+                Entry::User { .. }
+                | Entry::Agent { .. }
+                | Entry::Thought { .. }
+                | Entry::Relayed { .. }
+                | Entry::Permission { .. }
+                | Entry::Question { .. }
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Sent { .. }
+                | Entry::Compaction { .. } => entry_kind(entry).to_owned(),
+            })
+            .collect()
+    }
+
+    /// `agents-subagent-spawn-line` task 2.2, over task 0.1's capture:
+    /// Claude messages the subagent it ran with its SendMessage tool, which
+    /// resumes it as `BASE:generation:2` under another name. The session
+    /// holds the one subagent, its first name kept and its task the
+    /// message, whose log goes on with the answer as a message of its own;
+    /// the main log marks its start and the message, each where it came,
+    /// and a core restart keeps them.
+    #[test]
+    fn the_sendmessage_capture_resumes_its_subagent_and_marks_the_message() {
+        use brindle_transcript::{ChildEnd, ChildState, ThreadId};
+        let log: &[u8] =
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-sendmessage.log");
+        let agent = air_replay(log);
+        let [child] = agent.s.transcript.children() else {
+            panic!("{:?}", agent.s.transcript.children())
+        };
+        assert_eq!((child.thread, child.name.as_str(), child.call), (ThreadId(1), "lister", None));
+        assert_eq!(child.state, ChildState::Ended { end: ChildEnd::Completed });
+        assert!(child.task.starts_with("Please count the files and directories"), "{}", child.task);
+        assert!(agent.s.children.log(ThreadId(2)).is_none());
+        let own = &agent.s.children.log(ThreadId(1)).expect("its log").transcript;
+        assert_eq!(*own.turn(), TurnState::Ended { stop: StopReason::EndTurn });
+        let own: Vec<&Entry> = own.entries().map(|(_, entry)| entry).collect();
+        let [Entry::Relayed { text: prompt }, Entry::Tool { title, .. }, Entry::Agent { text: listing, .. }, Entry::Agent { text: count, .. }] =
+            own.as_slice()
+        else {
+            panic!("{own:?}")
+        };
+        assert!(prompt.starts_with("List the files") && title.starts_with("ls -la"), "{prompt} {title}");
+        assert!(listing.starts_with("Files in") && listing.ends_with("notes.txt (34 bytes)"), "{listing}");
+        assert!(count.contains("there is 1 file"), "{count}");
+        assert_eq!(
+            outline(&agent)[..6],
+            [
+                "user", "tool ToolSearch", "subagent 1", "tool SendMessage", "message 1 List files in directory",
+                "tool ListAgents",
+            ]
+        );
+        // The message names the call that sent it (task 2.6).
+        let sent_by = agent.s.process.book.tools.get("toolu_01XnjcQQmkMs67SEaAX2CZy6").copied();
+        assert!(sent_by.is_some());
+        let messaged = agent.entries().into_iter().find(|entry| matches!(entry, Entry::SubagentMessage { .. }));
+        assert_eq!(
+            messaged,
+            Some(Entry::SubagentMessage {
+                thread: ThreadId(1),
+                name: "List files in directory".into(),
+                task: Some(child.task.clone()),
+                call: sent_by,
+            })
+        );
+        assert_eq!(agent.round_trip(), agent.s);
     }
 
     /// `agents-air-background-work` task 3.4, over captures B1, B2 and

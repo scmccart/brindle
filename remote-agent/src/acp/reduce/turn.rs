@@ -370,6 +370,9 @@ impl Step<'_> {
 
     /// The agent's own turn takes `state`, checkpointed.
     pub(super) fn agent_turn(&mut self, state: AgentTurn) {
+        if (self.s.transcript.agent_turn() == AgentTurn::Idle) != (state == AgentTurn::Idle) {
+            self.s.children.messages.clear();
+        }
         self.emit(Event::AgentTurn { state });
         self.mark(Moment::AgentTurn);
     }

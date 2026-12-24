@@ -1120,6 +1120,31 @@ mod tests {
             })
             .collect();
         assert_eq!(said, ["Looking around", " more"]);
+        // Where each started, and a message to one with the call that sent
+        // it, whole and in a segment (`agents-subagent-spawn-line`, 2.5).
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "m1", "title": "SendMessage",
+            "kind": "other", "status": "pending", "rawInput": {"to": "Worker c2", "message": "again"},
+            "_meta": {"claudeCode": {"toolName": "SendMessage"}}}))));
+        stored.saw(agent.feed(&on("s1", json!({"sessionUpdate": "subagent_spawned",
+            "subagentSessionId": "c2:generation:2", "name": "Worker", "task": "again"}))));
+        stored.append(&agent.s);
+        let decoded = stored.decode(agent.now);
+        assert_eq!(decoded, agent.s);
+        assert_eq!(agent.round_trip(), agent.s);
+        let marks: Vec<Entry> = entries(&decoded)
+            .into_iter()
+            .filter(|entry| matches!(entry, Entry::Subagent { .. } | Entry::SubagentMessage { .. }))
+            .collect();
+        let sent_by = decoded.process.book.tools.get("m1").copied();
+        assert!(sent_by.is_some());
+        assert_eq!(
+            marks,
+            [
+                Entry::Subagent { thread: ThreadId(1) },
+                Entry::Subagent { thread: ThreadId(2) },
+                Entry::SubagentMessage { thread: ThreadId(2), name: "Worker".into(), task: Some("again".into()), call: sent_by },
+            ]
+        );
         // A core restart adopts it with the child's log, and the adopted
         // session goes on: the child's request is answered.
         let adopted = adopt(&stored.bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);

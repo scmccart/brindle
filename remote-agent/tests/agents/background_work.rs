@@ -200,6 +200,10 @@ fn a_subagents_log_and_waiting_request_survive_a_core_kill() {
     let (start, _) = client.reconnect_replay();
     assert_eq!((start.session, start.pid), (id, pid));
     assert_eq!(child_state(&client.transcript(id), 1), Some(ChildState::Blocked));
+    // Where it started is in the main log's page
+    // (`agents-subagent-spawn-line`, task 2.5).
+    let started = Entry::Subagent { thread: brindle_transcript::ThreadId(1) };
+    assert_eq!(client.transcript(id).entries().filter(|(_, entry)| **entry == started).count(), 1);
     client.watch(id, Some(1)).unwrap();
     let thread = client.thread(id, 1);
     // The request names a call the log didn't hold, so it gets a line.
