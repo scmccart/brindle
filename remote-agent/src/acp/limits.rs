@@ -381,6 +381,7 @@ pub const STATE_PARTS: usize = QUEUE_EVENT
     + (2 * MAX_SESSION_ID + 2 * 2 * USAGE_TEXT + MAX_TASKS * 10 + 40)
     + 2_250
     + MESSAGE_MARK
+    + INSTRUCTIONS_STATE
     + (2 * (MAX_ID_LEN + MAX_METHOD) + 64)
     + MEMBER_STATE;
 
@@ -388,6 +389,11 @@ pub const STATE_PARTS: usize = QUEUE_EVENT
 /// `agents-messaged-line-from-call`, decision 5): `,"message":` and a
 /// `u64`'s 20 digits. A subagent's is within [`CHILD_LOG_STATE`].
 const MESSAGE_MARK: usize = 11 + 20;
+
+/// Whether starts carry Brindle's instructions (OpenSpec change
+/// `agents-brindle-instructions`, decision 4): `,"instructions":` and the
+/// longest value, `"left_out"`.
+const INSTRUCTIONS_STATE: usize = 16 + 10;
 
 /// The most a shared agent process's connection checkpoint (`BACN`,
 /// OpenSpec change `agents-shared-process`, decision 14) encodes to: the
@@ -934,8 +940,10 @@ const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 // (`agents-billing-plan`), and the message given to a turn
 // (`agents-prompt-ghost-text-send-now`: the `steer` purpose), and the
 // slot's attachments' places (`agents-prompt-paste-attachment`: 208 more),
-// and the open message's mark (`agents-messaged-line-from-call`: 31 more).
-const _: () = assert!(STATE_PARTS == 3_249_715);
+// and the open message's mark (`agents-messaged-line-from-call`: 31 more),
+// and whether starts carry Brindle's instructions
+// (`agents-brindle-instructions`: 26 more).
+const _: () = assert!(STATE_PARTS == 3_249_741);
 // A shared process's connection checkpoint (`agents-shared-process`,
 // decision 14) is far under what a holder stores.
 const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 3);
@@ -963,7 +971,7 @@ mod tests {
     use super::super::plain;
     use super::super::envelope::Id;
     use super::super::reduce::{
-        AgentSession, Command, CommandEvent, Input, LastCalls, Missing, OpenOutput, OwnCall, OwnCalls, OwnStage, Resent,
+        AgentSession, Command, CommandEvent, Input, Instructions, LastCalls, Missing, OpenOutput, OwnCall, OwnCalls, OwnStage, Resent,
         SentStore, Starts, Terminal, Told, ToolStart, Tools, greeted, step,
     };
     use brindle_transcript::{SentPath, Thread, ThreadId};
@@ -1404,6 +1412,7 @@ mod tests {
         session.tools = largest_tools();
         session.own_calls = largest_own_calls();
         session.sent_store = Some(largest_sent_store());
+        session.instructions = Instructions::LeftOut;
     }
 
     fn largest_sent_store() -> SentStore {
@@ -1507,12 +1516,13 @@ mod tests {
         // Its answers grew, and the store of sent files came, with
         // `agents-sent-files`: 1,696 more. The slot's attachments' places
         // (`agents-prompt-paste-attachment`) are 208 more, and the open
-        // message's mark (`agents-messaged-line-from-call`) 31.
+        // message's mark (`agents-messaged-line-from-call`) 31, and whether
+        // starts carry instructions (`agents-brindle-instructions`) 26.
         assert_eq!(TOOLS_STATE, 7_040);
         assert_eq!(OWN_CALLS_STATE, 1_469_472);
         assert_eq!(SENT_STORE_STATE, 96);
-        assert_eq!(LARGEST_CHECKPOINT, 85_003_476 + 7_040 + 1_469_472 + 96);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_183_212);
+        assert_eq!(LARGEST_CHECKPOINT, 85_003_502 + 7_040 + 1_469_472 + 96);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_183_186);
     }
 
     /// OpenSpec change `agents-prompt-paste-attachment`, task 3.3: what a

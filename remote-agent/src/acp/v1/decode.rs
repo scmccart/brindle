@@ -422,6 +422,10 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
     // The adapters' own extension, beside the capabilities
     // (`agents-prompt-ghost-text-send-now`): `true` alone offers it.
     let steering = result.pointer("/_meta/steering/supported") == Some(&Value::Bool(true));
+    // Antigravity's own, among its capabilities
+    // (`agents-brindle-instructions`, decision 1).
+    let instructions =
+        result.pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append") == Some(&Value::Bool(true));
     let response: acp::InitializeResponse =
         serde_json::from_value(result).map_err(|e| BadParams::from_serde(&e))?;
     let capabilities = &response.agent_capabilities;
@@ -443,6 +447,7 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
         forks,
         quota,
         steering,
+        instructions,
         agent: response.agent_info.map(|info| AgentInfo {
             name: info.name,
             title: info.title,
@@ -7156,6 +7161,38 @@ pub(crate) mod tests {
         // Among the capabilities it isn't the adapters' declaration.
         let inside = json!({"protocolVersion": 1, "agentCapabilities": {"_meta": {"steering": {"supported": true}}}});
         assert!(!initialize_result(inside).unwrap().steering);
+    }
+
+    /// `agents-brindle-instructions`, decision 1: of the captured agents
+    /// only Antigravity takes text added to its instructions, by `true`
+    /// alone, whatever name the agent gives itself.
+    #[test]
+    fn only_antigravitys_captured_answers_take_instructions() {
+        let (mut takes, mut others) = (0, 0);
+        for (name, bytes) in
+            CAPTURES.iter().chain(LIST_CAPTURES.iter()).chain(STEERING_CAPTURES.iter()).chain(SESSION_CAPTURES.iter())
+        {
+            for answer in initialize_answers(bytes) {
+                let Ok(initialized) = initialize_result(answer) else { continue };
+                assert_eq!(initialized.instructions, name.starts_with("antigravity"), "{name}");
+                *(if initialized.instructions { &mut takes } else { &mut others }) += 1;
+            }
+        }
+        assert!(takes > 3 && others > 15, "{takes} {others}");
+
+        let read = |capabilities: Value, name: &str| {
+            let answer = json!({"protocolVersion": 1, "agentCapabilities": capabilities,
+                "agentInfo": {"name": name, "version": "1"}});
+            initialize_result(answer).unwrap().instructions
+        };
+        let with = |prompt: Value| json!({"_meta": {"antigravity": {"systemPrompt": prompt}}});
+        assert!(read(with(json!({"append": true})), "another agent"));
+        for prompt in [json!(null), json!(true), json!({}), json!({"append": false}), json!({"append": "true"}), json!({"append": {}})] {
+            assert!(!read(with(prompt.clone()), "Antigravity ACP Server"), "{prompt}");
+        }
+        assert!(!read(json!({}), "Antigravity ACP Server"));
+        // ACP's own field, which Claude and Codex advertise.
+        assert!(!read(json!({"sessionCapabilities": {"systemPrompt": {}}}), "codex-acp"));
     }
 
     /// The same task: each captured answer reads, by whether a turn could

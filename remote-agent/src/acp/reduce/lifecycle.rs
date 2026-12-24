@@ -11,6 +11,7 @@ use crate::agent_files::Source;
 use crate::usage::{Origin, bounded};
 
 use super::clear::{self, Clearing, Via};
+use super::instructions::{self, Instructions};
 use super::list::MAX_LISTED_ID;
 use super::login::{AfterLogin, Login};
 use super::options::Compare;
@@ -669,6 +670,7 @@ impl Step<'_> {
         self.s.closes = initialized.closes;
         self.s.air = initialized.air;
         self.s.forks = initialized.forks;
+        self.s.instructions = Instructions::offered(initialized.instructions);
         self.keep_methods(greeted.methods.clone());
         self.start(start, greeting);
     }
@@ -678,7 +680,15 @@ impl Step<'_> {
     /// replay's notice first), or a refusal when neither is offered. No
     /// continue falls back to `session/new`.
     pub(super) fn start(&mut self, start: Start, greeting: Greeting) {
+        self.s.instructions = self.s.instructions.afresh();
+        self.send_start(start, greeting);
+    }
+
+    /// [`start`](Self::start)'s request, with Brindle's instructions as the
+    /// session has them (`agents-brindle-instructions`, decision 2).
+    pub(super) fn send_start(&mut self, start: Start, greeting: Greeting) {
         let directories = self.directories();
+        let instructions = instructions::compose(self.s.instructions);
         // How the session comes to run its conversation, for the ledger
         // (`agents-usage-ledger`, decision 5): a continue's first figures
         // may have been counted before.
@@ -690,7 +700,9 @@ impl Step<'_> {
         let (conversation, log, origin) = match start {
             Start::New => {
                 let server = self.tool_server();
-                let line = self.s.rpc.new_session(&self.s.cwd, &directories, self.s.suggestions, server.as_ref());
+                let line =
+                    self.s.rpc.new_session(&self.s.cwd, &directories, self.s.suggestions, server.as_ref(), instructions);
+                self.out.instructions = instructions.map(instructions::given_line);
                 self.agent(AgentState::starting_in(StartStage::Opening));
                 self.s.phase = Phase::Creating {
                     greeting,
@@ -709,7 +721,8 @@ impl Step<'_> {
                     .conversation()
                     .map_or_else(|| self.s.cwd.clone(), |conversation| conversation.cwd.clone());
                 let server = self.tool_server();
-                let line = self.s.rpc.new_session(&cwd, &directories, self.s.suggestions, server.as_ref());
+                let line = self.s.rpc.new_session(&cwd, &directories, self.s.suggestions, server.as_ref(), instructions);
+                self.out.instructions = instructions.map(instructions::given_line);
                 self.agent(AgentState::starting_in(StartStage::Opening));
                 self.s.phase = Phase::Creating {
                     greeting,
@@ -736,6 +749,7 @@ impl Step<'_> {
                     &directories,
                     self.s.suggestions,
                     server.as_ref(),
+                    instructions,
                 );
                 self.s.phase = Phase::Resuming {
                     greeting,
@@ -746,7 +760,8 @@ impl Step<'_> {
                 line
             }
             Choice::Load { replay } => {
-                if replay == Replay::Shown {
+                // A load tried again without the instructions has its notice.
+                if replay == Replay::Shown && self.s.instructions != Instructions::LeftOut {
                     self.notice(NoticeLevel::Info, NoticeWeight::Normal, REPLAY_SHOWN.to_owned());
                 }
                 self.agent(AgentState::starting_in(StartStage::Continuing));
@@ -757,6 +772,7 @@ impl Step<'_> {
                     &directories,
                     self.s.suggestions,
                     server.as_ref(),
+                    instructions,
                 );
                 self.s.phase = Phase::Loading {
                     greeting,
@@ -769,6 +785,7 @@ impl Step<'_> {
             }
             Choice::Neither => return self.continue_refused(origin, greeting, CANT_CONTINUE.to_owned()),
         };
+        self.out.instructions = instructions.map(instructions::given_line);
         self.out.stdin.extend(line);
         self.mark(Moment::BeforeRequest);
     }
@@ -900,6 +917,11 @@ impl Step<'_> {
                 let start = clearing.map_or(Start::New, Start::Clear);
                 self.login_required(error, greeting, AfterLogin::Start(start));
             }
+            // The text may be why (`agents-brindle-instructions`, decision
+            // 3).
+            Answer::Error(error) if self.may_leave_instructions_out(error) => {
+                self.start_without_instructions(clearing.map_or(Start::New, Start::Clear), greeting, error);
+            }
             // A joiner the agent refuses runs alone (`agents-shared-process`,
             // decision 10).
             Answer::Error(_) if clearing.is_none() && self.may_retry_alone() => self.retry_alone(Start::New),
@@ -1016,6 +1038,24 @@ impl Step<'_> {
             | Phase::Lost => return,
         };
         let (greeting, conversation) = (greeting.clone(), conversation.clone());
+        // The same continue once more (the session's directory is the
+        // conversation's).
+        let again = |id: String, cwd: String| Start::Continue {
+            conversation: Conversation {
+                id,
+                cwd,
+                continuation: greeting.continuation,
+                // `ready` takes the title, usage and details from the log.
+                title: None,
+                usage: None,
+                retitle: false,
+                fork: false,
+                details: Box::default(),
+            },
+            log,
+            // A login interrupts a choice and doesn't replace it.
+            origin,
+        };
         let offered = match result {
             Answer::Result(result) => self.s.rpc.dialect().continued_result(how, result).ok(),
             Answer::Unread(unread) => {
@@ -1026,46 +1066,21 @@ impl Step<'_> {
                 );
                 return self.continue_refused(origin, greeting, message);
             }
-            // After a login the same continue is sent again (the session's
-            // directory is the conversation's).
+            // After a login the same continue is sent again.
             Answer::Error(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
-                let start = Start::Continue {
-                    conversation: Conversation {
-                        id: conversation,
-                        cwd: self.s.cwd.clone(),
-                        continuation: greeting.continuation,
-                        // `ready` takes the title, usage and details from
-                        // the log.
-                        title: None,
-                        usage: None,
-                        retitle: false,
-                        fork: false,
-                        details: Box::default(),
-                    },
-                    log,
-                    // A login interrupts a choice and doesn't replace it.
-                    origin,
-                };
+                let start = again(conversation, self.s.cwd.clone());
                 return self.login_required(error, greeting, AfterLogin::Start(start));
+            }
+            // The text may be why (`agents-brindle-instructions`, decision
+            // 3).
+            Answer::Error(error) if self.may_leave_instructions_out(error) => {
+                let start = again(conversation, self.s.cwd.clone());
+                return self.start_without_instructions(start, greeting, error);
             }
             // A joiner the agent refuses runs alone (`agents-shared-process`,
             // decision 10): the same continue, in a process of its own.
             Answer::Error(_) if self.may_retry_alone() => {
-                let start = Start::Continue {
-                    conversation: Conversation {
-                        id: conversation,
-                        cwd: self.s.cwd.clone(),
-                        continuation: greeting.continuation,
-                        title: None,
-                        usage: None,
-                        retitle: false,
-                        fork: false,
-                        details: Box::default(),
-                    },
-                    log,
-                    origin,
-                };
-                return self.retry_alone(start);
+                return self.retry_alone(again(conversation, self.s.cwd.clone()));
             }
             Answer::Error(error) => {
                 // With the error's details: codex-acp says there why an
@@ -1180,6 +1195,7 @@ impl Step<'_> {
         if let Some((level, text)) = notice {
             self.notice(level, NoticeWeight::Normal, text);
         }
+        self.say_instructions_left_out();
         match opened {
             Opened::New => self.apply_starting(session, greeting),
             Opened::Continued if restores => {

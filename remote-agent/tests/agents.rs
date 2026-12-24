@@ -71,6 +71,8 @@ mod form_elicitation;
 mod git_status;
 #[path = "agents/ignore_files.rs"]
 mod ignore_files;
+#[path = "agents/instructions.rs"]
+mod instructions;
 #[path = "agents/log_paging.rs"]
 mod log_paging;
 #[path = "agents/login.rs"]

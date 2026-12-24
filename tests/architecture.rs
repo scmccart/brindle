@@ -1709,6 +1709,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/reduce/own_calls.rs",
     "remote-agent/src/acp/reduce/sent.rs",
     "remote-agent/src/acp/reduce/messages.rs",
+    "remote-agent/src/acp/reduce/instructions.rs",
     "remote-agent/src/acp/checkpoint/mod.rs",
     "remote-agent/src/acp/checkpoint/format.rs",
     "remote-agent/src/acp/checkpoint/state.rs",

@@ -1250,6 +1250,14 @@ program in `BRINDLE_FOLDER_OPENER` to run in place of the file manager, with
 the file's path as its one argument; it is not `BRINDLE_LINK_OPENER`, which
 may be a browser.
 
+Antigravity (1.5.16 and later) is told two lines beside its own instructions
+when a conversation starts, is cleared, or is continued, so that it keeps the
+plan that Brindle shows: "You are running in Brindle, a GUI client." and
+"Track multi-step work with your plan tool (`update_steps`). Keep it current."
+The terminal server's `core.log` has them each time. No other agent is told
+anything. If Antigravity refuses the lines, the conversation opens without
+them, and a detail notice says so.
+
 Zones of one agent profile share one agent process on each host: a second
 zone, a split or a fork of the profile opens its conversation in the agent
 already running there, rather than starting the agent again, as long as it
