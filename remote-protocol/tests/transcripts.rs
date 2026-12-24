@@ -33,7 +33,7 @@ use brindle_remote_protocol::client::{self, KillTarget, Policy, VersionRange};
 use brindle_remote_protocol::holder::{self, Previous};
 use brindle_remote_protocol::relay;
 use brindle_remote_protocol::tools;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Declares an enum's forms: a function naming the form of a value, from a
 /// match over every variant with no `_ =>` arm (railway R3), and the list
@@ -77,6 +77,7 @@ forms!(prompt_attachment_form, PROMPT_ATTACHMENT_FORMS, client::PromptAttachment
     "client::PromptAttachment::": Link, Upload);
 forms!(upload_kind_form, UPLOAD_KIND_FORMS, client::UploadKind, "client::UploadKind::":
     Text, Png, Jpeg, Gif, Webp);
+forms!(kept_store_form, KEPT_STORE_FORMS, client::KeptStore, "client::KeptStore::": Attachments, Sent);
 forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     Welcome, Error, Spawned, Data, Exit, ReplayStart, ReplayEnd, Sessions, ServerStatus, Ok,
     Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles, Dirs, UsageLedger,
@@ -641,6 +642,7 @@ fn expected_forms() -> Vec<&'static str> {
         TOOL_TO_CORE_FORMS,
         CORE_TO_TOOL_FORMS,
         FILE_ANSWER_FORMS,
+        KEPT_STORE_FORMS,
     ]
     .concat()
 }
@@ -723,6 +725,9 @@ impl Step {
                 }
                 if let client::ToCore::AgentUploadBegin(begin) = message {
                     forms.push(upload_kind_form(&begin.kind));
+                }
+                if let client::ToCore::AgentReadAttachment(read) = message {
+                    forms.push(kept_store_form(&read.store));
                 }
                 if let client::ToCore::AgentDismissPlan(dismiss) = message {
                     forms.push(dismiss_form(dismiss));
@@ -2338,7 +2343,56 @@ fn tool_transcripts() -> Vec<Transcript> {
                 transcript(1, vec![ready()]),
             ],
         },
+        sent_files_transcript(),
     ]
+}
+
+/// Added by `agents-sent-files`, within protocol 4 (its design decision 5):
+/// what a sent-files entry says of its copies, and a read of either store.
+fn sent_files_transcript() -> Transcript {
+    let store = "20261222-00ab34cd56ef7890";
+    let there = |name: &str, bytes: u64, copy: Value| {
+        json!({"name": name, "path": format!("out/{name}"), "state": "there",
+            "original": {"path": format!("/home/u/src/out/{name}"), "bytes": bytes, "modified": 1_766_448_000_000_000_000_i64},
+            "copy": copy})
+    };
+    let png = b"\x89PNG\r\n\x1a\n";
+    Transcript {
+        name: "client-agent-sent-files",
+        protocol: Protocol::Client4,
+        about: "Protocol 4 with copies of sent files: an entry with a picture, a file, and one too large to keep; the picture read back in two pieces beside a read of the prompt attachment of the same number, and a copy that is no longer kept.",
+        steps: vec![
+            hello_4(TOKEN),
+            welcome_4(),
+            c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                req: 1,
+                command: "fake-acp-agent".into(),
+                cwd: Some("/home/u/src".into()),
+                policy: Policy::Detach,
+                profile: Some("Agent".into()),
+                tools: true,
+                ..Default::default()
+            })),
+            spawned(1, 1, 5000),
+            transcript(1, vec![conversation("resume"), ready()]),
+            transcript(
+                1,
+                vec![json!({"event": "added", "id": 1, "entry": {"type": "sent", "files": {"state": "looked", "files": [
+                    there("a.png", 8, json!({"state": "kept", "store": store, "id": 1,
+                        "picture": {"kind": "png", "width": 640, "height": 480}})),
+                    there("report.pdf", 9, json!({"state": "kept", "store": store, "id": 2})),
+                    there("big.bin", 2_147_483_648, json!({"state": "not_kept", "why": "too_large"}))]}}})],
+            ),
+            read_of(client::KeptStore::Sent, 2, 1, 1, 0),
+            piece(2, 1, 1, 0, png.len(), &png[..5]),
+            read_of(client::KeptStore::Sent, 3, 1, 1, 5),
+            piece(3, 1, 1, 5, png.len(), &png[5..]),
+            read(4, 1, 1, 0),
+            error(Some(4), Some(1), "session 1: the session keeps no attachment 1"),
+            read_of(client::KeptStore::Sent, 5, 1, 2, 0),
+            error(Some(5), Some(1), "session 1: sent file 2 is no longer kept"),
+        ],
+    }
 }
 
 /// Added by `agents-shared-process`, within protocol 4 before it shipped
@@ -4925,7 +4979,11 @@ fn attach(req: u64, session: u32, name: &str, text: &str) -> Vec<Step> {
 }
 
 fn read(req: u64, session: u32, id: u64, offset: u64) -> Step {
-    c(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id, offset }))
+    read_of(client::KeptStore::Attachments, req, session, id, offset)
+}
+
+fn read_of(store: client::KeptStore, req: u64, session: u32, id: u64, offset: u64) -> Step {
+    c(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset }))
 }
 
 fn piece(req: u64, session: u32, id: u64, offset: u64, total: usize, data: &[u8]) -> Step {

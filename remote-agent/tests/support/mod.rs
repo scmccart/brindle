@@ -1695,11 +1695,22 @@ impl TestClient {
         self.upload(session, upload, client::UploadKind::Text, name, text.as_bytes())
     }
 
-    /// One `AGENT_READ_ATTACHMENT` from `offset`: the piece and the whole
-    /// length, or the refusal.
+    /// One `AGENT_READ_ATTACHMENT` of an attachment, from `offset`: the
+    /// piece and the whole length, or the refusal.
     pub fn read_piece(&mut self, session: SessionId, id: u64, offset: u64) -> Result<(Vec<u8>, u64), client::ErrorMessage> {
+        self.read_piece_of(client::KeptStore::Attachments, session, id, offset)
+    }
+
+    /// [`TestClient::read_piece`] of either store.
+    pub fn read_piece_of(
+        &mut self,
+        store: client::KeptStore,
+        session: SessionId,
+        id: u64,
+        offset: u64,
+    ) -> Result<(Vec<u8>, u64), client::ErrorMessage> {
         let req = self.take_req();
-        self.send(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id, offset }));
+        self.send(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset }));
         match self.reply(req) {
             ToClient::Attachment(answer) => {
                 assert_eq!((answer.session, answer.id, answer.offset), (session, id, offset));
@@ -1713,9 +1724,23 @@ impl TestClient {
     /// The kept attachment `id`'s bytes, read a piece at a time, or the
     /// refusal.
     pub fn read_bytes(&mut self, session: SessionId, id: u64) -> Result<Vec<u8>, client::ErrorMessage> {
+        self.read_bytes_of(client::KeptStore::Attachments, session, id)
+    }
+
+    /// The sent file `id`'s copy, as [`TestClient::read_bytes`].
+    pub fn read_sent(&mut self, session: SessionId, id: u64) -> Result<Vec<u8>, client::ErrorMessage> {
+        self.read_bytes_of(client::KeptStore::Sent, session, id)
+    }
+
+    fn read_bytes_of(
+        &mut self,
+        store: client::KeptStore,
+        session: SessionId,
+        id: u64,
+    ) -> Result<Vec<u8>, client::ErrorMessage> {
         let mut bytes = Vec::new();
         loop {
-            let (piece, total) = self.read_piece(session, id, bytes.len() as u64)?;
+            let (piece, total) = self.read_piece_of(store, session, id, bytes.len() as u64)?;
             let done = piece.is_empty();
             bytes.extend(piece);
             if done || bytes.len() as u64 >= total {

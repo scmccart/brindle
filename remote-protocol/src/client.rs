@@ -1669,14 +1669,37 @@ pub struct AgentUploadEnd {
 /// offset by `agents-prompt-images`): a piece of what the session keeps as
 /// attachment `id` (an id from a user entry's or the queue slot's
 /// attachments), from byte `offset`, answered by `ATTACHMENT` or `ERROR`.
-/// The client asks for the next piece when one arrives.
+/// The client asks for the next piece when one arrives. `store` says which
+/// of the session's two stores the id is of (`agents-sent-files`, decision
+/// 5); only what the session's log names there is read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentReadAttachment {
     pub req: RequestId,
     pub session: SessionId,
+    #[serde(default, skip_serializing_if = "KeptStore::is_attachments")]
+    pub store: KeptStore,
     pub id: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub offset: u64,
+}
+
+/// Which of an agent session's stores a read is of: the attachments of its
+/// prompts, or the copies of the files its agent sent. Each numbers its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptStore {
+    #[default]
+    Attachments,
+    Sent,
+}
+
+impl KeptStore {
+    fn is_attachments(&self) -> bool {
+        match self {
+            Self::Attachments => true,
+            Self::Sent => false,
+        }
+    }
 }
 
 /// `ATTACHMENT` (protocol 4): the answer to an `AGENT_READ_ATTACHMENT`, at
@@ -3245,12 +3268,14 @@ pub(crate) mod samples {
             ToCore::AgentReadAttachment(AgentReadAttachment {
                 req: 27,
                 session: 9,
+                store: KeptStore::Attachments,
                 id: 5,
                 offset: 0,
             }),
             ToCore::AgentReadAttachment(AgentReadAttachment {
                 req: 29,
                 session: 9,
+                store: KeptStore::Sent,
                 id: 5,
                 offset: 1_048_540,
             }),
@@ -4709,18 +4734,20 @@ mod tests {
         }
         let frame = ToCore::AgentUploadEnd(AgentUploadEnd { req: 6, session: 5, upload: 4 }).encode().unwrap();
         assert_eq!((frame.msg_type, &frame.payload[..]), (29, &br#"{"req":6,"session":5,"upload":4}"#[..]));
-        // A read from the start leaves its offset out.
-        let frame = ToCore::AgentReadAttachment(AgentReadAttachment {
-            req: 4,
-            session: 5,
-            id: 3,
-            offset: 0,
-        })
-        .encode()
-        .unwrap();
-        assert_eq!((frame.msg_type, &frame.payload[..]), (26, &br#"{"req":4,"session":5,"id":3}"#[..]));
-        let frame = ToCore::AgentReadAttachment(AgentReadAttachment { req: 4, session: 5, id: 3, offset: 9 }).encode().unwrap();
-        assert_eq!(&frame.payload[..], br#"{"req":4,"session":5,"id":3,"offset":9}"#);
+        // A read from the start leaves its offset out, and one of an
+        // attachment its store.
+        let read = |store, offset| {
+            let read = AgentReadAttachment { req: 4, session: 5, store, id: 3, offset };
+            let frame = ToCore::AgentReadAttachment(read).encode().unwrap();
+            assert_eq!(frame.msg_type, 26);
+            String::from_utf8(frame.payload.to_vec()).unwrap()
+        };
+        assert_eq!(read(KeptStore::Attachments, 0), r#"{"req":4,"session":5,"id":3}"#);
+        assert_eq!(read(KeptStore::Attachments, 9), r#"{"req":4,"session":5,"id":3,"offset":9}"#);
+        assert_eq!(read(KeptStore::Sent, 0), r#"{"req":4,"session":5,"store":"sent","id":3}"#);
+        // A store nobody knows is no attachment's.
+        let odd = Frame::new(MSG_AGENT_READ_ATTACHMENT, br#"{"req":4,"session":5,"store":"../","id":3}"#.to_vec()).unwrap();
+        assert!(ToCore::decode(&odd).is_err());
         for (msg_type, payload) in [
             (MSG_AGENT_PROMPT, &br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"upload"}]}"#[..]),
             (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"link","path":"a"}]}"#),

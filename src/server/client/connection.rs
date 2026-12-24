@@ -3752,8 +3752,8 @@ impl Running {
     /// `ATTACHMENT` reaches the sink ([`SessionSink::attachment`]) in place
     /// of a reply, an `ERROR` as one.
     pub fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
-        let session = self.id;
-        self.agent_request(|req| ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id, offset }))
+        let (session, store) = (self.id, client::KeptStore::Attachments);
+        self.agent_request(|req| ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset }))
     }
 
     /// Sends the held prompt again (`AGENT_RESEND`).

@@ -351,7 +351,13 @@ mod tests {
             (ToCore::AgentUploadChunk(client::AgentUploadChunk { session: 1, upload: 1, data: b"t".to_vec() }), None),
             (ToCore::AgentUploadEnd(client::AgentUploadEnd { req: 1, session: 1, upload: 1 }), None),
             (
-                ToCore::AgentReadAttachment(client::AgentReadAttachment { req: 1, session: 1, id: 1, offset: 0 }),
+                ToCore::AgentReadAttachment(client::AgentReadAttachment {
+                    req: 1,
+                    session: 1,
+                    store: client::KeptStore::Sent,
+                    id: 1,
+                    offset: 0,
+                }),
                 None,
             ),
             (ToCore::AgentFindFiles(client::AgentFindFiles { req: 1, session: 1, query: "ma".into() }), None),

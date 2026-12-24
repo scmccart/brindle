@@ -455,11 +455,16 @@ impl<L: EventLoop> Core<L> {
         let client::AgentReadAttachment {
             req,
             session: id,
+            store,
             id: number,
             offset,
         } = read;
         if self.attached_session(client, id, Some(req)).is_none() {
             return;
+        }
+        if store == client::KeptStore::Sent {
+            let message = format!("session {id}: sent file {number} is no longer kept");
+            return self.send_client(client, error(Some(req), Some(id), message));
         }
         let attached = AttachmentId(number);
         let file = self

@@ -5,8 +5,8 @@ This change starts once `agents-mcp-server` is merged and archived. Nothing here
 ## 1. The shared contracts
 
 - [ ] 1.1 Compare the delta specs' MODIFIED requirements with the main specs after `agents-mcp-server`'s archive, and correct them where its live check changed them; verify `openspec validate agents-sent-files --strict` passes and each modified block differs from the main spec only where design.md says. (2026-12-23: done against that change's delta, which isn't archived yet; compare again once it is)
-- [ ] 1.2 Add `SentCopy`, `Picture`, `NotKept`, `StoreName`, `SentId`, and the limits to `transcript/src/sent.rs`, and `image_size` for PNG, JPEG, GIF, and WebP headers, moved from the app's `model/attach.rs`, to `transcript/src/picture.rs`; verify with unit tests over real headers, cut headers, arbitrary bytes that never panic, store names with separators, dots, or a wrong length refused, and an entry without `copy` reading as no longer kept
-- [ ] 1.3 Add `store` to `AGENT_READ_ATTACHMENT`; verify with the new transcript `client-agent-sent-files`, the older fixtures unchanged, and the decoder in `remote-protocol/src/fuzz.rs`
+- [x] 1.2 Add `SentCopy`, `Picture`, `NotKept`, `StoreName`, `SentId`, and the limits to `transcript/src/sent.rs`, and `image_size` for PNG, JPEG, GIF, and WebP headers, moved from the app's `model/attach.rs`, to `transcript/src/picture.rs`; verify with unit tests over real headers, cut headers, arbitrary bytes that never panic, store names with separators, dots, or a wrong length refused, and an entry without `copy` reading as no longer kept
+- [x] 1.3 Add `store` to `AGENT_READ_ATTACHMENT`; verify with the new transcript `client-agent-sent-files`, the older fixtures unchanged, and the decoder in `remote-protocol/src/fuzz.rs`
 
 ## 2. Copying and serving
 

@@ -2190,7 +2190,8 @@ mod tests {
         assert_eq!(held, [Entry::User { text: "why?".into(), attachments: vec![kept, link], point: None, steered: false }]);
 
         let read = agent.session.read_attachment(1, 0).unwrap();
-        let asked = client::AgentReadAttachment { req: read, session: AGENT, id: 1, offset: 0 };
+        let store = client::KeptStore::Attachments;
+        let asked = client::AgentReadAttachment { req: read, session: AGENT, store, id: 1, offset: 0 };
         assert_eq!(recv(&agent.core), ToCore::AgentReadAttachment(asked));
         let piece = AgentEvent::Attachment { request: read, offset: 0, total: 3, data: b"ok\n".to_vec() };
         assert_eq!(next_life(&mut agent.feed), piece);
