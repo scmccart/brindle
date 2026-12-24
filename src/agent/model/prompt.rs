@@ -234,6 +234,7 @@ impl ChatModel {
         };
         if dead {
             self.early = Early::None;
+            self.outbox.forget_submitted();
             // A typed prompt's text is in the input already.
             return launch.then_some(First::Draft(text));
         }

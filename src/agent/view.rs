@@ -2972,7 +2972,10 @@ impl AgentView {
         }
         let now = cx.background_executor().now();
         if model::paste_repeats(self.large_paste_at, now) {
-            // A held key's repeat after a large paste: nothing more.
+            // A held key's repeat after a large paste: nothing more, and
+            // the window starts again, so the repeats that follow are
+            // swallowed for as long as the key is down.
+            self.large_paste_at = Some(now);
             cx.stop_propagation();
             return;
         }
@@ -3740,7 +3743,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
     // active, its text.
     let model = this.agent.read(cx).model();
     // A placed attachment is spoken as its label, in its place.
-    let (agent, text) = (model.agent_label(), a11y_active.then(|| model.message_copy_of(which, block.entry)).flatten());
+    let (agent, text) = (model.agent_label(), (a11y_active && block.part == 0).then(|| model.message_copy_of(which, block.entry)).flatten());
     let speech = |from| message_speech(from, &agent, block.part == 0, a11y_active, text.as_deref());
     let speech = (speech(MessageFrom::User), speech(MessageFrom::Assistant));
     // A waiting question's card, from the view's controls (OpenSpec change

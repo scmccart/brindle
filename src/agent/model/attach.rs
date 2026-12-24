@@ -813,15 +813,16 @@ pub fn second_paste<'a>(
     SecondPaste::Inline { marker: last.marker, text: clipboard.inline.clone() }
 }
 
-/// A paste this soon after a large one is a held key's repeat
-/// (`agents-prompt-paste-attachment`, decision 5): a repeat comes every 30 ms
-/// or so, a person's second press takes longer.
+/// A paste this soon after the large paste or repeat before it is a held
+/// key's repeat (`agents-prompt-paste-attachment`, decision 5): a repeat comes
+/// every 30 ms or so, a person's second press takes longer.
 pub const PASTE_REPEAT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Whether a paste at `now` is the repeat of a held key, `last` being when a
-/// large paste last attached or inserted its text: it does nothing. The
-/// first repeat of a held key comes after the system's repeat delay, as late
-/// as a deliberate second press, and is taken as one.
+/// large paste last attached or inserted its text, or a repeat last did
+/// nothing: it does nothing, and the caller moves `last` to `now`. The first
+/// repeat of a held key comes after the system's repeat delay, as late as a
+/// deliberate second press, and is taken as one.
 pub fn paste_repeats(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
     last.is_some_and(|last| now.saturating_duration_since(last) < PASTE_REPEAT)
 }
@@ -941,12 +942,14 @@ impl Outbox {
         self.places = places;
     }
 
-    /// What a send takes: the plain attachments as they
-    /// are now, and the marked ones its submit had, in the order they were
-    /// attached.
+    /// What a send takes: the plain attachments as they are now, and the
+    /// marked ones its submit had, in the order they were attached. The
+    /// submit's stay, for a held prompt the server refuses as not ready
+    /// goes again with no new submit; they go when it is taken or
+    /// dropped (`forget_submitted`) or the next submit replaces them.
     fn take_submitted(&mut self) -> Vec<Attached> {
         let mut taken: Vec<Attached> = self.attached.iter().filter(|attached| attached.draft.marker().is_none()).cloned().collect();
-        taken.append(&mut self.submitted);
+        taken.extend(self.submitted.iter().cloned());
         taken.sort_by_key(|attached| attached.key);
         taken
     }
@@ -1012,7 +1015,14 @@ impl Outbox {
     /// attached since stays (issue #337). A token of one that is still in
     /// the input goes too.
     pub(super) fn prompt_taken(&mut self, sent: &[Attached]) {
+        self.forget_submitted();
         self.take_where(|attached| sent.iter().any(|sent| sent.key == attached.key));
+    }
+
+    /// The submit's marked attachments are no prompt's any more: it was
+    /// taken, or a held one was dropped for good.
+    pub(super) fn forget_submitted(&mut self) {
+        self.submitted.clear();
     }
 
     /// The token of marker `marker` is gone from the input (the person
@@ -2674,6 +2684,58 @@ assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's 
         assert_eq!(carried, ["pasted text", "a.rs"]);
         let kept: Vec<_> = zone.model.attachments().iter().filter_map(|attached| attached.draft.marker()).collect();
         assert_eq!(kept, [first, second], "the later paste is still the next prompt's");
+    }
+
+    /// A held prompt, its first send refused as the agent not being ready:
+    /// held again by the ledger, so the next send has no new submit.
+    fn refused_and_held_again(zone: &mut Zone, text: &str) {
+        use super::super::{Replied, prompt::NOT_READY};
+        assert!(matches!(zone.model.start_send(text), SendStep::Upload(_)));
+        zone.model.outbox.end_send();
+        zone.model.sent(7, zone.model.sent_prompt(text, false));
+        let refused = zone.model.replied(7, Err(ReplyError::Failed(NOT_READY.into())));
+        assert_eq!(refused, Replied::Nothing, "held again");
+    }
+
+    /// Review B2: a held prompt refused as not ready and held again goes
+    /// again with its paste, with no new submit.
+    #[test]
+    fn a_held_prompt_refused_and_held_again_goes_again_with_its_paste() {
+        use super::super::Submit;
+        let mut zone = starting_zone();
+        let marker = zone.model.attach_paste("first\n", 1, &[]).unwrap().marker;
+        let draft = format!("look at {TOKEN_CHAR}");
+        assert_eq!(zone.model.submit_marked(&draft, &[marker.0], false), Submit::Held);
+        assert_eq!(zone.model.session_running().first, Some(super::super::First::SendTyped("look at ".into())));
+        refused_and_held_again(&mut zone, "look at ");
+        assert_eq!(zone.model.session_running().first, Some(super::super::First::SendTyped("look at ".into())));
+        assert!(matches!(zone.model.start_send("look at "), SendStep::Upload(_)));
+        assert_eq!(planned_send(&zone), (vec!["first\n".into()], vec![Some(8)]), "the second send has the paste too");
+    }
+
+    /// Review B2: what a taken prompt had never joins a later prompt, and
+    /// neither does a held one's the login strands.
+    #[test]
+    fn an_old_submits_snapshot_never_joins_a_later_prompt() {
+        use super::super::Submit;
+        let mut zone = starting_zone();
+        let marker = zone.model.attach_paste("first\n", 1, &[]).unwrap().marker;
+        let draft = format!("look at {TOKEN_CHAR}");
+        assert_eq!(zone.model.submit_marked(&draft, &[marker.0], false), Submit::Held);
+        zone.model.session_running();
+        refused_and_held_again(&mut zone, "look at ");
+        // The second send is taken: the paste goes, and the snapshot with it.
+        zone.model.session_running();
+        assert!(matches!(zone.model.start_send("look at "), SendStep::Upload(_)));
+        let carried = zone.model.outbox.carried().to_vec();
+        zone.model.outbox.end_send();
+        zone.model.sent(8, zone.model.sent_prompt("look at ", false));
+        zone.model.replied(8, Ok(()));
+        assert!(zone.model.attachments().is_empty(), "taken with its prompt");
+        assert_eq!(carried.len(), 1);
+        // A later send, with no submit of its own (a queued prompt's), has nothing.
+        assert!(matches!(zone.model.start_send("later"), SendStep::Prompt { .. }), "no paste from the old submit");
+        assert!(zone.model.outbox.carried().is_empty());
     }
 
     /// Review B1: deleting the chip of a held prompt doesn't change what was

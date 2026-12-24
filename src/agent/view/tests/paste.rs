@@ -284,6 +284,34 @@ fn a_held_prompt_leaves_a_paste_made_after_its_enter_for_the_next_prompt() {
     assert_eq!(names(&mut f), ["pasted text 2"]);
 }
 
+/// Review B2: a held prompt the server refuses as the agent not being ready
+/// is held again, and goes again with its paste.
+#[test]
+fn a_held_prompt_refused_as_not_ready_goes_again_with_its_paste() {
+    let mut f = starting();
+    f.cx.simulate_input("look at ");
+    paste(&mut f, &lines_of(300));
+    f.cx.simulate_keystrokes("enter");
+    f.zone.sink.running();
+    f.feed(&[ready()]);
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    let first = f.calls();
+    assert!(matches!(first.last(), Some(Call::PromptWith(text, parts)) if text == "look at " && parts.len() == 1), "{first:?}");
+    f.zone.sink.reply(2, Err(ReplyError::Failed("the agent isn't ready".into())));
+    f.settle();
+    f.feed(&[ready()]);
+    f.settle();
+    // The second send uploads the paste again, then names it in the prompt.
+    f.zone.sink.reply(3, Ok(()));
+    f.settle();
+    let again = f.calls();
+    assert!(
+        matches!(again.last(), Some(Call::PromptWith(text, parts)) if text == "look at " && parts.len() == 1),
+        "the second send keeps the paste: {again:?}"
+    );
+}
+
 /// Review B1: the chip of a held prompt deleted before the session runs
 /// doesn't change what was sent: its attachment goes, and nothing empty.
 #[test]
@@ -338,24 +366,40 @@ fn a_brindle_command_with_a_chip_keeps_the_draft_and_says_why() {
     assert!(f.calls().is_empty());
 }
 
-/// Review N8: a paste that follows a large one within a held key's repeat
-/// does nothing, where a person's second press inserts the text.
+/// Review N8 and S6: a held paste key after a large paste: its first repeat,
+/// after the system's delay, is a second paste and inserts the text; the
+/// repeats after it, every 30 ms for a second, do nothing.
 #[test]
-fn a_repeat_of_the_paste_key_does_nothing_after_a_large_paste() {
+fn a_held_paste_key_inserts_the_text_once() {
     let mut f = Fixture::new();
     f.feed(&[ready()]);
     let big = lines_of(300);
     paste(&mut f, &big);
     f.cx.write_to_clipboard(ClipboardItem::new_string(big.clone()));
-    f.cx.executor().advance_clock(std::time::Duration::from_millis(30));
+    f.cx.executor().advance_clock(std::time::Duration::from_millis(500));
     f.cx.dispatch_action(brindle_ui::TextInputPaste);
     f.settle();
-    assert_eq!((f.draft(), names(&mut f).len()), (TOKEN.to_string(), 1), "neither inserted nor attached again");
-    // The first repeat of a held key comes after the system's delay.
-    f.cx.executor().advance_clock(std::time::Duration::from_millis(400));
-    f.cx.dispatch_action(brindle_ui::TextInputPaste);
+    assert_eq!((f.draft(), names(&mut f).len()), (big.clone(), 0), "the first repeat inserts the text");
+    for _ in 0..34 {
+        f.cx.executor().advance_clock(std::time::Duration::from_millis(30));
+        f.cx.dispatch_action(brindle_ui::TextInputPaste);
+    }
     f.settle();
-    assert_eq!(f.draft(), big, "a press after a while inserts it");
+    assert_eq!((f.draft(), names(&mut f).len(), tokens(&mut f).len()), (big, 0, 0), "a second of repeats added nothing");
+}
+
+/// Small text repeats as it always did.
+#[test]
+fn a_held_paste_key_repeats_small_text() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.cx.write_to_clipboard(ClipboardItem::new_string("ab".into()));
+    for _ in 0..3 {
+        f.cx.executor().advance_clock(std::time::Duration::from_millis(30));
+        f.cx.dispatch_action(brindle_ui::TextInputPaste);
+    }
+    f.settle();
+    assert_eq!(f.draft(), "ababab");
 }
 
 /// Review N9: a paste over a selected chip replaces it, so at the limit it
