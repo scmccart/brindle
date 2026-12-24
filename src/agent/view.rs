@@ -69,6 +69,7 @@ use crate::agent::markdown::{LinkAction, PartPlace, link_action};
 use brindle_ui::{HitTargetExt as _, PromptTarget, ResponseTarget};
 use std::rc::Rc;
 use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
+use crate::agent::model::sent::Looked;
 use crate::agent::model::{ALLOWED_BY_BRINDLE, ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
@@ -1014,6 +1015,9 @@ pub struct AgentView {
     git_card: HoverCardState,
     git_timer: Option<gpui::Task<()>>,
     line_kept: Rc<RefCell<Option<LineKept>>>,
+    /// The items in view of each conversation, for the code and the pictures
+    /// there.
+    in_view: InView,
     /// What the zone's code is highlighted with, and the job in line for it
     /// (`agents-code-highlighting`, `view/highlights.rs`).
     highlighting: Highlighting,
@@ -1148,14 +1152,8 @@ impl AgentView {
                         })
                         .ok();
                 })
-                // The code in view is highlighted first.
                 .on_items_view(move |in_view, cx| {
-                    sub_seen
-                        .update(cx, |this, cx| {
-                            this.look_at_pictures(Which::Subagent, in_view.clone(), cx);
-                            this.highlight_view(Which::Subagent, in_view, cx)
-                        })
-                        .ok();
+                    sub_seen.update(cx, |this, cx| this.view_moved(Which::Subagent, in_view, cx)).ok();
                 })
         });
         // The line's two menus: ghost `sm` buttons that are stops of the
@@ -1358,6 +1356,7 @@ impl AgentView {
             git_card: HoverCardState::closed(Instant::now()),
             git_timer: None,
             line_kept,
+            in_view: InView::default(),
             highlighting: Highlighting::new(),
             _subscriptions: subscriptions,
         };
@@ -1978,6 +1977,8 @@ impl AgentView {
         if focused.is_none() || focused.as_ref() == Some(&from) || from.contains_focused(window, cx) {
             window.focus(&to, cx);
         }
+        // Its scroller has nothing to say: its view is where it was.
+        self.look_at_pictures(which, Looked::Again, cx);
         cx.notify();
     }
 
@@ -2050,6 +2051,7 @@ impl AgentView {
                     }
                 });
                 self.highlight_splices(Which::Main, splices, cx);
+                self.look_at_pictures(Which::Main, Looked::Again, cx);
             }
             AgentUpdate::SubagentSplices { epoch, splices } => {
                 // A list started over since: these splices are of one gone.
@@ -2063,6 +2065,7 @@ impl AgentView {
                     }
                 });
                 self.highlight_splices(Which::Subagent, splices, cx);
+                self.look_at_pictures(Which::Subagent, Looked::Again, cx);
             }
             AgentUpdate::ClearDraft => self.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)),
             AgentUpdate::PromptTaken => self.prompt.update(cx, |prompt, cx| prompt.take_handed(cx)),
@@ -2179,6 +2182,7 @@ impl AgentView {
         self.subagent_scroller.update(cx, |scroller, cx| scroller.reset(0, cx));
         // Its code is of a list that is gone, and what is in view may be
         // another conversation's now.
+        self.in_view.set(Which::Subagent, 0..0);
         self.highlight_shown(cx);
     }
 
@@ -2469,14 +2473,21 @@ impl AgentView {
         self.asks.iter().find(|(_, own)| own == handle).map(|((thread, entry, _), _)| (*thread, *entry))
     }
 
+    /// A frame changed the items in view of conversation `which` to
+    /// `in_view`: the code there is highlighted first, and the pictures there
+    /// are read.
+    fn view_moved(&mut self, which: Which, in_view: Range<usize>, cx: &mut Context<Self>) {
+        self.in_view.set(which, in_view);
+        self.highlight_view(cx);
+        self.look_at_pictures(which, Looked::Moved, cx);
+    }
+
     /// A frame changed the items in view to `in_view`: a focused permission
     /// button or question control whose block left the view gives focus to
     /// the prompt, as a stop that left the model does (`sync`). Nothing is
     /// answered, and a question's values are kept.
     fn give_back(&mut self, in_view: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        // The code in view is highlighted first.
-        self.highlight_view(Which::Main, in_view.clone(), cx);
-        self.look_at_pictures(Which::Main, in_view.clone(), cx);
+        self.view_moved(Which::Main, in_view.clone(), cx);
         let Some(focused) = window.focused(cx) else { return };
         let Some(item) = self.request_item(&focused, cx) else { return };
         if gives_back(item, &in_view) {
@@ -4561,6 +4572,31 @@ struct CitedAt<K = CitationKey> {
     entry: EntryId,
     part: usize,
     key: K,
+}
+
+/// The items in view of each of the zone's two conversations, as their
+/// scrollers last said: refreshed by a frame that changed them, and read
+/// again after a splice, which may change what is at the same place.
+#[derive(Debug, Default)]
+struct InView {
+    main: Range<usize>,
+    subagent: Range<usize>,
+}
+
+impl InView {
+    fn of(&self, which: Which) -> Range<usize> {
+        match which {
+            Which::Main => self.main.clone(),
+            Which::Subagent => self.subagent.clone(),
+        }
+    }
+
+    fn set(&mut self, which: Which, in_view: Range<usize>) {
+        match which {
+            Which::Main => self.main = in_view,
+            Which::Subagent => self.subagent = in_view,
+        }
+    }
 }
 
 /// One of the conversation's selectable texts as the frame records it

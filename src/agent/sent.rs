@@ -17,7 +17,7 @@ use gpui::{Context, RenderImage, Task};
 
 use super::model::downloads::{self as names, OriginalNow, Target};
 use super::model::pictures::{CopyName, IMAGE_EDGE, THUMBNAIL_EDGE};
-use super::model::sent::{SentAt, SentWork, ShownBy};
+use super::model::sent::{Looked, SentAt, SentWork, ShownBy};
 use super::model::{Due, UNDRAWABLE, Which};
 use super::pictures;
 use super::transcript::Original;
@@ -301,12 +301,12 @@ impl Agent {
 }
 
 /// What the zone's view asks for the pictures (`agents-sent-files`, tasks 5.1
-/// to 5.5), which nothing draws yet.
+/// to 5.5).
 impl Agent {
     /// The blocks `in_view` of list `which` are drawn: the thumbnails there,
     /// and near there, are read.
-    pub fn pictures_in_view(&mut self, which: Which, in_view: std::ops::Range<usize>, cx: &mut Context<Self>) {
-        self.model.pictures_in_view(which, in_view);
+    pub fn pictures_in_view(&mut self, which: Which, in_view: std::ops::Range<usize>, looked: Looked, cx: &mut Context<Self>) {
+        self.model.pictures_in_view(which, in_view, looked);
         self.drive_sent(cx);
     }
 
@@ -553,7 +553,7 @@ mod tests {
         let copies = [1, 2].map(|id| CopyName { store: StoreName::new(STORE).unwrap(), id: SentId(id) });
         let mut zone = zone_with(&dir, files.to_vec(), &mut cx);
         let blocks = zone.agent.read_with(&cx, |agent, _| agent.model().blocks_of(Which::Main).len());
-        zone.agent.update(&mut cx, |agent, cx| agent.pictures_in_view(Which::Main, 0..blocks, cx));
+        zone.agent.update(&mut cx, |agent, cx| agent.pictures_in_view(Which::Main, 0..blocks, Looked::Moved, cx));
         assert_eq!(zone.take_calls(), [Call::ReadSent(1, 0)]);
         let bytes = png(600, 300);
         answer(&mut zone, 0, bytes.len() as u64, &bytes, &cx);

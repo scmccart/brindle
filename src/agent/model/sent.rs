@@ -381,6 +381,18 @@ pub(super) struct SentModel {
     redraw: Vec<(Shown, EntryId)>,
 }
 
+/// Why the pictures in view are looked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// The person's view moved, which also tries a read that couldn't go
+    /// again.
+    Moved,
+    /// The same items are in view, and one changed, or they show again. An
+    /// agent's text does that many times a second, so a read that couldn't
+    /// go stays as it is.
+    Again,
+}
+
 /// What a copy that has gone says, and every refusal's words.
 fn refused(why: &ReplyError) -> String {
     match gone(why) {
@@ -806,13 +818,17 @@ impl ChatModel {
 
     /// The blocks `in_view` of list `which` are drawn: the pictures among
     /// them are wanted first, then those of as many blocks on either side.
-    /// Looks at those blocks alone, however long the conversation is.
-    pub fn pictures_in_view(&mut self, which: Which, in_view: Range<usize>) {
+    /// Looks at those blocks alone, however long the conversation is. None
+    /// `in_view` is a list that hasn't been drawn: nothing is near it.
+    pub fn pictures_in_view(&mut self, which: Which, in_view: Range<usize>, looked: Looked) {
         if which != self.shown_which() {
             return;
         }
+        if in_view.is_empty() {
+            return self.sent.thumbnails.want(Vec::new());
+        }
         let blocks = self.blocks_of(which);
-        let near = in_view.len().clamp(1, 50);
+        let near = in_view.len().min(50);
         let clamped = |range: Range<usize>| range.start.min(blocks.len())..range.end.min(blocks.len());
         let ranges = [in_view.clone(), in_view.end..in_view.end.saturating_add(near), in_view.start.saturating_sub(near)..in_view.start];
         let wanted = ranges
@@ -825,7 +841,10 @@ impl ChatModel {
             .flatten()
             .collect();
         self.sent.thumbnails.want(wanted);
-        self.sent.held = false;
+        match looked {
+            Looked::Moved => self.sent.held = false,
+            Looked::Again => {}
+        }
     }
 
     /// How far the thumbnail of `copy` is.
@@ -1740,7 +1759,7 @@ mod tests {
     fn the_open_image_is_read_first_then_a_download_then_thumbnails() {
         let mut zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW), kept("/p/b.txt", 2, None), kept("/p/c.png", 3, NOW)]]);
         let blocks = zone.model.blocks_of(Which::Main).len();
-        zone.model.pictures_in_view(Which::Main, 0..blocks);
+        zone.model.pictures_in_view(Which::Main, 0..blocks, Looked::Moved);
         assert_eq!(read(&mut zone, 1), Some((1, 0)), "a thumbnail");
         let at = download(&mut zone, &Place::Here, 2, 1);
         assert!(zone.model.open_image(EntryId(2), 2));
@@ -1796,7 +1815,7 @@ mod tests {
         let mut zone = zone_of((1..=40).map(|id| vec![kept("/p/a.png", id, NOW)]).collect());
         assert_eq!(zone.model.sent_work(), None, "the spec's `Not fetched out of view`");
         // Entry 2 is block 1, so block 20 is copy 20.
-        zone.model.pictures_in_view(Which::Main, 20..22);
+        zone.model.pictures_in_view(Which::Main, 20..22, Looked::Moved);
         let order: Vec<u64> = std::iter::from_fn(|| {
             let (id, _) = read(&mut zone, 1)?;
             zone.model.sent_piece(1, 0, 1, vec![0]);
@@ -1807,7 +1826,7 @@ mod tests {
         .collect();
         assert_eq!(order, [20, 21, 22, 23, 18, 19], "in view, then below, then above");
 
-        zone.model.pictures_in_view(Which::Main, 5..6);
+        zone.model.pictures_in_view(Which::Main, 5..6, Looked::Moved);
         assert_eq!(read(&mut zone, 2), Some((5, 0)));
         zone.model.set_link(Link::Reconnecting);
         zone.model.sent_refused(2, &ReplyError::Unanswered("lost".into()));
@@ -1817,17 +1836,17 @@ mod tests {
         // One that can't even go isn't tried over and over.
         zone.model.sent_refused(3, &ReplyError::Unanswered("lost".into()));
         assert_eq!(zone.model.sent_work(), None);
-        zone.model.pictures_in_view(Which::Main, 5..6);
+        zone.model.pictures_in_view(Which::Main, 5..6, Looked::Moved);
         assert!(matches!(zone.model.sent_work(), Some(SentWork::Read { .. })));
         zone.model.sent_asked(Err(NotSent::Gone));
         assert_eq!(zone.model.sent_work(), None);
-        zone.model.pictures_in_view(Which::Main, 5..6);
+        zone.model.pictures_in_view(Which::Main, 5..6, Looked::Moved);
         assert_eq!(read(&mut zone, 4), Some((5, 0)));
         zone.model.sent_refused(4, &"session 3: sent file 5 is no longer kept".into());
         assert_eq!(zone.model.thumbnail(&CopyName { store: store('1'), id: SentId(5) }), Thumbnail::Failed);
         // A view that says more blocks than there are.
-        zone.model.pictures_in_view(Which::Main, 39..usize::MAX);
-        zone.model.pictures_in_view(Which::Subagent, 0..5);
+        zone.model.pictures_in_view(Which::Main, 39..usize::MAX, Looked::Moved);
+        zone.model.pictures_in_view(Which::Subagent, 0..5, Looked::Moved);
     }
 
     /// A session that ends with a read on its way: the download says so, and

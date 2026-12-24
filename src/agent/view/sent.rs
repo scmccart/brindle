@@ -15,7 +15,6 @@
 //! press found included, and the press is the agent's
 //! ([`crate::agent::Agent::show_sent`]); this only draws them.
 
-use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
@@ -30,8 +29,8 @@ use brindle_ui::{
 };
 
 use super::{AgentView, FocusStops as _, hit_name, item_padding};
-use crate::agent::model::pictures::Thumbnail as Progress;
-use crate::agent::model::sent::{ImageFactState, SentItem};
+use crate::agent::model::pictures::{Thumbnail as Progress, ViewGone};
+use crate::agent::model::sent::{ImageFactState, Looked, SentItem};
 use crate::agent::model::{Block, Direction, Which, more_lines_words, sent, size};
 use crate::agent::transcript::{EntryId, SentFiles};
 use crate::pointer_hook::{AgentHit, AgentStop, ImagePart};
@@ -144,10 +143,19 @@ impl AgentView {
         window.focus(&back, cx);
     }
 
-    /// The blocks `in_view` of list `which` are drawn: the thumbnails there
-    /// and near there are read.
-    pub(super) fn look_at_pictures(&mut self, which: Which, in_view: Range<usize>, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.pictures_in_view(which, in_view, cx));
+    /// Whether `key` was meant for the picture that Brindle just closed, and
+    /// so does nothing. Only a key that this zone would take: another one's,
+    /// or the palette's, is theirs.
+    pub(super) fn holds_back_key(&self, key: &Keystroke, window: &Window, cx: &App) -> bool {
+        self.request_guard.holds_back_key(key, cx) && window.focused(cx).is_some_and(|focused| self.stops(cx).contains(&focused))
+    }
+
+    /// The thumbnails in view of list `which`, and near there, are read: when
+    /// its view moved, and when what is in it changed or it shows again,
+    /// which its scroller doesn't tell as long as the same items are drawn.
+    pub(super) fn look_at_pictures(&mut self, which: Which, looked: Looked, cx: &mut Context<Self>) {
+        let in_view = self.in_view.of(which);
+        self.agent.update(cx, |agent, cx| agent.pictures_in_view(which, in_view, looked, cx));
     }
 }
 

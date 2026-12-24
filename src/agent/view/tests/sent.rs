@@ -546,20 +546,28 @@ fn a_call_brindle_allowed_says_so_and_asks_nothing() {
     assert_eq!(lines(&mut f), ["rm -rf ~|Brindle allowed send_files"]);
 }
 
+/// A picture whose copy, `n`, the server kept.
+fn picture(n: u64) -> SentFile {
+    use crate::agent::transcript::{ImageType, Picture, SentCopy, SentId, StoreName};
+    let store = StoreName::new("20261223-0000000000000001").expect("a store's name");
+    let path = format!("/p/{n}.png");
+    let original = Original { path: Some(path.clone()), bytes: 4, modified: None };
+    let picture = Picture::new(ImageType::Png, 64, 48);
+    SentFile::new(SentPath::new(&path), SentState::There { original, copy: SentCopy::Kept { store, id: SentId(n), picture } })
+}
+
+/// The copies the zone asked for since the last take.
+fn reads(f: &Fixture) -> Vec<u64> {
+    let copy = |call| if let Call::ReadSent(copy, _) = call { Some(copy) } else { None };
+    f.calls().into_iter().filter_map(copy).collect()
+}
+
 /// "A narrow zone": thumbnails that don't fit three side by side wrap onto
 /// more rows, and every one stays inside the zone's width.
 #[test]
 fn thumbnails_wrap_in_a_narrow_zone_and_none_is_cut_off() {
-    use crate::agent::transcript::{ImageType, Picture, SentCopy, SentId, StoreName};
-    let kept = |n: u64| {
-        let store = StoreName::new("20261223-0000000000000001").expect("a store's name");
-        let path = format!("/p/{n}.png");
-        let original = Original { path: Some(path.clone()), bytes: 4, modified: None };
-        let picture = Picture::new(ImageType::Png, 64, 48);
-        SentFile::new(SentPath::new(&path), SentState::There { original, copy: SentCopy::Kept { store, id: SentId(n), picture } })
-    };
     let mut f = Fixture::new();
-    let files: Vec<SentFile> = (1..=5).map(kept).collect();
+    let files: Vec<SentFile> = (1..=5).map(picture).collect();
     f.feed(&[ready(), added(1, user("go")), added(2, sent(None, files))]);
     let across = |f: &mut Fixture, width: f32| {
         f.cx.simulate_resize(gpui::size(px(width), px(700.)));
@@ -579,4 +587,68 @@ fn thumbnails_wrap_in_a_narrow_zone_and_none_is_cut_off() {
     for at in &narrow {
         assert!(at.x > px(0.) && at.x < px(260.), "none is cut off: {at:?}");
     }
+}
+
+/// "Read without a scroll", for a conversation loaded again: its send is
+/// drawn while its files are still being looked at, and its picture is read
+/// once they were, with the same items in view as before.
+#[test]
+fn a_picture_in_view_is_read_once_its_send_was_looked_at() {
+    let mut f = Fixture::new();
+    let looking = Entry::Sent { caption: None, files: SentFiles::Looking { files: SentPath::all(&["/p/1.png"]).unwrap() } };
+    f.feed(&[ready(), added(1, user("go")), added(2, looking)]);
+    assert_eq!(reads(&f), [0; 0], "it may be no picture");
+    f.feed(&[Event::SentLooked { id: EntryId(2), files: vec![picture(1)] }]);
+    assert_eq!(reads(&f), [1], "no scroll was needed");
+}
+
+/// "Read without a scroll", for a conversation come back to: the main one's
+/// picture is read once it shows again, though its view is where it was.
+#[test]
+fn a_picture_in_view_is_read_back_from_a_subagent() {
+    use crate::actions::{AgentBackToMain, AgentNextSubagent};
+    use crate::agent::transcript::{ChildState, ThreadId};
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, sent(None, vec![picture(1), picture(2)])),
+        super::background::child_named(1, "explorer", ChildState::Running),
+    ]);
+    assert_eq!(reads(&f), [1]);
+    // The first piece of a copy, which has more.
+    let piece = |f: &mut Fixture, request| {
+        f.zone.sink.attachment(request, crate::server::agent::AttachmentChunk { id: 1, offset: 0, total: 9, data: vec![0] });
+        f.settle();
+    };
+    let first = f.zone.last_request();
+    f.cx.dispatch_action(AgentNextSubagent);
+    f.settle();
+    let watch = f.zone.last_request();
+    let page = [added(1, user("look")), added(2, sent(None, vec![picture(3)]))];
+    f.zone.sink.thread_page(watch, ThreadId(1), page.iter().map(Event::to_value).collect(), Some(false)).unwrap();
+    f.zone.sink.reply(watch, Ok(()));
+    piece(&mut f, first);
+    assert_eq!(reads(&f), [3], "what shows now is read");
+    let third = f.zone.last_request();
+    f.cx.dispatch_action(AgentBackToMain);
+    f.settle();
+    piece(&mut f, third);
+    assert_eq!(reads(&f), [1], "its thumbnail never came");
+}
+
+/// A read that the link refused isn't tried again by every change of the
+/// conversation, but by the view's next move.
+#[test]
+fn a_refused_read_waits_for_the_view_to_move() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), added(2, sent(None, vec![picture(1)]))]);
+    assert_eq!(reads(&f), [1]);
+    let request = f.zone.last_request();
+    f.zone.sink.reply(request, Err(crate::server::agent::ReplyError::Unanswered("lost".into())));
+    f.settle();
+    f.feed(&[Event::Added { id: EntryId(3), entry: crate::agent::test_support::agent("a line") }]);
+    f.calls();
+    f.feed(&[Event::Appended { id: EntryId(3), text: " and more".into() }]);
+    assert_eq!(reads(&f), [0; 0], "a change in what is in view");
 }
