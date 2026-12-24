@@ -64,17 +64,49 @@ impl FileName {
             name.insert(0, '_');
         }
         let suffix = if count > 1 { format!(" ({count})") } else { String::new() };
-        let tail = if opens_remote_looking(&name) { SHELL_TAIL } else { "" };
-        let (stem, extension) = split(&name);
-        let room = MAX_NAME - extension.len() - suffix.len() - tail.len();
-        let mut end = stem.len().min(room);
-        while !stem.is_char_boundary(end) {
-            end -= 1;
-        }
-        // A cut may leave a space or a dot at an end that has no extension.
-        let stem = stem[..end].trim_end_matches(['.', ' ']);
-        Self(format!("{stem}{suffix}{extension}{tail}"))
+        // The name as it would be written, cut and numbered. Whether it is a
+        // file Explorer reads is found out of that and nothing earlier: a
+        // cut, the dots and spaces it leaves at an end, and a number all
+        // change what a name ends in.
+        let written = fit(&name, &suffix, "");
+        let written = if opens_remote_looking(&written) { fit(&name, &suffix, SHELL_TAIL) } else { written };
+        Self::sealed(written, &suffix)
     }
+
+    /// The only way to make a name: `candidate` as it would be written, kept
+    /// if it is [`valid`], else a plain one that is, with `suffix` so that
+    /// two of a send stay apart. A name that no rule above should have let
+    /// through never comes out of here.
+    fn sealed(candidate: String, suffix: &str) -> Self {
+        if valid(&candidate) { Self(candidate) } else { Self(format!("file{suffix}")) }
+    }
+}
+
+/// `name` cut so that it, `suffix` before its extension and `tail` after it
+/// are within [`MAX_NAME`]: its stem gives way, never its extension.
+fn fit(name: &str, suffix: &str, tail: &str) -> String {
+    let (stem, extension) = split(name);
+    let room = MAX_NAME.saturating_sub(extension.len() + suffix.len() + tail.len());
+    let mut end = stem.len().min(room);
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    // A cut may leave a space or a dot at an end that has no extension.
+    let stem = stem[..end].trim_end_matches(['.', ' ']);
+    format!("{stem}{suffix}{extension}{tail}")
+}
+
+/// Whether `name` is one that a download can have, judged as it is: every
+/// rule of the type on the value itself, so that none depends on the order
+/// the steps that made it went in.
+fn valid(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME
+        && !name.starts_with(['.', '-', ' '])
+        && !name.ends_with(['.', ' '])
+        && !name.chars().any(|c| c.is_control() || takes_space(c) || refused(c))
+        && !is_device(name)
+        && !opens_remote_looking(name)
 }
 
 /// What a name of [`SHELL_EXTENSIONS`] gets added, on every platform: a text
@@ -448,6 +480,62 @@ mod tests {
                 assert_eq!(safe(name), name, "{sent:?}");
             }
         }
+    }
+
+    /// The rule for files that Explorer reads is about the name as it is
+    /// written, so no cut, no trimming of dots and spaces and no number
+    /// changes what it finds: no name has the rule's ending, whatever came
+    /// before, after or at the cut.
+    #[test]
+    fn no_name_written_is_one_that_explorer_reads_by_showing_it() {
+        let endings = SHELL_EXTENSIONS
+            .iter()
+            .flat_map(|extension| [extension.to_string(), extension.to_uppercase(), format!("{}{}", &extension[..2].to_uppercase(), &extension[2..])])
+            .chain(["searchConnector-ms", "Library-MS"].map(|extension| format!(".{extension}")))
+            .chain(["desktop.ini", "Desktop.INI", "DESKTOP.ini"].map(String::from))
+            .collect::<Vec<_>>();
+        let fillers = [("x", 1), ("é", 2), ("\u{1f600}", 4)];
+        let after = ["", " ", ". ", "...", " (10)", ".lnk"];
+        let mut checked = 0;
+        for ending in &endings {
+            for (filler, width) in fillers {
+                // The ending's first byte at each place around the cut.
+                for before in MAX_NAME - ending.len() - 3..=MAX_NAME + 1 {
+                    for padding in [0, 6, 40] {
+                        for stuff in after {
+                            let head = filler.repeat(before / width);
+                            let sent = format!("{head}{ending}{stuff}{}", "y".repeat(padding));
+                            let spaced = format!("{head}{ending}{}{}", " ".repeat(padding * 4), if padding % 2 == 0 { "y" } else { "" });
+                            for sent in [sent, spaced] {
+                                // Eleven of one name make ` (2)` and ` (10)`.
+                                let copies = if padding == 0 && stuff.is_empty() { 11 } else { 2 };
+                                for name in names(std::iter::repeat_n(sent.as_str(), copies)) {
+                                    let name = name.as_str();
+                                    checked += 1;
+                                    assert!(!opens_remote_looking(name), "{sent:?}: {name:?}");
+                                    assert!(!name.is_empty() && name.len() <= MAX_NAME, "{sent:?}: {name:?}");
+                                    assert!(!name.ends_with(['.', ' ']), "{sent:?}: {name:?}");
+                                    assert!(!is_device(name), "{sent:?}: {name:?}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
+    }
+
+    /// A name that is no good as it is made, whatever made it, is replaced
+    /// by one that is: a value of the type is always one that is written.
+    #[test]
+    fn a_value_of_the_type_is_always_valid() {
+        for candidate in ["x.lnk", "desktop.ini", "a.lnk ", ".hidden", "con", "", &"x".repeat(MAX_NAME + 1)] {
+            let name = FileName::sealed(candidate.to_string(), "");
+            assert!(valid(name.as_str()), "{candidate:?}: {name:?}");
+        }
+        assert_eq!(FileName::sealed("x.lnk".into(), " (2)").as_str(), "file (2)");
+        assert_eq!(FileName::sealed("fine.txt".into(), "").as_str(), "fine.txt");
     }
 
     #[test]
