@@ -6506,6 +6506,40 @@ mod tests {
         assert_eq!(kept.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(), ["no"]);
     }
 
+    /// Many options are told apart by count, not by time: thousands of one
+    /// id are all left out and counted, thousands of different ones keep the
+    /// first 16 and count the rest, and one id repeated among many different
+    /// ones takes out only its own.
+    #[test]
+    fn many_options_are_judged_by_their_ids_alone() {
+        let option = |id: String| (id, "Allow".to_owned(), "allow_once");
+        let mut agent = Agent::ready();
+        agent.turn("ask");
+        let same: Vec<_> = (0..5000).map(|_| option("x".to_owned())).collect();
+        agent.feed(&asking(&same));
+        let answer = agent.sent.iter().rev().find(|line| line["id"] == 90).expect("answered");
+        assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
+        assert!(agent.notices().iter().any(|text| text.contains("5000 of its options were left out")), "{:?}", agent.notices());
+
+        let mut agent = Agent::ready();
+        agent.turn("ask");
+        let different: Vec<_> = (0..5000).map(|n| option(format!("o{n}"))).collect();
+        agent.feed(&asking(&different));
+        assert_eq!(permission_options(&agent).len(), MAX_PERMISSION_OPTIONS);
+        assert!(agent.notices().iter().any(|text| text.contains("4984 of its options were left out")), "{:?}", agent.notices());
+
+        // The first and the last of many share an id; the last is past the
+        // bound, and still takes the first out.
+        let mut agent = Agent::ready();
+        agent.turn("ask");
+        let mut ids: Vec<_> = (0..5000).map(|n| option(format!("o{n}"))).collect();
+        ids.push(option("o0".to_owned()));
+        agent.feed(&asking(&ids));
+        let kept = permission_options(&agent);
+        assert_eq!(kept.len(), MAX_PERMISSION_OPTIONS);
+        assert_eq!(kept[0].id, "o1", "o0 is gone, and so is its twin");
+    }
+
     /// A request whose options all share ids is answered `cancelled`, as
     /// one with no id that can be sent back is, so the turn goes on and the
     /// person can still stop it.

@@ -160,16 +160,20 @@ impl Step<'_> {
         // a unique one: options that share an id can't be told apart by
         // whichever the person presses, so none of them is offered
         // (`agents-permission-looks`).
-        let shared: Vec<String> = request
-            .options
-            .iter()
-            .filter(|option| request.options.iter().filter(|other| other.id == option.id).count() > 1)
-            .map(|option| option.id.clone())
-            .collect();
+        // Found in one pass over every option the agent sent (nothing bounds
+        // their number before this), by a set of the ids seen and one of
+        // those seen twice, so the work grows with their number.
+        let mut seen = std::collections::HashSet::new();
+        let mut shared = std::collections::HashSet::new();
+        for option in &request.options {
+            if !seen.insert(option.id.as_str()) {
+                shared.insert(option.id.clone());
+            }
+        }
         for option in request.options {
             match option.kind {
                 OptionKind::Known(kind) => {
-                    if options.len() >= MAX_PERMISSION_OPTIONS || !sendable_id(&option.id) || shared.contains(&option.id) {
+                    if options.len() >= MAX_PERMISSION_OPTIONS || !sendable_id(&option.id) || shared.contains(option.id.as_str()) {
                         left_out += 1;
                         continue;
                     }
