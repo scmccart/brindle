@@ -137,7 +137,7 @@ In the conversation an image attachment SHALL show its name, type and size. A po
 - **THEN** it is named, as before, and never fetched or drawn
 
 ### Requirement: Sent files in the conversation
-Files an agent sent to the user SHALL show in the conversation where they were sent, outside any step group: a line saying how many of what were sent, the caption, a thumbnail with its name for each image, and for each other file a row with its name and its size. A file that can't be shown SHALL have a row with its name and why. While the files of a conversation loaded again are still being looked at, the entry SHALL say so with their names.
+Files an agent sent to the user SHALL show in the conversation where they were sent, outside any step group: a line saying how many of what were sent, the caption, a thumbnail with its name for each image, and for each other file a row with its name and its size. A file that can't be shown SHALL have a row with its name, and why on a line under it. While the files of a conversation loaded again are still being looked at, the entry SHALL say so with their names.
 
 #### Scenario: Two files with a caption
 - **WHEN** an agent sends `chart.png` and `report.pdf` with the caption `Before and after`
@@ -157,10 +157,10 @@ Files an agent sent to the user SHALL show in the conversation where they were s
 
 #### Scenario: Gone after a reload
 - **WHEN** a conversation is loaded again, and a file its agent sent is gone
-- **THEN** the file's row shows its name and says that the file isn't there
+- **THEN** the file's row shows its name, and the line under it says that the file isn't there
 
 ### Requirement: Showing a sent file in its folder
-A sent file's row SHALL be a link, for a remote's agent too. Pressing it, choosing it from the keyboard, or choosing Show in Folder in the image view SHALL show the file selected in its folder in the system's file manager, or its folder alone where the file manager can't select. It SHALL NOT open the file, run it, or interpret its contents. The row or the image view SHALL show the progress until then, and why it failed when it did.
+A sent file's row SHALL be a link, for a remote's agent too. Pressing it, or choosing Show in Folder in the image view, SHALL show the file selected in its folder in the system's file manager, or its folder alone where the file manager can't select. It SHALL NOT open the file, run it, or interpret its contents. The file's own row, and no other, or the image view SHALL show the progress until then, and why it failed when it did.
 
 #### Scenario: A report on this machine
 - **WHEN** a local agent sent `/p/report.pdf`, and the user presses its row
@@ -178,13 +178,32 @@ A sent file's row SHALL be a link, for a remote's agent too. Pressing it, choosi
 - **WHEN** a local agent sent a file that was deleted afterwards, its copy is no longer kept, it was never downloaded, and the user presses its row
 - **THEN** the row says the file is no longer kept, and no file manager opens
 
+#### Scenario: Another conversation's file
+- **WHEN** entry 2 of the main conversation says that its file is no longer kept, and the user opens a subagent whose entry 2 is a file that is there, or starts a new conversation
+- **THEN** no row there says that its file is no longer kept
+
 #### Scenario: A program named for tests
 - **WHEN** `BRINDLE_FOLDER_OPENER` names a program, and the user presses the row of `/p/report.pdf`
 - **THEN** that program is run with `/p/report.pdf` as its one argument, and `BRINDLE_LINK_OPENER` isn't used
 
+### Requirement: Showing a sent file from the keyboard
+The `agent_show_sent_file` action SHALL list the files of the conversation shown whose rows are links, the images sent there, and a remote's files too, the newest entry's first, each file once, by its name and its path. Choosing one SHALL do what a press on its row does, and when the file can't be shown the window's notice line SHALL say why as well as the row. The command palette SHALL list the action as Show Sent File in Folder… only while there is such a file. A sent file's row SHALL NOT be a focus stop.
+
+#### Scenario: One of several
+- **WHEN** a local agent sent `/p/a.png` and `/p/b.png` together and `/p/c.png` later, and the user runs Show Sent File in Folder…
+- **THEN** the list has `c.png`, `a.png`, and `b.png`, each with its path, and choosing `b.png` shows it in its folder
+
+#### Scenario: Gone, and out of view
+- **WHEN** the user chooses a file from the list that has been deleted, and whose copy is no longer kept
+- **THEN** the notice line names the file and says that it is no longer kept, and so does its row
+
+#### Scenario: Nothing leads anywhere
+- **WHEN** the conversation shown has no sent file, or only ones that can't be shown
+- **THEN** the command palette doesn't list Show Sent File in Folder…
+
 ### Requirement: Where a remote's sent file is
-For an agent on a remote, a sent file's row SHALL name the remote and the file's path there, written as the zone writes directories of that remote. Once the file was downloaded, the row's tooltip SHALL name the download's path.
+For an agent on a remote, a sent file's row SHALL name the remote and the file's path there on a line under the file's name, written as the zone writes directories of that remote. Once the file was downloaded, the row's tooltip SHALL name the download's path.
 
 #### Scenario: On a remote
 - **WHEN** the home directory on `A8` is `/home/u`, and an agent there sent `/home/u/out/report.pdf`
-- **THEN** its row reads `report.pdf` with its size and `A8:~/out/report.pdf`
+- **THEN** its row reads `report.pdf`, whole, with its size, and `A8:~/out/report.pdf` under it

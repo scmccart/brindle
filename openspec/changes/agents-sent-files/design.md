@@ -5,9 +5,9 @@
 See proposal.md for why. What the code does today, and what `agents-mcp-server` adds before this change starts:
 
 - **The entry.** `Entry::Sent { caption, files }` lists each file with its name, its path as the agent gave it, and its `Original` (the real path, length, and modification time), or why it can't be shown. A live entry is added complete, before the agent gets its answer. A replayed one is added as `Looking` and completed by `Event::SentLooked`.
-- **The worker.** `server/core/sent_files.rs` resolves a path, follows its links with each target checked first, opens it with `open_regular`, and reads nothing. Two run at once at most.
-- **In the zone,** a row for each file. A local agent's row shows the file in its folder through `links::show_in_folder`. A remote's names the host and path, and is no link.
-- **Kept attachments.** An agent session has a store on the agent's host, `<attachments directory>/<YYYYMMDD-16 hex>`, bounded by `STORE_LIMIT` (64 MiB). `AGENT_READ_ATTACHMENT` reads one in pieces, answered by `ATTACHMENT`. The decisions are pure (`server/core/attachments.rs`); `kept.rs` is the shell. A sweep removes the stores whose `expires` marker is past, never a live session's.
+- **The worker.** `server/core/sent_files.rs` resolves a path and follows it with `follow_links`, one name at a time from directory handles, each link's target judged first. It gives the file open for reading, and reads nothing. The pure `core/looks.rs` says when a look runs: two hold a place, each for 2 s, one that goes on is only counted (8 at most), and a call is answered after 10 s with what was found. A stuck thread therefore holds up its own session alone.
+- **In the zone,** a row for each file. A local agent's row shows the file in its folder through `links::show_in_folder`. A remote's has the host and path on a line under it, and is no link. `Show Sent File in Folder…` lists the files whose rows are links. What a press found is kept by conversation, entry, and place (`SentNotes`).
+- **Kept attachments.** An agent session has a store on the agent's host, `<attachments directory>/<YYYYMMDD-16 hex>`, bounded by `STORE_LIMIT` (64 MiB). `AGENT_READ_ATTACHMENT` reads one in pieces, answered by `ATTACHMENT`. The decisions are pure (`server/core/attachments.rs`); `kept.rs` is the shell. A sweep removes the stores whose `expires` marker is past, never a session's of this core. One with no marker goes 14 days after its last write.
 - **The store is named to the agent** in `additionalDirectories` when the agent offers them. Whatever is in it, the agent may read.
 - **The zone** opens one sheet at a time (`model/sheet.rs`), and draws only images the user attached, decoded by `gpui::Image` with no bound of Brindle's on dimensions. An open sheet takes the keys when it is pressed from another zone (#333).
 
@@ -28,26 +28,31 @@ See proposal.md for why. What the code does today, and what `agents-mcp-server` 
 
 | Part | Kind | Where |
 | --- | --- | --- |
-| `Copy`, `Picture`, `StoreName`, limits, `image_size` | pure | `transcript/src/sent.rs` |
-| What is evicted, what a copy becomes, which entry is copied next | pure | `server/core/sent.rs` |
-| Copying and reading | shell, on a worker | `server/core/sent_files.rs`, `kept.rs` |
+| `SentCopy`, `Picture`, `StoreName`, `SentId`, limits, `image_size` | pure | `transcript/src/sent.rs`, `transcript/src/picture.rs` |
+| What a copy becomes, and what the agent is told of it | pure | `server/core/sent.rs` |
+| The room copies have, what is evicted or removed, which entry is copied next | pure | `server/core/copies.rs`, new |
+| When a file is looked at and copied, and for how long | pure | `server/core/looks.rs` |
+| Copying, removing, and listing | shell, on threads | `server/core/sent_files.rs`, `sent_copies.rs`, new |
+| Reading | shell | `server/core/kept.rs` |
 | Image order, view state, read queue, each file's showing state | GPUI-free model | `src/agent/model/sent.rs` |
 | Original or download, safe names, where a download goes, what a sweep removes | pure | `src/agent/model/downloads.rs` |
 | Writing downloads, and sweeping them | seam (permissions, Windows' mark) | `src/downloads.rs`, new |
 | Tile and image view | components | `ui/src/components/` |
 
-`src/downloads.rs` joins the `ports R4` table, `SEAMS`, and Band 6. `src/agent/model/downloads.rs` joins `fcis`'s "Whole pure modules" table and `PURE_MODULES`.
+`src/downloads.rs` joins the `ports R4` table, `SEAMS`, and Band 6. `src/agent/model/downloads.rs`, `server/core/copies.rs`, and `transcript/src/picture.rs` join `fcis`'s "Whole pure modules" table and `PURE_MODULES`.
 
 ## Decisions
 
 ### 1. What the entry says of a copy
 
 ```
-SentState = There { original: Original, copy: Copy } | NotShown { why }
-Copy      = Kept { store: StoreName, id, picture: Option<Picture> } | NotKept { why: NotKept }
+SentState = There { original: Original, copy: SentCopy } | NotShown { why }
+SentCopy  = Kept { store: StoreName, id: SentId, picture: Option<Picture> } | NotKept { why: NotKept }
 Picture   { kind: ImageType, width, height }
 NotKept   = TooLarge | NoRoom | TooSlow | Failed | Gone
 ```
+
+`SentId` is not `AttachmentId`, since each store counts its own files. A `Picture` with no pixels, or more than the limit, can't be made or read.
 
 A file can be there and have no copy: a 2 GiB file is still a link to the original for a local agent. An image without dimensions can't be represented, nor a picture without a copy.
 
@@ -63,20 +68,24 @@ It must not be the session's attachment store. That one is named to the agent as
 
 **It goes when the session ends.** Attachments stay 14 days, since a link the agent was given may still lead to one. Nothing leads to a sent copy but its entry, and the entry is in the session's log. A conversation loaded again has a new log and copies its files again. So the store's `expires` marker is written as already past when the store is made: the end removes it, and after a crash or a reboot the next sweep does, since no live session has it. Keeping copies longer would use up to 256 MiB for each session of two weeks and serve nobody.
 
+**A marker that is already past is safe only from the core that wrote it.** Another core can sweep the same attachments directory: one with another server directory, or one on another machine that has the same home. It doesn't know this one's sessions, and would remove their copies. So the marker also names its owner, a digest of the host's name and the server directory. The owner's sweep removes the store. To any other core, an older one included, the store has no marker it can use, so it goes 14 days after its last write. A core sweeps its own only once every holder it found at its start is adopted, since a holder that is slow to answer still has sessions.
+
 Reading a copy from an earlier session's store, so that a loaded conversation shows files as they were sent, was considered. The replay names no store, so the tool's answer would have to carry a reference through the agent's own transcript. That is not worth it for files that mostly are still there.
 
 ### 3. Copying
 
 The worker that looks at a call's files copies each one from the handle it has open, so what was looked at is what is copied:
 
-1. Refuse a length over the limit. Copy at most that length to a temporary name, then rename. A file that ends early or grew is copied as far as the length read.
-2. Decide the type from the bytes: `image_type` for PNG, JPEG, GIF, and WebP, then `image_size` over the header. An image whose dimensions can't be read, or over 50 megapixels, is a file with no picture, as is everything else.
+1. Read the first piece, at most 1 MiB, and decide the type from it: `image_type` for PNG, JPEG, GIF, and WebP, then `image_size` over the header. An image whose dimensions can't be read, or over 50 megapixels, is a file with no picture, as is everything else. A file that isn't copied is read this far too, so that the agent can be told of an image.
+2. Refuse a length over the limit. Copy at most that length to a temporary name, then rename. A file that ends early or grew is copied as far as the length read. One that is written to during the copy may be kept half old and half new, as with any copy.
 
-SVG, HTML, PDF, and every other type are never decoded.
+SVG, HTML, PDF, and every other type are never decoded, and nothing is decoded on this side.
 
-**The time for a call** grows from 10 s to 30 s, checked between pieces of 1 MiB. A file not copied by then is `TooSlow`: still listed, still a link for a local agent. So the agent's wait stays well under the timeouts the live check saw. `process R8` gets the new bounds.
+**The time for a call** grows from 10 s to 30 s, checked between pieces of 1 MiB. The files are still looked for within 10 s in all, copying apart, so a path that is stuck is answered as soon as before. A file not copied by then is `TooSlow`: still listed, still a link for a local agent. A call waits 20 s at most for one before it. The MCP server waits 40 s for the core's answer and 75 s with a repeat. The live check saw calls of 45 s end well with Claude and Codex; only a core that goes in the middle of a call takes longer. `process R8` gets the new bounds.
 
-**The order.** A session copies one entry at a time. A live call's entry is the newest. Of a replay's `Looking` entries the newest is copied first, since the user sees the end of a loaded conversation first.
+**The order.** A session copies one entry at a time, so it now has one thread and not two. It takes ten sessions whose every path is stuck to stop all looks, where it took eight. A live call's entry is the newest. The files of a conversation loaded again are looked at once its load is over, the newest entry first, since the user sees the end of it first. Whatever is kept by then is newer than the entry being copied, so an entry never removes a copy: it takes the room that is left.
+
+**Nothing slow is on the core's loop.** Copies are written, removed, and listed by threads. One thread does all removing and listing, in order. When a session ends during a copy, the copy is told to stop, and the store goes after it.
 
 ### 4. Limits
 
@@ -85,10 +94,13 @@ SVG, HTML, PDF, and every other type are never decoded.
 | Files in one send | 20 (`agents-mcp-server`) |
 | One file | 50 MiB |
 | A session's sent files | 256 MiB; a send that needs room removes the copies of older sends first, the oldest first, and never those of a newer one |
+| All sessions of a core | 4 GiB; a session past it finds no room, and never takes another's |
 | Dimensions | 50 megapixels |
-| Copies at once in the core | 2 |
+| Copies at once in the core | 2 start; one that takes over 2 s gives its place to the next and goes on, as a look does (10 threads at most) |
 
-A send that is over 256 MiB by itself keeps its files in order until the room is used up; the rest are `NoRoom`.
+A send that is over 256 MiB by itself keeps its files in order until the room is used up; the rest are `NoRoom`. A file that wouldn't fit even with every older copy gone removes none.
+
+The 4 GiB are sixteen full sessions. What a look may still write is counted from its start, and a copy until it is gone from the disk. So the bound holds whatever the threads do, and ten stuck looks leave room for the others.
 
 An entry trimmed from the log, cleared, or cut by a rewind takes its copies with it.
 
@@ -98,11 +110,13 @@ An entry trimmed from the log, cleared, or cut by a rewind takes its copies with
 
 `AGENT_READ_ATTACHMENT` gets `store: KeptStore` (`Attachments`, `Sent`), left out for attachments. The `ATTACHMENT` answer names its request, so it is unchanged. This is additive within client protocol 4 (`process R5`). The transcript `client-agent-sent-files` pins the entry and both reads; the existing `client-agent` transcripts stay byte for byte.
 
+**What a read can reach.** The client gives a number, and the server reads the file of that number in the session's own store, and only when an entry of that session's log names it. The file is opened without following a link or waiting on a pipe, and one that is no regular file, or longer than a copy can be, is no longer kept. The agent runs as the same user and could put anything there.
+
 A remote needs nothing more: its server is the one with the files, and the relay carries the answers. Reads are pulled a piece at a time, so a large image can't fill the client's queue (`process R9`).
 
 ### 6. What the agent is told
 
-The description's second sentence becomes "Images appear as pictures; each other file appears as a link that shows it in the user's file manager." The answer stays one line a file, and says when an image isn't a picture: `Shown: map.png (as a link: over 50 MiB)`. An agent that wanted a picture shown can then make a smaller one.
+The description's second sentence becomes "Images appear as pictures; each other file appears as a link that shows it in the user's file manager." The answer stays one line a file, and says when an image isn't a picture: `Shown: map.png (as a link: over 50 MiB)`. The other reasons are over 50 megapixels, dimensions that can't be read, no room, too slow, and a copy that failed. An agent that wanted a picture shown can then make a smaller one.
 
 ### 7. The zone
 
@@ -189,7 +203,7 @@ No data to move. Rolling back leaves stores that the sweep removes, and download
 
 ## Spec notes
 
-"Sent files in the conversation", "Showing a sent file in its folder", and "Where a remote's sent file is" come from `agents-mcp-server`'s delta, since they aren't in the main specs until it is archived. When this change starts, compare them with the main specs again.
+"Sent files in the conversation", "Showing a sent file in its folder", "Showing a sent file from the keyboard", and "Where a remote's sent file is" come from `agents-mcp-server`'s delta, since they aren't in the main specs until it is archived. They were compared with that delta on 2026-12-23. Compare them with the main specs once it is archived (task 1.1).
 
 ## Decisions by the user
 
@@ -204,3 +218,8 @@ Taken as recommended, without asking:
 
 5. **The image view's Show in Folder** in place of the mockup's Save As… and Copy Path follows from answer 2.
 6. **Copies on the host go with the session** (decision 2), where the first plan kept them 14 days.
+
+Added when the work started, on 2026-12-23, as defaults that the user can change:
+
+7. **All sessions of a host keep at most 4 GiB** (decision 4). The plan had no bound over sessions.
+8. **`Show Sent File in Folder…` lists a remote's files too**, since their rows become links.

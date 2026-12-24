@@ -4,18 +4,19 @@ This change starts once `agents-mcp-server` is merged and archived. Nothing here
 
 ## 1. The shared contracts
 
-- [ ] 1.1 Compare the delta specs' MODIFIED requirements with the main specs after `agents-mcp-server`'s archive, and correct them where its live check changed them; verify `openspec validate agents-sent-files --strict` passes and each modified block differs from the main spec only where design.md says
-- [ ] 1.2 Add `Copy`, `Picture`, `NotKept`, `StoreName`, the limits, and `image_size` for PNG, JPEG, GIF, and WebP headers to `transcript/src/sent.rs`; verify with unit tests over real headers, cut headers, arbitrary bytes that never panic, store names with separators, dots, or a wrong length refused, and an entry without `copy` reading as no longer kept
+- [ ] 1.1 Compare the delta specs' MODIFIED requirements with the main specs after `agents-mcp-server`'s archive, and correct them where its live check changed them; verify `openspec validate agents-sent-files --strict` passes and each modified block differs from the main spec only where design.md says. (2026-12-23: done against that change's delta, which isn't archived yet; compare again once it is)
+- [ ] 1.2 Add `SentCopy`, `Picture`, `NotKept`, `StoreName`, `SentId`, and the limits to `transcript/src/sent.rs`, and `image_size` for PNG, JPEG, GIF, and WebP headers, moved from the app's `model/attach.rs`, to `transcript/src/picture.rs`; verify with unit tests over real headers, cut headers, arbitrary bytes that never panic, store names with separators, dots, or a wrong length refused, and an entry without `copy` reading as no longer kept
 - [ ] 1.3 Add `store` to `AGENT_READ_ATTACHMENT`; verify with the new transcript `client-agent-sent-files`, the older fixtures unchanged, and the decoder in `remote-protocol/src/fuzz.rs`
 
 ## 2. Copying and serving
 
-- [ ] 2.1 Add to the pure part of `server/core/sent.rs`: what a copy becomes, eviction, a send larger than the room, and which entry is copied next; verify with unit tests, including a replay's entries newest first and a newer send's copies never removed for an older one
-- [ ] 2.2 Copy in the worker that looks at files, from the open handle through a temporary name into the second store, within 30 s a call; verify with real-process tests in `remote-agent/tests/agents/` for a normal send, an oversized file, a full store, a file that grows, eviction, and a session closed while copying
-- [ ] 2.3 Serve reads of the sent store, and remove copies on trim, clear, rewind, and session end; verify with real-process tests, one asserting that no session request names the sent store, and one that a sweep removes a store that a killed core left
+- [ ] 2.1 Add what a copy becomes to `server/core/sent.rs`, and to `server/core/copies.rs` the room of a session and of the host, eviction, a send larger than the room, and which entry is copied next; give `looks.rs` one thread a session and the time for copying; verify with unit tests, including a replay's entries newest first and a newer send's copies never removed for an older one
+- [ ] 2.2 Copy in the worker that looks at files, from the open handle through a temporary name into the second store, within 30 s a call; verify with real-process tests in `remote-agent/tests/mcp/` for a normal send, an oversized file, a full store, a file that grows, eviction, and a session closed while copying
+- [ ] 2.3 Serve reads of the sent store, and remove copies on trim, clear, rewind, and session end; verify with real-process tests, one asserting that no session request names the sent store, one that a sweep removes a store that a killed core left, and one that another core's sweep leaves it
 - [ ] 2.4 Test a core restart and an upgrade with sent files; verify in `remote-agent/tests/upgrade.rs` that the entry appears once and its bytes read back
 - [ ] 2.5 Change the tool's description and its answer for an image that isn't a picture; verify with `server/mcp/protocol.rs`'s tests and a real-process test of an image over 50 MiB
 - [ ] 2.6 Update `process R8`'s bounds for the worker and the "Kept attachments" entry of `docs/code-map.md`; verify the entry names the second store, why it is separate, and when it goes
+- [ ] 2.7 Run on Windows what only Windows can show of the copies: their access, a read-only copy removed and replaced, a copy that another program holds open, and the host's name in the marker; verify that `cargo test -p brindle-remote-agent --bin brindle-remote store` and `--test mcp` pass there
 
 ## 3. The zone's model
 
