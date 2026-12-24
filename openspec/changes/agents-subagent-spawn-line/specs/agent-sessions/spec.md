@@ -53,7 +53,7 @@ A `subagent_spawned` whose id is a held subagent's id, or that id followed by `:
 - **THEN** the session holds a second subagent, announced under that id
 
 ### Requirement: A subagent's resume is marked in its parent's log
-When the agent resumes a held subagent, the server SHALL add a subagent message entry to its parent's log, after what that log already holds, naming the subagent's number and carrying the name and the task the resume sent, each cleaned and bounded as a subagent's are, the task left out when empty. The subagent's record SHALL keep its name, take the new task (none, when the resume sent none) and run again, and what it then says SHALL be a new entry of its log. A muted replay's resume SHALL add none.
+When the agent resumes a held subagent, the server SHALL add a subagent message entry to its parent's log, after what that log already holds, naming the subagent's number and carrying the name and the task the resume sent, each cleaned and bounded as a subagent's are, the task left out when empty. The subagent's record SHALL keep its name, take the new task (none, when the resume sent none) and run again. A muted replay's resume SHALL add none.
 
 #### Scenario: Resumed with a task
 - **WHEN** subagent `a1` named `lister` has ended, and the agent sends `subagent_spawned` for `a1:generation:2` named `List files in directory` with the task `Now count them`
@@ -63,13 +63,16 @@ When the agent resumes a held subagent, the server SHALL add a subagent message 
 - **WHEN** the agent sends `subagent_spawned` for `a1:generation:2` with an empty task
 - **THEN** the main log gains a message entry naming subagent 1 with no task
 
-#### Scenario: Its answer after a resume
-- **WHEN** subagent `a1` said `Three files.` and completed, the agent resumes it, and it says `One folder.`
-- **THEN** `a1`'s log holds the message `Three files.`, then the message `One folder.`
-
 #### Scenario: Resumed twice
 - **WHEN** the agent resumes `a1` as `a1:generation:2`, writes `again`, then resumes it as `a1:generation:3`
 - **THEN** the main log holds a message entry, the agent message `again`, then a second message entry, each naming subagent 1
+
+### Requirement: A resumed subagent's answer is a message of its own
+What a subagent says after a resume SHALL be a new entry of its log, never more of the message it ended on before.
+
+#### Scenario: Its answer after a resume
+- **WHEN** subagent `a1` said `Three files.` and completed, the agent resumes it, and it says `One folder.`
+- **THEN** `a1`'s log holds the message `Three files.`, then the message `One folder.`
 
 ### Requirement: A resume names the SendMessage call that sent it
 At a resume under a generation id on the conversation, the message entry SHALL name the oldest unnamed, unfailed `SendMessage` call (by `_meta.claudeCode.toolName`) of the conversation's turn whose input's `to`, else `recipient`, equals the subagent's first name and whose `message` equals the resume's task, both as the server keeps them. It SHALL name none while such a call's input hasn't come, when two held subagents share that name, nor when the resume has no task.
