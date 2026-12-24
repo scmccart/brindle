@@ -334,7 +334,7 @@ impl Run {
                     (SentFile::new(path, SentState::NotShown { why: NotShown::Missing }), FileAnswer::NotFound)
                 } else {
                     let original = Original { path: None, bytes: 1, modified: None };
-                    (SentFile::new(path, SentState::There { original }), FileAnswer::Shown)
+                    (SentFile::new(path, SentState::There { original, copy: Default::default() }), FileAnswer::Shown)
                 }
             })
             .collect();

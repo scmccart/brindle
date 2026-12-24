@@ -155,7 +155,7 @@ fn sent_lines(id: EntryId, entry: &Entry) -> String {
             .enumerate()
             .map(|(index, file)| {
                 let what = match &file.state {
-                    SentState::There { original } => format!("bytes={}", original.bytes),
+                    SentState::There { original, .. } => format!("bytes={}", original.bytes),
                     SentState::NotShown { why } => format!("why={}", not_shown_word(*why)),
                 };
                 line(index, &file.name, &file.path, what)
@@ -2628,7 +2628,10 @@ mod tests {
         assert!(dump.contains("--- entry 2 sent files=3 state=looking \"Before and after\"\n"), "{dump}");
         assert!(dump.contains("--- sent entry=2 index=1 name=\"gone.png\" path=\"/p/gone.png\" looking\n"), "{dump}");
         let states = [
-            SentState::There { original: Original { path: Some("/p/a.png".into()), bytes: 2048, modified: None } },
+            SentState::There {
+                original: Original { path: Some("/p/a.png".into()), bytes: 2048, modified: None },
+                copy: Default::default(),
+            },
             SentState::NotShown { why: NotShown::Missing },
             SentState::NotShown { why: NotShown::Network },
         ];

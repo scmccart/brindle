@@ -20,7 +20,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use brindle_remote_protocol::tools::FileAnswer;
-use brindle_transcript::{MAX_PATH, NotShown, Original, SentFile, SentPath, SentState, path_refusal, plain_path};
+use brindle_transcript::{
+    MAX_PATH, NotShown, Original, SentCopy, SentFile, SentPath, SentState, path_refusal, plain_path,
+};
 
 use crate::server::platform::PathStyle;
 use crate::server::platform::follow::Stopped;
@@ -86,7 +88,7 @@ pub fn looked(look: Look, seen: impl FnOnce(&str) -> Result<Seen, Stopped<NotSho
                 bytes,
                 modified: modified.and_then(nanoseconds),
             };
-            (SentFile::new(file, SentState::There { original }), FileAnswer::Shown)
+            (SentFile::new(file, SentState::There { original, copy: SentCopy::default() }), FileAnswer::Shown)
         }
         Err(stopped) => {
             let (why, told) = match stopped {
@@ -444,12 +446,13 @@ mod tests {
         assert_eq!(told, FileAnswer::Shown);
         assert_eq!((file.name.as_str(), file.path.as_str()), ("link.png", "~/link.png"));
         let original = Original { path: Some("/real/a.png".into()), bytes: 2048, modified: Some(1_766_448_000_123_456_700) };
-        assert_eq!(file.state, SentState::There { original });
+        assert_eq!(file.state, SentState::There { original, copy: SentCopy::default() });
 
         // A real path that can't be shown as it is, and no time.
         let look = plan(&["/p/a"], LINUX).remove(0);
         let (file, _) = looked(look, |_| Ok(Seen { path: "/p/\u{202e}a".into(), bytes: 0, modified: None }));
-        assert_eq!(file.state, SentState::There { original: Original { path: None, bytes: 0, modified: None } });
+        let original = Original { path: None, bytes: 0, modified: None };
+        assert_eq!(file.state, SentState::There { original, copy: SentCopy::default() });
         assert_eq!(nanoseconds(UNIX_EPOCH - Duration::from_nanos(500)), Some(-500));
         assert_eq!(nanoseconds(UNIX_EPOCH + Duration::from_secs(1 << 35)), None);
     }

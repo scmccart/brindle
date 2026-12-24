@@ -185,7 +185,7 @@ mod tests {
 
     fn there(path: &str) -> (SentFile, FileAnswer) {
         let original = Original { path: Some(path.into()), bytes: 9, modified: None };
-        (SentFile::new(SentPath::new(path), SentState::There { original }), FileAnswer::Shown)
+        (SentFile::new(SentPath::new(path), SentState::There { original, copy: Default::default() }), FileAnswer::Shown)
     }
 
     fn gone(path: &str) -> (SentFile, FileAnswer) {

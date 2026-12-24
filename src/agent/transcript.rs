@@ -11,7 +11,7 @@ pub use brindle_transcript::{
     PROMPT_IMAGES, UPLOAD_LIMIT, DiffLine, Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, image_type,
     LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
     PermissionOption, PermissionOutcome, SendingHow, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
-    StartStage, Transcript, TurnState, Window, clean,
+    StartStage, Transcript, TurnState, Window, clean, image_size,
 };
 /// The size an agent's text arrives in, for the tests that cut a message there.
 #[cfg(test)]

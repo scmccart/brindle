@@ -29,7 +29,7 @@
 //! | `Added` of a failure; `Revised` | an incident, title, details and reason of [`FIELD_LIMIT`] each, three actions (`agents-air-extensions`) | [`FAILURE_EVENT`] |
 //! | `Added` of a compaction; `Compacted` | one `chunks` piece of its summary, an id, error and two `Other` names of [`FIELD_LIMIT`], three counts | [`COMPACTION_EVENT`] |
 //! | `Suggested` | a [`MAX_SUGGESTION`] prediction | [`SUGGESTED_EVENT`] |
-//! | `Added` of sent files; `SentLooked` (`agents-mcp-server`, decision 9) | a [`MAX_SENT_CAPTION`] caption and [`MAX_SENT_FILES`] files of a [`MAX_SENT_NAME`] name, the [`MAX_PATH`] path given and the real one, a size and a time | [`SENT_EVENT`] |
+//! | `Added` of sent files; `SentLooked` (`agents-mcp-server`, decision 9) | a [`MAX_SENT_CAPTION`] caption and [`MAX_SENT_FILES`] files of a [`MAX_SENT_NAME`] name, the [`MAX_PATH`] path given and the real one, a size and a time, and its copy's store, id and dimensions ([`SENT_COPY`], `agents-sent-files`) | [`SENT_EVENT`] |
 //! | `ToolItems` | items of at most T of `wire_len` together, or one larger item alone (at most [`LARGEST_ITEM`]) | [`TOOL_ITEMS_EVENT`] |
 //! | `ToolOutput` | a piece or the filter's held line, a [`SIGNAL_RESERVE`] name | 2T + 128 + F |
 //! | `Added` of a permission | call, title, an AIR description and a command of [`FIELD_LIMIT`], its [`MAX_PATH`] directory, a raw input of [`RAW_LIMIT`],[`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
@@ -438,9 +438,15 @@ pub const SUGGESTED_EVENT: usize = 2 * MAX_SUGGESTION + EVENT_FIELDS;
 /// The most a sent-files entry's `Added` or a `SentLooked` encodes to
 /// (OpenSpec change `agents-mcp-server`, decision 9): its caption, and each
 /// file's name, the path given and the real one, none of which holds a
-/// control character, escaped, with a size, a time and the field names.
+/// control character, escaped, with a size, a time and the field names, and
+/// its copy ([`SENT_COPY`]).
 pub const SENT_EVENT: usize =
-    2 * MAX_SENT_CAPTION + MAX_SENT_FILES * (2 * MAX_SENT_NAME + 2 * 2 * MAX_PATH + 192) + EVENT_FIELDS;
+    2 * MAX_SENT_CAPTION + MAX_SENT_FILES * (2 * MAX_SENT_NAME + 2 * 2 * MAX_PATH + 192 + SENT_COPY) + EVENT_FIELDS;
+
+/// The most a sent file's copy encodes to (OpenSpec change
+/// `agents-sent-files`, decision 1): a store's 25-byte name, a 20-digit id,
+/// a type, and two 10-digit dimensions, with their field names.
+pub const SENT_COPY: usize = 160;
 
 /// The largest one tool item measures (`ToolItem::wire_len`): an output's
 /// text, command, directory and exit.
@@ -1834,7 +1840,12 @@ mod tests {
                 bytes: u64::MAX,
                 modified: Some(i64::MIN),
             };
-            brindle_transcript::SentFile::new(path, brindle_transcript::SentState::There { original })
+            let copy = brindle_transcript::SentCopy::Kept {
+                store: brindle_transcript::StoreName::new("20261222-00ab34cd56ef7890").expect("a store's name"),
+                id: brindle_transcript::SentId(u64::MAX),
+                picture: brindle_transcript::Picture::new(brindle_transcript::ImageType::Jpeg, 1, 50_000_000),
+            };
+            brindle_transcript::SentFile::new(path, brindle_transcript::SentState::There { original, copy })
         };
         let sent: Vec<brindle_transcript::SentFile> = (0..MAX_SENT_FILES).map(sent).collect();
         assert!(sent.iter().all(|file| file.path.len() == MAX_PATH && file.name.len() > MAX_SENT_NAME - 4));

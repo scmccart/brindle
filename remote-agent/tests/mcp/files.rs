@@ -22,7 +22,7 @@ fn sent_files_show_in_the_conversation_once_each_time() {
     let (caption, files) = &sent(&log)[0];
     assert_eq!(caption.as_deref(), Some("Before and after"));
     assert_eq!(files.iter().map(|file| (file.name.as_str(), file.path.as_str())).collect::<Vec<_>>(), [("a.png", a.as_str()), ("b.png", &b)]);
-    let SentState::There { original } = &files[0].state else {
+    let SentState::There { original, .. } = &files[0].state else {
         panic!("{files:?}");
     };
     assert_eq!(original.bytes, 5);
@@ -108,7 +108,7 @@ fn what_cant_be_shown_gets_one_answer_and_isnt_waited_for() {
     // A link that leads to a file is that file, by the name the agent gave.
     assert_eq!(mcp.sent(&[&path("link")]), ("Shown: link".into(), false));
     let log = client.transcript_until(id, "has the link's file", sent_entries(1));
-    let SentState::There { original } = &sent(&log)[0].1[0].state else {
+    let SentState::There { original, .. } = &sent(&log)[0].1[0].state else {
         panic!("it is there");
     };
     assert_eq!(original.path.as_ref().unwrap(), fs::canonicalize(&target).unwrap().to_str().unwrap());
@@ -232,7 +232,7 @@ fn the_fake_agent_calls_the_server_it_is_given_from_its_script() {
     let log = client.transcript_until(id, "has its files", |log| ready(log) && sent(log).len() == 1);
     let (caption, files) = &sent(&log)[0];
     assert_eq!(caption.as_deref(), Some("Here"));
-    assert!(matches!(&files[0].state, SentState::There { original } if original.bytes == 3), "{files:?}");
+    assert!(matches!(&files[0].state, SentState::There { original, .. } if original.bytes == 3), "{files:?}");
     assert_eq!(files[1].state, SentState::NotShown { why: NotShown::Missing });
     let entries: Vec<&Entry> = log.entries().map(|(_, entry)| entry).collect();
     assert!(matches!(entries[..], [.., Entry::Tool { .. }, Entry::Sent { .. }]), "after the call it names: {entries:?}");
@@ -282,7 +282,7 @@ fn a_conversation_loaded_again_shows_its_files_as_they_are_now() {
     let log = client.transcript_until(id, "has its files", |log| ready(log) && sent(log).len() == 1);
     let (caption, files) = &sent(&log)[0];
     assert_eq!(caption.as_deref(), Some("Here"));
-    assert!(matches!(&files[0].state, SentState::There { original } if original.bytes == 3), "{files:?}");
+    assert!(matches!(&files[0].state, SentState::There { original, .. } if original.bytes == 3), "{files:?}");
     assert_eq!(files[1].state, SentState::NotShown { why: NotShown::Missing });
     let entries: Vec<&Entry> = log.entries().map(|(_, entry)| entry).collect();
     let [.., Entry::User { .. }, Entry::Tool { .. }, Entry::Sent { .. }, Entry::Agent { .. }] = entries[..] else {

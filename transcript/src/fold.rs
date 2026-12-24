@@ -2915,6 +2915,7 @@ mod tests {
                     let state = match n {
                         0 => SentState::There {
                             original: Original { path: Some("/real/a.png".into()), bytes: 2048, modified: Some(7) },
+                            copy: SentCopy::NotKept { why: NotKept::NoRoom },
                         },
                         _ => SentState::NotShown { why: NotShown::Missing },
                     };

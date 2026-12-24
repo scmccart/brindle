@@ -4730,7 +4730,7 @@ fn attached_sheet_content(
 /// while its picture is built.
 fn picture_element(id: ElementId, bytes: &model::Bytes, picture: Option<Arc<gpui::Image>>) -> gpui::AnyElement {
     let most = gpui::rems(PICTURE_HEIGHT);
-    let height = match model::image_size(&bytes.0) {
+    let height = match crate::agent::transcript::image_size(&bytes.0) {
         // Its height in the zone's pixels, but no taller than the most.
         Some((_, height)) => gpui::DefiniteLength::from(gpui::px(height as f32)),
         None => most.into(),

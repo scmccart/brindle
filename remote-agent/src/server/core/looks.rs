@@ -357,7 +357,7 @@ mod tests {
 
     fn there(name: &str) -> SentFile {
         let original = brindle_transcript::Original { path: None, bytes: 1, modified: None };
-        SentFile::new(SentPath::new(name), SentState::There { original })
+        SentFile::new(SentPath::new(name), SentState::There { original, copy: Default::default() })
     }
 
     /// The answers of one look, by the call that got them.

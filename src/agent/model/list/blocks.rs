@@ -2307,7 +2307,8 @@ mod tests {
         let (caption, files) = sent_of(&zone);
         assert_eq!(caption.as_deref(), Some("Before\nand after"));
         assert_eq!(*files, SentFiles::Looking { files: paths.clone() });
-        let there = SentState::There { original: Original { path: None, bytes: 9, modified: None } };
+        let original = Original { path: None, bytes: 9, modified: None };
+        let there = SentState::There { original, copy: Default::default() };
         let gone = SentState::NotShown { why: NotShown::Missing };
         let looked = paths.into_iter().zip([there, gone]).map(|(path, state)| SentFile::new(path, state)).collect::<Vec<_>>();
         zone.feed(&[Event::SentLooked { id: EntryId(2), files: looked.clone() }]);

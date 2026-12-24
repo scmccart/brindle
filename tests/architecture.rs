@@ -1510,6 +1510,7 @@ const PURE_MODULES: &[&str] = &[
     "transcript/src/cut.rs",
     "transcript/src/form.rs",
     "transcript/src/list_pages.rs",
+    "transcript/src/picture.rs",
     "transcript/src/sent.rs",
     "src/notify/kitty.rs",
     "src/grid_size.rs",

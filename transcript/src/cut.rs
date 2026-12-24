@@ -320,8 +320,9 @@ impl Entry {
                         .iter()
                         .map(|file| {
                             let state = match &file.state {
-                                SentState::There { original } => SentState::There {
+                                SentState::There { original, copy } => SentState::There {
                                     original: Original { path: None, ..original.clone() },
+                                    copy: copy.clone(),
                                 },
                                 SentState::NotShown { why } => SentState::NotShown { why: *why },
                             };
@@ -674,6 +675,11 @@ mod tests {
         let state = |n: usize| match n % 2 {
             0 => SentState::There {
                 original: Original { path: Some(quotes(MAX_PATH)), bytes: u64::MAX, modified: Some(i64::MIN) },
+                copy: SentCopy::Kept {
+                    store: StoreName::new("20261222-00ab34cd56ef7890").unwrap(),
+                    id: SentId(u64::MAX),
+                    picture: Picture::new(ImageType::Jpeg, 1, 50_000_000),
+                },
             },
             _ => SentState::NotShown { why: NotShown::Unreadable },
         };
@@ -690,8 +696,9 @@ mod tests {
         assert_eq!(kept.len(), MAX_SENT_FILES);
         for (kept, held) in kept.iter().zip(&files) {
             assert_eq!((&kept.name, kept.is_there()), (&held.name, held.is_there()));
+            assert_eq!(kept.kept(), held.kept(), "its copy can still be read");
             assert!(kept.path.ends_with('…') && kept.path.starts_with("/\""));
-            assert!(!matches!(&kept.state, SentState::There { original: Original { path: Some(_), .. } }));
+            assert!(!matches!(&kept.state, SentState::There { original: Original { path: Some(_), .. }, .. }));
         }
         // Files not looked at yet can't be any more: their paths were cut.
         let looking = Entry::Sent { caption: None, files: SentFiles::Looking { files: paths } };

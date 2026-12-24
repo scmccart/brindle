@@ -1,6 +1,8 @@
 //! Files an agent sent to the user (OpenSpec change `agents-mcp-server`,
 //! design decision 9): what an [`Entry::Sent`](crate::Entry::Sent) holds,
 //! and its bounds. Never a file's bytes, and never the tool that sent them.
+//! Of a file that is there it says whether the server kept a copy, where, and
+//! whether the copy is a picture (`agents-sent-files`, decision 1).
 //!
 //! The names, paths and captions are an agent's, so none of them can
 //! mislead: a control character, a line separator, or a character that
@@ -9,12 +11,17 @@
 //! ([`plain_path`]), so the path of a file that is there is exactly what
 //! the agent gave.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
-use crate::{MAX_PATH, clean, draws_blank};
+use crate::{MAX_PATH, Picture, clean, draws_blank};
 
 /// The most files one entry lists; the tool refuses a call with more.
 pub const MAX_SENT_FILES: usize = 20;
+
+/// The longest file a copy is kept of (`agents-sent-files`, decision 4).
+pub const MAX_SENT_BYTES: u64 = 50 * 1024 * 1024;
 
 /// The most a caption keeps, in bytes, cut at a character boundary.
 pub const MAX_SENT_CAPTION: usize = 4 * 1024;
@@ -113,14 +120,133 @@ impl SentFile {
             SentState::NotShown { .. } => false,
         }
     }
+
+    /// Its copy, as the server kept it: the store it is in, and its name
+    /// there.
+    pub fn kept(&self) -> Option<(&StoreName, SentId)> {
+        match &self.state {
+            SentState::There { copy: SentCopy::Kept { store, id, .. }, .. } => Some((store, *id)),
+            SentState::There { copy: SentCopy::NotKept { .. }, .. } | SentState::NotShown { .. } => None,
+        }
+    }
 }
 
 /// What was found of a sent file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SentState {
-    There { original: Original },
-    NotShown { why: NotShown },
+    There {
+        original: Original,
+        /// Left out when it is what an entry from before copies says.
+        #[serde(default, skip_serializing_if = "SentCopy::is_gone")]
+        copy: SentCopy,
+    },
+    NotShown {
+        why: NotShown,
+    },
+}
+
+/// What the server kept of a sent file, whatever becomes of the original. A
+/// copy that went from its store since is found when it is read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SentCopy {
+    Kept {
+        store: StoreName,
+        id: SentId,
+        /// Its type and dimensions when it can be drawn; without them it is
+        /// a file like any other.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<Picture>,
+    },
+    NotKept {
+        why: NotKept,
+    },
+}
+
+/// What is true of an entry made before copies were kept.
+impl Default for SentCopy {
+    fn default() -> Self {
+        Self::NotKept { why: NotKept::Gone }
+    }
+}
+
+impl SentCopy {
+    fn is_gone(&self) -> bool {
+        match self {
+            Self::Kept { .. } => false,
+            Self::NotKept { why } => *why == NotKept::Gone,
+        }
+    }
+}
+
+/// Why a file that is there has no copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotKept {
+    /// It is longer than [`MAX_SENT_BYTES`].
+    TooLarge,
+    /// The copies already kept leave no room for it.
+    NoRoom,
+    /// Copying it took too long.
+    TooSlow,
+    /// It couldn't be read to its end, or its copy not written.
+    Failed,
+    /// It is no longer kept.
+    Gone,
+}
+
+impl NotKept {
+    /// Every reason.
+    pub const ALL: [Self; 5] = [Self::TooLarge, Self::NoRoom, Self::TooSlow, Self::Failed, Self::Gone];
+}
+
+/// A copy's name in its session's store: a number, never used again there.
+/// Not an [`AttachmentId`](crate::AttachmentId), since attachments are in a
+/// store of their own with numbers of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SentId(pub u64);
+
+impl fmt::Display for SentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// The name of a session's store, as its server made it: the day, `-`, and 16
+/// lowercase hex digits. It is read as exactly that form, so it can name a
+/// directory here whichever server sent it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct StoreName(String);
+
+impl StoreName {
+    /// `None` when `name` isn't in that form.
+    pub fn new(name: &str) -> Option<Self> {
+        let bytes = name.as_bytes();
+        let day = bytes.get(..8)?.iter().all(u8::is_ascii_digit);
+        let random = bytes.get(9..)?.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b));
+        (bytes.len() == 25 && day && bytes[8] == b'-' && random).then(|| Self(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for StoreName {
+    type Error = &'static str;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::new(&name).ok_or("not a store's name")
+    }
+}
+
+impl From<StoreName> for String {
+    fn from(name: StoreName) -> Self {
+        name.0
+    }
 }
 
 /// The file itself, as the server saw it on the handle it opened.
@@ -351,6 +477,69 @@ mod tests {
         }
         let long = sent_caption(&"é".repeat(MAX_SENT_CAPTION)).expect("a caption");
         assert_eq!(long.len(), MAX_SENT_CAPTION);
+    }
+
+    #[test]
+    fn a_stores_name_is_read_in_its_one_form() {
+        let name = "20261222-00ab34cd56ef7890";
+        assert_eq!(StoreName::new(name).unwrap().as_str(), name);
+        for wrong in [
+            "",
+            ".",
+            "..",
+            "20261222",
+            "20261222-",
+            "20261222-00ab34cd56ef789",
+            "20261222-00ab34cd56ef78901",
+            "20261222-00AB34CD56EF7890",
+            "20261222_00ab34cd56ef7890",
+            "2026122a-00ab34cd56ef7890",
+            "20261222-00ab34cd56ef789/",
+            "20261222-00ab34cd56ef789\\",
+            "20261222-00ab34cd56/../90",
+            "../../../../../../../../x",
+            "20261222-00ab34cd56ef78.0",
+            "20261222-00ab34cd56ef789\0",
+            "C:261222-00ab34cd56ef7890",
+            "20261222-00ab34cd56ef78é",
+            "٢٠٢٦-00ab34cd56ef7890",
+        ] {
+            assert_eq!(StoreName::new(wrong), None, "{wrong:?}");
+            let text = serde_json::to_string(wrong).unwrap();
+            assert!(serde_json::from_str::<StoreName>(&text).is_err(), "nor read: {wrong:?}");
+        }
+    }
+
+    /// Design decision 1: an entry from before copies says that none is
+    /// kept, and is written as it was; a copy that makes no sense isn't read.
+    #[test]
+    fn an_entry_without_a_copy_reads_as_no_longer_kept() {
+        let before = r#"{"name":"a.png","path":"/p/a.png","state":"there","original":{"bytes":9}}"#;
+        let file: SentFile = serde_json::from_str(before).unwrap();
+        assert_eq!(file.state, SentState::There {
+            original: Original { path: None, bytes: 9, modified: None },
+            copy: SentCopy::NotKept { why: NotKept::Gone },
+        });
+        assert_eq!(file.kept(), None);
+        assert_eq!(serde_json::to_string(&file).unwrap(), before);
+
+        let with = |copy: &str| {
+            let text = format!(r#"{{"name":"a","path":"/a","state":"there","original":{{"bytes":9}},"copy":{copy}}}"#);
+            serde_json::from_str::<SentFile>(&text)
+        };
+        let kept = with(r#"{"state":"kept","store":"20261222-00ab34cd56ef7890","id":7}"#).unwrap();
+        assert_eq!(kept.kept(), Some((&StoreName::new("20261222-00ab34cd56ef7890").unwrap(), SentId(7))));
+        for wrong in [
+            r#"{"state":"kept","store":"../..","id":7}"#,
+            r#"{"state":"kept","store":"20261222-00ab34cd56ef7890"}"#,
+            r#"{"state":"kept","store":"20261222-00ab34cd56ef7890","id":-1}"#,
+            r#"{"state":"kept","store":"20261222-00ab34cd56ef7890","id":7,"picture":{"kind":"png","width":60000,"height":60000}}"#,
+            r#"{"state":"kept","store":"20261222-00ab34cd56ef7890","id":7,"picture":{"kind":"svg","width":6,"height":6}}"#,
+            r#"{"state":"not_kept","why":"bored"}"#,
+            "7",
+        ] {
+            assert!(with(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

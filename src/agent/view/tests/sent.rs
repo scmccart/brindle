@@ -23,7 +23,10 @@ fn sent(caption: Option<&str>, files: Vec<SentFile>) -> Entry {
 fn there(path: &str, real: &str, bytes: u64) -> SentFile {
     SentFile::new(
         SentPath::new(path),
-        SentState::There { original: Original { path: Some(real.to_string()), bytes, modified: None } },
+        SentState::There {
+            original: Original { path: Some(real.to_string()), bytes, modified: None },
+            copy: Default::default(),
+        },
     )
 }
 
@@ -337,7 +340,7 @@ fn a_row_that_leads_nowhere_runs_nothing_when_pressed() {
     let (folder_log, _) = recording(&mut f, dir.path());
     let no_real_path = SentFile::new(
         SentPath::new("/p/a.png"),
-        SentState::There { original: Original { path: None, bytes: 3, modified: None } },
+        SentState::There { original: Original { path: None, bytes: 3, modified: None }, copy: Default::default() },
     );
     f.feed(&[ready(), added(1, user("go")), added(2, sent(None, vec![no_real_path, missing("/p/gone.png")]))]);
     f.press("sent:2.0");

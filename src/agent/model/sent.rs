@@ -102,7 +102,7 @@ pub fn rows(files: &SentFiles, place: &Place) -> Vec<SentRow> {
             .iter()
             .enumerate()
             .map(|(index, file)| match &file.state {
-                SentState::There { original } => {
+                SentState::There { original, .. } => {
                     // The real path is the file's, once links are followed;
                     // the agent's own is what it said.
                     let at = original.path.as_deref().unwrap_or(&file.path);
@@ -296,7 +296,10 @@ mod tests {
     fn there(path: &str, real: Option<&str>, bytes: u64) -> SentFile {
         SentFile::new(
             SentPath::new(path),
-            SentState::There { original: Original { path: real.map(str::to_string), bytes, modified: None } },
+            SentState::There {
+                original: Original { path: real.map(str::to_string), bytes, modified: None },
+                copy: Default::default(),
+            },
         )
     }
 

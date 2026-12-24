@@ -330,54 +330,6 @@ pub fn loading_text(got: u64, total: u64) -> String {
 /// The words of a row whose image's bytes can't be drawn.
 pub const UNDRAWABLE: &str = "the image can't be drawn";
 
-/// An image's width and height in pixels, from its header, so its row is
-/// laid out before GPUI decodes it: a PNG's `IHDR`, a GIF's screen, a
-/// WebP's `VP8 `, `VP8L` or `VP8X` chunk, a JPEG's first frame. None when
-/// the header doesn't say.
-pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    let be16 = |at: usize| Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]) as u32);
-    let le16 = |at: usize| Some(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]) as u32);
-    let le24 = |at: usize| Some(u32::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?, *bytes.get(at + 2)?, 0]));
-    let byte = |at: usize| bytes.get(at).map(|b| *b as u32);
-    let found = match image_type(bytes)? {
-        ImageType::Png => {
-            let word = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
-            (bytes.get(12..16)? == b"IHDR").then_some(())?;
-            (word(16)?, word(20)?)
-        }
-        ImageType::Gif => (le16(6)?, le16(8)?),
-        ImageType::Webp => match bytes.get(12..16)? {
-            b"VP8 " => (le16(26)? & 0x3fff, le16(28)? & 0x3fff),
-            b"VP8L" => {
-                // After the chunk's size and its signature byte, 0x2f.
-                let (b1, b2, b3, b4) = (byte(21)?, byte(22)?, byte(23)?, byte(24)?);
-                (1 + (b1 | ((b2 & 0x3f) << 8)), 1 + ((b2 >> 6) | (b3 << 2) | ((b4 & 0x0f) << 10)))
-            }
-            b"VP8X" => (1 + le24(24)?, 1 + le24(27)?),
-            _ => return None,
-        },
-        ImageType::Jpeg => {
-            let mut at = 2;
-            loop {
-                if byte(at)? != 0xff {
-                    return None;
-                }
-                let marker = byte(at + 1)?;
-                match marker {
-                    // A start of frame, but not a table or arithmetic
-                    // coding's conditioning.
-                    0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => break (be16(at + 7)?, be16(at + 5)?),
-                    // Fill bytes and markers without a length.
-                    0xff => at += 1,
-                    0x01 | 0xd0..=0xd7 => at += 2,
-                    _ => at += 2 + be16(at + 2)? as usize,
-                }
-            }
-        }
-    };
-    (found.0 > 0 && found.1 > 0).then_some(found)
-}
-
 /// A kept attachment's row in a user message (decisions 7 and 9): closed,
 /// its bytes on their way, a text shown (at most [`TEXT_VIEW`] of a
 /// `total`), an image shown, gone from the server saying why, or an image
@@ -1177,48 +1129,6 @@ mod tests {
         assert_eq!(loading_text(0, 2150), "Loading… 0 bytes of 2.1 KiB");
         assert_eq!(long_text_line(TEXT_VIEW, 3 * MIB as u64).as_deref(), Some("the first 256 KiB of 3 MiB"));
         assert_eq!(long_text_line(10, 10), None, "a text shown whole has none");
-    }
-
-    /// Each type's header gives its size before it is decoded; a header
-    /// cut short, or a size of zero, gives none.
-    #[test]
-    fn an_images_size_comes_from_its_header() {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-        png.extend_from_slice(&640u32.to_be_bytes());
-        png.extend_from_slice(&480u32.to_be_bytes());
-        assert_eq!(image_size(&png), Some((640, 480)));
-        assert_eq!(image_size(&png[..20]), None, "cut short");
-        let gif = b"GIF89a\x20\x03\x58\x02".to_vec();
-        assert_eq!(image_size(&gif), Some((800, 600)));
-        let riff = |chunk: &[u8], data: &[u8]| {
-            let mut bytes = b"RIFF\0\0\0\0WEBP".to_vec();
-            bytes.extend_from_slice(chunk);
-            bytes.extend_from_slice(&[0; 4]);
-            bytes.extend_from_slice(data);
-            bytes
-        };
-        // Lossy: a frame tag, the start code, then 14-bit sizes.
-        assert_eq!(image_size(&riff(b"VP8 ", b"\0\0\0\x9d\x01\x2a\x80\x02\xe0\x01")), Some((640, 480)));
-        // Lossless: 0x2f, then width-1 and height-1 in 14 bits each:
-        // 639 = 0x27f, 479 = 0x1df.
-        let (w, h) = (639u32, 479u32);
-        let bits = w | (h << 14);
-        let lossless = [0x2f, bits as u8, (bits >> 8) as u8, (bits >> 16) as u8, (bits >> 24) as u8];
-        assert_eq!(image_size(&riff(b"VP8L", &lossless)), Some((640, 480)));
-        assert_eq!(image_size(&riff(b"VP8X", b"\0\0\0\0\x7f\x02\0\xdf\x01\0")), Some((640, 480)));
-        assert_eq!(image_size(&riff(b"ALPH", b"\0\0\0\0\0\0")), None);
-        // A JPEG: an APP0 segment skipped, then the frame (SOF0).
-        let mut jpeg = b"\xff\xd8\xff\xe0\0\x04ab".to_vec();
-        jpeg.extend_from_slice(b"\xff\xc0\0\x11\x08\x01\xe0\x02\x80");
-        assert_eq!(image_size(&jpeg), Some((640, 480)));
-        let mut tables = b"\xff\xd8\xff\xc4\0\x02".to_vec();
-        tables.extend_from_slice(b"\xff\xc2\0\x11\x08\0\x10\0\x20");
-        assert_eq!(image_size(&tables), Some((32, 16)), "a table isn't a frame");
-        assert_eq!(image_size(b"\xff\xd8\xff\xe0\0\x10"), None, "no frame");
-        assert_eq!(image_size(&png[..8]), None);
-        let mut zero = png.clone();
-        zero[16..20].copy_from_slice(&0u32.to_be_bytes());
-        assert_eq!(image_size(&zero), None, "nothing to draw");
     }
 
     /// A text keeps its bytes as given, only its name cleaned

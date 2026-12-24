@@ -81,7 +81,7 @@ mod harness;
 pub use attach::{
     Attached, Bytes, Clipboard, Draft, DraftKey, DropRefusal, DropStep, Dropped, PASTED_IMAGE, Paste,
     AttachedState, RowPress, SendStep, Upload, drop_plan, drop_read, dropped_file, paste_plan,
-    UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
+    UNDRAWABLE, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
 pub use code::{CodeSlot, DiffSlot, block_slots, diff_items, part_slots, touched_blocks};

@@ -5087,7 +5087,7 @@ fn a_sent_file_is_shown_in_its_folder_from_the_palette() {
     let path = |name: &str| dir.join(name).display().to_string();
     let file = |name: &str| {
         let original = Original { path: Some(path(name)), bytes: 1, modified: None };
-        SentFile::new(SentPath::new(&path(name)), SentState::There { original })
+        SentFile::new(SentPath::new(&path(name)), SentState::There { original, copy: Default::default() })
     };
     let sent = |files: Vec<SentFile>| Entry::Sent { caption: None, files: SentFiles::Looked { files } };
     for name in ["a.png", "b.png"] {
