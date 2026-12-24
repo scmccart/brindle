@@ -97,7 +97,7 @@ Once a call is linked to a subagent, the subagent's entry SHALL draw nothing and
 - **THEN** the conversation shows `call_2`'s own line and `tally`'s start line
 
 ### Requirement: A step group holding a running subagent stays live
-A step group holding a subagent's start line, or the line of a call linked to a subagent, SHALL stay live (open, its summary line the working row) while that subagent runs or waits, also after its turn ended, and SHALL be over once the subagent ends. A line where a subagent was messaged SHALL NOT keep its group live. A subagent's line SHALL count as one step of its group's `Took N steps` and never as a failed one.
+A step group holding a subagent's start line, or the line of a call linked to a subagent, SHALL stay live (open, its summary line `Working…` with a spinner) while that subagent runs or waits, also after its turn ended, and SHALL be over once the subagent ends. A line where a subagent was messaged SHALL NOT keep its group live. A subagent's line SHALL count as one step of its group's `Took N steps` and never as a failed one.
 
 #### Scenario: A background subagent
 - **WHEN** the agent starts subagent `Explore`, runs `echo done`, and answers the prompt `end_turn` while `Explore` still runs
@@ -110,6 +110,17 @@ A step group holding a subagent's start line, or the line of a call linked to a 
 #### Scenario: A Messaged line
 - **WHEN** a later turn messages subagent `Explore`, runs `echo done`, and ends `end_turn` while `Explore` still runs
 - **THEN** that turn's group holding `Messaged Explore` and `echo done`'s line is over, with the summary line `Took 2 steps`
+
+### Requirement: A group held live by a subagent is not the working row
+A step group held live by a running subagent SHALL stand for the conversation's working row only while it is the newest run of a working turn. Held live anywhere else, it SHALL NOT: the working row SHALL end the conversation as usual, and the group SHALL NOT take the agent's own turn's words.
+
+#### Scenario: Not the working row elsewhere
+- **WHEN** subagent `Explore` still runs, the agent wrote text after its start line, or its turn ended and a new prompt's turn is working with no step yet
+- **THEN** the earlier group stays `Working…` and open, and the working row ends the conversation
+
+#### Scenario: Not the agent's own turn
+- **WHEN** subagent `Explore` still runs, the turn ended, and the agent's own turn begins
+- **THEN** the earlier group's summary line still reads `Working…`, not the profile's name, and the working row for the agent's own turn ends the conversation
 
 ### Requirement: A subagent entry in the dump
 The zone's dump SHALL print each subagent entry it holds as one entry line naming the subagent's number, its name, its state as the dump's child lines do and its task when it has one, marked `linked` when a call is linked to its subagent; and each subagent message entry as one line naming the subagent's number, the name its resume sent, the message's task when it has one, and the call it names when it names one.
@@ -131,6 +142,49 @@ The zone's dump SHALL print each subagent entry it holds as one entry line namin
 - **THEN** the dump's entries hold a line `subagent-message thread=1 name="lister" call=5`
 
 ## MODIFIED Requirements
+
+### Requirement: Motion only while an agent works
+Spinners and shimmering text SHALL advance in steps, at most 10 a second, from one clock for the whole window. The clock SHALL run only while some agent zone of the window is working, starting, or loading earlier messages, or while the conversation an agent zone shows has a step group whose summary spins because a running subagent holds it live, and SHALL NOT wake or redraw the window when none is. A group that is only waiting for a person SHALL NOT want the clock.
+
+#### Scenario: Stops at the end of the turn
+- **WHEN** the only working agent zone's turn ends and no subagent runs
+- **THEN** the window's motion clock stops, and nothing in the window moves until an agent works again
+
+#### Scenario: One clock for many zones
+- **WHEN** two agent zones in different tabs are working
+- **THEN** the window redraws for motion at most 10 times a second, not once per zone
+
+#### Scenario: Loading earlier messages
+- **WHEN** an idle agent zone's "Earlier messages" item is loading, and the page then arrives
+- **THEN** the item's spinner turns while it loads, and the window's motion clock stops once the page is shown
+
+#### Scenario: While the agent starts
+- **WHEN** an agent zone shows its start's steps, and its agent then becomes ready
+- **THEN** the running step's spinner turns while the agent starts, and the window's motion clock stops once the agent is ready, with no turn running
+
+#### Scenario: A background subagent after its turn
+- **WHEN** a subagent's start line holds its group live and the turn ends while the subagent runs, or waits for approval
+- **THEN** the group's spinner and the line's shimmer keep turning, and the window's motion clock stops once the subagent ends
+
+### Requirement: Stepping through tool calls from the keyboard
+The `agent_previous_tool_call` and `agent_next_tool_call` actions SHALL open tool calls' sheets from the keyboard: with no tool call's sheet open, Previous Tool Call SHALL open the newest call that has a detail; with one open, each SHALL show the call before or after it that has a detail, staying put at either end. A call drawn as a Messaged line has no sheet, so neither action SHALL stop at it. The command palette SHALL list both while an agent zone is active, and neither in a terminal zone.
+
+#### Scenario: The newest call
+- **WHEN** an agent zone has three tool calls with details, no sheet is open, and the user runs Previous Tool Call
+- **THEN** the sheet opens on the third call
+
+#### Scenario: Stepping back
+- **WHEN** the third call's sheet is open and the user runs Previous Tool Call twice
+- **THEN** the sheet shows the first call, and running it again leaves it there
+
+#### Scenario: A call drawn as a Messaged line
+- **WHEN** the newest call with a detail is a SendMessage call drawn as a Messaged line, and the user runs Previous Tool Call
+- **THEN** the sheet opens on the newest call before it that is drawn as a tool line
+
+#### Scenario: Not in a terminal
+- **WHEN** a terminal zone is active and the user opens the command palette
+- **THEN** neither Previous Tool Call nor Next Tool Call is listed
+
 
 ### Requirement: Step groups
 An agent zone SHALL group each run of two or more consecutive steps of one turn into a step group: a summary line with the run's steps under it, indented after a border line. A step is a tool call's line, a thought, a relayed text's line, a subagent's line, a permission request or a commentary message that is a step (requirement "Commentary in a step group"); any other entry, or the turn's end, SHALL end a run. A run of one step SHALL be drawn as that step alone once the run is over.
