@@ -641,6 +641,17 @@ rule, not a convenience.
     `Requested` its media is `triangle-alert` in `destructive`, over the
     `destructive_tint` with a `destructive` border (`confirmation_frame`
     decides). An action may be `disabled` (muted, no stop, asking nothing).
+    An action's label wraps (G43) on up to `ACTION_LINES` (6) lines, the
+    last cut with an ellipsis, in a button never wider than the row, on one
+    line given by the owner. Whether one was cut is what the button drew
+    (`Button::cut`, in the font and width it has), not a count of its
+    characters; a cut one is said whole in a line of the confirmation's
+    detail above the owner's children (`in_full`, `Option, in full: …`) and
+    in a tooltip (`action_tip`, at most `TIP_LEN`), and the button is named
+    by the whole label. A label the owner has only the start of
+    (`ConfirmationAction::incomplete`) is said above either way, as `Option
+    (the rest of it isn't kept): …`. A button's state is kept by its place
+    and key, so actions an agent keyed alike each have their own.
     `.spoken(text)` gives its alert node the text its detail shows, since a
     code block's text is no node of its own; nothing drawn changes.
     A double click asks once, where shadcn's button would run its handler
@@ -1873,6 +1884,25 @@ forces it), an *approved gap* (naming the change and gap id), or a
   between two items, `Button::trailing_icon_width` a button's width);
   `Breadcrumb::tooltip` puts shadcn's Tooltip over one page item, not over
   the trail, so a menu button beside it has none.
+- **G43, option buttons that wrap** (`agents-permission-looks`, approved by
+  the user on 2026-12-23 with the change's mockup): shadcn's `Button` is
+  `whitespace-nowrap`, and has no class that wraps a label, so a permission
+  request's long option (Codex's `Yes, and don't ask again for commands that
+  start with …`, 198 characters) ran out of its border at both ends and the
+  person couldn't read what they allowed for good. `Button::wrap(lines)`
+  lets a label wrap on up to that many lines (the last cut with an
+  ellipsis, the button as wide as its text up to its row and as tall as its
+  lines, no shorter than the size's height, the text at the left); a label
+  that fits on one line draws as it did. `Confirmation` wraps every action's
+  label on `ACTION_LINES` (6) lines, so an option of the server's bound
+  (4,096 characters) takes six lines and can't push the other options out of
+  reach. A label is cut when its button drew it in more lines
+  (`Button::cut` shapes it again at the width it was laid out in), and then
+  the confirmation says it whole in a line of its detail, and in a tooltip
+  of its text. shadcn's `max-w-xs` tooltip wraps; gpui lays a tooltip out at its
+  smallest size, so `Tooltip::wide` draws one of a long text 20rem wide
+  (`max-w-xs`) with its text wrapped, and the crate's other tooltips stay on
+  one line.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`
@@ -1999,6 +2029,11 @@ the additions listed for it.
   the owner and takes no focus (the failed Earlier row's retry).
 - `CodeBlock::show_all` (G8): a footer holding a small ghost `Show all`
   button that asks the owner and takes no focus (a capped tool detail).
+- `Button::wrap` (G43): a label that wraps on up to a number of lines,
+  where shadcn's button never does (a permission request's long option),
+  and `Button::cut`, whether it was cut at its last line.
+- `Tooltip::wide` (G43): a tooltip of a long text at a fixed width, its
+  text wrapped (a long option's whole text).
 - `CodeBlock::scroll_area` (G42): a long code in a Scroll Area under its
   header, which then says how much there is (a permission request's raw
   input, the user's decision of 2026-12-23).

@@ -56,11 +56,13 @@ pub(crate) fn permission() -> Entry {
                 id: "allow-once".into(),
                 name: "Allow".into(),
                 kind: PermissionKind::AllowOnce,
+                cut: false,
             },
             PermissionOption {
                 id: "reject-once".into(),
                 name: "Reject".into(),
                 kind: PermissionKind::RejectOnce,
+                cut: false,
             },
         ],
         outcome: None,

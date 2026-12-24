@@ -882,6 +882,7 @@ mod tests {
                     id: name.to_string().into(),
                     name: name.to_string().into(),
                     kind: PermissionKind::AllowOnce,
+                    cut: false,
                 })
                 .collect()
         };
@@ -1017,7 +1018,7 @@ mod tests {
                 title: title.into(),
                 description: None,
                 asks: None,
-                options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce }],
+                options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce, cut: false }],
                 outcome: None,
             },
             call: None,
@@ -1078,7 +1079,7 @@ mod tests {
         let line = dump.lines().find(|line| line.starts_with("--- ask ")).expect("its line");
         assert_eq!(
             line,
-            "--- ask thread=1 entry=3 title=\"Explore asks: Run command?\" options=[\"Allow\"] detail=3 \
+            "--- ask thread=1 entry=3 title=\"Explore asks: Run command?\" options=[\"Allow\"] detail=4 \
              command=\"npm publish\" cwd=\"/srv/app\" parameters=yes"
         );
     }

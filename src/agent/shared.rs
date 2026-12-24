@@ -527,7 +527,7 @@ mod tests {
             title: "Run cargo test?".into(),
             description: None,
             asks: None,
-            options: vec![PermissionOption { id: "allow-once".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce }],
+            options: vec![PermissionOption { id: "allow-once".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce, cut: false }],
             outcome: None,
         }
     }

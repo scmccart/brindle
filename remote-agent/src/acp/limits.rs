@@ -1079,6 +1079,7 @@ mod tests {
                     id: quotes(MAX_PERMISSION_ID),
                     name: quotes(MAX_PERMISSION_NAME),
                     kind: PermissionKind::RejectAlways,
+                    cut: false,
                 })
                 .collect(),
             outcome: None,
@@ -1676,6 +1677,7 @@ mod tests {
                 id: quotes(MAX_PERMISSION_ID),
                 name: quotes(MAX_PERMISSION_NAME),
                 kind: PermissionKind::RejectAlways,
+                cut: false,
             })
             .collect();
         // The most attachments, each a link at its bounds, escaping to

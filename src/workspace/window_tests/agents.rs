@@ -807,7 +807,7 @@ const DONE_NOTICE: &str = "agent\tFake\tDone";
 /// The agent starts the tool call `call_1` running [`ASKED`] (entry 2) and
 /// asks permission for it (entry 3), offering `Allow` and `Reject`.
 fn asks() -> [Event; 3] {
-    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
     let permission = Entry::Permission {
         call: Some("call_1".into()),
         title: ASKED.into(),
@@ -4093,7 +4093,7 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
         added(n, entry)
     };
     let attached = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
-    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
     let permission = Entry::Permission {
         call: Some("call_1".into()),
         title: ASKED.into(),

@@ -36,6 +36,9 @@ pub struct PermissionButton {
     pub id: SharedString,
     pub name: SharedString,
     pub kind: PermissionKind,
+    /// The end of `name` was dropped at the server's bound: what is shown
+    /// of it is not all of it.
+    pub cut: bool,
 }
 
 /// What a block draws.
@@ -512,7 +515,7 @@ pub(in crate::agent::model) fn buttons(options: &[PermissionOption]) -> Vec<Perm
     let allow = options.iter().filter(|o| is_allow(o.kind));
     reject
         .chain(allow)
-        .map(|o| PermissionButton { id: o.id.clone().into(), name: asked::written_out(&o.name).into(), kind: o.kind })
+        .map(|o| PermissionButton { id: o.id.clone().into(), name: asked::written_out(&o.name).into(), kind: o.kind, cut: o.cut })
         .collect()
 }
 
@@ -759,6 +762,7 @@ impl ChatList {
                     | DetailPart::Raw { .. }
                     | DetailPart::Input { .. }
                     | DetailPart::InputLength { .. }
+                    | DetailPart::FromRequest { .. }
                     | DetailPart::Mark { .. } => Arc::from([]),
                 };
                 ShownPart { entry: id, part, text }
@@ -2557,11 +2561,12 @@ mod tests {
         let text = "rm a\u{27e8}U+202E\u{27e9}b\nmake";
         assert_eq!(says, Says::Command { text: text.into(), cut: false });
         assert_eq!(directory.as_deref(), Some("/srv/app"));
-        assert_eq!(spoken.as_deref(), Some(format!("In /srv/app\n{text}").as_str()));
+        assert_eq!(spoken.as_deref(), Some(format!("In /srv/app\nFrom the request:\n{text}").as_str()));
         // After the call's output, last above the buttons.
         assert!(matches!(&detail[1].part, DetailPart::Mark { text } if text == "In /srv/app"), "{detail:?}");
+        assert!(matches!(&detail[2].part, DetailPart::FromRequest { inputs } if inputs.is_empty()), "{detail:?}");
         assert!(
-            matches!(&detail[2].part, DetailPart::Title { code } if code.shown().as_ref() == text && code.label().is_some_and(|l| l == "command")),
+            matches!(&detail[3].part, DetailPart::Title { code } if code.shown().as_ref() == text && code.label().is_some_and(|l| l == "command")),
             "{detail:?}"
         );
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);

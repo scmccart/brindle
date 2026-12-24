@@ -25,6 +25,12 @@ pub use crate::config::Shown;
 /// (`agents-ui-reference-gaps`, decision 5).
 pub const DETAIL_LINES: usize = 16;
 
+/// The lines a pending request's raw input shows before its box scrolls
+/// (OpenSpec change `agents-permission-looks`, 2026-12-23: 10 and not 16, so
+/// a long input leaves room for the command and the buttons in a small
+/// window).
+pub const INPUT_LINES: usize = 10;
+
 /// How a tool call's line is drawn (the dump's `open=`, its sheet aside).
 /// Its detail opens in the zone's sheet (OpenSpec change
 /// `agents-ui-reference-gaps`, decision 5), never below the line.
@@ -211,13 +217,19 @@ pub enum DetailPart {
     /// A raw value, as text, labelled with its word.
     Raw { which: Raw, code: Code },
     /// A pending request's raw input ([`super::asked::request`]), drawn in
-    /// a box that scrolls past [`DETAIL_LINES`] lines as they wrap, whose
+    /// a box that scrolls past [`INPUT_LINES`] lines as they wrap, whose
     /// header then says its `length` in words (`312 lines`).
     Input { of: InputOf, code: Code, length: SharedString },
     /// The words that input `of` of a request with no command of its own is
     /// long, right above the buttons: drawn only while that input's box
     /// scrolls, which the view alone can tell.
     InputLength { of: InputOf, text: SharedString },
+    /// The muted line right above a request's command block, Brindle's own
+    /// words (OpenSpec change `agents-permission-looks`): `From the
+    /// request:`, and, for each of the `inputs` above it (with their
+    /// lengths in words) whose box scrolls, which the view alone can tell,
+    /// `From the request (input above: 312 lines):`.
+    FromRequest { inputs: Vec<(InputOf, SharedString)> },
     /// What was left out, in words.
     Mark { text: SharedString },
 }
