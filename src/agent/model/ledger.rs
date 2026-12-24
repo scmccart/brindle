@@ -663,6 +663,7 @@ impl ChatModel {
                     self.refusal = Some(why);
                 } else {
                     self.early = Early::Typed(text);
+                    self.drop_held_if_empty();
                 }
                 Replied::Nothing
             }

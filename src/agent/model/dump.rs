@@ -2264,6 +2264,7 @@ mod tests {
         zone.model.attach(Draft::image("pasted image", png(2150)).unwrap()).unwrap();
         let drafted = line(&zone);
         assert!(drafted.contains("--- draft index=0 kind=image type=png name=\"pasted image\" bytes=2150\n"), "{drafted}");
+        zone.model.submit("what is it?", false);
         let SendStep::Upload(_) = zone.model.start_send("what is it?") else { panic!("an upload first") };
         zone.model.uploading(10);
         zone.model.upload_progress(10, 1024);

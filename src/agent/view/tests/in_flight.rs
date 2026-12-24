@@ -142,6 +142,172 @@ fn text_typed_after_an_enter_before_the_session_runs_stays() {
     assert_eq!(f.draft(), " bird");
 }
 
+/// A zone whose session doesn't run yet, with the launch's `first` prompt.
+fn before_the_session(first: Option<&str>) -> Fixture {
+    let mut app = app();
+    let zone = Zone::starting(first, &mut app);
+    Fixture::over(zone, app)
+}
+
+/// The prompt a call sent, and the names of the links it went with.
+fn links(calls: &[Call]) -> Vec<(String, Vec<String>)> {
+    let name = |part: &PromptAttachment| match part {
+        PromptAttachment::Link { name, .. } => name.clone(),
+        PromptAttachment::Upload { upload, .. } => format!("upload {upload}"),
+    };
+    let prompt = |call: &Call| {
+        if let Call::Prompt(text) = call {
+            return Some((text.clone(), vec![]));
+        }
+        let Call::PromptWith(text, parts) = call else { return None };
+        Some((text.clone(), parts.iter().map(name).collect()))
+    };
+    calls.iter().filter_map(prompt).collect()
+}
+
+fn with(text: &str, links: &[&str]) -> Vec<(String, Vec<String>)> {
+    vec![(text.into(), links.iter().map(|name| name.to_string()).collect())]
+}
+
+fn remove(f: &mut Fixture, name: &str) {
+    f.zone.agent.update(f.cx, |agent, cx| {
+        let key = agent.model().attachments().iter().find(|attached| attached.draft.name() == name).expect("in the row").key;
+        agent.remove_attachment(key, cx);
+    });
+    f.settle();
+}
+
+/// OpenSpec change `agents-held-prompt-attachments`: a prompt held until
+/// the session runs goes with what the row held at its enter; one attached
+/// since stays for the next, and one removed meanwhile doesn't go.
+#[test]
+fn a_held_prompt_goes_with_the_attachments_of_its_enter() {
+    let mut f = before_the_session(None);
+    attach(&mut f, Draft::link("a.rs"));
+    attach(&mut f, Draft::link("wrong.rs"));
+    f.cx.simulate_input("early");
+    f.cx.simulate_keystrokes("enter");
+    attach(&mut f, Draft::link("late.rs"));
+    remove(&mut f, "wrong.rs");
+    assert_eq!(attached(&mut f), ["a.rs", "late.rs"], "the row shows both prompts'");
+    f.zone.sink.running();
+    f.feed(&[ready()]);
+    assert_eq!(links(&f.calls()), with("early", &["a.rs"]));
+    taken(&mut f, 1);
+    assert_eq!(attached(&mut f), ["late.rs"]);
+    f.cx.simulate_input("next");
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(links(&f.calls()), with("next", &["late.rs"]));
+}
+
+/// Held again by a refusal: the same set goes again, but for what was
+/// removed since.
+#[test]
+fn a_held_prompt_refused_as_not_ready_goes_again_with_the_same_attachments() {
+    let mut f = before_the_session(None);
+    attach(&mut f, Draft::link("a.rs"));
+    attach(&mut f, Draft::link("b.rs"));
+    f.cx.simulate_input("early");
+    f.cx.simulate_keystrokes("enter");
+    attach(&mut f, Draft::link("late.rs"));
+    f.zone.sink.running();
+    f.feed(&[ready()]);
+    for (request, sent) in [(1, &["a.rs", "b.rs"][..]), (2, &["a.rs", "b.rs"])] {
+        assert_eq!(links(&f.calls()), with("early", sent));
+        f.zone.sink.reply(request, Err("the agent isn't ready".into()));
+        f.settle();
+        if request == 2 {
+            remove(&mut f, "b.rs");
+        }
+        f.feed(&[ready()]);
+    }
+    assert_eq!(links(&f.calls()), with("early", &["a.rs"]));
+    taken(&mut f, 3);
+    assert_eq!((attached(&mut f), f.draft().as_str()), (vec!["late.rs".to_owned()], ""));
+}
+
+/// A start that fails keeps everything in the input, and the next enter is
+/// for all of it.
+#[test]
+fn a_held_prompt_dropped_for_good_leaves_the_whole_row() {
+    let mut f = before_the_session(None);
+    attach(&mut f, Draft::link("a.rs"));
+    f.cx.simulate_input("early");
+    f.cx.simulate_keystrokes("enter");
+    attach(&mut f, Draft::link("late.rs"));
+    f.feed(&[Event::Agent { state: AgentState::Failed { message: "bad".into() } }]);
+    f.zone.sink.running();
+    f.feed(&[ready()]);
+    assert_eq!((attached(&mut f), f.calls()), (vec!["a.rs".to_owned(), "late.rs".to_owned()], vec![]));
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(links(&f.calls()), with("early", &["a.rs", "late.rs"]));
+}
+
+/// The remove mark of a pasted text takes it from the held prompt, as it
+/// does a file, and a prompt of nothing else is dropped, not sent empty.
+/// (Its marker deleted leaves the prompt as it was: `paste.rs`.)
+#[test]
+fn a_pasted_text_removed_from_the_row_leaves_the_held_prompt() {
+    for (text, goes) in [("look ", with("look ", &[])), ("", vec![])] {
+        let mut f = before_the_session(None);
+        f.cx.simulate_input(text);
+        super::paste::paste(&mut f, &super::paste::lines_of(300));
+        f.cx.simulate_keystrokes("enter");
+        remove(&mut f, "pasted text");
+        f.zone.sink.running();
+        f.feed(&[ready()]);
+        assert_eq!(links(&f.calls()), goes, "{text:?}");
+    }
+    // Nothing is held in its place: the next enter goes.
+    let mut f = before_the_session(None);
+    super::paste::paste(&mut f, &super::paste::lines_of(300));
+    f.cx.simulate_keystrokes("enter");
+    remove(&mut f, "pasted text");
+    f.cx.simulate_input("again");
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.reason(), None);
+    f.zone.sink.running();
+    f.feed(&[ready()]);
+    assert_eq!(links(&f.calls()), with("again", &[]));
+}
+
+/// `-p`'s prompt has no attachments: a file attached before the session
+/// runs is the next prompt's.
+#[test]
+fn a_file_attached_before_a_launchs_prompt_goes_is_the_next_prompts() {
+    let mut f = before_the_session(Some("launch it"));
+    attach(&mut f, Draft::link("mine.rs"));
+    f.zone.sink.running();
+    f.feed(&[ready()]);
+    assert_eq!(links(&f.calls()), with("launch it", &[]));
+    taken(&mut f, 1);
+    assert_eq!(attached(&mut f), ["mine.rs"]);
+}
+
+/// The row takes 8 in all, the held prompt's with the later ones, since a
+/// start that fails leaves them to one prompt; they free their places as
+/// the held prompt is taken.
+#[test]
+fn the_row_takes_eight_with_a_held_prompts() {
+    let mut f = before_the_session(None);
+    for n in 0..5 {
+        attach(&mut f, Draft::link(&format!("held{n}")));
+    }
+    f.cx.simulate_input("early");
+    f.cx.simulate_keystrokes("enter");
+    for n in 0..3 {
+        attach(&mut f, Draft::link(&format!("late{n}")));
+    }
+    let ninth = |f: &mut Fixture| f.zone.agent.update(f.cx, |agent, cx| agent.attach_draft(Draft::link("ninth"), "it", cx));
+    assert!(!ninth(&mut f));
+    f.zone.sink.running();
+    f.feed(&[ready()]);
+    assert_eq!(links(&f.calls())[0].1.len(), 5);
+    taken(&mut f, 1);
+    assert_eq!(attached(&mut f), ["late0", "late1", "late2"]);
+    assert!(ninth(&mut f));
+}
+
 #[test]
 fn a_refused_prompt_stays_with_what_was_typed_since() {
     let mut f = sent("two");

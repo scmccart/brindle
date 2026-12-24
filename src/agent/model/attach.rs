@@ -879,23 +879,6 @@ pub struct Attached {
     pub draft: Draft,
 }
 
-/// The attachments a submit fixed for its send.
-#[derive(Debug, Clone)]
-enum Submitted {
-    /// The marked ones; the plain ones are those there as the send starts.
-    Marked(Vec<Attached>),
-    /// All of them, in the order they were attached: those of an enter
-    /// remembered behind another prompt (OpenSpec change
-    /// `agents-enter-while-sending`).
-    All(Vec<Attached>),
-}
-
-impl Default for Submitted {
-    fn default() -> Self {
-        Self::Marked(Vec::new())
-    }
-}
-
 /// The next prompt's attachments and the send in progress (OpenSpec change
 /// `agents-model-state-ownership`, decision 2): a key is never given
 /// twice, and the attachments stay as they are while a send holds them.
@@ -926,11 +909,12 @@ pub(super) struct Outbox {
     /// submit took, which the send that follows it places them by. A held
     /// first prompt keeps its places until it goes.
     places: Vec<Mark>,
-    /// What the last submit fixed of its send's attachments, whatever the
-    /// input does between the two (a held prompt waits for its session). A
-    /// marked paste made after the submit is the next prompt's, and a
+    /// The attachments of the last submit, which its send takes (a held
+    /// prompt waits for its session between the two; OpenSpec change
+    /// `agents-held-prompt-attachments`). One attached after the submit is
+    /// the next prompt's; one removed from the row goes from here too; a
     /// deleted token doesn't change what was sent.
-    submitted: Submitted,
+    submitted: Vec<Attached>,
     /// The markers of drafts that went while their tokens may still be in
     /// the input: the shell takes those out ([`ChatModel::take_released`]).
     released: Vec<Marker>,
@@ -950,32 +934,31 @@ impl Outbox {
         key
     }
 
-    /// Remembers where each token stood in the text the last submit took,
-    /// and the marked attachments they stand for, or all that a remembered
-    /// enter `fixed`.
-    pub(super) fn submit(&mut self, places: Vec<Mark>, fixed: Option<Vec<Attached>>) {
-        let stood = |attached: &Attached| attached.draft.marker().is_some_and(|marker| places.iter().any(|mark| mark.marker == marker));
-        self.submitted = match fixed {
-            Some(all) => Submitted::All(all),
-            None => Submitted::Marked(self.attached.iter().filter(|attached| stood(attached)).cloned().collect()),
+    /// The attachments an enter now takes, in the order they were attached:
+    /// the plain ones, and the marked ones whose tokens are in its text
+    /// (`marks`), but none that goes with the prompt `ahead` of it.
+    pub(super) fn entered(&self, marks: &[Mark], ahead: &[Attached]) -> Vec<Attached> {
+        let goes = |attached: &&Attached| {
+            !ahead.iter().any(|ahead| ahead.key == attached.key)
+                && attached.draft.marker().is_none_or(|marker| marks.iter().any(|mark| mark.marker == marker))
         };
+        self.attached.iter().filter(goes).cloned().collect()
+    }
+
+    /// Remembers what the last submit's send takes: `attached`
+    /// ([`Outbox::entered`]), and where each token stood in its text. They
+    /// stay, for a held prompt the server refuses as not ready goes again
+    /// with no new submit, until it is taken or dropped
+    /// (`forget_submitted`) or the next submit replaces them.
+    pub(super) fn submit(&mut self, places: Vec<Mark>, attached: Vec<Attached>) {
+        self.submitted = attached;
         self.places = places;
     }
 
-    /// What a send takes: what its submit fixed, and unless that was all,
-    /// the plain attachments as they are now, in the order they were
-    /// attached. The submit's stay, for a held prompt the server refuses as
-    /// not ready goes again with no new submit; they go when it is taken or
-    /// dropped (`forget_submitted`) or the next submit replaces them.
-    fn take_submitted(&mut self) -> Vec<Attached> {
-        let marked = match &self.submitted {
-            Submitted::All(all) => return all.clone(),
-            Submitted::Marked(marked) => marked,
-        };
-        let mut taken: Vec<Attached> = self.attached.iter().filter(|attached| attached.draft.marker().is_none()).cloned().collect();
-        taken.extend(marked.iter().cloned());
-        taken.sort_by_key(|attached| attached.key);
-        taken
+    /// Whether the last submit's send still has a pasted text to go with,
+    /// so that it needs no words.
+    pub(super) fn submitted_paste(&self) -> bool {
+        self.submitted.iter().any(|attached| attached.draft.marker().is_some())
     }
 
     /// Whether the send in progress holds the draft marked `marker`.
@@ -1010,8 +993,8 @@ impl Outbox {
     /// went.
     fn pop(&mut self) -> bool {
         let held = self.held();
-        let Some(gone) = self.attached.pop_if(|last| !held.contains(&last.key)) else { return false };
-        self.release(&gone);
+        let Some(last) = self.attached.last().map(|last| last.key).filter(|last| !held.contains(last)) else { return false };
+        self.take_where(|attached| attached.key == last);
         true
     }
 
@@ -1027,8 +1010,10 @@ impl Outbox {
         self.take_where(|attached| !held.contains(&attached.key));
     }
 
-    /// Removes each attachment `gone` says, releasing its marker.
+    /// Removes each attachment `gone` says, from a held prompt too,
+    /// releasing its marker.
     fn take_where(&mut self, gone: impl Fn(&Attached) -> bool) {
+        self.submitted.retain(|attached| !gone(attached));
         let (gone, kept): (Vec<Attached>, Vec<Attached>) = std::mem::take(&mut self.attached).into_iter().partition(|attached| gone(attached));
         self.attached = kept;
         for attached in &gone {
@@ -1044,10 +1029,10 @@ impl Outbox {
         self.take_where(|attached| sent.iter().any(|sent| sent.key == attached.key));
     }
 
-    /// What the submit fixed is no prompt's any more: it was taken, or a
+    /// The submit's attachments are no prompt's any more: it was taken, or a
     /// held one was dropped for good.
     pub(super) fn forget_submitted(&mut self) {
-        self.submitted = Submitted::default();
+        self.submitted.clear();
     }
 
     /// The token of marker `marker` is gone from the input (the person
@@ -1211,11 +1196,11 @@ impl ChatModel {
         self.attachments_went();
     }
 
-    /// Starts sending prompt `text` with the draft (decision 6): its first
-    /// upload, or the prompt when there is nothing to upload. A new
-    /// sequence, whose refusals are its own.
+    /// Starts sending prompt `text` with its submit's attachments (decision
+    /// 6): its first upload, or the prompt when there is nothing to upload.
+    /// A new sequence, whose refusals are its own.
     pub fn start_send(&mut self, text: &str) -> SendStep {
-        self.outbox.carried = self.outbox.take_submitted();
+        self.outbox.carried = self.outbox.submitted.clone();
         let drafts: Vec<Draft> = self.outbox.carried.iter().map(|attached| attached.draft.clone()).collect();
         let plan = send_plan(text, &self.outbox.places, &drafts);
         let total = plan.total();
@@ -1781,6 +1766,7 @@ mod tests {
 
         zone.model.attach(Draft::text("out", "ok\n")).unwrap();
         zone.model.attach(image("shot.png", 97)).unwrap();
+        zone.model.submit("why?", false);
         let SendStep::Upload(first) = zone.model.start_send("why?") else { panic!("an upload first") };
         assert_eq!((first.kind, first.bytes.len()), (UploadKind::Text, 3));
         assert_eq!(zone.model.sending(), Some((0, 100)));
@@ -1822,6 +1808,7 @@ mod tests {
             let mut zone = Zone::ready();
             zone.model.attach(Draft::text("one", "1\n")).unwrap();
             zone.model.attach(image("shot.png", 50)).unwrap();
+            zone.model.submit("why?", false);
             zone.model.start_send("why?");
             zone.model.uploading(1);
             if refused_at == 1 {
@@ -1838,6 +1825,7 @@ mod tests {
         // One that couldn't go.
         let mut zone = Zone::ready();
         zone.model.attach(Draft::text("one", "1\n")).unwrap();
+        zone.model.submit("why?", false);
         zone.model.start_send("why?");
         zone.model.not_sent(Sent::Upload, super::super::NotSent::Gone);
         assert_eq!(zone.model.sending(), None);
@@ -1850,6 +1838,7 @@ mod tests {
     fn a_stop_mid_upload_ends_the_send_and_keeps_the_draft() {
         let mut zone = Zone::ready();
         zone.model.attach(image("shot.png", 5 * MIB)).unwrap();
+        zone.model.submit("look", false);
         zone.model.start_send("look");
         zone.model.uploading(3);
         zone.model.upload_progress(3, MIB as u64);
@@ -1869,6 +1858,7 @@ mod tests {
     fn an_accepted_prompt_clears_the_draft() {
         let mut zone = Zone::ready();
         zone.model.attach(Draft::text("out", "ok\n")).unwrap();
+        zone.model.submit("why?", false);
         zone.model.start_send("why?");
         zone.model.uploading(3);
         zone.model.attach(Draft::link("late.rs")).unwrap();
@@ -2709,26 +2699,74 @@ assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's 
         (texts.collect(), places.collect())
     }
 
-    /// Review B1: a held prompt takes the attachments its submit had, and
-    /// not a marked one pasted after enter, which stays in the input for the
-    /// next prompt.
+    /// Review B1, and OpenSpec change `agents-held-prompt-attachments`: a
+    /// held prompt takes the attachments its submit had, and neither a text
+    /// pasted nor a file attached after enter, which stay in the input for
+    /// the next prompt.
     #[test]
     fn a_held_prompt_leaves_a_paste_made_after_enter_for_the_next_one() {
         use super::super::Submit;
         let mut zone = starting_zone();
+        zone.model.attach(Draft::link("a.rs")).unwrap();
         let first = zone.model.attach_paste("first\n", 1, &[]).unwrap().marker;
         let draft = format!("look at {TOKEN_CHAR}");
         assert_eq!(zone.model.submit_marked(&draft, &[first.0], false), Submit::Held);
         let second = zone.model.attach_paste("second\n", 1, &[]).unwrap().marker;
-        let plain = zone.model.attach(Draft::link("a.rs"));
-        assert!(plain.is_ok(), "a plain attachment joins the held prompt as before");
+        zone.model.attach(Draft::link("late.rs")).unwrap();
         assert_eq!(zone.model.session_running().first, Some(super::super::First::SendTyped("look at ".into())));
         assert!(matches!(zone.model.start_send("look at "), SendStep::Upload(_)));
-        assert_eq!(planned_send(&zone), (vec!["first\n".into()], vec![Some(8), None]), "its own paste, then the link");
-        let carried: Vec<_> = zone.model.outbox.carried().iter().map(|attached| attached.draft.name().to_string()).collect();
-        assert_eq!(carried, ["pasted text", "a.rs"]);
-        let kept: Vec<_> = zone.model.attachments().iter().filter_map(|attached| attached.draft.marker()).collect();
-        assert_eq!(kept, [first, second], "the later paste is still the next prompt's");
+        assert_eq!(planned_send(&zone), (vec!["first\n".into()], vec![None, Some(8)]), "its own link and paste");
+        let carried = zone.model.outbox.carried().to_vec();
+        assert_eq!(carried.iter().map(|attached| attached.draft.name()).collect::<Vec<_>>(), ["a.rs", "pasted text"]);
+        zone.model.outbox.prompt_taken(&carried);
+        let kept: Vec<_> = zone.model.attachments().iter().map(|attached| (attached.draft.name(), attached.draft.marker())).collect();
+        assert_eq!(kept, [("pasted text 2", Some(second)), ("late.rs", None)], "the later ones are the next prompt's");
+    }
+
+    /// OpenSpec change `agents-held-prompt-attachments`: what the person
+    /// removes from the row doesn't go with a held prompt, however it was
+    /// attached; and one held for a pasted text alone is dropped with it.
+    #[test]
+    fn a_held_prompt_goes_without_what_was_removed_from_the_row() {
+        use super::super::{Submit, prompt::Why};
+        type Removal = fn(&mut Zone);
+        let removals: [Removal; 3] = [
+            |zone| assert!(zone.model.backspace_at_start(true, false)),
+            |zone| zone.model.remove_attachment(DraftKey(2)),
+            |zone| zone.model.clear_attachments(),
+        ];
+        for (n, removal) in removals.into_iter().enumerate() {
+            let mut zone = starting_zone();
+            zone.model.attach(Draft::link("a.rs")).unwrap();
+            let marker = zone.model.attach_paste("pasted\n", 1, &[]).unwrap().marker;
+            assert_eq!(zone.model.submit_marked(&format!("look{TOKEN_CHAR}"), &[marker.0], false), Submit::Held);
+            removal(&mut zone);
+            assert_eq!(zone.model.session_running().first, Some(super::super::First::SendTyped("look".into())));
+            let SendStep::Prompt { attachments, .. } = zone.model.start_send("look") else { panic!("nothing to upload: {n}") };
+            assert_eq!(attachments.len(), if n == 2 { 0 } else { 1 }, "{n}");
+
+            // The paste alone, a file beside it: blank without it.
+            let mut zone = starting_zone();
+            zone.model.attach(Draft::link("a.rs")).unwrap();
+            let marker = zone.model.attach_paste("pasted\n", 1, &[]).unwrap().marker;
+            assert_eq!(zone.model.submit_marked(&TOKEN_CHAR.to_string(), &[marker.0], false), Submit::Held);
+            assert_eq!(zone.model.submit("next", false), Submit::Nothing(Why::AlreadyQueued));
+            removal(&mut zone);
+            assert_eq!(zone.model.submit("next", false), Submit::Held, "nothing is held any more: {n}");
+            assert_eq!(zone.model.session_running().first, Some(super::super::First::SendTyped("next".into())), "{n}");
+        }
+        // Removed while the server had it, which then refuses it as not
+        // ready: not held again, for it would go blank.
+        let mut zone = starting_zone();
+        let marker = zone.model.attach_paste("pasted\n", 1, &[]).unwrap().marker;
+        zone.model.submit_marked(&TOKEN_CHAR.to_string(), &[marker.0], false);
+        zone.model.session_running();
+        zone.model.start_send("");
+        zone.model.outbox.end_send();
+        zone.model.sent(7, zone.model.sent_prompt("", false));
+        zone.model.clear_attachments();
+        zone.model.replied(7, Err(ReplyError::Failed(super::super::prompt::NOT_READY.into())));
+        assert_eq!(zone.feed(&[ready()]).first, None);
     }
 
     /// A held prompt, its first send refused as the agent not being ready:
