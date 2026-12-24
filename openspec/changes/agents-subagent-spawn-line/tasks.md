@@ -5,7 +5,7 @@ The repository isn't rustfmt-formatted: never run `cargo fmt`. No `_ =>` arm on 
 ## 0. The resume capture
 
 - [x] 0.1 Hand a SendMessage-resume capture to the brindle-windows session (subagents here never run real agents). Done 2026-12-18: `claude-agent-acp` 0.117.1, sanitized, branch `capture/spawn-line-sendmessage` commit `b4084282`, `docs/research/spawn-line-sendmessage/claude-agent-acp-0.117.1-air-subagent-sendmessage.log`. The resume is a `subagent_spawned` for `BASE:generation:2` with another name, recorded in design.md Context and decisions 3, 3a and 3b, with the spec deltas changed to match. The capture has no `session/load`; task 5.1 covers that.
-- [ ] 0.2 Copy the sanitized log from commit `b4084282` into `remote-agent/tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-sendmessage.log` unchanged (`git show b4084282:docs/research/spawn-line-sendmessage/claude-agent-acp-0.117.1-air-subagent-sendmessage.log`), and check it holds no path, account or id beyond the capture's sanitized ones; its replay test is task 2.2; note it in the fixtures' `README.md`; verify `git diff --stat` shows only the new fixture and that note.
+- [x] 0.2 Copy the sanitized log from commit `b4084282` into `remote-agent/tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-sendmessage.log` unchanged (`git show b4084282:docs/research/spawn-line-sendmessage/claude-agent-acp-0.117.1-air-subagent-sendmessage.log`), and check it holds no path, account or id beyond the capture's sanitized ones; its replay test is task 2.2; note it in the fixtures' `README.md`; verify `git diff --stat` shows only the new fixture and that note.
 
 ## 1. The shared contract (`brindle-transcript`, limits, checkpoint)
 
