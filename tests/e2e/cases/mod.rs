@@ -24,6 +24,7 @@ mod base_env;
 mod cards;
 mod clipboard;
 mod dump;
+mod fonts;
 mod icon;
 mod images;
 mod instance;
@@ -69,6 +70,8 @@ fn unix() -> Vec<Case> {
     vec![
         display("dump-grid-geometry", dump::grid_geometry),
         display("renderer-gl-without-vulkan", renderer::gl_without_vulkan),
+        display("fonts-none", fonts::none),
+        display("fonts-lone-monospace", fonts::lone_monospace),
         display("dump-when-early", dump::dump_when_early),
         display("dump-when-after-steps", dump::dump_when_after_steps),
         display("dump-when-timeout", dump::dump_when_timeout),

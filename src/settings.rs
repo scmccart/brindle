@@ -160,16 +160,95 @@ pub const BUILTIN_UI_FAMILIES: &[&str] = &[
     "Segoe UI",
 ];
 
-/// GPUI's name for the platform's UI font, the chrome's when nothing else
-/// is installed.
-pub const SYSTEM_UI_FONT: &str = ".SystemUIFont";
+/// The common monospace families the terminal tries when `[font]` names
+/// none that is installed: Linux's, then Windows' (Cascadia Mono ships with
+/// Windows 11).
+const TERMINAL_FALLBACKS: &[&str] =
+    &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Cascadia Mono", "Consolas"];
+
+/// The families GPUI's own fallback stack names, in its order
+/// (`TextSystem::new`, gpui 0.3.0), with the two it reads its own names as:
+/// IBM Plex Sans for `.SystemUIFont` and `.ZedSans`, Lilex for `.ZedMono`.
+/// What `.SystemUIFont` and `monospace` resolved to
+/// before them, so a machine that worked keeps its font.
+const GPUI_FALLBACKS: &[&str] =
+    &["IBM Plex Sans", "Lilex", "Helvetica", "Segoe UI", "Ubuntu", "Adwaita Sans", "Cantarell", "Noto Sans", "DejaVu Sans", "Arial"];
+
+/// No installed family can be loaded as a text font, so Brindle can't draw
+/// anything: its text is the one line `main` prints before it exits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoUsableFonts;
+
+impl std::fmt::Display for NoUsableFonts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "no usable font is installed; install one, such as fonts-dejavu-core (Debian and Ubuntu), \
+             dejavu-sans-fonts (Fedora), or ttf-dejavu (Arch)",
+        )
+    }
+}
+
+impl std::error::Error for NoUsableFonts {}
+
+/// The two families a config resolves to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Families {
+    terminal: String,
+    ui: String,
+}
+
+/// The terminal's and the chrome's families for `config` among the
+/// `installed` ones: each the first that `can_load` accepts
+/// ([`resolve_family`], [`resolve_ui_family`]). When only one of the two
+/// finds a family, both use it; when neither does, no family loads at all.
+fn resolve_families(
+    config: &Config,
+    installed: &[String],
+    can_load: impl Fn(&str) -> bool,
+) -> Result<Families, NoUsableFonts> {
+    let terminal = resolve_family(&config.font.family, installed, &can_load);
+    let ui = resolve_ui_family(&config.ui_font.family, installed, &can_load);
+    match (terminal, ui) {
+        (Some(terminal), Some(ui)) => Ok(Families { terminal, ui }),
+        (Some(only), None) | (None, Some(only)) => Ok(Families { terminal: only.clone(), ui: only }),
+        (None, None) => Err(NoUsableFonts),
+    }
+}
 
 impl Settings {
     /// The settings for `config`, read from the file at `config_path`, its
-    /// fonts resolved against the `installed` families.
+    /// fonts resolved against the `installed` families, of which `can_load`
+    /// says which the text system can use. Refused when none can be.
+    pub fn try_new(
+        config: Config,
+        report: ConfigReport,
+        installed: Vec<String>,
+        can_load: impl Fn(&str) -> bool,
+        config_path: PathBuf,
+    ) -> Result<Self, NoUsableFonts> {
+        let families = resolve_families(&config, &installed, can_load)?;
+        Ok(Self::with_families(config, report, installed, families, config_path))
+    }
+
+    /// [`Settings::try_new`] for a test whose installed families are a
+    /// list it names, all of which load; with no family listed, the
+    /// placeholders a window test that draws no text can do without.
+    #[cfg(test)]
     pub fn new(config: Config, report: ConfigReport, installed: Vec<String>, config_path: PathBuf) -> Self {
-        let font = terminal_font(resolve_family(&config.font.family, &installed), &installed);
-        let ui_font_family = resolve_ui_family(&config.ui_font.family, &installed);
+        let families = resolve_families(&config, &installed, |_| true)
+            .unwrap_or_else(|_| Families { terminal: "monospace".into(), ui: ".SystemUIFont".into() });
+        Self::with_families(config, report, installed, families, config_path)
+    }
+
+    fn with_families(
+        config: Config,
+        report: ConfigReport,
+        installed: Vec<String>,
+        families: Families,
+        config_path: PathBuf,
+    ) -> Self {
+        let font = terminal_font(families.terminal, &installed);
+        let ui_font_family = families.ui;
         let config_line = config_line(report.error.as_deref(), &report.findings, &[]).map(SharedString::from);
         Self {
             config,
@@ -199,19 +278,44 @@ impl Settings {
         }
     }
 
-    /// [`Settings::new`] with the families the platform has installed
-    /// ([`installed_families`]), logging the two it resolved.
     /// Whether the last config load failed, so the default config applies.
     pub fn has_config_error(&self) -> bool {
         self.config_error.is_some()
     }
 
-    pub fn from_platform(config: Config, report: ConfigReport, config_path: PathBuf, cx: &App) -> Self {
-        let settings = Self::new(config, report, installed_families(cx), config_path);
-        let (font_family, ui_font_family): (&str, &str) = (&settings.font.family, &settings.ui_font_family);
+    /// [`Settings::try_new`] with the families the platform has installed
+    /// ([`installed_families`]) and the ones its text system can load
+    /// ([`can_load_family`]), logging the two it resolved.
+    pub fn from_platform(
+        config: Config,
+        report: ConfigReport,
+        config_path: PathBuf,
+        cx: &App,
+    ) -> Result<Self, NoUsableFonts> {
+        let probe = |family: &str| can_load_family(cx.text_system(), family);
+        Ok(Self::try_new(config, report, installed_families(cx), probe, config_path)?.logged())
+    }
+
+    /// [`Settings::from_platform`] for a config reloaded while Brindle runs.
+    /// Fonts that were usable at launch can be gone (a package removed), and
+    /// then the families `previous` uses stay, as the config's other
+    /// changes apply.
+    pub fn reloaded(config: Config, report: ConfigReport, config_path: PathBuf, previous: &Self, cx: &App) -> Self {
+        let installed = installed_families(cx);
+        let families =
+            resolve_families(&config, &installed, |family| can_load_family(cx.text_system(), family)).unwrap_or_else(|why| {
+                log::warn!("{why}; the families in use stay");
+                Families { terminal: previous.font.family.to_string(), ui: previous.ui_font_family.to_string() }
+            });
+        Self::with_families(config, report, installed, families, config_path).logged()
+    }
+
+    /// These settings, once their two families are in the log.
+    fn logged(self) -> Self {
+        let (font_family, ui_font_family): (&str, &str) = (&self.font.family, &self.ui_font_family);
         log::info!("using font family {font_family:?}");
         log::info!("using UI font family {ui_font_family:?}");
-        settings
+        self
     }
 
     /// Adds the keybindings the config couldn't bind (known only once
@@ -389,22 +493,30 @@ impl Settings {
     /// a preview that changes nothing), the config's again. The caller
     /// re-fits the grids (`cx.refresh_windows()`) and applies the UI font
     /// ([`Settings::apply_ui_font`]).
-    pub fn set_font_preview(&mut self, preview: Option<FontPreview>) {
+    pub fn set_font_preview_on_platform(&mut self, preview: Option<FontPreview>, cx: &App) {
+        let text_system = cx.text_system();
+        self.set_font_preview(preview, |family| can_load_family(text_system, family));
+    }
+
+    /// [`Settings::set_font_preview_on_platform`] with `can_load` saying
+    /// which families can be used. A family that `can_load` refuses is
+    /// resolved as a config naming it is: to the next one that loads.
+    pub fn set_font_preview(&mut self, preview: Option<FontPreview>, can_load: impl Fn(&str) -> bool) {
         let installed = &self.installed;
         self.preview = preview.filter(|p| *p != FontPreview::default()).map(|fonts| {
-            let font = fonts.terminal_family.as_ref().map(|choice| {
+            let font = fonts.terminal_family.as_ref().and_then(|choice| {
                 let family = match choice {
-                    FamilyChoice::Default => resolve_family(&FontConfig::default().family, installed),
-                    FamilyChoice::Family(name) => resolve_family(std::slice::from_ref(name), installed),
+                    FamilyChoice::Default => resolve_family(&FontConfig::default().family, installed, &can_load),
+                    FamilyChoice::Family(name) => resolve_family(std::slice::from_ref(name), installed, &can_load),
                 };
-                terminal_font(family, installed)
+                family.map(|family| terminal_font(family, installed))
             });
-            let ui_font_family = fonts.ui_family.as_ref().map(|choice| {
+            let ui_font_family = fonts.ui_family.as_ref().and_then(|choice| {
                 let preferred = match choice {
                     FamilyChoice::Default => Vec::new(),
                     FamilyChoice::Family(name) => vec![name.clone()],
                 };
-                resolve_ui_family(&preferred, installed).into()
+                resolve_ui_family(&preferred, installed, &can_load).map(SharedString::from)
             });
             Preview { fonts, font, ui_font_family }
         });
@@ -485,6 +597,60 @@ fn platform_has_family(text_system: &gpui::TextSystem, family: &str) -> bool {
     std::panic::catch_unwind(resolve).unwrap_or(false)
 }
 
+thread_local! {
+    /// Whether this thread is inside [`can_load_family`]'s probe.
+    static PROBING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn probing_here() -> bool {
+    PROBING.try_with(std::cell::Cell::get).unwrap_or(false)
+}
+
+/// The flag [`PROBING`] set for as long as this lives, which a panic ends
+/// too. It restores what it found, so a probe inside a probe is no end of
+/// the outer one.
+struct Probing {
+    was: bool,
+}
+
+impl Probing {
+    fn start() -> Self {
+        Probing { was: PROBING.replace(true) }
+    }
+}
+
+impl Drop for Probing {
+    fn drop(&mut self) {
+        PROBING.try_with(|probing| probing.set(self.was)).ok();
+    }
+}
+
+/// Puts in front of the panic hook, once, one that says nothing for a panic
+/// on a thread that is probing, and passes every other to the hook it found.
+fn silence_probes() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !probing_here() {
+                previous(info);
+            }
+        }));
+    });
+}
+
+/// Whether the text system can use `family` as a font: [`platform_has_family`]
+/// that says nothing when it panics. The panic hook prints a message and,
+/// with `RUST_BACKTRACE`, a backtrace even when `catch_unwind` takes the
+/// panic, and a family that doesn't load (an emoji font alone, say) is a
+/// refusal Brindle reports in a line of its own. Only the panics of the
+/// probing thread are silenced ([`silence_probes`]).
+fn can_load_family(text_system: &gpui::TextSystem, family: &str) -> bool {
+    silence_probes();
+    let _probing = Probing::start();
+    platform_has_family(text_system, family)
+}
+
 /// The terminal font in `family`: no ligatures, and the installed glyph
 /// fallbacks.
 fn terminal_font(family: String, installed: &[String]) -> Font {
@@ -513,37 +679,85 @@ pub fn first_installed(preferred: &[String], installed: &[String]) -> Option<Str
         .cloned()
 }
 
-/// The terminal font's family: the first installed of `preferred`
-/// (`[font]`'s list), else a common monospace family, else any installed
-/// family named "mono".
-fn resolve_family(preferred: &[String], installed: &[String]) -> String {
-    if let Some(found) = first_installed(preferred, installed) {
-        return found;
-    }
-    // Linux families, then Windows' (Cascadia Mono ships with Windows 11).
-    for fallback in ["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Cascadia Mono", "Consolas"] {
-        if installed.iter().any(|have| have == fallback) {
-            return fallback.into();
-        }
-    }
-    installed
-        .iter()
-        .find(|name| name.to_lowercase().contains("mono"))
-        .cloned()
-        .unwrap_or_else(|| "monospace".into())
+/// How a family's name reads, which orders the families that are tried
+/// when neither list has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    /// Monospace: "Fira Code", "Courier Prime".
+    Monospaced,
+    /// Anything else that reads as text.
+    Proportional,
+    /// Only emoji, symbols, or icons, which a person can't read text in.
+    Symbols,
 }
 
-/// The chrome's family: the first installed of `preferred` (`[ui_font]`'s
-/// list), else of [`BUILTIN_UI_FAMILIES`], else the platform's UI font.
-pub fn resolve_ui_family(preferred: &[String], installed: &[String]) -> String {
-    if let Some(found) = first_installed(preferred, installed) {
-        return found;
+impl Look {
+    fn of(name: &str) -> Self {
+        let lower = name.to_lowercase();
+        let says = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+        if says(&["emoji", "symbol", "icon", "dingbat", "wingding", "webding"]) {
+            Look::Symbols
+        } else if says(&["mono", "code", "courier", "consol", "fixed", "typewriter", "lilex"]) {
+            Look::Monospaced
+        } else {
+            Look::Proportional
+        }
     }
-    BUILTIN_UI_FAMILIES
-        .iter()
-        .find(|want| installed.iter().any(|have| have == *want))
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| SYSTEM_UI_FONT.into())
+}
+
+/// The installed families that read as `look`, in their order. Not GPUI's
+/// own names (`.ZedMono`) or Windows' vertical variants (`@MS Gothic`),
+/// which no list may offer.
+fn looking(installed: &[String], look: Look) -> impl Iterator<Item = &String> {
+    installed.iter().filter(move |name| offered(name) && Look::of(name) == look)
+}
+
+fn offered(name: &str) -> bool {
+    !name.trim().is_empty() && !name.starts_with('.') && !name.starts_with('@')
+}
+
+/// The first of `candidates` that `can_load` accepts, each tried once.
+fn first_loading<'a>(candidates: impl Iterator<Item = &'a String>, can_load: impl Fn(&str) -> bool) -> Option<String> {
+    let mut tried = std::collections::HashSet::new();
+    candidates.filter(|name| tried.insert(name.as_str())).find(|name| can_load(name)).cloned()
+}
+
+/// The families of `wanted` that are installed, matched case-insensitively,
+/// in their installed spelling.
+fn installed_of<'a>(wanted: impl Iterator<Item = &'a String> + 'a, installed: &'a [String]) -> impl Iterator<Item = &'a String> {
+    wanted.filter_map(|want| installed.iter().find(|have| have.eq_ignore_ascii_case(want)))
+}
+
+/// The terminal font's family: the first of these that is installed and
+/// that `can_load` accepts: `preferred` (`[font]`'s list), a common
+/// monospace family ([`TERMINAL_FALLBACKS`]), a family named "mono", another
+/// that reads as monospace, one of [`GPUI_FALLBACKS`], a proportional one,
+/// one of symbols. `None` when no installed family loads. Where the first candidate loads, it is
+/// the only one tried.
+fn resolve_family(preferred: &[String], installed: &[String], can_load: impl Fn(&str) -> bool) -> Option<String> {
+    let candidates = installed_of(preferred.iter(), installed)
+        .chain(TERMINAL_FALLBACKS.iter().filter_map(|want| installed.iter().find(|have| have.as_str() == *want)))
+        .chain(installed.iter().filter(|name| offered(name) && Look::of(name) != Look::Symbols && name.to_lowercase().contains("mono")))
+        .chain(looking(installed, Look::Monospaced))
+        .chain(GPUI_FALLBACKS.iter().filter_map(|want| installed.iter().find(|have| have.as_str() == *want)))
+        .chain(looking(installed, Look::Proportional))
+        .chain(looking(installed, Look::Symbols));
+    first_loading(candidates, can_load)
+}
+
+/// The chrome's family: the first of these that is installed and that
+/// `can_load` accepts: `preferred` (`[ui_font]`'s list), [`BUILTIN_UI_FAMILIES`],
+/// [`GPUI_FALLBACKS`], a proportional family, a monospace one, one of symbols. `None` when no
+/// installed family loads. Where the first candidate loads, it is the only
+/// one tried.
+pub fn resolve_ui_family(preferred: &[String], installed: &[String], can_load: impl Fn(&str) -> bool) -> Option<String> {
+    let candidates = installed_of(preferred.iter(), installed)
+        .chain(BUILTIN_UI_FAMILIES.iter().filter_map(|want| installed.iter().find(|have| have.as_str() == *want)))
+        .chain(GPUI_FALLBACKS.iter().filter_map(|want| installed.iter().find(|have| have.as_str() == *want)))
+        .chain(looking(installed, Look::Proportional))
+        .chain(looking(installed, Look::Monospaced))
+        .chain(looking(installed, Look::Symbols));
+    first_loading(candidates, can_load)
 }
 
 #[cfg(test)]
@@ -555,6 +769,11 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A text system that loads every family it is asked about.
+    fn loads(_: &str) -> bool {
+        true
     }
 
     /// The terminal font draws without ligatures, and falls back to the
@@ -591,10 +810,12 @@ mod tests {
         let has = |name: &str| ["Arial", "Segoe UI"].contains(&name);
         let installed = without_unverified(listed, has);
         assert_eq!(installed, names(&["Arial", "Consolas", "Segoe UI"]));
-        assert_eq!(resolve_ui_family(&[], &installed), "Segoe UI");
-        assert_eq!(resolve_ui_family(&names(&["Noto Sans", "Arial"]), &installed), "Arial");
-        // Nothing of the built-in list installed: the platform's UI font.
-        assert_eq!(resolve_ui_family(&[], &without_unverified(names(&["Cantarell", "Consolas"]), |_| false)), SYSTEM_UI_FONT);
+        assert_eq!(resolve_ui_family(&[], &installed, loads).as_deref(), Some("Segoe UI"));
+        assert_eq!(resolve_ui_family(&names(&["Noto Sans", "Arial"]), &installed, loads).as_deref(), Some("Arial"));
+        // Nothing installed at all: no family.
+        assert_eq!(resolve_ui_family(&[], &without_unverified(names(&["Cantarell"]), |_| false), loads), None);
+        // None of the built-in list: whatever else is installed.
+        assert_eq!(resolve_ui_family(&[], &without_unverified(names(&["Cantarell", "Consolas"]), |_| false), loads).as_deref(), Some("Consolas"));
     }
 
     /// A platform that can't say keeps the family listed, with its error.
@@ -674,32 +895,321 @@ mod tests {
     fn the_ui_family_is_the_first_installed_of_the_config_list() {
         let installed = names(&["Arial", "Inter", "Segoe UI", "Consolas"]);
         // Matched case-insensitively, in the installed spelling.
-        assert_eq!(resolve_ui_family(&names(&["Missing", "arial"]), &installed), "Arial");
-        assert_eq!(resolve_ui_family(&names(&["Segoe UI", "Arial"]), &installed), "Segoe UI");
+        assert_eq!(resolve_ui_family(&names(&["Missing", "arial"]), &installed, loads).as_deref(), Some("Arial"));
+        assert_eq!(resolve_ui_family(&names(&["Segoe UI", "Arial"]), &installed, loads).as_deref(), Some("Segoe UI"));
     }
 
     #[test]
     fn a_ui_list_with_nothing_installed_falls_back_to_the_builtin_list() {
         let installed = names(&["Arial", "Segoe UI"]);
-        assert_eq!(resolve_ui_family(&names(&["Nonexistent"]), &installed), "Segoe UI");
-        assert_eq!(resolve_ui_family(&names(&["Nonexistent"]), &names(&["Inter", "Segoe UI"])), "Inter");
+        assert_eq!(resolve_ui_family(&names(&["Nonexistent"]), &installed, loads).as_deref(), Some("Segoe UI"));
+        assert_eq!(resolve_ui_family(&names(&["Nonexistent"]), &names(&["Inter", "Segoe UI"]), loads).as_deref(), Some("Inter"));
     }
 
     #[test]
-    fn an_empty_ui_list_takes_the_builtin_list_then_the_system_font() {
-        assert_eq!(resolve_ui_family(&[], &names(&["Cantarell", "Segoe UI"])), "Cantarell");
-        assert_eq!(resolve_ui_family(&[], &names(&["Arial"])), SYSTEM_UI_FONT);
+    fn an_empty_ui_list_takes_the_builtin_list() {
+        assert_eq!(resolve_ui_family(&[], &names(&["Cantarell", "Segoe UI"]), loads).as_deref(), Some("Cantarell"));
+        assert_eq!(resolve_ui_family(&[], &names(&["Arial"]), loads).as_deref(), Some("Arial"), "no built-in family: a proportional one");
     }
 
     #[test]
     fn the_terminal_family_falls_back_as_before() {
         let installed = names(&["Cascadia Mono", "Consolas", "Arial"]);
-        assert_eq!(resolve_family(&names(&["consolas"]), &installed), "Consolas");
-        assert_eq!(resolve_family(&names(&["Nonexistent"]), &installed), "Cascadia Mono");
-        assert_eq!(resolve_family(&[], &names(&["Iosevka Mono"])), "Iosevka Mono");
-        assert_eq!(resolve_family(&[], &names(&["Arial"])), "monospace");
+        assert_eq!(resolve_family(&names(&["consolas"]), &installed, loads).as_deref(), Some("Consolas"));
+        assert_eq!(resolve_family(&names(&["Nonexistent"]), &installed, loads).as_deref(), Some("Cascadia Mono"));
+        assert_eq!(resolve_family(&[], &names(&["Iosevka Mono"]), loads).as_deref(), Some("Iosevka Mono"));
         assert_eq!(first_installed(&names(&["Nonexistent", "cascadia mono"]), &installed).as_deref(), Some("Cascadia Mono"));
         assert_eq!(first_installed(&names(&["Nonexistent"]), &installed), None);
+    }
+
+    /// The families of the investigation's machines (OpenSpec change
+    /// `start-with-few-fonts`): what each lone family, or none, gives the
+    /// chrome and the terminal, where `loads` says which can be loaded.
+    #[test]
+    fn a_few_fonts_still_give_both_families() {
+        let both = |installed: &[&str], can_load: &dyn Fn(&str) -> bool| {
+            let config = Config::default();
+            let installed = names(installed);
+            (resolve_ui_family(&config.ui_font.family, &installed, can_load), resolve_family(&config.font.family, &installed, can_load))
+        };
+        let some = |family: &str| Some(family.to_string());
+        // Nothing installed: nothing to use.
+        assert_eq!(both(&[], &loads), (None, None));
+        // A lone monospace family serves both.
+        assert_eq!(both(&["DejaVu Sans Mono"], &loads), (some("DejaVu Sans Mono"), some("DejaVu Sans Mono")));
+        assert_eq!(both(&["Ubuntu Mono"], &loads), (some("Ubuntu Mono"), some("Ubuntu Mono")));
+        // A lone proportional family serves both too, in the terminal the
+        // one that GPUI's `monospace` used to fall back to.
+        assert_eq!(both(&["Lato"], &loads), (some("Lato"), some("Lato")));
+        assert_eq!(both(&["Liberation Sans"], &loads), (some("Liberation Sans"), some("Liberation Sans")));
+        // The chrome takes a proportional family over a monospace one that
+        // sorts first, and the terminal the reverse.
+        assert_eq!(both(&["Fira Code", "Lato"], &loads), (some("Lato"), some("Fira Code")));
+        assert_eq!(both(&["Courier Prime", "Lato"], &loads), (some("Lato"), some("Courier Prime")));
+        // A family that can't be loaded is passed over, an emoji one too.
+        let no_emoji = |family: &str| family != "Noto Color Emoji";
+        assert_eq!(both(&["Noto Color Emoji"], &no_emoji), (None, None));
+        assert_eq!(both(&["Noto Color Emoji", "Lato"], &no_emoji), (some("Lato"), some("Lato")));
+        // Where only a symbol family loads, it still serves.
+        assert_eq!(both(&["Noto Color Emoji"], &loads), (some("Noto Color Emoji"), some("Noto Color Emoji")));
+        // But a symbol family comes after a family that reads as text.
+        assert_eq!(both(&["Noto Color Emoji", "Symbols Nerd Font Mono", "Zilla Slab"], &loads), (some("Zilla Slab"), some("Zilla Slab")));
+        // GPUI's own names and Windows' vertical variants are no candidates.
+        assert_eq!(both(&[".ZedMono", ".SystemUIFont", "@MS Gothic", " "], &loads), (None, None));
+    }
+
+    /// The probe's silence is a flag of the probing thread alone: set while
+    /// it probes, cleared after it, and cleared by a panic too, and never
+    /// seen by another thread, whose panics the hook passes on.
+    #[test]
+    fn only_the_probing_thread_is_silenced() {
+        assert!(!probing_here());
+        {
+            let _probing = Probing::start();
+            assert!(probing_here());
+            // Another thread, meanwhile, isn't probing.
+            assert!(!thread::spawn(probing_here).join().unwrap());
+            // A probe inside a probe leaves the outer one running.
+            drop(Probing::start());
+            assert!(probing_here());
+        }
+        assert!(!probing_here());
+        let panicked = std::panic::catch_unwind(|| {
+            let _probing = Probing::start();
+            std::panic::resume_unwind(Box::new("a probe's panic"));
+        });
+        assert!(panicked.is_err());
+        assert!(!probing_here(), "a panic clears it too");
+    }
+
+    /// Where nothing of the built-in list is installed, a machine that
+    /// worked before gets the family GPUI's own fallback stack gave
+    /// `.SystemUIFont` and `monospace` (Helvetica, Segoe UI, Ubuntu, Adwaita
+    /// Sans, Cantarell, Noto Sans, DejaVu Sans, Arial, in that order), not
+    /// the first family in the alphabet; a family that can't draw Latin text
+    /// (the probe refuses it: no glyph `m`) isn't one either way.
+    #[test]
+    fn gpuis_fallback_stack_comes_before_any_other_family() {
+        let installed = names(&["Abyssinica SIL", "Adwaita Sans", "Noto Sans Arabic"]);
+        let no_arabic = |family: &str| family != "Noto Sans Arabic";
+        assert_eq!(resolve_ui_family(&[], &installed, no_arabic).as_deref(), Some("Adwaita Sans"));
+        assert_eq!(resolve_family(&[], &installed, no_arabic).as_deref(), Some("Adwaita Sans"));
+        // The stack's order decides among its own families.
+        let installed = names(&["Arial", "Adwaita Sans", "Helvetica", "Zilla Slab"]);
+        assert_eq!(resolve_ui_family(&[], &installed, loads).as_deref(), Some("Helvetica"));
+        assert_eq!(resolve_ui_family(&[], &names(&["Arial", "Adwaita Sans", "Zilla Slab"]), loads).as_deref(), Some("Adwaita Sans"));
+        // The families GPUI's own names stand for come before the stack.
+        let installed = names(&["Adwaita Sans", "IBM Plex Sans", "Lilex"]);
+        assert_eq!(resolve_ui_family(&[], &installed, loads).as_deref(), Some("IBM Plex Sans"));
+        assert_eq!(resolve_family(&[], &installed, loads).as_deref(), Some("Lilex"));
+        // A monospace family still comes first in the terminal, and the
+        // chrome still prefers the stack to it.
+        let installed = names(&["Adwaita Sans", "Fira Code"]);
+        assert_eq!(resolve_family(&[], &installed, loads).as_deref(), Some("Fira Code"));
+        assert_eq!(resolve_ui_family(&[], &installed, loads).as_deref(), Some("Adwaita Sans"));
+    }
+
+    /// A configured family that can't be loaded gives way to the next,
+    /// then to the fallbacks.
+    #[test]
+    fn a_configured_family_that_cant_load_is_passed_over() {
+        let installed = names(&["Noto Color Emoji", "Cantarell", "DejaVu Sans Mono", "Fira Code"]);
+        let no_emoji = |family: &str| family != "Noto Color Emoji";
+        assert_eq!(resolve_ui_family(&names(&["Noto Color Emoji"]), &installed, no_emoji).as_deref(), Some("Cantarell"));
+        assert_eq!(resolve_family(&names(&["noto color emoji", "Fira Code"]), &installed, no_emoji).as_deref(), Some("Fira Code"));
+        assert_eq!(resolve_family(&names(&["Noto Color Emoji"]), &installed, no_emoji).as_deref(), Some("DejaVu Sans Mono"));
+    }
+
+    /// Where today's choice loads, it is made with one probe, so a machine
+    /// with the usual fonts pays for no more than the family it uses, and
+    /// gets the same two.
+    #[test]
+    fn the_usual_fonts_cost_one_probe_each_and_give_what_they_gave() {
+        use std::cell::RefCell;
+        let installed = names(&["Cantarell", "DejaVu Sans", "DejaVu Sans Mono", "Fira Code", "Liberation Mono", "Noto Sans"]);
+        let asked = RefCell::new(Vec::new());
+        let probe = |family: &str| {
+            asked.borrow_mut().push(family.to_string());
+            true
+        };
+        assert_eq!(resolve_family(&[], &installed, probe).as_deref(), Some("DejaVu Sans Mono"));
+        assert_eq!(asked.take(), ["DejaVu Sans Mono"]);
+        assert_eq!(resolve_ui_family(&[], &installed, probe).as_deref(), Some("Cantarell"));
+        assert_eq!(asked.take(), ["Cantarell"]);
+        assert_eq!(resolve_family(&names(&["fira code"]), &installed, probe).as_deref(), Some("Fira Code"));
+        assert_eq!(asked.take(), ["Fira Code"]);
+        // A family named "mono" still wins over another monospace one.
+        let installed = names(&["Courier Prime", "JetBrains Mono", "Lato"]);
+        assert_eq!(resolve_family(&[], &installed, loads).as_deref(), Some("JetBrains Mono"));
+        // Each family is tried once, though several lists name it.
+        let installed = names(&["DejaVu Sans", "DejaVu Sans Mono"]);
+        let never = |family: &str| {
+            asked.borrow_mut().push(family.to_string());
+            false
+        };
+        assert_eq!(resolve_family(&[], &installed, never), None);
+        assert_eq!(asked.take(), ["DejaVu Sans Mono", "DejaVu Sans"]);
+    }
+
+    /// No installed family that loads is a refusal with the one line, and
+    /// the fonts a machine has are enough to start.
+    #[test]
+    fn settings_start_with_one_usable_font_and_are_refused_with_none() {
+        let try_new = |installed: &[&str], can_load: &dyn Fn(&str) -> bool| {
+            Settings::try_new(Config::default(), ConfigReport::default(), names(installed), can_load, Settings::unused_config_path())
+        };
+        let settings = try_new(&["DejaVu Sans Mono"], &loads).unwrap();
+        assert_eq!((settings.font().family.as_ref(), settings.ui_font_family().as_ref()), ("DejaVu Sans Mono", "DejaVu Sans Mono"));
+        assert_eq!(try_new(&[], &loads).err(), Some(NoUsableFonts));
+        assert_eq!(try_new(&["Noto Color Emoji"], &|_| false).err(), Some(NoUsableFonts));
+
+        let line = NoUsableFonts.to_string();
+        assert!(!line.contains('\n'), "{line}");
+        for package in ["fonts-dejavu-core", "dejavu-sans-fonts", "ttf-dejavu"] {
+            assert!(line.contains(package), "{package} in {line}");
+        }
+    }
+
+    /// A previewed family that can't be loaded is resolved as a config
+    /// naming it would be, to the next family that loads, instead of
+    /// naming a family GPUI would panic on.
+    #[test]
+    fn a_previewed_family_that_cant_load_gives_way_to_one_that_does() {
+        let installed = ["DejaVu Sans Mono", "Lato", "Noto Color Emoji"];
+        let mut settings =
+            Settings::new(Config::default(), ConfigReport::default(), names(&installed), Settings::unused_config_path());
+        let (font, ui) = (settings.font(), settings.ui_font_family());
+        let no_emoji = |family: &str| family != "Noto Color Emoji";
+        settings.set_font_preview(
+            Some(FontPreview {
+                terminal_family: Some(FamilyChoice::Family("Noto Color Emoji".into())),
+                ui_family: Some(FamilyChoice::Family("Noto Color Emoji".into())),
+                ..Default::default()
+            }),
+            no_emoji,
+        );
+        // The preview is there, and the fonts in it are the ones the
+        // config's own resolution gives.
+        assert!(settings.font_preview().is_some());
+        assert_eq!(settings.ui_font_family(), ui);
+        assert_eq!(settings.font().family.as_ref(), "DejaVu Sans Mono", "the next family that loads");
+        assert_eq!(settings.font().fallbacks, font.fallbacks);
+        settings.set_font_preview(
+            Some(FontPreview { ui_family: Some(FamilyChoice::Family("Lato".into())), ..Default::default() }),
+            no_emoji,
+        );
+        assert_eq!(settings.ui_font_family().as_ref(), "Lato");
+    }
+
+    /// The shape of GPUI's Linux text system, which a test gives a set of
+    /// families: a name is matched only against them, with no generic names
+    /// and no `.SystemUIFont`, and a family that `cant_be_primary` lists
+    /// (an emoji font, which has no `m`) is installed but fails to load.
+    #[cfg(not(windows))]
+    struct FewFonts {
+        installed: Vec<&'static str>,
+        cant_be_primary: Vec<&'static str>,
+    }
+
+    #[cfg(not(windows))]
+    impl gpui::PlatformTextSystem for FewFonts {
+        fn add_fonts(&self, _: Vec<std::borrow::Cow<'static, [u8]>>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn all_font_names(&self) -> Vec<String> {
+            self.installed.iter().map(|family| family.to_string()).collect()
+        }
+        fn font_id(&self, font: &Font) -> anyhow::Result<gpui::FontId> {
+            let family = font.family.as_ref();
+            match self.installed.iter().position(|have| *have == family) {
+                Some(index) if !self.cant_be_primary.contains(&family) => Ok(gpui::FontId(index)),
+                Some(_) => anyhow::bail!("{family} has no glyph for m"),
+                None => anyhow::bail!("no family named {family}"),
+            }
+        }
+        fn font_metrics(&self, _: gpui::FontId) -> gpui::FontMetrics {
+            unreachable!("a family is resolved, never measured")
+        }
+        fn typographic_bounds(&self, _: gpui::FontId, _: gpui::GlyphId) -> anyhow::Result<gpui::Bounds<f32>> {
+            unreachable!("a family is resolved, never measured")
+        }
+        fn advance(&self, _: gpui::FontId, _: gpui::GlyphId) -> anyhow::Result<gpui::Size<f32>> {
+            unreachable!("a family is resolved, never measured")
+        }
+        fn glyph_for_char(&self, _: gpui::FontId, _: char) -> Option<gpui::GlyphId> {
+            unreachable!("a family is resolved, never measured")
+        }
+        fn glyph_raster_bounds(&self, _: &gpui::RenderGlyphParams) -> anyhow::Result<gpui::Bounds<gpui::DevicePixels>> {
+            unreachable!("a family is resolved, never drawn")
+        }
+        fn rasterize_glyph(
+            &self,
+            _: &gpui::RenderGlyphParams,
+            _: gpui::Bounds<gpui::DevicePixels>,
+        ) -> anyhow::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+            unreachable!("a family is resolved, never drawn")
+        }
+        fn layout_line(&self, _: &str, _: Pixels, _: &[gpui::FontRun]) -> gpui::LineLayout {
+            unreachable!("a family is resolved, never laid out")
+        }
+        fn recommended_rendering_mode(&self, _: gpui::FontId, _: Pixels) -> gpui::TextRenderingMode {
+            gpui::TextRenderingMode::PlatformDefault
+        }
+    }
+
+    /// With each set of few fonts of the investigation behind a real GPUI
+    /// `TextSystem`, the families Brindle picks resolve to themselves, and
+    /// GPUI's `resolve_font` doesn't panic, where the families it used to
+    /// pick (`.SystemUIFont`, `monospace`) do. With no family that loads, no
+    /// start is made.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_families_picked_from_few_fonts_resolve_where_the_old_ones_panicked() {
+        let machines: [(&[&'static str], &[&'static str]); 6] = [
+            (&["DejaVu Sans Mono"], &[]),
+            (&["Lato"], &[]),
+            (&["Liberation Sans"], &[]),
+            (&["Ubuntu Mono"], &[]),
+            (&["Noto Color Emoji", "Lato"], &["Noto Color Emoji"]),
+            (&["Liberation Mono", "Liberation Sans"], &[]),
+        ];
+        for (installed, cant_be_primary) in machines {
+            let fake = FewFonts { installed: installed.to_vec(), cant_be_primary: cant_be_primary.to_vec() };
+            let text_system = gpui::TextSystem::new(std::sync::Arc::new(fake));
+            let probe = |family: &str| platform_has_family(&text_system, family);
+            let settings = Settings::try_new(
+                Config::default(),
+                ConfigReport::default(),
+                text_system.all_font_names(),
+                probe,
+                Settings::unused_config_path(),
+            )
+            .unwrap_or_else(|why| panic!("{installed:?}: {why}"));
+            for font in [settings.font(), gpui::font(settings.ui_font_family())] {
+                let id = text_system.resolve_font(&font);
+                let resolved = text_system.get_font_for_id(id).map(|font| font.family);
+                assert_eq!(resolved, Some(font.family.clone()), "{installed:?}: {:?} resolved to another family", font.family);
+            }
+            if installed.len() == 1 {
+                // The old last resorts name families GPUI can't load, and
+                // its fallback stack has none of these either.
+                for old in [".SystemUIFont", "monospace"] {
+                    let resolve = std::panic::AssertUnwindSafe(|| text_system.resolve_font(&gpui::font(old)));
+                    assert!(std::panic::catch_unwind(resolve).is_err(), "{installed:?}: {old} resolved");
+                }
+            }
+        }
+
+        let none = FewFonts { installed: vec!["Noto Color Emoji"], cant_be_primary: vec!["Noto Color Emoji"] };
+        let text_system = gpui::TextSystem::new(std::sync::Arc::new(none));
+        let refused = Settings::try_new(
+            Config::default(),
+            ConfigReport::default(),
+            text_system.all_font_names(),
+            |family| platform_has_family(&text_system, family),
+            Settings::unused_config_path(),
+        );
+        assert_eq!(refused.err(), Some(NoUsableFonts));
     }
 
     /// Runs `check` inside a GPUI app that opens no window and needs no
@@ -740,7 +1250,7 @@ mod tests {
         in_headless_app(|cx| {
             let config = Config::default();
             let config_theme = config.theme(None);
-            cx.set_global(Settings::from_platform(config, ConfigReport::default(), Settings::unused_config_path(), cx));
+            cx.set_global(Settings::from_platform(config, ConfigReport::default(), Settings::unused_config_path(), cx).unwrap());
 
             Settings::apply_ui_theme(cx);
             let before = cx.ui_theme();
@@ -775,13 +1285,16 @@ mod tests {
         in_headless_app(|cx| {
             let settings = |toml: &str, cx: &App| {
                 let config = Config::parse(toml).expect("the test config").config;
-                Settings::from_platform(config, ConfigReport::default(), Settings::unused_config_path(), cx)
+                Settings::from_platform(config, ConfigReport::default(), Settings::unused_config_path(), cx).unwrap()
             };
             let installed = installed_families(cx);
             let default = settings("", cx);
             let (builtin, terminal) = (default.ui_font_family().to_string(), default.font().family.to_string());
             let first_builtin = BUILTIN_UI_FAMILIES.iter().find(|family| installed.iter().any(|have| have == *family));
-            assert_eq!(builtin, first_builtin.map_or(SYSTEM_UI_FONT, |family| *family), "no [ui_font]; installed {installed:?}");
+            match first_builtin {
+                Some(family) => assert_eq!(builtin, *family, "no [ui_font]; installed {installed:?}"),
+                None => assert!(installed.contains(&builtin), "no built-in family: an installed one, not {builtin:?}; installed {installed:?}"),
+            }
             if cfg!(windows) {
                 assert!(builtin.starts_with("Segoe UI"), "no [ui_font] on Windows: {builtin:?}");
             }
@@ -827,7 +1340,7 @@ mod tests {
             size: Some(20.0),
             line_height: Some(1.5),
             ui_family: Some(FamilyChoice::Family("Arial".into())),
-        }));
+        }), loads);
         assert_eq!(settings.font().family.as_ref(), "Consolas");
         assert_eq!(settings.font_size(None), px(20.0));
         assert_eq!(settings.font_size(Some(11.0)), px(11.0));
@@ -836,22 +1349,22 @@ mod tests {
         assert!(settings.font_preview().is_some());
 
         // Only what the preview changes is overridden.
-        settings.set_font_preview(Some(FontPreview { size: Some(18.0), ..Default::default() }));
+        settings.set_font_preview(Some(FontPreview { size: Some(18.0), ..Default::default() }), loads);
         assert_eq!(settings.font(), font);
         assert_eq!(settings.ui_font_family(), ui);
         assert_eq!(settings.line_height(), 1.25);
         settings.set_font_preview(Some(FontPreview {
             ui_family: Some(FamilyChoice::Default),
             ..Default::default()
-        }));
+        }), loads);
         assert_eq!(settings.ui_font_family().as_ref(), "Segoe UI");
 
-        settings.set_font_preview(None);
+        settings.set_font_preview(None, loads);
         assert_eq!(settings.font(), font);
         assert_eq!(settings.font_size(None), px(14.0));
         assert_eq!(settings.ui_font_family(), ui);
         // A preview that changes nothing is none.
-        settings.set_font_preview(Some(FontPreview::default()));
+        settings.set_font_preview(Some(FontPreview::default()), loads);
         assert!(settings.font_preview().is_none());
     }
 

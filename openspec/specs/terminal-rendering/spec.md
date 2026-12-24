@@ -80,11 +80,19 @@ Text that an input method is still composing SHALL be drawn at the cursor with a
 - **THEN** the in-progress text appears underlined at the cursor until it is committed
 
 ### Requirement: Font selection
-The terminal font SHALL be the first installed family from `font.family`. If none is installed, a common monospace font SHALL be used. Missing glyphs SHALL fall back to symbol, emoji and CJK fonts. Ligatures SHALL be disabled.
+The terminal font SHALL be the first installed family from `font.family` that loads. If none is, a common monospace family SHALL be used, else another installed monospace family, else a proportional one, whichever loads. Missing glyphs SHALL fall back to symbol, emoji and CJK fonts. Ligatures SHALL be disabled.
 
 #### Scenario: Preferred font missing
 - **WHEN** `font.family = ["Nonexistent", "DejaVu Sans Mono"]`
 - **THEN** text is drawn in DejaVu Sans Mono
+
+#### Scenario: No monospace family installed
+- **WHEN** the only installed family is Liberation Sans
+- **THEN** terminals are drawn in Liberation Sans, and Brindle doesn't panic
+
+#### Scenario: A monospace family of an unusual name
+- **WHEN** the installed families are Lato and Fira Code, and `font.family` is empty
+- **THEN** terminals are drawn in Fira Code
 
 ### Requirement: Font zoom
 The user SHALL be able to increase, decrease and reset the font size across all tabs (ctrl-=, ctrl--, ctrl-0). The grid SHALL re-fit to the new cell size.

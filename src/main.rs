@@ -1389,6 +1389,17 @@ fn usage_error(message: &str) -> ! {
     std::process::exit(2);
 }
 
+/// Ends a launch that can't go on, with `why` on standard error (and in a
+/// message box on Windows, for a launch with no console) and exit status 1.
+/// For a refusal that isn't about the command line, which [`usage_error`]
+/// answers with the usage and status 2.
+fn refuse_launch(why: &str) -> ! {
+    console_output();
+    eprintln!("brindle: {why}");
+    show_unprinted(&format!("brindle: {why}"));
+    std::process::exit(1);
+}
+
 /// Called before printing on a path that exits right after. On Windows,
 /// where Brindle is a GUI program with no console of its own, it attaches
 /// to the console Brindle was started from. A GUI session never attaches
@@ -1654,7 +1665,7 @@ fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String
     let opener = settings.link_opener().clone();
     let folder_opener = settings.folder_opener().clone();
     let sessions_dir = settings.sessions_dir().cloned();
-    let mut settings = Settings::from_platform(config, report, path, cx)
+    let mut settings = Settings::reloaded(config, report, path, settings, cx)
         .with_notices(notices)
         .with_link_opener(opener)
         .with_folder_opener(folder_opener)
@@ -2533,7 +2544,15 @@ fn main() {
         // when it started.
         let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let origin: gpui::SharedString = layout::origin_id(std::process::id(), since_epoch).into();
-        let settings = Settings::from_platform(config, report, config_path, cx)
+        // The first thing the app does, so a machine with no usable font
+        // ends the launch before a window opens or a terminal server
+        // starts: the fonts can only be asked of GPUI's text system, which
+        // exists only here.
+        let settings = match Settings::from_platform(config, report, config_path, cx) {
+            Ok(settings) => settings,
+            Err(why) => refuse_launch(&why.to_string()),
+        };
+        let settings = settings
             .with_notices(notices)
             .with_link_opener(link_opener)
             .with_folder_opener(folder_opener)

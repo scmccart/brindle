@@ -213,6 +213,9 @@ pub struct Run<'a> {
     expect_exit: bool,
     /// A timeline call kills Brindle, so it prints no dump.
     expect_killed: bool,
+    /// Brindle refuses to start, with exit status 1 and no dump
+    /// ([`Run::expect_refused`]).
+    expect_refused: bool,
     /// A pointer step may press nothing (`--- pointer-step missed`):
     /// without it, a miss fails the run ([`Run::expect_miss`]).
     expect_miss: bool,
@@ -373,6 +376,7 @@ impl<'a> Run<'a> {
             extra_config: String::new(),
             expect_exit: false,
             expect_killed: false,
+            expect_refused: false,
             expect_miss: false,
             steps: Vec::new(),
             env: Vec::new(),
@@ -631,6 +635,14 @@ impl<'a> Run<'a> {
     /// fails if Brindle exits successfully instead. The dump is empty.
     pub fn expect_killed(mut self) -> Self {
         self.expect_killed = true;
+        self
+    }
+
+    /// Expects Brindle to refuse the launch: it exits with status 1 before
+    /// it opens a window, so the run's dump is empty, and its reason is in
+    /// the run's log. The run fails if Brindle starts instead.
+    pub fn expect_refused(mut self) -> Self {
+        self.expect_refused = true;
         self
     }
 
@@ -961,6 +973,15 @@ impl<'a> Run<'a> {
         }
         if let Some(why) = pointer_miss_failure(&dump, self.expect_miss, self.label) {
             return Err(why);
+        }
+        if self.expect_refused {
+            ensure!(status.code() == Some(1), "Brindle exited with {status}, not status 1; see {}.log", self.label);
+            ensure!(
+                dump.tabs.is_empty() && dump.size.is_none(),
+                "Brindle printed a dump though it refused to start; see {}.dump",
+                self.label
+            );
+            return Ok(Output { dump, image });
         }
         if self.expect_killed {
             ensure!(!status.success(), "Brindle exited by itself ({status}); see {}.log", self.label);
