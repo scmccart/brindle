@@ -303,6 +303,8 @@ pub struct MessageScroller {
     /// Held from following its end by its owner, during a drag
     /// ([`MessageScroller::hold_follow`]).
     held: bool,
+    /// How many times it was scrolled ([`MessageScroller::scrolls`]).
+    scrolls: u64,
 }
 
 /// The scroller's node: a log, named by its owner (`Conversation`), its
@@ -326,6 +328,7 @@ impl MessageScroller {
             let follow = Follow::after_scroll(event.is_scrolled);
             scroller
                 .update(cx, |this, cx| {
+                    this.scrolls += 1;
                     // Held, the view keeps its place even at the end.
                     let follow = if this.held { Follow::Away } else { follow };
                     if this.follow != follow {
@@ -352,6 +355,7 @@ impl MessageScroller {
             end_target: None,
             name: None,
             held: false,
+            scrolls: 0,
         }
     }
 
@@ -588,6 +592,13 @@ impl MessageScroller {
 
     /// Scrolls to the end and follows it.
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        self.scrolls += 1;
+        self.follow_end(cx);
+    }
+
+    /// Follows the end, as [`Self::scroll_to_end`] and a frame that shows
+    /// the end again do.
+    fn follow_end(&mut self, cx: &mut Context<Self>) {
         self.state.scroll_to(ListOffset { item_ix: self.state.item_count(), offset_in_item: px(0.) });
         self.follow = Follow::AtEnd;
         self.anchor = None;
@@ -626,6 +637,7 @@ impl MessageScroller {
                     self.state.scroll_to(ListOffset { item_ix: ix, offset_in_item: viewport.top() - bounds.top() });
                 }
                 self.state.scroll_by(px(distance));
+                self.scrolls += 1;
                 self.follow = Follow::Away;
                 cx.notify();
             }
@@ -660,6 +672,7 @@ impl MessageScroller {
             return;
         }
         self.state.scroll_by(delta);
+        self.scrolls += 1;
         self.follow = Follow::Away;
         self.anchor = None;
         self.revealing = None;
@@ -686,6 +699,13 @@ impl MessageScroller {
     /// Whether the owner holds the scroller from following its end.
     pub fn follow_held(&self) -> bool {
         self.held
+    }
+
+    /// How many times the wheel, the bar, the scroll button or the owner
+    /// scrolled the view. Items that change under it, or an end it follows,
+    /// count nothing, so an owner can tell the two kinds of move apart.
+    pub fn scrolls(&self) -> u64 {
+        self.scrolls
     }
 
     /// Scrolls the least distance that shows the owner's item `ix` whole,
@@ -733,6 +753,7 @@ impl MessageScroller {
                 self.revealing = below.then_some(list_ix);
             }
         }
+        self.scrolls += 1;
         self.follow = Follow::Away;
         self.anchor = None;
         cx.notify();
@@ -755,6 +776,8 @@ impl MessageScroller {
             self.state.scroll_to(ListOffset { item_ix: list_ix, offset_in_item: viewport.top() - bounds.top() });
             self.state.scroll_by(px(-up));
         }
+        // The rest of the same reveal.
+        self.scrolls += 1;
         // A frame tells the owner what is in view now.
         cx.notify();
     }
@@ -867,7 +890,7 @@ impl Render for MessageScroller {
                             }
                         }
                         if !held && follow.after_draw(last_bottom, f32::from(bounds.bottom())) != follow {
-                            after_draw.update(cx, |this, cx| this.scroll_to_end(cx)).ok();
+                            after_draw.update(cx, |this, cx| this.follow_end(cx)).ok();
                         } else if let Some(ix) = revealing {
                             let finish = after_draw.clone();
                             cx.defer(move |cx| {
@@ -929,6 +952,7 @@ impl MessageScroller {
             ScrollBarEvent::DragEnded => self.state.scrollbar_drag_ended(),
             ScrollBarEvent::DraggedTo { offset } => {
                 self.state.set_offset_from_scrollbar(gpui::point(px(0.), px(-offset)));
+                self.scrolls += 1;
                 let most = f32::from(self.state.max_offset_for_scrollbar().y);
                 self.follow = if offset >= most - 0.5 { Follow::AtEnd } else { Follow::Away };
                 self.anchor = None;
@@ -1070,6 +1094,52 @@ mod tests {
         let last = item_bounds(&scroller, 19, cx).expect("the last item in view");
         assert_eq!((f32::from(last.bottom()), f32::from(last.size.height)), (300., 250.));
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
+    }
+
+    /// The spec's "Told apart from items changing": the wheel, a page key,
+    /// the owner's scroll and the way back to the end each count; an item
+    /// that grows, comes, or goes, at the end or away from it, doesn't.
+    #[test]
+    fn only_a_scroll_counts_as_one() {
+        let heights = Rc::new(RefCell::new(vec![50.; 20]));
+        let (scroller, cx) = host(heights.clone());
+        let scrolls = |cx: &mut VisualTestContext| scroller.read_with(cx, |s, _| s.scrolls());
+        let change = |cx: &mut VisualTestContext| {
+            heights.borrow_mut()[19] += 20.;
+            heights.borrow_mut().push(50.);
+            let count = heights.borrow().len();
+            cx.update(|_, cx| scroller.update(cx, |s, cx| s.splice(19..count - 1, count - 19, cx)));
+            cx.run_until_parked();
+            heights.borrow_mut().pop();
+            cx.update(|_, cx| scroller.update(cx, |s, cx| s.splice(count - 1..count, 0, cx)));
+            cx.run_until_parked();
+        };
+        change(cx);
+        assert_eq!(scrolls(cx), 0, "at the end");
+        cx.simulate_event(ScrollEvent {
+            position: point(px(100.), px(100.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        let mut last = scrolls(cx);
+        assert!(last > 0, "the wheel");
+        change(cx);
+        assert_eq!(scrolls(cx), last, "away from it");
+        let owner: [fn(&mut MessageScroller, &mut Context<MessageScroller>); 4] = [
+            |s, cx| s.scroll_page(PageDirection::Up, cx),
+            |s, cx| s.scroll_by(px(-20.), cx),
+            |s, cx| s.reveal(0, cx),
+            |s, cx| s.scroll_to_end(cx),
+        ];
+        for scroll in owner {
+            cx.update(|_, cx| scroller.update(cx, scroll));
+            cx.run_until_parked();
+            assert!(scrolls(cx) > last);
+            last = scrolls(cx);
+        }
     }
 
     /// The spec's "Dragged away from the end" (OpenSpec change

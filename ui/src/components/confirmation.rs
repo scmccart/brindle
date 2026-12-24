@@ -23,7 +23,11 @@
 //!
 //! A double click asks once: the second click of a run asks nothing, since
 //! an answered request may leave the list and bring another one's button
-//! under the pointer (OpenSpec change `agents-breadcrumb-menus`).
+//! under the pointer (OpenSpec change `agents-breadcrumb-menus`). Slower
+//! clicks are the owner's to judge, from where each frame put the buttons
+//! ([`Confirmation::on_placed`]): a press it holds back
+//! ([`Confirmation::holds_back`]) goes nowhere (OpenSpec change
+//! `agents-moved-request-guard`).
 //!
 //! An action may be disabled (drawn muted, no stop, asking nothing). The
 //! described, stacked actions the login row used are gone: the login is a
@@ -31,9 +35,10 @@
 
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div,
+    AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, canvas, div,
 };
 
 use crate::a11y::{Role, Semantic as _, Semantics};
@@ -174,11 +179,16 @@ pub struct Confirmation {
     actions: Vec<ConfirmationAction>,
     on_action: Option<OnAction>,
     hit_targets: Option<KeyNamer>,
+    on_placed: Option<OnPlaced>,
+    holds_back: Option<HoldsBack>,
     children: Vec<AnyElement>,
 }
 
 /// How an owner names the buttons it keyed, as hit targets.
 type KeyNamer = Rc<dyn Fn(&ItemKey) -> SharedString + 'static>;
+
+type OnPlaced = Rc<dyn Fn(&ItemKey, Bounds<Pixels>) + 'static>;
+type HoldsBack = Rc<dyn Fn(Point<Pixels>, &App) -> bool + 'static>;
 
 impl Confirmation {
     /// `id` is unique among the confirmations of one list.
@@ -194,8 +204,28 @@ impl Confirmation {
             actions: Vec::new(),
             on_action: None,
             hit_targets: None,
+            on_placed: None,
+            holds_back: None,
             children: Vec::new(),
         }
+    }
+
+    /// Tells the owner where each frame paints each action's button, while
+    /// it is requested, in window coordinates and unclipped. Nothing drawn
+    /// changes.
+    pub fn on_placed(mut self, on_placed: impl Fn(&ItemKey, Bounds<Pixels>) + 'static) -> Self {
+        self.on_placed = Some(Rc::new(on_placed));
+        self
+    }
+
+    /// Asks the owner, as the primary button goes down on an action,
+    /// whether to hold the press back (a request that has only just come
+    /// under the pointer). One held back goes nowhere: it asks for nothing,
+    /// and nothing takes focus from it. Enter, space, and assistive
+    /// technology are never held back.
+    pub fn holds_back(mut self, holds_back: impl Fn(Point<Pixels>, &App) -> bool + 'static) -> Self {
+        self.holds_back = Some(Rc::new(holds_back));
+        self
     }
 
     /// Records each action's button, while it is requested, as a hit
@@ -285,9 +315,15 @@ impl RenderOnce for Confirmation {
         }
         let on_action = self.on_action;
         let hit_targets = self.hit_targets;
+        let (on_placed, holds_back) = (self.on_placed, self.holds_back);
         let buttons = self.actions.into_iter().enumerate().map(|(ix, action)| {
             let id = ElementId::NamedInteger("confirmation-action".into(), ix as u64);
             let name = hit_targets.as_ref().map(|name| name(&action.key));
+            let placed = on_placed.clone().map(|on_placed| {
+                let key = action.key.clone();
+                canvas(|_, _, _| (), move |bounds, _, _, _| on_placed(&key, bounds)).absolute().top_0().left_0().size_full()
+            });
+            let holds_back = holds_back.clone();
             let mut button =
                 Button::new(id, action.label).variant(action.variant).size(ButtonSize::Sm).disabled(action.disabled);
             if let Some(handle) = action.focus.as_ref().filter(|_| !action.disabled) {
@@ -304,7 +340,24 @@ impl RenderOnce for Confirmation {
             div()
                 .debug_selector(move || format!("confirmation-action-{ix}"))
                 .min_w_0()
-                .child(div().debug_selector(move || format!("confirmation-button-{ix}")).child(button).maybe_hit_target(name))
+                .child(
+                    div()
+                        .debug_selector(move || format!("confirmation-button-{ix}"))
+                        .relative()
+                        // Ahead of the button's own handlers, and of every
+                        // one around it but another capturing one.
+                        .when_some(holds_back, |button, holds_back| {
+                            button.capture_any_mouse_down(move |event, window, cx| {
+                                if event.button == MouseButton::Left && holds_back(event.position, cx) {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                }
+                            })
+                        })
+                        .child(button)
+                        .children(placed)
+                        .maybe_hit_target(name),
+                )
         });
         let icon = confirmation_icon(&frame, self.icon);
         let color = frame.warning.then_some(t.destructive);
@@ -534,6 +587,69 @@ mod tests {
             cx.simulate_keystrokes(key);
             assert_eq!(asked.borrow().len(), want, "{key}");
         }
+    }
+
+    type Places = Vec<(ItemKey, Bounds<Pixels>)>;
+
+    /// An owner that holds presses back: the last places it was told, what
+    /// it was asked for, and whether it holds.
+    struct Guarded {
+        allow: FocusHandle,
+        holds: Rc<std::cell::Cell<bool>>,
+        placed: Rc<RefCell<Places>>,
+        asked: Rc<RefCell<Vec<ItemKey>>>,
+        around: Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Render for Guarded {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (holds, placed, asked, around) = (self.holds.clone(), self.placed.clone(), self.asked.clone(), self.around.clone());
+            placed.borrow_mut().clear();
+            div().w(px(400.)).on_any_mouse_down(move |_, _, _| around.set(around.get() + 1)).child(
+                Confirmation::new("permission", "Run?", ConfirmationState::Requested)
+                    .action(ConfirmationAction::new("Reject").key("reject"))
+                    .action(ConfirmationAction::new("Allow once").key("allow").focus(&self.allow))
+                    .on_placed(move |key, bounds| placed.borrow_mut().push((key.clone(), bounds)))
+                    .holds_back(move |_, _| holds.get())
+                    .on_action(move |key, _, _| asked.borrow_mut().push(key.clone())),
+            )
+        }
+    }
+
+    /// The spec's "Held back": the press asks for nothing, focuses nothing,
+    /// and reaches nothing around it; enter asks all the same, and so does
+    /// the next press the owner lets through. The owner knows each button's
+    /// place by its key.
+    #[test]
+    fn a_press_its_owner_holds_back_goes_nowhere() {
+        let mut app = test_support::app();
+        let holds = Rc::new(std::cell::Cell::new(true));
+        let holding = holds.clone();
+        let (host, cx) = app.add_window_view(move |_, cx| Guarded {
+            allow: cx.focus_handle(),
+            holds: holding,
+            placed: Rc::default(),
+            asked: Rc::default(),
+            around: Rc::default(),
+        });
+        cx.run_until_parked();
+        let (allow, placed, asked, around) =
+            host.read_with(cx, |host, _| (host.allow.clone(), host.placed.clone(), host.asked.clone(), host.around.clone()));
+        let button = cx.debug_bounds("confirmation-button-1").expect("Allow once shows");
+        let keys: Vec<ItemKey> = placed.borrow().iter().map(|(key, _)| key.clone()).collect();
+        assert_eq!(keys, [ItemKey::from("reject"), ItemKey::from("allow")]);
+        assert_eq!(placed.borrow()[1].1, button);
+
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        assert!(asked.borrow().is_empty());
+        assert_eq!((around.get(), cx.update(|window, cx| window.focused(cx))), (0, None));
+        cx.update(|window, cx| allow.focus(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(asked.borrow().len(), 1, "a key is never held back");
+        holds.set(false);
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        assert_eq!(asked.borrow().len(), 2);
     }
 
     /// A press by key, or by assistive technology (which a control answers

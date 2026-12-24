@@ -11,7 +11,7 @@ use crate::agent::transcript::{
     ToolStatus,
 };
 
-fn child(thread: u32, call: Option<u64>, state: ChildState) -> Event {
+pub(super) fn child(thread: u32, call: Option<u64>, state: ChildState) -> Event {
     Event::Child {
         child: Child {
             thread: ThreadId(thread),
@@ -474,7 +474,7 @@ fn a_subagents_table_copies_its_own_table() {
 
 /// A subagent's pending request: its title names the subagent, and the
 /// request asks for one allow button (`agents-breadcrumb-menus`).
-fn ask_event(thread: u32, entry: u64, title: &str) -> Event {
+pub(super) fn ask_event(thread: u32, entry: u64, title: &str) -> Event {
     use crate::agent::transcript::Ask;
     Event::Asked(Box::new(Ask {
         thread: ThreadId(thread),
@@ -518,6 +518,7 @@ fn a_subagents_request_is_answered_from_the_main_conversation() {
     assert_eq!(stops.get(at + 1), Some(&allow), "its buttons in order: {stops:?}");
 
     f.calls();
+    f.rest();
     f.press("ask:1:3:allow-once");
     assert_eq!(f.calls(), [Call::AnswerIn(1, 3, Some("allow-once".into()))], "naming its thread, to the conversation that asked");
     f.feed(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(3) }]);
@@ -539,6 +540,7 @@ fn two_requests_keep_their_own_buttons_and_focus_goes_home() {
     f.focus(&first);
     assert_eq!(f.focused(), Some(first.clone()));
     f.calls();
+    f.rest();
     f.press("ask:2:3:allow-once");
     assert_eq!(f.calls(), [Call::AnswerIn(2, 3, Some("allow-once".into()))], "the second's own");
     // The press focused the second's button; it goes with its request, and
@@ -755,6 +757,7 @@ fn an_answer_to_a_request_that_is_gone_is_refused() {
     f.feed(&[ask_event(1, 3, "npm test")]);
     f.cx.run_until_parked();
     f.calls();
+    f.rest();
     f.press("ask:1:3:allow-once");
     assert_eq!(f.calls(), [Call::AnswerIn(1, 3, Some("allow-once".into()))]);
     f.feed(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(3) }]);
@@ -782,8 +785,9 @@ fn enter_on_a_subagents_request_button_answers_it() {
 }
 
 /// Asks `titles[n]` of subagents 1, 2, …, all with entry 3, in a window of
-/// `size`, after a conversation of `lines` messages.
-fn asking(size: (f32, f32), lines: u64, titles: &[&str]) -> Fixture {
+/// `size`, after a conversation of `lines` messages, long enough ago that a
+/// press counts.
+pub(super) fn asking(size: (f32, f32), lines: u64, titles: &[&str]) -> Fixture {
     let mut f = Fixture::new();
     f.cx.simulate_resize(gpui::size(px(size.0), px(size.1)));
     let mut events = vec![ready(), added(1, user("go"))];
@@ -793,6 +797,7 @@ fn asking(size: (f32, f32), lines: u64, titles: &[&str]) -> Fixture {
     events.extend(threads.zip(titles).map(|(thread, title)| ask_event(thread, 3, title)));
     f.feed(&events);
     f.cx.run_until_parked();
+    f.rest();
     f.calls();
     f
 }

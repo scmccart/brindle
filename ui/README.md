@@ -452,7 +452,9 @@ rule, not a convenience.
     past the view's edge (from `viewport()`, where the last frame drew the
     view), and `hold_follow(bool)` keeps the view in place
     while a drag is held, even at the end, showing no scroll button; let
-    go at the end, it follows again (`agents-chat-selection`). A top row (an agent zone's "Earlier
+    go at the end, it follows again (`agents-chat-selection`). `scrolls()`
+    counts the scrolls, by the person or the owner, and no move that items
+    changing make (`agents-moved-request-guard`). A top row (an agent zone's "Earlier
     messages") is the owner's to render (`with_top_row(render_top)`) and to
     show (`show_top_row(bool)`, `refresh_top_row()` after it changes): it is
     the list's first item, which the owner's indices don't count, so a page
@@ -644,7 +646,12 @@ rule, not a convenience.
     A double click asks once, where shadcn's button would run its handler
     twice: the first click may take the request out of the owner's list and
     bring another one's button under the pointer
-    (`agents-breadcrumb-menus`).
+    (`agents-breadcrumb-menus`). For slower clicks, `.on_placed(|key,
+    bounds| …)` tells the owner where each frame paints each button, and
+    `.holds_back(|point, cx| …)` asks it, as the primary button goes down
+    on one, whether the press goes nowhere: it asks for nothing, takes no
+    focus, and reaches nothing around it. Nothing drawn changes, and keys
+    and assistive technology always ask (`agents-moved-request-guard`).
   - `RadioGroup` (`components/radio_group.rs`, shadcn's Radio Group): a
     column of `RadioItem { key, label, description, disabled }` rows, each
     a round `size-4` radio (a `primary` dot when chosen) beside its label
