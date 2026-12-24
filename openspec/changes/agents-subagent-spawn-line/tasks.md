@@ -39,7 +39,7 @@ The repository isn't rustfmt-formatted: never run `cargo fmt`. No `_ =>` arm on 
 ## 5. Integration
 
 - [ ] 5.1 Hand the real-agent check to the brindle-windows session: a Claude Explore subagent (B3's prompt), two in parallel (B5's), a forked skill through the Skill tool (B6's), a Codex subagent (B11's, its placeholder task shown), and a SendMessage resume (task 0.1's prompt), each showing one live line that opens its conversation and the resume a `Messaged` line in place of the SendMessage call's row, with one subagent in the menu; two SendMessage messages to one subagent in a turn, each its own Messaged line; a `session/load` of the first, showing its line at the spawn's place; and a `session/load` of the SendMessage conversation, capturing what the replay sends for the resume (no load of a resume has been captured yet), and whether it replays a resume's `subagent_spawned` under the base's real id or a `BASE:generation:N` id (as 2.1 stands, a muted replay naming a generation of a live child is refused as unreadable and its replayed traffic reaches that child's log; if a real load does this, check `muted_replay()` before `child_of` in `update()` for ids not held exactly); record the results under design.md decision 9.
-- [ ] 5.2 Run `cargo test --workspace`, `cargo test -p brindle --test architecture`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `openspec validate agents-subagent-spawn-line --strict`; verify all pass.
+- [x] 5.2 Run `cargo test --workspace`, `cargo test -p brindle --test architecture`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `openspec validate agents-subagent-spawn-line --strict`; verify all pass.
 
 ## Workflow follow-up
 
