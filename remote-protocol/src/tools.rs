@@ -289,6 +289,35 @@ pub enum FileAnswer {
     /// The path itself holds a hidden or a control character, so it wasn't
     /// looked at. It says nothing of whether the file is there.
     Hidden,
+    /// It is shown, but as a link and not as the picture it is (OpenSpec
+    /// change `agents-sent-files`, decision 6): it is over 50 MiB.
+    LinkTooLarge,
+    /// As a link, since it is over 50 megapixels.
+    LinkPixels,
+    /// As a link, since its header doesn't say its dimensions.
+    LinkNoSize,
+    /// As a link, since the copies already kept leave no room for it.
+    LinkNoRoom,
+    /// As a link, since copying it took too long.
+    LinkTooSlow,
+    /// As a link, since it couldn't be copied.
+    LinkFailed,
+}
+
+impl FileAnswer {
+    /// Whether the user sees the file, as a picture or a link.
+    pub fn is_shown(self) -> bool {
+        match self {
+            Self::Shown
+            | Self::LinkTooLarge
+            | Self::LinkPixels
+            | Self::LinkNoSize
+            | Self::LinkNoRoom
+            | Self::LinkTooSlow
+            | Self::LinkFailed => true,
+            Self::NotFound | Self::Network | Self::TooSlow | Self::Hidden => false,
+        }
+    }
 }
 
 /// `TOOL_SENT`: what became of each file of a `TOOL_SEND`, in its order.

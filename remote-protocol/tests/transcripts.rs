@@ -530,7 +530,7 @@ forms!(relay_form, RELAY_FORMS, relay::RelayMessage, "relay::RelayMessage::":
 forms!(tool_to_core_form, TOOL_TO_CORE_FORMS, tools::ToolToCore, "tools::ToolToCore::": Hello, Send);
 forms!(core_to_tool_form, CORE_TO_TOOL_FORMS, tools::CoreToTool, "tools::CoreToTool::": Welcome, Sent, Error);
 forms!(file_answer_form, FILE_ANSWER_FORMS, tools::FileAnswer, "tools::FileAnswer::":
-    Shown, NotFound, Network, TooSlow, Hidden);
+    Shown, NotFound, Network, TooSlow, Hidden, LinkTooLarge, LinkPixels, LinkNoSize, LinkNoRoom, LinkTooSlow, LinkFailed);
 forms!(policy_form, POLICY_FORMS, Policy, "client::Policy::": Kill, Detach);
 forms!(kill_target_form, KILL_TARGET_FORMS, KillTarget, "client::KillTarget::": Session, All);
 forms!(previous_form, PREVIOUS_FORMS, Previous, "holder::Previous::": None, Handover, Crash);
@@ -2281,6 +2281,26 @@ fn tool_transcripts() -> Vec<Transcript> {
                 welcome(),
                 send(9, &["/p/a\u{200b}.png"], None),
                 sent(&[tools::FileAnswer::Hidden]),
+            ],
+        },
+        // `agents-sent-files`, its design decision 6.
+        Transcript {
+            name: "tools-send-links",
+            protocol: Protocol::Tool,
+            about: "A call for seven images, of which one is shown as a picture and the others as links, each for a reason of its own.",
+            steps: vec![
+                hello(token('a')),
+                welcome(),
+                send(10, &["/p/a.png", "/p/b.png", "/p/c.png", "/p/d.png", "/p/e.png", "/p/f.png", "/p/g.png"], None),
+                sent(&[
+                    tools::FileAnswer::Shown,
+                    tools::FileAnswer::LinkTooLarge,
+                    tools::FileAnswer::LinkPixels,
+                    tools::FileAnswer::LinkNoSize,
+                    tools::FileAnswer::LinkNoRoom,
+                    tools::FileAnswer::LinkTooSlow,
+                    tools::FileAnswer::LinkFailed,
+                ]),
             ],
         },
         Transcript {
