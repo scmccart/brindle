@@ -416,7 +416,8 @@ rule, not a convenience.
   accepted: that text goes, what was typed around it stays with the cursor,
   selection, and composition on it, and an edit inside it keeps it all.
   `hand_over_rest()` hands over what is outside that text (`rest()`) behind
-  it, for the next `take_handed`;
+  it, for the next `take_handed`, and `last_handed_is_whole()` says whether
+  the text handed over last is still unedited;
   `put_before` puts text in front the same way. `copy_passes_when_empty()`
   passes a copy key with nothing selected on to the contexts around it
   (the prompt input sets it, so an agent zone's `Copy` copies the

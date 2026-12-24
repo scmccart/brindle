@@ -399,6 +399,12 @@ impl TextArea {
         self.state.rest()
     }
 
+    /// Whether no edit went inside the text handed on last
+    /// ([`EditState::last_handed_is_whole`]).
+    pub fn last_handed_is_whole(&self) -> bool {
+        self.state.last_handed_is_whole()
+    }
+
     /// Takes the first text handed over out, as the person goes on typing:
     /// what they typed around it stays, with the cursor, the selection and a
     /// composition on it. All of it stays when they edited that text since.

@@ -511,6 +511,11 @@ impl EditState {
         (text, self.tokens().filter(|(at, _)| outside(at)).map(|(_, token)| token.id).collect())
     }
 
+    /// Whether the text handed on last is as it was: no edit went inside it.
+    pub fn last_handed_is_whole(&self) -> bool {
+        self.handed.back().is_some_and(Option::is_some)
+    }
+
     /// Where the first text handed on is, in order.
     fn first_handed(&self) -> &[Range<usize>] {
         self.handed.front().and_then(Option::as_deref).unwrap_or_default()
@@ -2285,8 +2290,19 @@ mod tests {
             s
         };
         let mut s = handed();
+        s.insert(" four");
+        s.replace(0..0, "é");
+        assert!(s.last_handed_is_whole(), "typed around it");
+        for edit in [6..7, 6..6, 4..10] {
+            let mut s = handed();
+            s.replace(edit.clone(), "X");
+            assert!(!s.last_handed_is_whole(), "{edit:?}");
+        }
+
+        let mut s = handed();
         s.replace(1..1, "X");
         assert_eq!(s.rest().0, "tXwo three", "the first is the person's");
+        assert!(s.last_handed_is_whole());
         assert!(!s.take_handed());
         assert!(s.take_handed());
         assert_eq!(s.text(), "tXwo");
