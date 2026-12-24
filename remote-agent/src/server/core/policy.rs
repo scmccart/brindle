@@ -3598,6 +3598,7 @@ mod tests {
                 ToCore::AgentReadAttachment(client::AgentReadAttachment {
                     req: 5,
                     session: 9,
+                    store: client::KeptStore::Sent,
                     id: 1,
                     offset: 0,
                 }),

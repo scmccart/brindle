@@ -18,7 +18,9 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
+/// The FNV-1a hash of `bytes`: the same in every build, so it can be kept
+/// on disk.
+pub fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in bytes {
         hash ^= u64::from(byte);

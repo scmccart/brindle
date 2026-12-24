@@ -12,10 +12,14 @@
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
-use brindle_remote_protocol::tools::{FileAnswer, ToolToken};
-use brindle_transcript::{Entry, EntryId, Event, SentFile, SentFiles, Thread, sent_caption};
+use std::collections::BTreeSet;
 
-use super::{AgentSession, Moment, Step};
+use brindle_remote_protocol::tools::{FileAnswer, ToolToken};
+use brindle_transcript::{
+    Entry, EntryId, Event, SentFile, SentFiles, SentId, StoreName, Thread, Transcript, sent_caption,
+};
+
+use super::{AgentSession, Moment, Step, attach};
 
 /// A call of the tool whose files were looked at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,13 +60,89 @@ pub struct EntryLooked {
     pub files: Vec<SentFile>,
 }
 
+/// The store of the files the agent sent (OpenSpec change
+/// `agents-sent-files`, decision 2): a directory beside the attachment
+/// store's, for the session's life. The agent is told of that one and never
+/// of this, whose files its own rules may deny it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentStore {
+    pub name: StoreName,
+    /// The next copy's number, never used again in the session.
+    pub next: u64,
+}
+
+impl SentStore {
+    /// A new session's.
+    pub fn new(name: StoreName) -> Self {
+        Self { name, next: 1 }
+    }
+
+    /// Takes the numbers of a send of `files` files: the first of them. A
+    /// later send's are higher, so the numbers say which send is older.
+    pub fn take(&mut self, files: usize) -> SentId {
+        let first = SentId(self.next.max(1));
+        self.next = first.0.saturating_add(files as u64);
+        first
+    }
+}
+
 impl AgentSession {
+    /// Where the copies of the files its agent sent are kept, once it has a
+    /// place for them.
+    pub fn sent_store(&self) -> Option<&SentStore> {
+        self.sent_store.as_ref()
+    }
+
+    /// The same, for the core's shell to set when it has none, and to take
+    /// numbers from.
+    pub fn sent_store_mut(&mut self) -> &mut Option<SentStore> {
+        &mut self.sent_store
+    }
+
+    /// The file that keeps copy `id`; none without an absolute directory.
+    pub fn sent_file(&self, id: SentId) -> Option<String> {
+        let store = &self.store;
+        let dir = attach::join(&store.root, self.sent_store.as_ref()?.name.as_str(), store.windows);
+        attach::absolute(&store.root, store.windows).then(|| attach::join(&dir, &id.to_string(), store.windows))
+    }
+
+    /// Every copy that an entry of the session's conversations names: what
+    /// its store keeps, and all that a client may read of it.
+    pub fn sent_named(&self) -> BTreeSet<SentId> {
+        let own = self.sent_store.as_ref().map(|store| &store.name);
+        self.logs()
+            .flat_map(|(_, log)| log.entries())
+            .filter_map(|(_, entry)| match entry {
+                Entry::Sent { files: SentFiles::Looked { files }, .. } => Some(files),
+                Entry::Sent { files: SentFiles::Looking { .. }, .. }
+                | Entry::User { .. }
+                | Entry::Agent { .. }
+                | Entry::Thought { .. }
+                | Entry::Relayed { .. }
+                | Entry::Tool { .. }
+                | Entry::Permission { .. }
+                | Entry::Question { .. }
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. } => None,
+            })
+            .flatten()
+            .filter_map(SentFile::kept)
+            .filter(|(store, _)| Some(*store) == own)
+            .map(|(_, id)| id)
+            .collect()
+    }
+
+    /// The main conversation's log and each subagent's.
+    fn logs(&self) -> impl Iterator<Item = (Thread, &Transcript)> {
+        std::iter::once((Thread::Main, &self.transcript))
+            .chain(self.children.all().map(|held| (Thread::Child(held.thread), &held.log.transcript)))
+    }
+
     /// Every entry of the session's conversations whose files are still to
     /// be looked at: what a core that adopted it starts again.
     pub fn to_look_at(&self) -> Vec<ToLookAt> {
-        let logs = std::iter::once((Thread::Main, &self.transcript))
-            .chain(self.children.all().map(|held| (Thread::Child(held.thread), &held.log.transcript)));
-        logs.flat_map(|(thread, log)| {
+        self.logs().flat_map(|(thread, log)| {
             log.entries().filter_map(move |(entry, held)| match held {
                 Entry::Sent { files: SentFiles::Looking { files }, .. } => {
                     Some(ToLookAt { thread, entry, paths: files.iter().map(|file| file.path.clone()).collect() })
@@ -152,7 +232,7 @@ impl Step<'_> {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::json;
-    use brindle_transcript::{MAX_SENT_CAPTION, NotShown, Original, SentPath, SentState, ThreadId};
+    use brindle_transcript::{MAX_SENT_CAPTION, NotShown, Original, SentCopy, SentPath, SentState, ThreadId};
 
     use super::super::harness::*;
     use super::super::tools_server::{ToolServer, ToolSupply};
@@ -185,7 +265,7 @@ mod tests {
 
     fn there(path: &str) -> (SentFile, FileAnswer) {
         let original = Original { path: Some(path.into()), bytes: 9, modified: None };
-        (SentFile::new(SentPath::new(path), SentState::There { original }), FileAnswer::Shown)
+        (SentFile::new(SentPath::new(path), SentState::There { original, copy: Default::default() }), FileAnswer::Shown)
     }
 
     fn gone(path: &str) -> (SentFile, FileAnswer) {
@@ -259,6 +339,96 @@ mod tests {
         assert_eq!(out.tool, Some(ToolAnswer::Told(vec![FileAnswer::NotFound; 2])));
         assert!(out.events.is_empty());
         assert_eq!(agent.entries(), before);
+    }
+
+    fn store() -> SentStore {
+        SentStore::new(StoreName::new("20261223-00ab34cd56ef7890").unwrap())
+    }
+
+    /// `path` there, its copy in `store` under the next number.
+    fn kept(store: &mut SentStore, path: &str) -> (SentFile, FileAnswer) {
+        let original = Original { path: None, bytes: 9, modified: None };
+        let copy = SentCopy::Kept { store: store.name.clone(), id: store.take(1), picture: None };
+        (SentFile::new(SentPath::new(path), SentState::There { original, copy }), FileAnswer::Shown)
+    }
+
+    fn named(agent: &Agent) -> Vec<u64> {
+        agent.s.sent_named().into_iter().map(|id| id.0).collect()
+    }
+
+    /// `agents-sent-files`, decisions 2 and 5: what the entries of a
+    /// session name is what it keeps, and all that is read of it: in either
+    /// log, across an adoption, and in its own store alone. A clear drops it
+    /// all and keeps the store and its numbers.
+    #[test]
+    fn a_sessions_entries_name_the_copies_it_keeps() {
+        let mut agent = ready();
+        assert_eq!((named(&agent), agent.s.sent_file(SentId(1))), (vec![], None));
+        let mut store = store();
+        assert_eq!((store.take(3), store.take(1), store.next), (SentId(1), SentId(4), 5));
+        agent.s.store.root = "/c/attachments".into();
+        agent.turn("go");
+        let child = spawn_child(&mut agent, "c1");
+        send(&mut agent, 1, 1, vec![kept(&mut store, "/p/a.png"), there("/p/b.png"), kept(&mut store, "/p/c.png")]);
+        agent.feed(&mcp_call("c1", "t1", SERVER, TOOL, "in_progress"));
+        send(&mut agent, 1, 2, vec![kept(&mut store, "/p/d.png")]);
+        assert_eq!(sent_by(&agent, Thread::Child(child)), [["d.png"]]);
+        // Another store's, as a log that was copied here might name.
+        let mut other = SentStore::new(StoreName::new("20261222-00ab34cd56ef7890").unwrap());
+        send(&mut agent, 1, 3, vec![kept(&mut other, "/p/e.png")]);
+        // The state says a number that is in use: it isn't used again.
+        agent.s.sent_store = Some(SentStore { next: 6, ..store.clone() });
+        assert_eq!(named(&agent), [5, 6, 7]);
+        agent.s = agent.round_trip();
+        assert_eq!((named(&agent), agent.s.sent_store()), (vec![5, 6, 7], Some(&store)));
+        assert_eq!(agent.s.sent_file(SentId(5)).as_deref(), Some("/c/attachments/20261223-00ab34cd56ef7890/5"));
+        for relative in ["", "att"] {
+            agent.s.store.root = relative.into();
+            assert_eq!(agent.s.sent_file(SentId(5)), None, "{relative:?}");
+        }
+
+        agent.s.tool_supply = Some(supply(2));
+        agent.cmd(Command::Clear);
+        let id = agent.last("session/cancel")["id"].as_u64();
+        assert_eq!(id, None, "its turn is cancelled first");
+        let prompt = agent.last("session/prompt")["id"].as_u64().expect("an id");
+        agent.feed(&result(prompt, json!({"stopReason": "cancelled"})));
+        let id = agent.last("session/new")["id"].as_u64().expect("an id");
+        agent.feed(&result(id, json!({"sessionId": "s2"})));
+        assert_eq!((named(&agent), agent.s.sent_store()), (vec![], Some(&store)));
+    }
+
+    /// `agents-sent-files`, decision 2: the agent is told where its prompts'
+    /// attachments are, and never of the store of what it sent.
+    #[test]
+    fn no_request_names_the_store_of_sent_files() {
+        let mut agent = Agent::new();
+        agent.s.set_tools(true);
+        agent.s.tool_supply = Some(supply(1));
+        agent.s.store = super::super::Store {
+            root: "/c/attachments".into(),
+            name: "20261223-0000000000000001".into(),
+            next: 1,
+            keep_days: 14,
+            home: None,
+            windows: false,
+        };
+        let mut store = store();
+        agent.s.sent_store = Some(store.clone());
+        agent.spawned();
+        let takes = json!({"loadSession": true, "sessionCapabilities": {"additionalDirectories": {}, "resume": {}}});
+        agent.feed(&initialized_as(CLAUDE, 1, takes));
+        assert_eq!(
+            agent.last("session/new")["params"]["additionalDirectories"],
+            json!(["/c/attachments/20261223-0000000000000001"])
+        );
+        agent.feed(&result(2, json!({"sessionId": "s1"})));
+        send(&mut agent, 1, 1, vec![kept(&mut store, "/p/a.png")]);
+        agent.turn("and now?");
+        assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "and now?");
+        for message in &agent.sent {
+            assert!(!message.to_string().contains(store.name.as_str()), "{message}");
+        }
     }
 
     /// Decision 5: the tool process sends a call again when its answer was

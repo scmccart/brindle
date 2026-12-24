@@ -91,6 +91,7 @@ pub mod form;
 mod list_pages;
 mod output;
 mod page;
+mod picture;
 mod quota;
 mod sent;
 
@@ -134,9 +135,10 @@ pub use fold::{Activity, FoldError, Folded, chunks, escaped_len};
 pub use list_pages::{LIST_PAGE_ROOM, command_pages, option_pages, pages_len};
 pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};
+pub use picture::{MAX_PICTURE_PIXELS, PICTURE_HEAD, Picture, image_size};
 pub use sent::{
-    MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, NotShown, Original, SentFile, SentFiles, SentPath, SentState,
-    path_refusal, plain_path, sent_caption,
+    MAX_SENT_BYTES, MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, NotKept, NotShown, Original, SentCopy, SentFile,
+    SentFiles, SentId, SentPath, SentState, StoreName, path_refusal, plain_path, sent_caption,
 };
 
 /// An entry the log keeps, with its measure: its encoded length and

@@ -36,6 +36,11 @@ pub enum ZoneSheet {
     /// (OpenSpec change `agents-air-background-work`, decision 10): a task
     /// with one opens that call's [`ZoneSheet::Tool`] in its conversation.
     Task { id: String },
+    /// The image view, on picture `index` of the sent-files entry `entry`
+    /// (OpenSpec change `agents-sent-files`, decision 7). It is drawn over
+    /// the zone and not as a sheet, and it is one of these so that never
+    /// both are open.
+    Image { entry: EntryId, index: usize },
 }
 
 impl ZoneSheet {
@@ -44,6 +49,7 @@ impl ZoneSheet {
         match self {
             Self::Closed | Self::Task { .. } => None,
             Self::Attachment { entry, .. }
+            | Self::Image { entry, .. }
             | Self::Tool { entry }
             | Self::Relayed { entry }
             | Self::Message { entry }
@@ -129,7 +135,8 @@ pub fn step(entries: &[(EntryId, Entry)], open: &ZoneSheet, direction: Direction
         | ZoneSheet::Message { .. }
         | ZoneSheet::Commentary { .. }
         | ZoneSheet::Compaction { .. }
-        | ZoneSheet::Task { .. } => {
+        | ZoneSheet::Task { .. }
+        | ZoneSheet::Image { .. } => {
             return match direction {
                 Direction::Previous => calls.last().copied(),
                 Direction::Next => None,
@@ -300,6 +307,20 @@ mod tests {
         let open = ZoneSheet::Message { entry: EntryId(1) };
         assert_eq!(open.entry(), Some(EntryId(1)));
         assert_eq!(kept(&open, |id| id == EntryId(1)), open);
+        assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
+        let entries = entries();
+        assert_eq!(step(&entries, &open, Direction::Previous), Some(EntryId(6)), "as closed");
+        assert_eq!(step(&entries, &open, Direction::Next), None);
+    }
+
+    /// `agents-sent-files` 3.3: the image view is one of the zone's sheets,
+    /// so that one opens in place of the other; it closes when its entry
+    /// leaves, and steps as closed.
+    #[test]
+    fn the_image_view_closes_when_its_entry_leaves() {
+        let open = ZoneSheet::Image { entry: EntryId(5), index: 1 };
+        assert_eq!(open.entry(), Some(EntryId(5)));
+        assert_eq!(kept(&open, |id| id == EntryId(5)), open);
         assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
         let entries = entries();
         assert_eq!(step(&entries, &open, Direction::Previous), Some(EntryId(6)), "as closed");

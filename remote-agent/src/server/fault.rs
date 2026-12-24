@@ -53,7 +53,8 @@ pub const SHARE_PANIC: &str = "BRINDLE_TEST_SHARE_PANIC";
 /// change `agents-mcp-server`): it names a file, and `hold_at_gate` in
 /// `core/sent_files.rs` keeps a thread that looks at a path in the folder
 /// `<that file>.held` from going on until the file exists, as a file server
-/// that is gone would. Like `SEARCH_GATE` it injects no panic, and exists
+/// that is gone would, and one that copies a file in `<that file>.copying`
+/// after its first piece (`agents-sent-files`). Like `SEARCH_GATE` it injects no panic, and exists
 /// only in debug builds.
 pub const LOOK_GATE: &str = "BRINDLE_TEST_LOOK_GATE";
 

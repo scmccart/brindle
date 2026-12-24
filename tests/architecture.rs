@@ -1510,6 +1510,7 @@ const PURE_MODULES: &[&str] = &[
     "transcript/src/cut.rs",
     "transcript/src/form.rs",
     "transcript/src/list_pages.rs",
+    "transcript/src/picture.rs",
     "transcript/src/sent.rs",
     "src/notify/kitty.rs",
     "src/grid_size.rs",
@@ -1566,6 +1567,8 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/model/recovery.rs",
     "src/agent/model/sheet.rs",
     "src/agent/model/sent.rs",
+    "src/agent/model/pictures.rs",
+    "src/agent/model/downloads.rs",
     "src/agent/model/choosing.rs",
     "src/agent/model/paging.rs",
     "src/agent/model/attention.rs",
@@ -1636,6 +1639,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/pty/stat.rs",
     "remote-agent/src/server/core/policy.rs",
     "remote-agent/src/server/core/attachments.rs",
+    "remote-agent/src/server/core/copies.rs",
     "remote-agent/src/server/core/files.rs",
     "remote-agent/src/server/core/ignore.rs",
     "remote-agent/src/server/core/dirs.rs",
@@ -1945,6 +1949,8 @@ const SEAMS: &[&str] = &[
     "src/desktop.rs",
     // opening links
     "src/links.rs",
+    // downloads of the files an agent sent
+    "src/downloads.rs",
     // small Windows helpers
     "src/win.rs",
     // the secret store, and workstation-lock events
@@ -3622,6 +3628,7 @@ const APP_BANDS: &[(&str, usize)] = &[
     ("notify", 6),
     ("zone_feed", 6),
     ("links", 6),
+    ("downloads", 6),
     ("session_env", 6),
     ("grid_size", 6),
     ("tab_note", 6),

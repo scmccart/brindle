@@ -11,6 +11,7 @@ use crate::agent::tool;
 use crate::agent::transcript::{Entry, EntryId};
 
 use super::blocks::buttons;
+use crate::agent::model::pictures::shots;
 
 /// A pending permission request: its buttons' option ids, in the order
 /// they are drawn (reject kinds first), and the tool entry it shows (the
@@ -47,6 +48,55 @@ pub(in crate::agent::model) struct Facts {
     /// decision 9): the card stands in for that call, whose line isn't
     /// drawn while the question waits.
     pub questions: BTreeMap<EntryId, Option<EntryId>>,
+    /// The sends that hold pictures, and how many each (OpenSpec change
+    /// `agents-sent-files`, decision 7): what the image view moves through.
+    pub pictures: Pictures,
+}
+
+/// The sends with pictures, in id order. A conversation may have any number,
+/// and the view's place among them is asked while it streams, so what changed
+/// is told without counting them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::agent::model) struct Pictures {
+    by_entry: BTreeMap<EntryId, usize>,
+    all: usize,
+}
+
+impl Pictures {
+    fn set(&mut self, id: EntryId, count: usize) {
+        self.all += count;
+        self.all -= match count {
+            0 => self.by_entry.remove(&id),
+            _ => self.by_entry.insert(id, count),
+        }
+        .unwrap_or_default();
+    }
+
+    /// How many there are, and how many are before entry `id`'s.
+    pub fn place(&self, id: EntryId) -> (usize, usize) {
+        (self.all, self.by_entry.range(..id).map(|(_, count)| count).sum())
+    }
+
+    /// The nearest entry before `id` that has one.
+    pub fn before(&self, id: EntryId) -> Option<EntryId> {
+        self.by_entry.range(..id).next_back().map(|(id, _)| *id)
+    }
+
+    /// The nearest entry after `id` that has one.
+    pub fn after(&self, id: EntryId) -> Option<EntryId> {
+        self.by_entry.range(id..).map(|(id, _)| *id).find(|own| *own > id)
+    }
+
+    /// The newest entry that has one.
+    pub fn newest(&self) -> Option<EntryId> {
+        self.by_entry.keys().next_back().copied()
+    }
+
+    /// Another value once a picture came or went, at either end or in a send
+    /// that was still being looked at.
+    pub fn mark(&self) -> (usize, Option<EntryId>, Option<EntryId>) {
+        (self.all, self.by_entry.keys().next().copied(), self.newest())
+    }
 }
 
 impl Facts {
@@ -80,13 +130,13 @@ impl Facts {
                 self.failures.insert(id);
             }
             Entry::Question { outcome: None, .. } => self.added_question(id, entry),
+            Entry::Sent { files, .. } => self.pictures.set(id, shots(files).count()),
             Entry::Question { outcome: Some(_), .. }
             | Entry::Agent { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Notice { .. }
-            | Entry::Compaction { .. }
-            | Entry::Sent { .. } => {}
+            | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
     }
@@ -119,13 +169,15 @@ impl Facts {
                     self.added_question(id, entry);
                 }
             }
+            // Its files were looked at.
+            Entry::Sent { files, .. } => self.pictures.set(id, shots(files).count()),
             Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_)
             | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
@@ -175,6 +227,9 @@ impl Facts {
         self.newest_tool.retain(|_, id| *id > through);
         self.unfinished.retain(|id| *id > through);
         self.failures.retain(|id| *id > through);
+        while let Some(first) = self.pictures.mark().1.filter(|first| *first <= through) {
+            self.pictures.set(first, 0);
+        }
         let gone: Vec<EntryId> = self.pending.range(..=through).map(|(id, _)| *id).collect();
         for id in gone {
             if let Some(tool) = self.pending.remove(&id).and_then(|pending| pending.tool) {

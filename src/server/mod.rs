@@ -117,6 +117,13 @@ impl AgentLink {
         self.0.read_attachment(id, offset)
     }
 
+    /// Reads a piece of the server's copy `id` of a file the agent sent from
+    /// `offset`: as [`AgentLink::read_attachment`], but never on the next
+    /// link.
+    pub fn read_sent(&self, id: u64, offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.read_sent(id, offset)
+    }
+
     /// Searches the session's directory for files matching `query`
     /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`), as
     /// [`AgentLink::prompt`]: the files come as `AgentEvent::Files` in
@@ -379,6 +386,10 @@ impl AgentLink {
     }
 
     pub fn read_attachment(&self, _id: u64, _offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn read_sent(&self, _id: u64, _offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 

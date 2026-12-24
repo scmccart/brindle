@@ -36,7 +36,8 @@ use crate::acp::limits::ANCHORS_LIMIT;
 use crate::acp::reduce::{Anchors, REWOUND, UsageFacts, anchor_bound, anchor_weight};
 use crate::acp::reduce::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Starts, Told, ToolStart, Tools};
 use crate::acp::reduce::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
-use brindle_transcript::{MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, SentPath, Thread};
+use crate::acp::reduce::SentStore;
+use brindle_transcript::{MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, SentId, SentPath, StoreName, Thread};
 use crate::acp::air::{AgentAir, GoalControl};
 use brindle_transcript::GoalAction;
 use crate::usage::{MAX_TEXT, Origin, RunId};
@@ -401,6 +402,11 @@ pub(super) fn write_state(
     // text alone.
     if session.store != Store::default() {
         state.value("store", &store_value(&session.store))?;
+    }
+    // The store of the files the agent sent (OpenSpec change
+    // `agents-sent-files`, decision 2), whole in every record as well.
+    if let Some(SentStore { name, next }) = &session.sent_store {
+        state.value("sent_store", &json!({"name": name.as_str(), "next": next}))?;
     }
     if session.prompts != PromptSupport::default() || session.directories {
         state.value(
@@ -1341,6 +1347,10 @@ pub(super) fn restore(
         None => Store::default(),
         Some(store) => restore_store(store).ok_or(Unreadable::Field { name: "store" })?,
     };
+    let sent_store = match state.get("sent_store") {
+        None => None,
+        Some(store) => Some(restore_sent_store(store).ok_or(Unreadable::Field { name: "sent_store" })?),
+    };
     let (prompts, directories) = match state.get("prompts") {
         None => (PromptSupport::default(), false),
         Some(prompts) => {
@@ -1535,6 +1545,7 @@ pub(super) fn restore(
         keys,
         modes,
         store,
+        sent_store,
         prompts,
         directories,
         closes,
@@ -1573,6 +1584,13 @@ pub(super) fn restore(
         own_calls,
         tool_supply: None,
     };
+    // A copy the log names keeps its number, whatever `next` says: used
+    // again, it would show another file under an old name.
+    let mut session = session;
+    let named = session.sent_named().last().copied();
+    if let (Some(store), Some(SentId(last))) = (&mut session.sent_store, named) {
+        store.next = store.next.max(last.saturating_add(1));
+    }
     Ok(Restored { session, cut })
 }
 
@@ -1926,6 +1944,13 @@ fn restore_store(value: &Value) -> Option<Store> {
         home,
         windows: value.get("windows")?.as_bool()?,
     })
+}
+
+/// A `sent_store` object read back; `None` when a field is missing, of the
+/// wrong type, or no store's name.
+fn restore_sent_store(value: &Value) -> Option<SentStore> {
+    let name = StoreName::new(value.get("name")?.as_str()?)?;
+    Some(SentStore { name, next: value.get("next")?.as_u64()? })
 }
 
 /// An open output: its entry and item, and its plain-text filter.

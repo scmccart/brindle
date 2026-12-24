@@ -28,6 +28,9 @@ actions!(
         // Overlays. `Dismiss` asks the view of the layer with focus to
         // close; it closes only when it agrees (by emitting `DismissEvent`).
         Dismiss,
+        // The image view (G45): the previous and next image.
+        ImagePrevious,
+        ImageNext,
         // Focus scopes: Tab and shift-Tab among a view's listed stops.
         FocusNext,
         FocusPrev,
@@ -137,6 +140,13 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         // A sheet, drawn in its owner's tree rather than a layer, takes
         // escape itself: nearer the focus than the owner's own escape.
         KeyBinding::new("escape", Dismiss, Some(crate::components::SHEET_CONTEXT)),
+        // The image view is drawn in its owner's tree too, and moves on the
+        // arrows and on `<` and `>`.
+        KeyBinding::new("escape", Dismiss, Some(crate::components::IMAGE_VIEW_CONTEXT)),
+        KeyBinding::new("left", ImagePrevious, Some(crate::components::IMAGE_VIEW_CONTEXT)),
+        KeyBinding::new("right", ImageNext, Some(crate::components::IMAGE_VIEW_CONTEXT)),
+        KeyBinding::new("<", ImagePrevious, Some(crate::components::IMAGE_VIEW_CONTEXT)),
+        KeyBinding::new(">", ImageNext, Some(crate::components::IMAGE_VIEW_CONTEXT)),
         // Tab cycles through the view's stops and never leaves it.
         KeyBinding::new("tab", FocusNext, f),
         KeyBinding::new("shift-tab", FocusPrev, f),
@@ -258,6 +268,18 @@ mod tests {
         let sheet = in_context(&bindings, "UiSheet");
         assert_eq!(sheet.len(), 1);
         assert_eq!(sheet[0], layer[0]);
+        // And the image view (G45), which also moves between images.
+        let view: Vec<String> = in_context(&bindings, "UiImageView").into_iter().map(|(_, name)| name).collect();
+        assert_eq!(
+            view,
+            [
+                "brindle_ui::Dismiss",
+                "brindle_ui::ImagePrevious",
+                "brindle_ui::ImageNext",
+                "brindle_ui::ImagePrevious",
+                "brindle_ui::ImageNext"
+            ]
+        );
         let scope = in_context(&bindings, "UiFocusScope");
         let scope: Vec<&str> = scope.iter().map(|(_, name)| name.as_str()).collect();
         assert_eq!(scope, ["brindle_ui::FocusNext", "brindle_ui::FocusPrev"]);
@@ -319,6 +341,7 @@ mod tests {
                 + layer.len()
                 + command.len()
                 + sheet.len()
+                + view.len()
                 + scope.len()
                 + list.len()
                 + prompt.len()

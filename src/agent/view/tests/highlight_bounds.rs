@@ -123,7 +123,7 @@ fn shown_code_that_does_not_fit_is_not_tokenized_again_and_again() {
     conversation(&mut f, &dense_list(40));
     let after = |f: &mut Fixture| {
         let count = f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().item_count());
-        f.view.update(f.cx, |view, cx| view.highlight_view(Which::Main, 0..count, cx));
+        f.view.update(f.cx, |view, cx| view.view_moved(Which::Main, 0..count, cx));
         f.settle();
         jobs(f)
     };

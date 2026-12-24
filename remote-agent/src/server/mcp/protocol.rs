@@ -69,8 +69,8 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 const INSTRUCTIONS: &str = "The user is talking to you in Brindle. When you make a file they want to see, such as a \
     screenshot, a chart, or a report, call send_files to show it in the conversation as well as naming its path.";
 
-const DESCRIPTION: &str = "Show files to the user in the Brindle window they are talking to you in. Each file is \
-    listed in the conversation by its name. Use it when a file is the result the user wants to see, such as a \
+const DESCRIPTION: &str = "Show files to the user in the Brindle window they are talking to you in. Images appear \
+    as pictures; each other file appears as a link that shows it in the user's file manager. Use it when a file is the result the user wants to see, such as a \
     screenshot, a chart, or a report, not for files you only edited. If you also have a SendUserFile tool, call both: \
     SendUserFile reaches the user's phone, and this tool reaches the Brindle window, which doesn't show \
     SendUserFile's files. Paths are on the machine you are running on.";
@@ -333,7 +333,7 @@ impl Server {
         let body = match outcome {
             Outcome::Told(answers) if answers.len() == call.files.len() => {
                 let lines: Vec<String> = call.files.iter().zip(&answers).map(|(path, answer)| told(path, *answer)).collect();
-                said(lines.join("\n"), !answers.contains(&FileAnswer::Shown))
+                said(lines.join("\n"), !answers.iter().any(|answer| answer.is_shown()))
             }
             // The core answered for other files than these.
             Outcome::Told(_) => said(UNSURE.into(), true),
@@ -454,8 +454,15 @@ fn call(arguments: Option<&Value>) -> Taken {
 /// The line that says what became of the file `path`, by its name alone.
 fn told(path: &str, answer: FileAnswer) -> String {
     let name = SentPath::new(path).name;
+    let link = |why: &str| format!("Shown: {name} (as a link: {why})");
     match answer {
         FileAnswer::Shown => format!("Shown: {name}"),
+        FileAnswer::LinkTooLarge => link("over 50 MiB"),
+        FileAnswer::LinkPixels => link("over 50 megapixels"),
+        FileAnswer::LinkNoSize => link("its dimensions can't be read"),
+        FileAnswer::LinkNoRoom => link("no room is left for a copy of it"),
+        FileAnswer::LinkTooSlow => link("copying it took too long"),
+        FileAnswer::LinkFailed => link("it couldn't be copied"),
         FileAnswer::NotFound => format!("Not shown: {name} (not found, or not a readable file)"),
         FileAnswer::Network => format!("Not shown: {name} (a file on another computer can't be sent)"),
         FileAnswer::TooSlow => format!("Not shown: {name} (looking at it took too long)"),
@@ -651,6 +658,31 @@ mod tests {
                 Not shown: d (looking at it took too long)\n\
                 Not shown: e\u{fffd}\u{fffd}f (its path has a hidden or control character, so it wasn't looked for)"}])
         );
+    }
+
+    /// `agents-sent-files`, decision 6: an image that isn't a picture is
+    /// shown, and the agent is told why it is a link.
+    #[test]
+    fn an_image_that_isnt_a_picture_is_said_to_be_a_link() {
+        let mut server = begun();
+        let answers = [
+            (FileAnswer::LinkTooLarge, "over 50 MiB"),
+            (FileAnswer::LinkPixels, "over 50 megapixels"),
+            (FileAnswer::LinkNoSize, "its dimensions can't be read"),
+            (FileAnswer::LinkNoRoom, "no room is left for a copy of it"),
+            (FileAnswer::LinkTooSlow, "copying it took too long"),
+            (FileAnswer::LinkFailed, "it couldn't be copied"),
+        ];
+        for (answer, why) in answers {
+            ask(&mut server, request(1, "tools/call", sending(json!(["/p/map.png"]))));
+            let call = server.next_call().unwrap();
+            let said = read(&server.answer(&call, Outcome::Told(vec![answer])).unwrap());
+            assert_eq!(said["result"]["isError"], false, "it is shown");
+            assert_eq!(said["result"]["content"][0]["text"], format!("Shown: map.png (as a link: {why})"));
+        }
+        let list = ask(&mut server, request(2, "tools/list", json!({}))).unwrap();
+        let description = list["result"]["tools"][0]["description"].as_str().unwrap();
+        assert!(description.contains("Images appear as pictures; each other file appears as a link that shows it in"));
     }
 
     #[test]

@@ -63,6 +63,12 @@ pub mod login;
 // through, and its zone's end, which the `Agent` entity drains.
 pub mod sink;
 
+// The files an agent sent: showing them, downloads, and pictures
+// (`agents-sent-files`), and decoding those within limits.
+mod sent;
+mod pictures;
+pub use sent::sweep_downloads;
+
 // The zone's view.
 pub mod view;
 
@@ -81,8 +87,7 @@ use crate::agent::model::{
     ListFor, Choose, LoginChoice, LoginZoneEnd, NotSent, Offer, OnChoosing, ProfileFound, QuestionReply, Replied, Sent, Splice,
     Submit, Tidy, Unqueue, ActionsKey, MessageActions, EpochSeconds,
 };
-use crate::links;
-use crate::server::agent::ForkedConversation;
+use crate::server::agent::{ForkedConversation, ReplyError};
 use crate::agent::commands::{CompletionKey, RenameRoute, ZoneCommand, ZoneRun};
 use crate::agent::spawn::AgentSpawnRequest;
 use crate::agent::shared::AgentShared;
@@ -124,6 +129,11 @@ pub trait Requests {
     /// (`AGENT_READ_ATTACHMENT`): it comes as [`AgentEvent::Attachment`]
     /// in place of a reply.
     fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent>;
+    /// Reads a piece of the server's copy `id` of a file the agent sent, as
+    /// [`Requests::read_attachment`] does an attachment's (OpenSpec change
+    /// `agents-sent-files`, decision 5). Never held for the next link
+    /// ([`NotSent::LinkDown`]).
+    fn read_sent(&self, id: u64, offset: u64) -> Result<RequestId, NotSent>;
     /// Searches the session's directory for files matching `query`
     /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`): they
     /// come as [`AgentEvent::Files`] in place of a reply. Never sent while
@@ -297,6 +307,10 @@ impl Requests for crate::server::AgentLink {
 
     fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
         crate::server::AgentLink::read_attachment(self, id, offset)
+    }
+
+    fn read_sent(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::read_sent(self, id, offset)
     }
 
     fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {
@@ -674,6 +688,9 @@ pub struct Agent {
     /// When the zone asks its host to read Antigravity's limits (OpenSpec
     /// change `agents-usage-antigravity`, decision 4).
     quota_ask: model::QuotaAsk,
+    /// What is on its way for the files the agent sent, and their pictures'
+    /// pixels (OpenSpec change `agents-sent-files`).
+    sent: sent::SentTasks,
     /// The zone is shown: in the selected tab of an active window, as its
     /// workspace last said ([`Agent::set_shown`]).
     shown: bool,
@@ -1048,6 +1065,7 @@ impl Agent {
         Self {
             _settings: settings,
             _homes: cx.observe_global::<HostHomes>(Self::home_learned),
+            sent: sent::SentTasks::default(),
             model,
             shared,
             hold: Hold::of(requests),
@@ -1594,6 +1612,9 @@ impl Agent {
                     // conversation's cwd): its git state is asked for
                     // (`agents-git-status`, decision 5).
                     this.git_follow_dir(cx);
+                    // A piece of a sent file's copy came, or the link did
+                    // (`agents-sent-files`).
+                    this.drive_sent(cx);
                     // What the update's changes marked, drawn once.
                     this.draw(cx);
                     cx.notify();
@@ -1664,6 +1685,13 @@ impl Agent {
             AgentEvent::Failed(failure) => self.model.not_started(failure),
             AgentEvent::Broken(reason) => self.model.broken(reason),
             AgentEvent::Reply { request, outcome } => {
+                // The read of a sent file's copy: refused, or lost with the
+                // link. Its bytes come as `ATTACHMENT`; an `OK` answers none.
+                if self.model.reads_sent(request) {
+                    let why = outcome.err().unwrap_or_else(|| ReplyError::Failed(model::UNREADABLE_ANSWER.into()));
+                    self.model.sent_refused(request, &why);
+                    return;
+                }
                 // The git ask a `GIT` didn't answer: refused, or lost with
                 // the link (`agents-git-status`).
                 if self.model.git().asks(request) {
@@ -1707,6 +1735,10 @@ impl Agent {
                 return;
             }
             AgentEvent::Attachment { request, offset, total, data } => {
+                if self.model.reads_sent(request) {
+                    self.model.sent_piece(request, offset, total, data);
+                    return;
+                }
                 let row = self.model.read_row(request);
                 let next = self.model.attachment_piece(request, offset, total, &data);
                 if let (model::RowPress::Read { id, offset }, Some((entry, index))) = (next, row) {
@@ -2786,43 +2818,11 @@ impl Agent {
         self.model.sent_choices(&self.sent_place())
     }
 
-    /// Shows sent file `at` selected in its folder
-    /// ([`links::show_in_folder`]), looking at it first on a thread of its
-    /// own (`process R13`). When it is gone, or a link, a folder or a pipe
-    /// now, nothing is opened and its row says so; when the palette asked
-    /// (`by`), the window's notice line does too.
-    pub fn show_sent(&mut self, at: model::sent::SentAt, by: model::sent::ShownBy, cx: &mut Context<Self>) {
-        let opener = Settings::get(cx).folder_opener().clone();
-        let opened = links::show_in_folder(&at.path, &opener, cx);
-        cx.spawn(async move |this, cx| {
-            // An opener that went without a word has nothing to say.
-            let shown = opened.await.unwrap_or(Ok(()));
-            let failed = shown.err().map(|error| (links::show_failure_text(&at.path, &error), links::reason(&error)));
-            if let Some((why, _)) = &failed {
-                log::warn!("{why}");
-            }
-            this.update(cx, |this, cx| {
-                let (why, note) = failed.unzip();
-                if let (Some(why), model::sent::ShownBy::Palette) = (why, by) {
-                    cx.emit(AttachRefused(why));
-                }
-                this.sent_tried(at, note, cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Showing `at` in its folder worked, or `note` says why not, on its row.
-    fn sent_tried(&mut self, at: model::sent::SentAt, note: Option<String>, cx: &mut Context<Self>) {
-        // What is waiting to be drawn goes first, so the block's place is
-        // the scroller's.
-        self.emit_splices(Due::All, cx);
-        match self.model.sent_tried(at, note) {
-            Some((model::Which::Main, splice)) => self.splices(vec![splice], cx),
-            Some((model::Which::Subagent, splice)) => self.subagent_splices(vec![splice], cx),
-            None => {}
-        }
+    /// A press on `at` failed for `why`, as the view's tests have one.
+    #[cfg(test)]
+    fn sent_failed(&mut self, at: model::sent::SentAt, why: &str, cx: &mut Context<Self>) {
+        self.model.sent_failed(at, why);
+        self.drive_sent(cx);
         cx.notify();
     }
 
@@ -3120,6 +3120,7 @@ impl Agent {
     /// enough.
     pub fn close(&mut self) {
         self.log_renders();
+        self.leave_sent();
         if let Hold::Open(requests) = std::mem::replace(&mut self.hold, Hold::Left) {
             requests.close();
         }
@@ -3130,6 +3131,7 @@ impl Agent {
     /// `-e`). Done explicitly, never in a drop (`process R16`).
     pub fn quit_with(&mut self, layout: Option<serde_json::Value>) {
         self.log_renders();
+        self.leave_sent();
         if let Hold::Open(requests) = std::mem::replace(&mut self.hold, Hold::Left) {
             match self.model.leave_on_quit() {
                 Leaving::Close => requests.close(),

@@ -56,11 +56,12 @@ const AWAY_LIMIT: Duration = Duration::from_secs(15);
 const GREET_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long a core may take to answer a `TOOL_SEND`: it looks at a call's
-/// files for 10 s at most, and stores what it found.
-const ANSWER_LIMIT: Duration = Duration::from_secs(20);
+/// files and copies them within 30 s, and stores what it found.
+const ANSWER_LIMIT: Duration = Duration::from_secs(40);
 
-/// How long a call takes at most, its second try included.
-const CALL_LIMIT: Duration = Duration::from_secs(45);
+/// How long a call takes at most, its second try included. Only a core that
+/// goes in the middle of a call makes one take over 40 s.
+const CALL_LIMIT: Duration = Duration::from_secs(75);
 
 /// How long after a try that found no core the next one comes.
 const TRY_AGAIN: Duration = Duration::from_millis(100);

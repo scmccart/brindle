@@ -15,7 +15,8 @@
 # It makes a private directory (under /tmp, since the terminal server's
 # socket paths have a 108-byte limit) and points BRINDLE_STATE_DIR,
 # BRINDLE_SERVER_DIR, BRINDLE_CACHE_DIR (where a local agent's attached
-# text is kept) and BRINDLE_TEST_DESKTOP_DIR (in place of your data
+# text is kept), BRINDLE_SESSIONS_DIR (where the files an agent sent are
+# downloaded) and BRINDLE_TEST_DESKTOP_DIR (in place of your data
 # directory, so the app icon never rewrites your installed one) into it.
 # So the launch doesn't hand itself to a Brindle
 # you already have running, and the sessions run in their own terminal
@@ -175,6 +176,7 @@ export BRINDLE_CONFIG="${config:-$dir/config.toml}"
 export BRINDLE_STATE_DIR="$dir/state"
 export BRINDLE_SERVER_DIR="$dir/server"
 export BRINDLE_CACHE_DIR="$dir/cache"
+export BRINDLE_SESSIONS_DIR="$dir/sessions"
 export BRINDLE_TEST_DESKTOP_DIR="$dir/desktop"
 if [ -n "$logfile" ]; then
     "$bin" "$@" 2>"$logfile"

@@ -116,7 +116,22 @@ pub(crate) fn sent_state(rng: &mut XorShift) -> SentState {
                 bytes: rng.next(),
                 modified: rng.chance(2).then(|| rng.next() as i64),
             },
+            copy: sent_copy(rng),
         },
+    }
+}
+
+/// What was kept of a sent file (`agents-sent-files`).
+pub(crate) fn sent_copy(rng: &mut XorShift) -> SentCopy {
+    let why = NotKept::ALL[rng.below(NotKept::ALL.len())];
+    match StoreName::new(&format!("20261222-{:016x}", rng.next())) {
+        Some(store) if !rng.chance(3) => SentCopy::Kept {
+            store,
+            id: SentId(rng.next()),
+            // Some of these have no pixels, or too many, and so none.
+            picture: Picture::new(ImageType::ALL[rng.below(4)], rng.below(10_000) as u32, rng.below(10_000) as u32),
+        },
+        _ => SentCopy::NotKept { why },
     }
 }
 

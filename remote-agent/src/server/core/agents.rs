@@ -1735,6 +1735,12 @@ impl<L: EventLoop> Core<L> {
         let references = events
             .iter()
             .any(|event| matches!(event, Event::Queue { .. } | Event::Trimmed { .. } | Event::Cleared { .. }));
+        // So may the copies of the files its agent sent, which subagents'
+        // logs name too, and a rewind cuts (`agents-sent-files`).
+        let named = events
+            .iter()
+            .chain(threads.iter().map(|(_, event)| event))
+            .any(|event| matches!(event, Event::Trimmed { .. } | Event::Cleared { .. } | Event::Rewound { .. }));
         if let Some(line) = failure_line(id, &events) {
             log!("{line}");
         }
@@ -1865,6 +1871,9 @@ impl<L: EventLoop> Core<L> {
         }
         if references {
             self.store_changed(id);
+        }
+        if named {
+            self.sent_changed(id);
         }
         // A read of the agent's own files (`agents-usage-codex`), on a
         // worker; what it finds is stepped when it returns.

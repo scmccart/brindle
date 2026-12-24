@@ -61,8 +61,9 @@ fn context(what: impl std::fmt::Display, error: io::Error) -> io::Error {
 }
 
 /// The `windows` crate's error as an OS error, so its `kind()` is the usual
-/// one: the crate's own conversion keeps the HRESULT, which std doesn't know.
-fn os(error: windows::core::Error) -> io::Error {
+/// one: the crate's own conversion, which `?` makes, keeps the HRESULT, which
+/// std doesn't know. For every call whose error is matched by its kind.
+pub fn os(error: windows::core::Error) -> io::Error {
     match crate::hresult::win32_code(error.code().0 as u32) {
         Some(code) => io::Error::from_raw_os_error(code as i32),
         None => io::Error::other(error),
@@ -1204,6 +1205,28 @@ mod tests {
     };
 
     use super::*;
+
+    /// A failed call's error has the kind that its Win32 code has, which the
+    /// crate's own conversion loses, and one of another facility is kept.
+    #[test]
+    fn a_failed_call_has_the_kind_of_its_win32_code() {
+        use windows::Win32::Foundation::{
+            E_FAIL, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SHARING_VIOLATION,
+        };
+        for (code, kind) in [
+            (ERROR_ALREADY_EXISTS, io::ErrorKind::AlreadyExists),
+            (ERROR_FILE_EXISTS, io::ErrorKind::AlreadyExists),
+            (ERROR_FILE_NOT_FOUND, io::ErrorKind::NotFound),
+            (ERROR_ACCESS_DENIED, io::ErrorKind::PermissionDenied),
+        ] {
+            let error = windows::core::Error::from(code.to_hresult());
+            assert_ne!(io::Error::from(error.clone()).kind(), kind, "{code:?}: what `?` makes of it");
+            assert_eq!(os(error).kind(), kind, "{code:?}");
+        }
+        let held = os(ERROR_SHARING_VIOLATION.to_hresult().into());
+        assert_eq!(held.raw_os_error(), Some(ERROR_SHARING_VIOLATION.0 as i32));
+        assert_eq!(os(E_FAIL.into()).raw_os_error(), None);
+    }
 
     /// A pipe this process serves, created with the server's protections,
     /// and its name.

@@ -14,6 +14,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use super::dir::own_uid;
+use super::files::open_regular;
 use crate::server::platform::Listed;
 
 /// Whether paths on this host are Windows paths.
@@ -97,13 +98,35 @@ pub fn seal(file: &Path) -> io::Result<()> {
     out.set_permissions(fs::Permissions::from_mode(0o400))
 }
 
-/// At most `limit` bytes of `file` from byte `offset` (none past its end),
-/// and its whole length, refusing a link.
-pub fn read_range(file: &Path, offset: u64, limit: u64) -> io::Result<(Vec<u8>, u64)> {
-    let mut input = OpenOptions::new()
-        .read(true)
+/// Starts a copy of a file an agent sent (OpenSpec change
+/// `agents-sent-files`, decision 3) as `part`, the user's alone (0600), and
+/// gives it open: it is written through that handle alone. One that a core
+/// left there goes first.
+pub fn begin_copy(part: &Path) -> io::Result<fs::File> {
+    remove(part)?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(file)?;
+        .open(part)
+}
+
+/// Gives the complete copy `out`, written as `part`, the name `file`,
+/// read-only (0400). It isn't written to disk first: it is worth nothing
+/// after a reboot, which ends its session.
+pub fn finish_copy(out: fs::File, part: &Path, file: &Path) -> io::Result<()> {
+    out.set_permissions(fs::Permissions::from_mode(0o400))?;
+    drop(out);
+    fs::rename(part, file)
+}
+
+/// At most `limit` bytes of `file` from byte `offset` (none past its end),
+/// and its whole length. A link is refused, and so is anything but a regular
+/// file, without waiting on it: an agent runs as this user, and may have put
+/// a pipe there.
+pub fn read_range(file: &Path, offset: u64, limit: u64) -> io::Result<(Vec<u8>, u64)> {
+    let mut input = open_regular(file)?;
     let total = input.metadata()?.len();
     let mut bytes = Vec::new();
     if offset < total {
@@ -118,12 +141,9 @@ pub fn write_marker(file: &Path, text: &str) -> io::Result<()> {
     fs::write(file, text)
 }
 
-/// Reads at most `limit` bytes of `file`, refusing a link.
+/// Reads at most `limit` bytes of `file`, refusing what [`read_range`] does.
 pub fn read(file: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let input = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(file)?;
+    let input = open_regular(file)?;
     let mut bytes = Vec::new();
     input.take(limit).read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -221,6 +241,54 @@ mod tests {
         assert_eq!(read_range(&file, 10, 4).unwrap(), (Vec::new(), 10));
         assert_eq!(read_range(&file, u64::MAX, 4).unwrap(), (Vec::new(), 10));
         assert!(read_range(&temp.0.join("2"), 0, 4).is_err());
+    }
+
+    /// `agents-sent-files`, task 2.2: a copy is the user's alone while it is
+    /// written and once it has its name, replaces what was put under either
+    /// name, and leads nowhere else.
+    #[test]
+    fn a_copy_gets_its_name_once_it_is_whole() {
+        let temp = TempDir::new("store-copy");
+        let (part, file) = (temp.0.join("7.part"), temp.0.join("7"));
+        let outside = temp.0.join("outside");
+        fs::write(&outside, "kept").unwrap();
+        for at in [&part, &file] {
+            std::os::unix::fs::symlink(&outside, at).unwrap();
+        }
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+        let mut out = begin_copy(&part).unwrap();
+        out.write_all(b"copied").unwrap();
+        assert_eq!(mode(&part), 0o600);
+        finish_copy(out, &part, &file).unwrap();
+        assert_eq!((fs::read(&file).unwrap(), mode(&file)), (b"copied".to_vec(), 0o400));
+        assert!(!part.exists() && !fs::symlink_metadata(&file).unwrap().is_symlink());
+        assert_eq!(fs::read(&outside).unwrap(), b"kept");
+        // One left by a core that went is written anew.
+        fs::write(&part, "half").unwrap();
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o400)).unwrap();
+        drop(begin_copy(&part).unwrap());
+        assert_eq!(fs::read(&part).unwrap(), b"");
+        // A directory in its place isn't.
+        remove(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        fs::write(file.join("in"), "x").unwrap();
+        assert!(finish_copy(begin_copy(&part).unwrap(), &part, &file).is_err());
+    }
+
+    /// An agent runs as the user and can put anything in a store: reading it
+    /// neither waits nor gives anything but a file's bytes.
+    #[test]
+    fn what_isnt_a_file_is_refused_without_waiting() {
+        let temp = TempDir::new("store-odd");
+        let pipe = temp.0.join("1");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let dir = temp.0.join("2");
+        fs::create_dir(&dir).unwrap();
+        for odd in [&pipe, &dir] {
+            assert!(read_range(odd, 0, 1).is_err() && read(odd, 1).is_err());
+        }
     }
 
     #[test]

@@ -3,13 +3,17 @@
 //! shell around [`RequestPlaces`], which decides. It gathers where a frame
 //! paints the pending requests' buttons, hands the frame over once it is
 //! painted, and reads the executor's clock for both a frame and a press.
+//!
+//! It does the same for a key meant for the image view, which a request
+//! closes ([`ViewGone`], OpenSpec change `agents-sent-files`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use brindle_ui::{Confirmation, ItemKey};
-use gpui::{App, Canvas, Pixels, Point, canvas};
+use gpui::{App, Canvas, Keystroke, Pixels, Point, canvas};
 
+use crate::agent::model::pictures::ViewGone;
 use crate::agent::model::{Placed, RequestButton, RequestKey, RequestPlaces, Viewed};
 
 /// One zone's guard, shared with what a frame draws.
@@ -24,6 +28,7 @@ struct Guarded {
     places: RequestPlaces,
     /// The frame being painted.
     painted: Vec<Placed>,
+    view: ViewGone,
 }
 
 impl RequestGuard {
@@ -47,15 +52,20 @@ impl RequestGuard {
     /// Hands the frame over once all of the zone is painted: draw it last.
     /// `waiting` are the requests pending in the conversation shown, in
     /// view or not, and `scrolls` its scroller's count.
-    pub fn end(&self, waiting: Vec<RequestKey>, scrolls: u64) -> Canvas<()> {
+    pub fn end(&self, waiting: Vec<RequestKey>, scrolls: u64, covered: bool) -> Canvas<()> {
         let guard = self.clone();
         canvas(
             |_, _, _| (),
             move |_, _, window, cx| {
                 let viewed = Viewed { scrolls, window: window.viewport_size() };
                 let mut guarded = guard.0.borrow_mut();
+                // Buttons that something covers are not in place: the frame
+                // has none, so the half second starts when they are shown.
                 let painted = std::mem::take(&mut guarded.painted);
-                guarded.places.drawn(painted, waiting, viewed, cx.background_executor().now());
+                let painted = if covered { Vec::new() } else { painted };
+                let now = cx.background_executor().now();
+                guarded.places.drawn(painted, waiting, viewed, now);
+                guarded.view.drawn(now);
             },
         )
     }
@@ -63,5 +73,15 @@ impl RequestGuard {
     /// Whether a press at `at` lands on a request's button and is held back.
     pub fn holds_back(&self, at: Point<Pixels>, cx: &App) -> bool {
         self.0.borrow().places.holds_back(at, cx.background_executor().now())
+    }
+
+    /// The image view opened, or closed as `gone` says.
+    pub fn view_is(&self, gone: ViewGone) {
+        self.0.borrow_mut().view = gone;
+    }
+
+    /// Whether `key` was meant for the image view that Brindle closed.
+    pub fn holds_back_key(&self, key: &Keystroke, cx: &App) -> bool {
+        self.0.borrow().view.holds_back(key, cx.background_executor().now())
     }
 }

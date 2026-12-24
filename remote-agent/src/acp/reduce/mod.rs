@@ -144,7 +144,7 @@ pub use tools::{MAX_OPEN_OUTPUTS, OpenOutput};
 pub(in crate::acp) use usage::UsageFacts;
 pub(super) use tools::{ToolBook, tool_index};
 pub(in crate::acp) use own_calls::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
-pub use sent::{EntryLooked, SentCall, ToLookAt, ToolAnswer};
+pub use sent::{EntryLooked, SentCall, SentStore, ToLookAt, ToolAnswer};
 pub use tools_server::{ENDPOINT_VARIABLE, TOKEN_VARIABLE, TOOL, ToolServer, ToolSupply, Tools, Which};
 pub(in crate::acp) use tools_server::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Start as ToolStart, Starts, Told};
 
@@ -370,6 +370,11 @@ pub struct AgentSession {
     /// `agents-prompt-context`): set by the core's shell at the spawn,
     /// checkpointed whole.
     pub(super) store: Store,
+    /// Where the copies of the files its agent sent are kept (OpenSpec
+    /// change `agents-sent-files`, decision 2), beside the store above and
+    /// never named to the agent: set by the core's shell, checkpointed
+    /// whole. None in a session from before copies, until a core adopts it.
+    pub(super) sent_store: Option<SentStore>,
     /// What the agent takes in a prompt, from its `initialize`: read again
     /// from each agent a continue starts (design decision 13).
     pub(super) prompts: PromptSupport,
@@ -572,6 +577,7 @@ impl AgentSession {
             keys: BTreeMap::new(),
             modes: BTreeMap::new(),
             store: Store::default(),
+            sent_store: None,
             prompts: PromptSupport::default(),
             directories: false,
             closes: false,
@@ -1632,9 +1638,11 @@ pub struct Output {
     /// checkpoint is taken (OpenSpec change `agents-mcp-server`, decision
     /// 5).
     pub tool: Option<ToolAnswer>,
-    /// The files of replayed calls of that tool to look at, their entries
-    /// added in this step (decision 9). An adopted session gives what a core
-    /// before it left ([`AgentSession::to_look_at`]).
+    /// The files of replayed calls of that tool to look at (decision 9):
+    /// all of a load's at once when it is over, so that the newest can be
+    /// first (`agents-sent-files`, decision 3), and one whose input came
+    /// later by itself. An adopted session gives what a core before it left
+    /// ([`AgentSession::to_look_at`]).
     pub look: Vec<ToLookAt>,
 }
 
@@ -1730,6 +1738,18 @@ pub fn greeted(session: &mut AgentSession, result: Value, now: Instant) -> Outpu
 /// [`step`] with the most one event may encode to as an argument, which
 /// the tests lower to reach the emit guard (`testing R7`: no environment).
 fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: usize) -> Output {
+    let loading = session.replaying();
+    let mut out = run_step(session, input, now, event_limit);
+    // The files a load sends again wait for its end, however it ends.
+    if session.replaying() {
+        out.look.clear();
+    } else if loading {
+        out.look = session.to_look_at();
+    }
+    out
+}
+
+fn run_step(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: usize) -> Output {
     let mut step = Step {
         asking: asks::waiting(&session.rpc),
         s: session,

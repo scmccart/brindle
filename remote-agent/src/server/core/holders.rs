@@ -259,14 +259,19 @@ impl<L: EventLoop> Core<L> {
         Ok(())
     }
 
+    /// Whether every session that this core could have is one it has: all
+    /// the holders it found when it started have given theirs. A holder that
+    /// is slow may still have some once the core accepts clients
+    /// ([`Core::startup_adopted`]), whose sent files no sweep may take
+    /// (OpenSpec change `agents-sent-files`, decision 2).
+    pub(super) fn knows_its_sessions(&self) -> bool {
+        self.holders.values().all(|holder| !holder.initial || holder.is_adopted())
+    }
+
     /// Whether the holders found at startup are adopted, or have had long
     /// enough.
     pub(super) fn startup_adopted(&self, now: Instant) -> bool {
-        now >= self.started + ADOPT_LIMIT
-            || self
-                .holders
-                .values()
-                .all(|holder| !holder.initial || holder.is_adopted())
+        now >= self.started + ADOPT_LIMIT || self.knows_its_sessions()
     }
 
     pub(super) fn read_holder(&mut self, token: Token) {

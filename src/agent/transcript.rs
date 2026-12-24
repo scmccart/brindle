@@ -11,7 +11,7 @@ pub use brindle_transcript::{
     PROMPT_IMAGES, UPLOAD_LIMIT, DiffLine, Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, image_type,
     LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
     PermissionOption, PermissionOutcome, SendingHow, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
-    StartStage, Transcript, TurnState, Window, clean,
+    StartStage, Transcript, TurnState, Window, clean, image_size,
 };
 /// The size an agent's text arrives in, for the tests that cut a message there.
 #[cfg(test)]
@@ -48,11 +48,14 @@ pub use brindle_transcript::PointUse;
 pub use brindle_transcript::{
     Ask, BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
 };
-/// Files an agent sent (OpenSpec change `agents-mcp-server`, decision 9).
-pub use brindle_transcript::{NotShown, SentFiles, SentState};
+/// Files an agent sent (OpenSpec change `agents-mcp-server`, decision 9),
+/// and the server's copies of them (`agents-sent-files`, decision 1).
+pub use brindle_transcript::{
+    MAX_PICTURE_PIXELS, MAX_SENT_BYTES, NotKept, NotShown, Original, Picture, SentCopy, SentFile, SentFiles, SentId, SentState, StoreName,
+};
 /// What the zone's tests build them with.
 #[cfg(test)]
-pub use brindle_transcript::{Original, SentFile, SentPath};
+pub use brindle_transcript::SentPath;
 /// The tests' points; the app reads them inside an [`Entry`].
 #[cfg(test)]
 pub use brindle_transcript::Point;

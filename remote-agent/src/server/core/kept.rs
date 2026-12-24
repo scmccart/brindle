@@ -21,7 +21,10 @@
 //! - **A change** of what a session references (a step with a `Queue` or
 //!   `Trimmed` event, a connection closing or detaching with untaken
 //!   uploads) removes the unreferenced texts.
-//! - **`AGENT_READ_ATTACHMENT`** reads a text the log or slot names.
+//! - **`AGENT_READ_ATTACHMENT`** reads a text the log or slot names, or a
+//!   copy of a file the agent sent that the log names
+//!   (`agents-sent-files`). Those are in a store of their own, which
+//!   `sent_files.rs` fills: the agent is told of this one.
 //! - **Adoption** lists the store again and reads the queued prompt's texts
 //!   before the holder's tail can send it.
 //! - **Ends** ([`Core::reconcile_stores`], each turn): a session's record
@@ -33,19 +36,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use brindle_remote_protocol::SessionId;
+use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_remote_protocol::client::{self, AttachmentPiece, PromptAttachment, ToClient};
-use brindle_transcript::{Attachment, AttachmentId, IMAGE_LIMIT, MAX_ATTACHMENTS, UPLOAD_LIMIT};
+use brindle_transcript::{
+    Attachment, AttachmentId, IMAGE_LIMIT, MAX_ATTACHMENTS, MAX_SENT_BYTES, SentId, StoreName, UPLOAD_LIMIT,
+};
 
 use super::agents::AgentCommand;
 use super::attachments::{
     self, Found, Kind, Piece, Refusal, Step, StoreEvent, StoreState, SweepAt, Upload,
 };
 use super::clients::error;
+use super::sent_copies::Chore;
 use super::{Core, log};
 use crate::acp::base64;
 use crate::acp::reduce::attach::{absolute, join, name_of};
-use crate::acp::reduce::{AgentSession, Command, Refused, Store};
+use crate::acp::reduce::{AgentSession, Command, Refused, SentStore, Store};
 use crate::server::event_loop::{EventLoop, Token};
 use crate::server::platform::{store, sys};
 
@@ -55,6 +61,16 @@ use crate::server::platform::{store, sys};
 pub(super) struct Kept {
     store: Store,
     files: BTreeMap<AttachmentId, u64>,
+    /// Its store of the files its agent sent, whose copies are
+    /// `sent_files.rs`'s.
+    sent: Option<StoreName>,
+}
+
+impl Kept {
+    /// Whether `store` is the session's for the files its agent sent.
+    pub(super) fn has_sent(&self, store: &StoreName) -> bool {
+        self.sent.as_ref() == Some(store)
+    }
 }
 
 /// The longest marker read back.
@@ -84,19 +100,32 @@ pub(super) fn spawn_store(spawn: &client::SpawnAgent) -> Store {
         log!("an agent session keeps no attached text: {why}");
         String::new()
     });
-    let random = sys::random_u64().unwrap_or_else(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos() as u64)
-    });
     Store {
         root,
-        name: attachments::store_name(now_secs(), random),
+        name: new_name(),
         next: 1,
         keep_days: attachments::keep_days(spawn.attachments_keep_days),
         home,
         windows: store::WINDOWS,
     }
+}
+
+/// A session's store for the files its agent sends (OpenSpec change
+/// `agents-sent-files`, decision 2): a fresh name beside its attachments'.
+/// None when the clock says a year of five digits, which no store's name
+/// has.
+pub(super) fn new_sent_store() -> Option<SentStore> {
+    StoreName::new(&new_name()).map(SentStore::new)
+}
+
+/// A fresh name for a store.
+fn new_name() -> String {
+    let random = sys::random_u64().unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos() as u64)
+    });
+    attachments::store_name(now_secs(), random)
 }
 
 /// Whether `store`'s directories are private to the user, made so when
@@ -186,14 +215,7 @@ impl<L: EventLoop> Core<L> {
         if let Some(acp) = self.acp(id) {
             acp.store_mut().take_id();
         }
-        self.kept
-            .entry(id)
-            .or_insert_with(|| Kept {
-                store: store.clone(),
-                files: BTreeMap::new(),
-            })
-            .files
-            .insert(attached, bytes);
+        self.known(id, &store).files.insert(attached, bytes);
         self.uploads.begin(
             client,
             upload,
@@ -268,6 +290,13 @@ impl<L: EventLoop> Core<L> {
                 refuse(self, refusal.to_string());
             }
         }
+    }
+
+    /// What is known of session `id`'s stores, `store` being its
+    /// attachments': a new session's from here on.
+    fn known(&mut self, id: SessionId, store: &Store) -> &mut Kept {
+        let sent = if self.kept.contains_key(&id) { None } else { self.sent_store_known(id, false) };
+        self.kept.entry(id).or_insert_with(|| Kept { store: store.clone(), files: BTreeMap::new(), sent })
     }
 
     /// The file session `id`'s store keeps `attached` in.
@@ -455,11 +484,16 @@ impl<L: EventLoop> Core<L> {
         let client::AgentReadAttachment {
             req,
             session: id,
+            store,
             id: number,
             offset,
         } = read;
         if self.attached_session(client, id, Some(req)).is_none() {
             return;
+        }
+        match store {
+            client::KeptStore::Attachments => {}
+            client::KeptStore::Sent => return self.read_sent(client, req, id, number, offset),
         }
         let attached = AttachmentId(number);
         let file = self
@@ -490,6 +524,27 @@ impl<L: EventLoop> Core<L> {
         }
     }
 
+    /// The same of the copy `number` of a file that session `id`'s agent
+    /// sent (`agents-sent-files`, decision 5). The number is all that the
+    /// client gives, and only one that an entry of this session's log names
+    /// is read, in this session's own store. What is there now may be
+    /// anything, since the agent runs as the same user.
+    fn read_sent(&mut self, client: Token, req: RequestId, id: SessionId, number: u64, offset: u64) {
+        let copy = SentId(number);
+        let file = self.acp(id).filter(|acp| acp.sent_named().contains(&copy)).and_then(|acp| acp.sent_file(copy));
+        let read = file.map(|file| store::read_range(Path::new(&file), offset, client::MAX_PIECE as u64));
+        match read {
+            Some(Ok((data, total))) if total <= MAX_SENT_BYTES => {
+                let answer = AttachmentPiece { req, session: id, id: number, offset, total, data };
+                self.send_client(client, ToClient::Attachment(answer));
+            }
+            Some(Ok(_) | Err(_)) | None => {
+                let message = format!("session {id}: sent file {number} is no longer kept");
+                self.send_client(client, error(Some(req), Some(id), message));
+            }
+        }
+    }
+
     /// Agent session `id` was adopted: its store is known again from what
     /// its directory lists (removing what nothing references), and its
     /// queued prompt's texts are read.
@@ -507,13 +562,8 @@ impl<L: EventLoop> Core<L> {
             }),
             None => Vec::new(),
         };
-        self.kept.insert(
-            id,
-            Kept {
-                store: store.clone(),
-                files: BTreeMap::new(),
-            },
-        );
+        let sent = self.sent_store_known(id, true);
+        self.kept.insert(id, Kept { store: store.clone(), files: BTreeMap::new(), sent });
         let state = StoreState {
             store: &store,
             private: Ok(()),
@@ -539,9 +589,8 @@ impl<L: EventLoop> Core<L> {
             .filter_map(|(id, session)| Some((*id, session.agent()?.running()?.store().clone())))
             .collect();
         for (id, store) in fresh {
-            let root = store.root.clone();
-            self.kept.insert(id, Kept { store, files: BTreeMap::new() });
-            self.sweep(SweepAt::Session { root: &root });
+            self.known(id, &store);
+            self.sweep(SweepAt::Session { root: &store.root });
         }
         let gone: Vec<SessionId> = self
             .kept
@@ -554,6 +603,9 @@ impl<L: EventLoop> Core<L> {
                 continue;
             };
             self.uploads.drop_session(id);
+            if let Some(sent) = &kept.sent {
+                self.sent_files.over(sent);
+            }
             let state = StoreState {
                 store: &kept.store,
                 private: Ok(()),
@@ -565,6 +617,7 @@ impl<L: EventLoop> Core<L> {
             }
             self.sweep(SweepAt::Session { root: &kept.store.root });
         }
+        self.remove_over_stores();
         if !self.swept && self.lifecycle.accepting() {
             self.swept = true;
             let home = store::agent_home(&BTreeMap::new());
@@ -576,7 +629,8 @@ impl<L: EventLoop> Core<L> {
 
     /// Removes the store directories in the attachments directory a sweep
     /// `at` lists whose time has passed, never a live session's
-    /// ([`attachments::sweep`]).
+    /// ([`attachments::sweep`]). A store of sent files is removed off the
+    /// loop.
     fn sweep(&mut self, at: SweepAt<'_>) {
         let Some(root) = attachments::sweep_root(at).filter(|root| absolute(root, store::WINDOWS)) else {
             return;
@@ -584,24 +638,37 @@ impl<L: EventLoop> Core<L> {
         let Ok(listing) = store::list(Path::new(root)) else {
             return;
         };
+        let live: BTreeSet<String> = self.kept.values().filter_map(|kept| kept.store.dir()).collect();
         let found: Vec<Found> = listing
             .iter()
             .filter(|listed| listed.dir && attachments::is_store_name(&listed.name))
-            .map(|listed| {
-                let dir = join(root, &listed.name, store::WINDOWS);
-                let inside = store::list(Path::new(&dir)).unwrap_or_default();
-                let marker = inside
-                    .iter()
-                    .find(|file| file.name == attachments::MARKER && !file.dir)
-                    .and_then(|_| store::read(Path::new(&join(&dir, attachments::MARKER, store::WINDOWS)), MARKER_LIMIT).ok())
+            // What is in a live session's isn't looked at.
+            .filter(|listed| !self.sent_files.has_store(&listed.name))
+            .map(|listed| (listed, join(root, &listed.name, store::WINDOWS)))
+            .filter(|(_, dir)| !live.contains(dir))
+            .map(|(listed, dir)| {
+                let marker = store::read(Path::new(&join(&dir, attachments::MARKER, store::WINDOWS)), MARKER_LIMIT)
+                    .ok()
                     .and_then(|bytes| attachments::parse_marker(&String::from_utf8_lossy(&bytes)));
+                let found = Found { dir, marker, newest: listed.modified };
+                // Each sent file that comes or goes changes its directory's
+                // own time, and there may be many.
+                if found.is_sent() {
+                    return found;
+                }
+                let inside = store::list(Path::new(&found.dir)).unwrap_or_default();
                 let newest = inside.iter().filter_map(|file| file.modified).chain(listed.modified).max();
-                Found { dir, marker, newest }
+                Found { newest, ..found }
             })
             .collect();
-        let live: BTreeSet<String> = self.kept.values().filter_map(|kept| kept.store.dir()).collect();
-        for step in attachments::sweep(&found, &live, now_secs()) {
+        let own = self.knows_its_sessions().then(|| self.sent_files.owner().to_owned());
+        for step in attachments::sweep(&found, &live, own.as_deref(), now_secs()) {
             if let Step::RemoveDir { dir } = step {
+                if found.iter().any(|found| found.dir == dir && found.is_sent()) {
+                    log!("removing the sent files {dir}: no session has them");
+                    self.give_chore(Chore::End { store: None, dir: dir.into() });
+                    continue;
+                }
                 match store::remove_dir(Path::new(&dir)) {
                     Ok(()) => log!("removed the attachments {dir}: their keep time passed"),
                     Err(error) => log!("can't remove the attachments {dir}: {error}"),

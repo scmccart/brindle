@@ -47,6 +47,7 @@ mod change;
 mod children;
 mod choosing;
 mod code;
+pub mod downloads;
 mod dump;
 mod failure;
 mod git;
@@ -60,6 +61,7 @@ mod mention;
 mod options;
 mod paging;
 mod phase;
+pub mod pictures;
 mod plan;
 mod points;
 mod prompt;
@@ -81,7 +83,7 @@ mod harness;
 pub use attach::{
     Attached, Bytes, Clipboard, Draft, DraftKey, DropRefusal, DropStep, Dropped, PASTED_IMAGE, Paste,
     AttachedState, RowPress, SendStep, Upload, drop_plan, drop_read, dropped_file, paste_plan,
-    UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
+    UNDRAWABLE, UNREADABLE_ANSWER, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
 pub use code::{CodeSlot, DiffSlot, block_slots, diff_items, part_slots, touched_blocks};
@@ -94,6 +96,8 @@ pub use background::{
     stop_task_rows,
 };
 pub use asks::AskRow;
+#[cfg(test)]
+pub use request_places::HOLD;
 pub use request_places::{Placed, RequestButton, RequestKey, RequestPlaces, Viewed};
 pub use goal::{goal_actions, goal_line, goal_on};
 pub use list::blocks::{
@@ -335,9 +339,10 @@ pub struct ChatModel {
     /// The zone's directory's git state, and when it asks for it (OpenSpec
     /// change `agents-git-status`, decision 5).
     git: GitWatch,
-    /// What showing sent files in their folders found wrong (OpenSpec
-    /// change `agents-mcp-server`, decision 14).
-    sent_notes: sent::SentNotes,
+    /// What the zone does of the files its agent sent: showing them in
+    /// their folders, downloads, thumbnails, and the open image (OpenSpec
+    /// changes `agents-mcp-server`, decision 14, and `agents-sent-files`).
+    sent: sent::SentModel,
 }
 
 /// How the agent's own turn ended (OpenSpec change
@@ -406,7 +411,7 @@ impl ChatModel {
             chosen: options::Chosen::default(),
             conversation_values: options::ConversationValues::default(),
             git: GitWatch::default(),
-            sent_notes: sent::SentNotes::default(),
+            sent: sent::SentModel::default(),
         }
     }
 
@@ -613,11 +618,13 @@ impl ChatModel {
         // A search sent before is an earlier session's, whose answer may
         // never come (OpenSpec change `agents-file-mentions`).
         self.mentions.new_session();
+        self.sent_online();
         self.life_event(|model| model.session.set_handle(SessionHandle::Running))
     }
 
     /// The link to the endpoint went down or came back.
     pub fn set_link(&mut self, link: Link) -> Absorbed {
+        self.sent_online();
         self.life_event(|model| model.session.set_link(link))
     }
 

@@ -189,24 +189,6 @@ struct DiffLights {
     spans: usize,
 }
 
-/// The items in view of each of the zone's two conversations, as their
-/// scrollers last said: refreshed by a frame that changed them, and read
-/// again after a splice, which may change what is at the same place.
-#[derive(Debug, Default)]
-struct InView {
-    main: Range<usize>,
-    subagent: Range<usize>,
-}
-
-impl InView {
-    fn of(&mut self, which: Which) -> &mut Range<usize> {
-        match which {
-            Which::Main => &mut self.main,
-            Which::Subagent => &mut self.subagent,
-        }
-    }
-}
-
 /// What a zone has highlighted and what it still shows of it.
 pub(super) struct Highlighting {
     cache: HighlightCache,
@@ -214,7 +196,6 @@ pub(super) struct Highlighting {
     log: u64,
     /// The file changes the sheet or a pending request shows.
     diffs: HashMap<DiffId, DiffLights>,
-    in_view: InView,
     /// The keys of the sheet's parts and of the open attachment. With those
     /// of the blocks in view they are what a job takes first.
     sheet: HashSet<CodeKey>,
@@ -235,7 +216,6 @@ impl Highlighting {
             cache: HighlightCache::new(),
             log: 0,
             diffs: HashMap::new(),
-            in_view: InView::default(),
             sheet: HashSet::new(),
             attached: None,
             turn: Turn::Idle,
@@ -651,14 +631,12 @@ impl AgentView {
         self.ask_turn(cx);
     }
 
-    /// The items of conversation `which` in view changed to `in_view`: their
-    /// code is what a job takes first, and is noted if it is not (a
-    /// conversation just opened has had no splice).
-    pub(super) fn highlight_view(&mut self, which: Which, in_view: Range<usize>, cx: &mut Context<Self>) {
+    /// The items in view changed: their code is what a job takes first, and
+    /// is noted if it is not (a conversation just opened has had no splice).
+    pub(super) fn highlight_view(&mut self, cx: &mut Context<Self>) {
         if !cx.has_global::<Highlighter>() {
             return;
         }
-        *self.highlighting.in_view.of(which) = in_view;
         let in_view = self.show_code(cx);
         self.note_missing(&in_view, cx);
         self.ask_turn(cx);
@@ -669,17 +647,13 @@ impl AgentView {
     /// that shows is what is shown.
     pub(super) fn highlight_shown(&mut self, cx: &mut Context<Self>) {
         self.forget_highlights(cx);
-        self.highlight_view(Which::Subagent, 0..0, cx);
+        self.highlight_view(cx);
     }
 
     /// The blocks in view of the conversation that shows.
     fn blocks_in_view<'a>(&self, model: &'a ChatModel) -> Vec<(List, &'a Block)> {
         let which = model.shown_which();
-        let range = match which {
-            Which::Main => &self.highlighting.in_view.main,
-            Which::Subagent => &self.highlighting.in_view.subagent,
-        };
-        blocks_at(model, which, range.clone())
+        blocks_at(model, which, self.in_view.of(which))
     }
 
     /// The keys of the code in view.

@@ -48,6 +48,7 @@ use crate::server::platform::{Loop, Source, Listener, Pty};
 | desktop notifications and window activation | `src/notify/{dbus,toast,activation}.rs` |
 | launcher registration | `src/desktop.rs` |
 | opening links | `src/links.rs` |
+| downloads of the files an agent sent: folders and files for the user alone, a name that is given and never taken, Windows' mark for a file from another computer, and removing them (OpenSpec change `agents-sent-files`; the pure `src/agent/model/downloads.rs` decides) | `src/downloads.rs` |
 | small Windows helpers | `src/win.rs` |
 | the secret store (the Secret Service through `oo7` on Linux; Windows Hello, CNG, and the Credential Manager on Windows; none elsewhere), its test stand-in, and workstation-lock events (logind on Linux, `WTSRegisterSessionNotification` on Windows), OpenSpec change `env-secrets` | `src/secrets/store.rs` and `src/secrets/store/`, `src/secrets/session_lock.rs` and `src/secrets/session_lock/` (each with its `linux`, `windows`, and `other` sets) |
 | the background indicator: its icon (a StatusNotifierItem on Linux, `Shell_NotifyIconW` on Windows) and menu, Linux's fallback notification, the tray's detached start and daemon step, its Windows copy, the taskbar's theme and whether Brindle is elevated (OpenSpec change `server-tray-indicator`; the pure `src/tray/start.rs` and `model.rs` beside it decide) | `src/tray/sys/` (`mod.rs` and its `linux`, `windows` and `other` sets) |
@@ -87,7 +88,7 @@ The composition root is `src/main.rs`: it takes the instance lock and handles `-
     - Band 3 (Window contents): `zone_view`, `picker`, `settings_dialog`, `close_confirm`, `link_confirm`
     - Band 4 (Zone content): `agent`, `terminal_view`, `terminal_element`, `find_bar`
     - Band 5 (Sessions and state): `terminal`, `session`, `reattach`, `layout`, `zone_tree`, `start_dir`, `actions`, `motion`, `latency`, `recent_dirs`, `directory_palette`, `agent_options`
-    - Band 6 (Server access, shared plumbing and services): `server`, `notify`, `zone_feed`, `links`, `session_env`, `grid_size`, `tab_note`, `palette_rows`, `mark`, `ids`, `queue_marks`, `cursor`, `desktop`, `icon`, `primary`, `pointer_hook`, `tray`
+    - Band 6 (Server access, shared plumbing and services): `server`, `notify`, `zone_feed`, `links`, `downloads`, `session_env`, `grid_size`, `tab_note`, `palette_rows`, `mark`, `ids`, `queue_marks`, `cursor`, `desktop`, `icon`, `primary`, `pointer_hook`, `tray`
     - Band 7 (Configuration, theme and low-level helpers): `config`, `config_edit`, `settings`, `theme`, `win`, `secrets`
   - **`brindle-remote-agent` bands (1 = top, 3 = bottom):**
     - Band 1 (Server roles and shared server plumbing): `server`

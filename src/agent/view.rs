@@ -69,6 +69,7 @@ use crate::agent::markdown::{LinkAction, PartPlace, link_action};
 use brindle_ui::{HitTargetExt as _, PromptTarget, ResponseTarget};
 use std::rc::Rc;
 use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
+use crate::agent::model::sent::Looked;
 use crate::agent::model::{ALLOWED_BY_BRINDLE, ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
@@ -960,6 +961,8 @@ pub struct AgentView {
     row_from: Option<(EntryId, usize)>,
     /// What had focus when a tool call's or a relayed text's sheet opened.
     sheet_return: Option<FocusHandle>,
+    /// The image view's focus handles (`view/sent.rs`).
+    image: sent::ImageFocus,
     /// The body of a tool call's or a relayed text's sheet (OpenSpec change
     /// `agents-ui-reference-gaps`, decision 5): a scroller over
     /// `sheet_items`, the items of `sheet_for`.
@@ -1012,6 +1015,9 @@ pub struct AgentView {
     git_card: HoverCardState,
     git_timer: Option<gpui::Task<()>>,
     line_kept: Rc<RefCell<Option<LineKept>>>,
+    /// The items in view of each conversation, for the code and the pictures
+    /// there.
+    in_view: InView,
     /// What the zone's code is highlighted with, and the job in line for it
     /// (`agents-code-highlighting`, `view/highlights.rs`).
     highlighting: Highlighting,
@@ -1040,6 +1046,9 @@ impl FocusStops for AgentView {
     /// While the zone's sheet is open, its close button alone, with its
     /// footer's button: focus stays inside it (gaps G8, G15).
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
+        if let Some(stops) = self.image_stops(cx) {
+            return stops;
+        }
         if self.sheet_open(cx) {
             let mut stops = vec![self.sheet_close.clone()];
             stops.extend(self.sheet_stop_task(cx).map(|_| self.sheet_stop.clone()));
@@ -1143,9 +1152,8 @@ impl AgentView {
                         })
                         .ok();
                 })
-                // The code in view is highlighted first.
                 .on_items_view(move |in_view, cx| {
-                    sub_seen.update(cx, |this, cx| this.highlight_view(Which::Subagent, in_view, cx)).ok();
+                    sub_seen.update(cx, |this, cx| this.view_moved(Which::Subagent, in_view, cx)).ok();
                 })
         });
         // The line's two menus: ghost `sm` buttons that are stops of the
@@ -1262,6 +1270,18 @@ impl AgentView {
                 let (text, cursor, composing) = (area.text().to_string(), area.cursor(), area.composing());
                 this.agent.update(cx, |agent, cx| agent.typed(&text, cursor, composing, cx));
             }),
+            // Before any action or text input takes it: a key meant for the
+            // picture that a request just closed does nothing.
+            {
+                let (view, zone_window) = (cx.weak_entity(), window.window_handle().window_id());
+                cx.intercept_keystrokes(move |event, window, cx| {
+                    let held = window.window_handle().window_id() == zone_window
+                        && view.upgrade().is_some_and(|view| view.read(cx).holds_back_key(&event.keystroke, window, cx));
+                    if held {
+                        cx.stop_propagation();
+                    }
+                })
+            },
             // A closed zone can't keep the clock running.
             cx.on_release({
                 let id = cx.entity_id();
@@ -1325,6 +1345,7 @@ impl AgentView {
             row_focus: cx.focus_handle(),
             row_from: None,
             sheet_return: None,
+            image: sent::ImageFocus::new(cx),
             sheet_scroller,
             sheet_items: Vec::new(),
             sheet_for: ZoneSheet::Closed,
@@ -1347,6 +1368,7 @@ impl AgentView {
             git_card: HoverCardState::closed(Instant::now()),
             git_timer: None,
             line_kept,
+            in_view: InView::default(),
             highlighting: Highlighting::new(),
             _subscriptions: subscriptions,
         };
@@ -1434,6 +1456,9 @@ impl AgentView {
 
     /// The zone's stop with keyboard focus, as a pointer step names it.
     pub fn focused_agent_stop(&self, window: &Window, cx: &App) -> Option<AgentStop> {
+        if let Some(stop) = self.image_stop(window) {
+            return Some(stop);
+        }
         if self.sheet_close.is_focused(window) {
             return Some(AgentStop::SheetClose);
         }
@@ -1520,6 +1545,8 @@ impl AgentView {
             | ZoneSheet::Message { .. }
             | ZoneSheet::Task { .. } => true,
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => model.open_attachment().is_some(),
+            // Drawn over the zone, and not as a sheet.
+            ZoneSheet::Image { .. } => false,
         }
     }
 
@@ -1567,7 +1594,7 @@ impl AgentView {
             ZoneSheet::Message { entry } => {
                 model.sheet_message(model.shown_which(), *entry).map(|text| vec![SheetItem::Message(*entry, text)]).unwrap_or_default()
             }
-            ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
+            ZoneSheet::Attachment { .. } | ZoneSheet::Image { .. } | ZoneSheet::Closed => Vec::new(),
         };
         self.sheet_head = head;
         let mut changed = true;
@@ -1793,6 +1820,7 @@ impl AgentView {
             | ZoneSheet::Tool { .. }
             | ZoneSheet::Task { .. }
             | ZoneSheet::Attachment { .. }
+            | ZoneSheet::Image { .. }
             | ZoneSheet::Closed => None,
         };
         Some(
@@ -1961,6 +1989,8 @@ impl AgentView {
         if focused.is_none() || focused.as_ref() == Some(&from) || from.contains_focused(window, cx) {
             window.focus(&to, cx);
         }
+        // Its scroller has nothing to say: its view is where it was.
+        self.look_at_pictures(which, Looked::Again, cx);
         cx.notify();
     }
 
@@ -1976,6 +2006,7 @@ impl AgentView {
             | ZoneSheet::Compaction { .. }
             | ZoneSheet::Message { .. }
             | ZoneSheet::Attachment { .. }
+            | ZoneSheet::Image { .. }
             | ZoneSheet::Closed => None,
         }
     }
@@ -2032,6 +2063,7 @@ impl AgentView {
                     }
                 });
                 self.highlight_splices(Which::Main, splices, cx);
+                self.look_at_pictures(Which::Main, Looked::Again, cx);
             }
             AgentUpdate::SubagentSplices { epoch, splices } => {
                 // A list started over since: these splices are of one gone.
@@ -2045,6 +2077,7 @@ impl AgentView {
                     }
                 });
                 self.highlight_splices(Which::Subagent, splices, cx);
+                self.look_at_pictures(Which::Subagent, Looked::Again, cx);
             }
             AgentUpdate::ClearDraft => self.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)),
             AgentUpdate::PromptTaken => self.prompt.update(cx, |prompt, cx| prompt.take_handed(cx)),
@@ -2141,6 +2174,9 @@ impl AgentView {
             let home = self.home_focus(cx);
             window.focus(&home, cx);
         }
+        // The image view closed on its own (its image left, or a request
+        // came): focus goes back.
+        self.picture_closed(window, cx);
         self.follow_shown(window, cx);
         // A drag whose entry left lets the scroller follow again.
         self.follow_drag(cx);
@@ -2158,6 +2194,7 @@ impl AgentView {
         self.subagent_scroller.update(cx, |scroller, cx| scroller.reset(0, cx));
         // Its code is of a list that is gone, and what is in view may be
         // another conversation's now.
+        self.in_view.set(Which::Subagent, 0..0);
         self.highlight_shown(cx);
     }
 
@@ -2392,7 +2429,9 @@ impl AgentView {
         let asks = self.asks.iter().map(|((thread, entry, _), _)| (Some(*thread), *entry));
         let mut waiting: Vec<RequestKey> = own.chain(asks).map(|(asker, entry)| RequestKey { drawn_in, asker, entry }).collect();
         waiting.dedup();
-        self.request_guard.end(waiting, self.shown_scroller(cx).read(cx).scrolls())
+        // A sheet or the image view over the zone covers the buttons.
+        let covered = self.sheet_open(cx) || self.agent.read(cx).model().image().is_some();
+        self.request_guard.end(waiting, self.shown_scroller(cx).read(cx).scrolls(), covered)
     }
 
     /// The boxes of the request of `asker`, or of the conversation shown
@@ -2446,13 +2485,21 @@ impl AgentView {
         self.asks.iter().find(|(_, own)| own == handle).map(|((thread, entry, _), _)| (*thread, *entry))
     }
 
+    /// A frame changed the items in view of conversation `which` to
+    /// `in_view`: the code there is highlighted first, and the pictures there
+    /// are read.
+    fn view_moved(&mut self, which: Which, in_view: Range<usize>, cx: &mut Context<Self>) {
+        self.in_view.set(which, in_view);
+        self.highlight_view(cx);
+        self.look_at_pictures(which, Looked::Moved, cx);
+    }
+
     /// A frame changed the items in view to `in_view`: a focused permission
     /// button or question control whose block left the view gives focus to
     /// the prompt, as a stop that left the model does (`sync`). Nothing is
     /// answered, and a question's values are kept.
     fn give_back(&mut self, in_view: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        // The code in view is highlighted first.
-        self.highlight_view(Which::Main, in_view.clone(), cx);
+        self.view_moved(Which::Main, in_view.clone(), cx);
         let Some(focused) = window.focused(cx) else { return };
         let Some(item) = self.request_item(&focused, cx) else { return };
         if gives_back(item, &in_view) {
@@ -3539,7 +3586,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
     let Some(block) = this.agent.read(cx).model().blocks_of(which).get(ix).cloned() else { return div().into_any_element() };
     // Sent files, drawn by `sent.rs` from where the agent runs.
     if let BlockBody::Sent { caption, files } = &block.body {
-        return sent::element(this, which, &block, caption.as_ref(), files, cx);
+        return sent::element(this, view, which, &block, caption.as_ref(), files, cx);
     }
     // The view's stops are the conversation shown's.
     let shown = this.agent.read(cx).model().shown_which() == which;
@@ -4539,6 +4586,31 @@ struct CitedAt<K = CitationKey> {
     key: K,
 }
 
+/// The items in view of each of the zone's two conversations, as their
+/// scrollers last said: refreshed by a frame that changed them, and read
+/// again after a splice, which may change what is at the same place.
+#[derive(Debug, Default)]
+struct InView {
+    main: Range<usize>,
+    subagent: Range<usize>,
+}
+
+impl InView {
+    fn of(&self, which: Which) -> Range<usize> {
+        match which {
+            Which::Main => self.main.clone(),
+            Which::Subagent => self.subagent.clone(),
+        }
+    }
+
+    fn set(&mut self, which: Which, in_view: Range<usize>) {
+        match which {
+            Which::Main => self.main = in_view,
+            Which::Subagent => self.subagent = in_view,
+        }
+    }
+}
+
 /// One of the conversation's selectable texts as the frame records it
 /// (OpenSpec change `agents-chat-selection`, decision 4): the list it is
 /// drawn in, where it is (the conversation, or the zone's sheet), its
@@ -4746,7 +4818,7 @@ fn attached_sheet_content(
 /// while its picture is built.
 fn picture_element(id: ElementId, bytes: &model::Bytes, picture: Option<Arc<gpui::Image>>) -> gpui::AnyElement {
     let most = gpui::rems(PICTURE_HEIGHT);
-    let height = match model::image_size(&bytes.0) {
+    let height = match crate::agent::transcript::image_size(&bytes.0) {
         // Its height in the zone's pixels, but no taller than the most.
         Some((_, height)) => gpui::DefiniteLength::from(gpui::px(height as f32)),
         None => most.into(),
@@ -4829,6 +4901,7 @@ impl Render for AgentView {
         let prompt_handle = self.home_focus(cx);
         let guarded_frame = self.end_guarded_frame(cx);
         let sheet = self.sheet(cx);
+        let image = sent::image_view(self, cx);
         // The zone's surface: the scope's set (the zone's tokens), and its
         // text size as the rem the components inside are sized in, so they
         // follow the zone (the profile's font size, else the terminal's)
@@ -4874,6 +4947,7 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::previous_subagent))
             .on_action(cx.listener(Self::stop_task_palette))
             .on_action(cx.listener(Self::sent_palette))
+            .on_action(cx.listener(Self::open_newest_picture))
             .on_action(cx.listener(Self::pause_goal))
             .on_action(cx.listener(Self::resume_goal))
             .on_action(cx.listener(Self::clear_goal))
@@ -4968,6 +5042,7 @@ impl Render for AgentView {
             // The zone's one sheet, over the zone alone (gaps G8, G15).
             .relative()
             .children(sheet)
+            .children(image)
             .children(dragging)
             .child(guarded_frame)
     }

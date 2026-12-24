@@ -568,7 +568,7 @@ fn the_focus_line_names_each_stop() {
 /// walk reaches and for every kind of stop the line can name.
 #[test]
 fn every_focus_line_word_parses_as_its_stops_name() {
-    use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName};
+    use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, ImagePart};
     let parses_as_a_stop = |word: &str| match word.parse::<HitName>() {
         Ok(HitName::Agent(AgentHit::Stop(stop))) => stop.to_string() == word,
         Ok(_) | Err(_) => false,
@@ -605,6 +605,9 @@ fn every_focus_line_word_parses_as_its_stops_name() {
         AgentStop::Git,
         AgentStop::Sheet,
         AgentStop::SheetClose,
+        AgentStop::ImageView(None),
+        AgentStop::ImageView(Some(ImagePart::Previous)),
+        AgentStop::ImageView(Some(ImagePart::Close)),
         AgentStop::Attachment(1, 0),
         AgentStop::Stop,
     ];

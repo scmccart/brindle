@@ -1137,30 +1137,75 @@ terminals = false    # don't run commands for the agent
 ```
 
 An agent may show you files with Brindle's own `send_files` tool (`files`,
-one to 20 paths, and an optional `caption`). Each file is a row in the
-conversation, by its name and size, under a line saying how many; a press on a
-row of this machine's shows the file selected in its folder in your file
-manager, and never opens or runs it. From the keyboard, `Show Sent File in
-Folder…` in the command palette (`agent_show_sent_file` for a key of your own)
-lists the shown conversation's files, newest first. An agent on a remote (SSH
-or a container) gets the tool from the remote's own terminal server, and its
-rows name the remote and the file's path there under the file's name
-(`A8:~/out/report.pdf`) and don't lead anywhere, since the file isn't on this
-computer; the same path here is another file. A file that can't be shown has
-its row in the error state, with why under it (not found, not a file, can't be
-read, on another computer, took too long to look at, or a hidden character in
-its path), and a file that has gone, or become a link, since says so when
-pressed.
+one to 20 paths, and an optional `caption`). A picture (PNG, JPEG, GIF, or
+WebP of up to 50 megapixels and 50 MiB) is a thumbnail in the conversation
+with its name, which takes its final size before it loads; a press on it
+opens the picture over the zone, scaled to fit and never enlarged, with its
+name and place among the conversation's pictures, previous and next buttons
+(the left and right arrows, `<` and `>`), Show in Folder, and a close button.
+From the keyboard, `Open Sent Image` in the command palette
+(`agent_open_sent_image` for a key of your own) opens the newest one. The
+tooltip of a thumbnail has the whole name and where the picture was sent from.
+Escape, the close button, or a press outside the picture closes it, with focus
+back where it was, and the other zones of a split stay usable. A permission
+request or a question that arrives while the picture is open closes it, so
+that the request isn't hidden, and for half a second the keys you were
+pressing for the picture do nothing, so that Escape doesn't stop the turn. A
+GIF or WebP shows its first frame. A picture that would take more than 256 MiB
+to draw, and a lossless WebP of more than about 340 KiB, which may, is an icon
+with its name, and Show in Folder still shows it.
+Every other file is a row, by its name and size, under a line saying how many;
+a press on a row of this machine's shows the file selected in its folder in
+your file manager, and never opens or runs it. From the keyboard, `Show Sent
+File in Folder…` in the command palette (`agent_show_sent_file` for a key of
+your own) lists the shown conversation's files, newest first. An agent on a
+remote (SSH or a container) gets the tool from the remote's own terminal
+server, and its rows name the remote and the file's path there under the
+file's name (`A8:~/out/report.pdf`), since the same path here is another file.
+Where the remote's server kept a copy, a press downloads it to this computer,
+showing how much has arrived on the row (and a failure with its reason, which
+a new press tries again), and then shows the file in its folder. A file that
+can't be shown has its row in the error state, with why under it (not found,
+not a file, can't be read, on another computer, took too long to look at, or a
+hidden character in its path), and a file that has gone, or become a link,
+since says so when pressed.
 
-The agent may send any file you can read, without a question: a row names it
-in your own conversation, and that is all that happens, since nothing is
-opened, run, or sent on, and the answer the agent gets holds no contents. The
-terminal server looks up each file's size and time on the agent's host and
-reads none of it. It never follows a link onto another computer or looks at a
+A download is kept under `~/.brindle/sessions` (`%USERPROFILE%\.brindle\sessions`
+on Windows; `BRINDLE_SESSIONS_DIR` names another), in a folder for each
+session and send, readable by you alone and made without execute permission.
+It is never overwritten, even if you edited it. A session's folder goes when
+nothing in it was written or shown for `[agent] attachments_keep_days` (see
+Attachments; never sooner than a day, so 0 doesn't take a file from under
+you), and all downloads together keep to 1 GiB, the least recently used first.
+Move a file worth keeping out of it. On Windows a remote's download carries
+the mark of a file from the internet, so opening it warns as such a file
+does. A name is made safe by one rule on every platform (a leading dot,
+characters Windows refuses, and trailing dots and spaces are replaced or
+removed, a name too long is cut), and one that Explorer reads by showing it
+(`desktop.ini`, shortcuts and search connectors such as `.lnk`, `.url`, and
+`.searchConnector-ms`, themes, and other files of that kind) is saved with
+`.txt` added, which the row says (`saved as NAME`). On
+Linux `~/.brindle` is a hidden directory, which a program installed as a snap
+(Ubuntu's Firefox, for one) may not read: the file manager shows and selects
+the file, but copy it out first if such a program can't open it.
+
+The agent may send any file you can read, without a question. A row names it
+in your own conversation, and the terminal server on the agent's host keeps a
+copy of a file of up to 50 MiB, so that you still get what was sent when the
+file changes. The copy is readable by you alone, the agent isn't told where it
+is, and it goes when the session ends. It is under the attachments directory,
+so an agent that is held back only by a rule about paths could look for it
+there. Two things go beyond a row: a picture is drawn without a press, within
+the limits above, so one that an agent was led to send is read and shown at
+once, and a file you press on a remote is copied to this computer. Neither
+leaves your machines. Nothing is opened, run, or sent on, and the answer the agent gets holds
+no contents. The terminal server never follows a link onto another computer or looks at a
 network path (`\\host\share`), and on Windows a OneDrive folder whose list isn't on the
-computer yet can make your OneDrive connect to get it. The agent is told only
+computer yet can make your OneDrive connect to get it, as copying a file that
+is only online makes it download the file. The agent is told only
 `Shown: NAME` or `Not shown: NAME (not found, or not a readable file)` for
-each file, and no size, time, real path, or contents; a session may call the
+each file, and why an image can only be a link (such as `over 50 megapixels`),
+but no size, time, real path, or contents; a session may call the
 tool 30 times in 10 minutes. A conversation that is loaded again (a fork, a
 continued conversation, a restore) shows the files its calls sent as they are
 now: one that has gone shows as not found.

@@ -125,14 +125,18 @@ impl ChatModel {
             // A fetch in flight belongs to the copy that is gone.
             self.ledger.forget_fetches();
         }
-        if changes.reset || changes.cleared.is_some() {
-            self.sent_notes.forget();
+        if changes.reset {
+            self.sent.renumbered();
+        }
+        if changes.cleared.is_some() {
+            self.sent.start_over();
         }
         let absorbing = self.list.absorb(&changes, entries);
         if !changes.reset && changes.trimmed_through.is_some() {
             // The sheet closes with its entry gone.
             self.sheet_follows();
         }
+        self.image_follows();
         if let Some(copy) = session {
             // A clear the server took ends when the agent settles again,
             // whether or not it cut (`agents-clear-rename`).

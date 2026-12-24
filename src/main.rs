@@ -13,6 +13,7 @@ mod config_edit;
 mod cursor;
 mod desktop;
 mod directory_palette;
+mod downloads;
 mod find_bar;
 mod grid_size;
 mod icon;
@@ -1616,6 +1617,27 @@ fn apply_icon_theme(cx: &mut App) {
     icon::AppIconState::config_theme(&theme, cx);
 }
 
+/// How often the downloads of sent files are swept while Brindle runs.
+const DOWNLOAD_SWEEPS: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Sweeps the downloads of the files agents sent now and once a day (OpenSpec
+/// change `agents-sent-files`, decision 8), on the background executor, with
+/// the keep time that the config has by then.
+fn sweep_downloads(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            let settings = cx.update(|cx| {
+                let settings = Settings::get(cx);
+                Some((settings.sessions_dir()?.clone(), settings.config.agent.keep_days()))
+            });
+            let Some((dir, keep_days)) = settings else { return };
+            cx.background_executor().spawn(async move { agent::sweep_downloads(&dir, keep_days, SystemTime::now()) }).await;
+            cx.background_executor().timer(DOWNLOAD_SWEEPS).await;
+        }
+    })
+    .detach();
+}
+
 /// Binds the keys, and adds the config's keybindings that couldn't be bound
 /// to the window's config line.
 fn bind_keys(cx: &mut App) {
@@ -1631,10 +1653,12 @@ fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String
     let (zoom, notices, path) = (settings.zoom, settings.notices().to_vec(), settings.config_path().to_path_buf());
     let opener = settings.link_opener().clone();
     let folder_opener = settings.folder_opener().clone();
+    let sessions_dir = settings.sessions_dir().cloned();
     let mut settings = Settings::from_platform(config, report, path, cx)
         .with_notices(notices)
         .with_link_opener(opener)
-        .with_folder_opener(folder_opener);
+        .with_folder_opener(folder_opener)
+        .with_sessions_dir(sessions_dir);
     settings.zoom = zoom;
     cx.set_global(settings);
     // A renamed profile's remembered option values go with it, once for
@@ -2432,6 +2456,8 @@ fn main() {
     let link_opener = links::opener_from_env();
     // And what shows a sent file in its folder (`BRINDLE_FOLDER_OPENER`).
     let folder_opener = links::folder_opener_from_env();
+    // Where the files an agent sent are downloaded to (`BRINDLE_SESSIONS_DIR`).
+    let sessions_dir = downloads::dir_from_env();
     // This machine's terminal server, read once here as the config path
     // is: the helper lookup's inputs (the variables and the executable's
     // paths) and the server directory. Every start, attach and listing on
@@ -2510,7 +2536,8 @@ fn main() {
         let settings = Settings::from_platform(config, report, config_path, cx)
             .with_notices(notices)
             .with_link_opener(link_opener)
-            .with_folder_opener(folder_opener);
+            .with_folder_opener(folder_opener)
+            .with_sessions_dir(sessions_dir);
         cx.set_global(settings);
         cx.set_global(local_server);
         // The app icon follows the chrome's theme, a preview's included,
@@ -2597,6 +2624,7 @@ fn main() {
         let _ = socket;
         // What the launch asked for opens as the active tab.
         let asked = args.opening(profile, std::env::current_dir().ok());
+        sweep_downloads(cx);
         // Before the wait: the endpoints of profiles that connect at launch
         // start connecting while this machine's listing runs.
         watch_hosts(cx);

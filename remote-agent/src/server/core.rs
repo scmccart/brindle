@@ -74,6 +74,7 @@ mod agents;
 mod attachments;
 mod clients;
 mod commands;
+mod copies;
 mod dirs;
 mod files;
 mod finder;
@@ -89,6 +90,7 @@ mod process;
 mod processes;
 mod screen;
 mod sent;
+mod sent_copies;
 mod sent_files;
 mod sessions;
 mod tool_conns;
@@ -389,8 +391,9 @@ pub(super) struct Core<L: EventLoop> {
     tools: HashMap<Token, tool_conns::ToolConn>,
     /// Refused and answered connections, read to their end.
     closing: HashMap<Token, tool_conns::Closing>,
-    /// The files of the agents' calls that are being looked at, on the
-    /// finder's places; memory only, since a server repeats its call.
+    /// The files of the agents' calls that are being looked at and copied,
+    /// on the finder's places, and what their stores hold; memory only,
+    /// since a server repeats its call and a store is listed again.
     sent_files: sent_files::SentFiles,
     /// What the last `Input::ToolSent` step answered, and the checkpoint
     /// that has it, for the call it was stepped for.
@@ -415,6 +418,7 @@ impl<L: EventLoop> Core<L> {
             paths.endpoint.display(),
             env!("CARGO_PKG_VERSION")
         );
+        let sent_files = sent_files::SentFiles::new(&dir);
         Ok(Self {
             ev,
             dir,
@@ -453,7 +457,7 @@ impl<L: EventLoop> Core<L> {
             offer: tool_server::Offer::none(),
             tools: HashMap::new(),
             closing: HashMap::new(),
-            sent_files: sent_files::SentFiles::default(),
+            sent_files,
             tool_told: None,
         })
     }
@@ -745,6 +749,9 @@ impl<L: EventLoop> Core<L> {
         self.readers.end();
         self.git.end();
         let stepped_down = self.stepping_down.take();
+        // The next core has the sessions' stores; without one, those of the
+        // sessions that ended go now (`agents-sent-files`, decision 2).
+        self.end_copies(stepped_down.is_none());
         if stepped_down.is_some() {
             // The checkpoints and GOODBYEs reach the holders before the
             // client hears OK, so the core it starts next finds them. What

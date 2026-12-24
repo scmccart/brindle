@@ -46,6 +46,8 @@ use windows::Win32::System::Diagnostics::Debug::{
 use windows::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows::core::{HSTRING, PWSTR};
 
+use brindle_remote_protocol::win;
+
 use crate::server::platform::PathStyle;
 use crate::server::platform::follow::{Drive, Followed, Named, Places, Reparse, Root, Stopped, drive, follow, reparse, reparse_target};
 
@@ -110,7 +112,8 @@ impl Places for Files {
                 (&raw mut info).cast(),
                 size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
             )
-        }?;
+        }
+        .map_err(win::os)?;
         let has = |attribute: FILE_FLAGS_AND_ATTRIBUTES| info.FileAttributes & attribute.0 != 0;
         if has(FILE_ATTRIBUTE_REPARSE_POINT) {
             match reparse(info.ReparseTag) {
@@ -137,7 +140,8 @@ impl Places for Files {
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 FILE_FLAG_OPEN_REPARSE_POINT,
             )
-        }?;
+        }
+        .map_err(win::os)?;
         // SAFETY: `ReOpenFile` just made it, and nothing else owns it.
         Ok(fs::File::from(unsafe { OwnedHandle::from_raw_handle(opened.0) }))
     }
@@ -212,7 +216,8 @@ fn target(handle: &OwnedHandle) -> io::Result<Option<String>> {
             Some(&raw mut len),
             None,
         )
-    }?;
+    }
+    .map_err(win::os)?;
     held.truncate(len as usize);
     Ok(reparse_target(&held))
 }

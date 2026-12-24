@@ -125,6 +125,35 @@ fn a_main_request_that_takes_anothers_place_is_guarded_too() {
     assert_eq!(f.calls(), [Call::Answer(3, Some("allow-once".into()))]);
 }
 
+/// A request whose buttons were covered, by a sheet over the zone, was not
+/// in place: a click at its button right after the cover goes is held back,
+/// and the half second starts when it goes (`agents-sent-files`, the image
+/// view over the conversation).
+#[test]
+fn a_request_covered_for_a_while_is_guarded_when_it_is_uncovered() {
+    use crate::agent::model::ZoneSheet;
+    let mut f = Fixture::new();
+    f.cx.simulate_resize(gpui::size(px(800.), px(600.)));
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, permission())]);
+    let at = f.hit_or_panic("permission:2:allow-once");
+    f.cx.simulate_mouse_move(at, None, Modifiers::none());
+    f.rest();
+    f.calls();
+    f.zone.agent.update(f.cx, |agent, cx| {
+        agent.open_sheet(ZoneSheet::Message { entry: EntryId(1) }, cx);
+    });
+    f.settle();
+    f.rest();
+    f.rest();
+    f.zone.agent.update(f.cx, |agent, cx| agent.close_sheet(cx));
+    f.settle();
+    click(&mut f, at);
+    assert_eq!(f.calls(), [], "it was covered a moment ago");
+    f.rest();
+    click(&mut f, at);
+    assert_eq!(f.calls(), [Call::Answer(2, Some("allow-once".into()))]);
+}
+
 /// The spec's "While the agent writes": text below a waiting request moves
 /// it up a line at a time while the end is followed, and text above it
 /// pushes it down once the person has scrolled away. A click where its

@@ -2,17 +2,19 @@
 //! rule, the working row, permissions, questions, the agent's own turn,
 //! notices and the banner.
 
+use std::collections::BTreeSet;
+
 use gpui::SharedString;
 
 use crate::agent::close::AgentBusy;
 use crate::agent::asked::{self, Call, Heading, ONE_LINE, Pending, Says};
 use crate::agent::transcript::{
-    Activity, AgentState, AgentTurn, BackgroundTask, Entry, EntryId, TaskKind, TaskState, ToolKind, TurnState, status_of,
+    Activity, AgentState, AgentTurn, BackgroundTask, Entry, EntryId, TaskKind, TaskState, ThreadId, ToolKind, TurnState, status_of,
 };
 use brindle_term_core::status::State;
 
 use super::asks::AskRow;
-use super::{AgentTurnEnd, ChatModel, running};
+use super::{AgentTurnEnd, ChatList, ChatModel, running};
 use super::blocks::{BlockBody, PermissionButton, buttons};
 use super::phase::{AgentPhase, Link, Session, SessionLife};
 use super::queue::stop_word;
@@ -362,6 +364,23 @@ impl ChatModel {
     /// decision 7), at most the helper's 16.
     pub fn pending_permissions(&self) -> Vec<(EntryId, Vec<SharedString>)> {
         self.list.facts().pending.iter().map(|(id, pending)| (*id, pending.buttons.clone())).collect()
+    }
+
+    /// What waits for the person in what the zone shows: the permission
+    /// requests and the questions of the main conversation, those of a
+    /// subagent's that the main conversation shows, and those of the subagent
+    /// shown, each by the log it is in and its entry there. The one place
+    /// that says so, for whatever covers the conversation (the image view).
+    pub fn asking(&self) -> BTreeSet<(Option<ThreadId>, EntryId)> {
+        let own = |list: &ChatList| -> Vec<EntryId> {
+            let facts = list.facts();
+            facts.pending.keys().chain(facts.questions.keys()).copied().collect()
+        };
+        let main = own(&self.list).into_iter().map(|entry| (None, entry));
+        let asks = self.threads.asks().iter().map(|ask| (Some(ask.thread), ask.entry));
+        let thread = self.shown().thread();
+        let shown = thread.into_iter().flat_map(|thread| own(self.shown_list()).into_iter().map(move |entry| (Some(thread), entry)));
+        main.chain(asks).chain(shown).collect()
     }
 
     /// The reconnecting banner over the conversation.

@@ -437,12 +437,14 @@ impl ChatModel {
     /// The session ended on its server (`EXIT`): the agent state shown
     /// stays the last folded.
     pub fn ended(&mut self) -> Absorbed {
+        self.sent_unanswered();
         self.life_event(|model| model.session.set_life(SessionLife::Ended))
     }
 
     /// The session can't be got back.
     pub fn lost(&mut self, reason: impl Into<String>) -> Absorbed {
         let reason = reason.into();
+        self.sent_unanswered();
         let absorbed = self.life_event(|model| model.session.set_phase(AgentPhase::Lost { reason }));
         self.nothing_will_replay(absorbed)
     }
@@ -450,6 +452,7 @@ impl ChatModel {
     /// Brindle can't follow the session any more.
     pub fn broken(&mut self, reason: impl Into<String>) -> Absorbed {
         let reason = reason.into();
+        self.sent_unanswered();
         let absorbed = self.life_event(|model| model.session.set_phase(AgentPhase::Broken { reason }));
         self.nothing_will_replay(absorbed)
     }
@@ -491,6 +494,9 @@ impl ChatModel {
             model.refusal = None;
             model.early = super::prompt::Early::None;
             model.set_sheet(super::ZoneSheet::Closed);
+            // A read on its way went with the old session, and a download
+            // with it (`agents-sent-files`).
+            model.sent.start_over();
             // A send in progress went with the old session's connection.
             model.outbox.end_send();
             // A choice made in the old conversation isn't the new one's

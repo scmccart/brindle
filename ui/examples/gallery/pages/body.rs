@@ -64,8 +64,10 @@ impl Gallery {
             Page::Tool => body.child(self.tool_section(cx)),
             Page::ChoicePreview => body.child(self.choice_preview_section(cx)),
             Page::Icons => body.child(self.icons_section(cx)),
+            Page::ImageView => body.child(self.image_view_section(cx)),
             Page::Table => body.child(self.table_section(cx)),
             Page::ThemeScope => body.child(self.theme_scope_section(cx)),
+            Page::Thumbnail => body.child(self.thumbnail_section(cx)),
         }
     }
 
@@ -209,8 +211,10 @@ impl Gallery {
             | Page::Reasoning
             | Page::Tool
             | Page::Icons
+            | Page::ImageView
             | Page::Table
-            | Page::ThemeScope => Vec::new(),
+            | Page::ThemeScope
+            | Page::Thumbnail => Vec::new(),
         }
     }
 }

@@ -48,7 +48,9 @@ use brindle_transcript::{Point, PointUse};
 use brindle_transcript::{
     Ask, BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
 };
-use brindle_transcript::{NotShown, Original, SentFile, SentFiles, SentPath, SentState};
+use brindle_transcript::{
+    NotKept, NotShown, Original, Picture, SentCopy, SentFile, SentFiles, SentId, SentPath, SentState, StoreName,
+};
 use serde_json::{Map, Value, json};
 
 /// A JSON object's map, for a conversation's details.
@@ -84,6 +86,8 @@ forms!(event_form, EVENT_FORMS, Event, "Event::":
 forms!(sent_files_form, SENT_FILES_FORMS, SentFiles, "SentFiles::": Looking, Looked);
 forms!(sent_state_form, SENT_STATE_FORMS, SentState, "SentState::": There, NotShown);
 forms!(not_shown_form, NOT_SHOWN_FORMS, NotShown, "NotShown::": Missing, NotAFile, Unreadable, Network, TooSlow, Hidden);
+forms!(sent_copy_form, SENT_COPY_FORMS, SentCopy, "SentCopy::": Kept, NotKept);
+forms!(not_kept_form, NOT_KEPT_FORMS, NotKept, "NotKept::": TooLarge, NoRoom, TooSlow, Failed, Gone);
 forms!(child_state_form, CHILD_STATE_FORMS, ChildState, "ChildState::": Running, Blocked, Ended);
 forms!(child_end_form, CHILD_END_FORMS, ChildEnd, "ChildEnd::":
     Completed, Failed, Cancelled, Disconnected, Other);
@@ -217,6 +221,8 @@ fn expected_forms() -> Vec<&'static str> {
         SENT_FILES_FORMS,
         SENT_STATE_FORMS,
         NOT_SHOWN_FORMS,
+        SENT_COPY_FORMS,
+        NOT_KEPT_FORMS,
     ]
     .concat()
 }
@@ -225,8 +231,17 @@ fn expected_forms() -> Vec<&'static str> {
 fn sent_file_forms(files: &[SentFile], forms: &mut Vec<&'static str>) {
     for file in files {
         forms.push(sent_state_form(&file.state));
-        if let SentState::NotShown { why } = &file.state {
-            forms.push(not_shown_form(why));
+        match &file.state {
+            SentState::NotShown { why } => forms.push(not_shown_form(why)),
+            SentState::There { copy, .. } => {
+                forms.push(sent_copy_form(copy));
+                match copy {
+                    SentCopy::NotKept { why } => forms.push(not_kept_form(why)),
+                    SentCopy::Kept { picture, .. } => {
+                        forms.extend(picture.iter().map(|picture| image_type_form(&picture.kind())));
+                    }
+                }
+            }
         }
     }
 }
@@ -534,7 +549,10 @@ fn held(reason: HoldReason) -> Event {
 /// A sent file that is there, one with neither a real path nor a time, and
 /// one for each reason a file can't be shown.
 fn sent_files() -> Vec<SentFile> {
-    let there = |path: &str, original: Original| SentFile::new(SentPath::new(path), SentState::There { original });
+    // As before copies were kept.
+    let there = |path: &str, original: Original| {
+        SentFile::new(SentPath::new(path), SentState::There { original, copy: SentCopy::default() })
+    };
     let mut files = vec![
         there(
             "~/out/chart.png",
@@ -547,6 +565,27 @@ fn sent_files() -> Vec<SentFile> {
         there("/p/a.png", Original { path: None, bytes: 0, modified: None }),
     ];
     files.extend(NotShown::ALL.map(|why| SentFile::new(SentPath::new("/p/gone.png"), SentState::NotShown { why })));
+    files
+}
+
+/// A sent file of each type of image and one that is none, each with a copy,
+/// and one for each reason that there is no copy (`agents-sent-files`).
+fn copied_files() -> Vec<SentFile> {
+    let store = StoreName::new("20261222-00ab34cd56ef7890").expect("a store's name");
+    let there = |name: &str, copy: SentCopy| {
+        let original = Original { path: None, bytes: 2048, modified: None };
+        SentFile::new(SentPath::new(&format!("/p/{name}")), SentState::There { original, copy })
+    };
+    let mut files: Vec<SentFile> = ImageType::ALL
+        .into_iter()
+        .zip(7u64..)
+        .map(|(kind, id)| {
+            let picture = Picture::new(kind, 640, 480);
+            there(&format!("a.{}", kind.name()), SentCopy::Kept { store: store.clone(), id: SentId(id), picture })
+        })
+        .collect();
+    files.push(there("report.pdf", SentCopy::Kept { store, id: SentId(11), picture: None }));
+    files.extend(NotKept::ALL.map(|why| there("big.bin", SentCopy::NotKept { why })));
     files
 }
 
@@ -1996,6 +2035,11 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             ),
         ),
         ("sent-looked", Event::SentLooked { id: id(9), files: sent_files() }),
+        // `agents-sent-files`, its design decision 1: what was kept of each.
+        (
+            "added-sent-copied",
+            added(8, Entry::Sent { caption: None, files: SentFiles::Looked { files: copied_files() } }),
+        ),
         (
             "answered-by-brindle",
             Event::Answered {

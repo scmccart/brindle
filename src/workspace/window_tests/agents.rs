@@ -4012,6 +4012,7 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
                 AgentStop::Git => "git",
                 AgentStop::Sheet => "sheet",
                 AgentStop::SheetClose => "sheet:close",
+                AgentStop::ImageView(_) => "image-view",
                 AgentStop::SheetStop => "sheet:stop",
                 AgentStop::SheetCopy => "sheet:copy",
                 AgentStop::Conversation => "conversation",
@@ -5087,7 +5088,7 @@ fn a_sent_file_is_shown_in_its_folder_from_the_palette() {
     let path = |name: &str| dir.join(name).display().to_string();
     let file = |name: &str| {
         let original = Original { path: Some(path(name)), bytes: 1, modified: None };
-        SentFile::new(SentPath::new(&path(name)), SentState::There { original })
+        SentFile::new(SentPath::new(&path(name)), SentState::There { original, copy: Default::default() })
     };
     let sent = |files: Vec<SentFile>| Entry::Sent { caption: None, files: SentFiles::Looked { files } };
     for name in ["a.png", "b.png"] {
@@ -5131,10 +5132,253 @@ fn a_sent_file_is_shown_in_its_folder_from_the_palette() {
     f.w.action("picker_confirm");
     let said = crate::test_support::wait::until("the notice line says why", std::time::Duration::from_secs(10), || {
         f.w.settle();
-        f.w.line("config").filter(|line| line.contains("the file is gone"))
+        f.w.line("config").filter(|line| line.contains("no longer kept"))
     });
     assert!(said.contains("gone.png in its folder"), "{said}");
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "no program ran for it");
+}
+
+/// A picture the server kept a copy of, as a sent-files entry holds it.
+fn kept_picture(path: &str, id: u64, width: u32, height: u32) -> crate::agent::transcript::SentFile {
+    use crate::agent::transcript::{ImageType, Original, Picture, SentCopy, SentFile, SentId, SentPath, SentState, StoreName};
+    let store = StoreName::new("20261223-0000000000000001").expect("a store's name");
+    let picture = Picture::new(ImageType::Png, width, height);
+    let original = Original { path: Some(path.into()), bytes: 4, modified: None };
+    SentFile::new(SentPath::new(path), SentState::There { original, copy: SentCopy::Kept { store, id: SentId(id), picture } })
+}
+
+fn sent_entry(files: Vec<crate::agent::transcript::SentFile>) -> Entry {
+    Entry::Sent { caption: None, files: crate::agent::transcript::SentFiles::Looked { files } }
+}
+
+/// OpenSpec change `agents-sent-files`, "The image view": a press on a
+/// thumbnail opens its image with its place, the arrow keys, `<` and `>`
+/// step through the images of every send and stop at the ends, Escape closes
+/// it during a turn and the turn goes on, and a permission request that
+/// arrives while it is open closes it, so the request isn't hidden.
+#[test]
+fn a_sent_picture_opens_its_view_which_steps_and_closes() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    let pictures = vec![kept_picture("/p/a.png", 1, 640, 480), kept_picture("/p/b.png", 2, 480, 640)];
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(pictures)), added(3, sent_entry(vec![kept_picture("/p/c.png", 3, 100, 100)]))]);
+    let dump = f.w.dump();
+    assert!(dump.contains("--- sent entry=2 index=0 name=\"a.png\" path=\"/p/a.png\" bytes=4 type=png width=640 height=480 thumbnail="), "{dump}");
+    assert!(!dump.contains("--- image-view"), "closed: {dump}");
+
+    f.w.press("1/sent:2.1");
+    let view = |f: &mut FakeAgents| f.w.dump().lines().find(|line| line.starts_with("--- image-view")).map(str::to_string);
+    assert_eq!(view(&mut f).as_deref(), Some("--- image-view entry=2 index=1 at=2 of=3 state=loading name=\"b.png\""));
+    assert_eq!(f.w.line("focus").as_deref().map(|line| line.contains("image-view")), Some(true), "focus went in: {}", f.w.dump());
+    for (keys, at) in [("right", 3), ("right", 3), ("left", 2), ("left", 1), ("left", 1), (">", 2), ("<", 1)] {
+        f.w.keys(keys);
+        let said = view(&mut f).unwrap_or_default();
+        assert!(said.contains(&format!("at={at} of=3")), "{keys}: {said}");
+    }
+    // A press on the next button steps too.
+    f.w.press("1/image-view:next");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=2 of=3")));
+    // Escape closes it during a turn, which goes on.
+    f.feed(0, &[Event::Turn { state: TurnState::Working }]);
+    f.w.keys("escape");
+    assert_eq!(view(&mut f), None, "{}", f.w.dump());
+    assert!(f.w.dump().contains("turn=working"), "the turn goes on: {}", f.w.dump());
+    // Show in Folder and close are named stops.
+    f.w.press("1/sent:3.0");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=3 of=3")));
+    f.w.press("1/image-view:close");
+    assert_eq!(view(&mut f), None);
+}
+
+/// "From the keyboard": `Open Sent Image` opens the newest picture of the
+/// conversation shown, the arrows reach the others, and it is listed only
+/// while there is one. Escape gives focus back to the prompt, also when it
+/// was run a second time from the view.
+#[test]
+fn the_newest_sent_picture_opens_from_the_keyboard() {
+    const COMMAND: &str = "Open Sent Image";
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    let listed = |f: &mut FakeAgents| {
+        f.w.action("open_command_palette");
+        let rows = f.w.palette_labels();
+        f.w.keys("escape");
+        rows.iter().any(|row| row == COMMAND)
+    };
+    let view = |f: &mut FakeAgents| f.w.dump().lines().find(|line| line.starts_with("--- image-view")).map(str::to_string);
+    let mut text = kept_picture("/p/notes.txt", 9, 1, 1);
+    let crate::agent::transcript::SentState::There { copy: crate::agent::transcript::SentCopy::Kept { picture, .. }, .. } = &mut text.state else {
+        panic!("it is there")
+    };
+    *picture = None;
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![text.clone()]))]);
+    assert!(!listed(&mut f), "a file that is no picture");
+    f.w.action("agent_open_sent_image");
+    assert_eq!(view(&mut f), None);
+    let pictures = vec![kept_picture("/p/a.png", 1, 640, 480), kept_picture("/p/b.png", 2, 480, 640), text];
+    f.feed(0, &[added(3, sent_entry(pictures))]);
+    assert!(listed(&mut f));
+    f.w.action("agent_open_sent_image");
+    assert!(view(&mut f).is_some_and(|said| said.contains("entry=3 index=1 at=2 of=2")), "{}", f.w.dump());
+    f.w.keys("left");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=1 of=2")));
+    f.w.action("agent_open_sent_image");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=2 of=2")));
+    f.w.keys("escape");
+    assert_eq!((view(&mut f), f.w.focus()), (None, "agent stop=prompt".into()));
+}
+
+/// A permission request with one button, `Allow`.
+fn allow_request(title: &str) -> Entry {
+    let allow = PermissionOption { id: "allow-once".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce, cut: false };
+    Entry::Permission { call: None, title: title.into(), description: None, asks: None, options: vec![allow], outcome: None }
+}
+
+/// "A key meant for the picture": a request closes the view as the person
+/// presses a key. For half a second no key of the view's does anything:
+/// Escape doesn't stop the turn, Enter sends no draft, and nothing is typed.
+/// After that each one is the conversation's again. What isn't a key of the
+/// view's is typed at once.
+#[test]
+fn a_key_meant_for_the_picture_does_nothing_once_a_request_closed_it() {
+    use crate::agent::model::HOLD;
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![kept_picture("/p/a.png", 1, 640, 480)])), Event::Turn { state: TurnState::Working }]);
+    f.w.keys("h i");
+    f.w.press("1/sent:2.0");
+    assert!(f.w.dump().contains("--- image-view"), "{}", f.w.dump());
+    f.calls(0);
+    f.feed(0, &[added(3, allow_request("Run a command"))]);
+    assert!(!f.w.dump().contains("--- image-view"), "the request is not hidden: {}", f.w.dump());
+    let prompt = |f: &mut FakeAgents| {
+        f.w.ws.read_with(f.w.cx, |ws, cx| {
+            let view = ws.active_tab()?.zones()?.read(cx).active_content()?.agent_view().cloned()?;
+            let area = view.read(cx).prompt().read(cx).area().read(cx);
+            Some((area.text().to_string(), area.cursor()))
+        })
+    };
+    let before = prompt(&mut f);
+    assert_eq!(before, Some(("hi".to_string(), 2)));
+    for key in ["escape", "enter", "space", "left", "right", "<", ">", "tab", "shift-tab"] {
+        f.w.keys(key);
+        assert_eq!(f.calls(0), [], "{key}");
+        assert_eq!(f.w.focus(), "agent stop=prompt", "{key}");
+    }
+    assert_eq!(prompt(&mut f), before, "nothing was typed, and the caret stays");
+    f.w.cx.executor().advance_clock(HOLD * 4 / 5);
+    f.w.keys("escape");
+    assert_eq!(f.calls(0), [], "within the half second");
+    f.w.keys("!");
+    assert_ne!(prompt(&mut f), before, "a key that was never the picture's is typed");
+    f.w.cx.executor().advance_clock(HOLD / 5);
+    f.w.keys("escape");
+    assert_eq!(f.calls(0), [Call::Cancel], "half a second on, a key is meant for what is there");
+}
+
+/// A picture opened with a request's button focused, while it waits: the
+/// person's Escape gives the button focus back, and a request that closes the
+/// view gives it to the prompt, so no later key answers what they didn't
+/// come back to.
+#[test]
+fn a_request_that_closes_the_picture_gives_no_button_focus() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![kept_picture("/p/a.png", 1, 640, 480)])), added(3, allow_request("Run a command"))]);
+    f.w.keys("tab");
+    let button = f.w.focus();
+    assert!(button.contains("permission:3"), "{button}");
+    f.w.press("1/sent:2.0");
+    assert!(f.w.focus().contains("image-view"), "{}", f.w.dump());
+    f.w.keys("escape");
+    assert_eq!(f.w.focus(), button);
+    f.w.press("1/sent:2.0");
+    f.feed(0, &[added(4, allow_request("Run another"))]);
+    assert_eq!(f.w.focus(), "agent stop=prompt", "{}", f.w.dump());
+}
+
+/// A view that the person closed holds no key back: a second Escape is the
+/// conversation's.
+#[test]
+fn a_key_after_the_person_closed_the_picture_is_the_conversations() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![kept_picture("/p/a.png", 1, 640, 480)])), Event::Turn { state: TurnState::Working }]);
+    f.w.press("1/sent:2.0");
+    f.calls(0);
+    f.w.keys("escape");
+    assert_eq!(f.calls(0), []);
+    f.w.keys("escape");
+    assert_eq!(f.calls(0), [Call::Cancel]);
+}
+
+/// "Another zone": the view open in one zone of a split tab leaves the other
+/// zone uncovered and taking input, and a press in the view gives the view
+/// the keys again; and a press outside the picture closes it.
+#[test]
+fn the_image_view_leaves_another_zone_usable_and_a_press_outside_closes_it() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.w.action("split_agent_right");
+    f.w.choose_home_directory();
+    assert_eq!(f.starts.take_agents().len(), 2, "two zones");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![kept_picture("/p/a.png", 1, 640, 480), kept_picture("/p/b.png", 2, 480, 640)]))]);
+    f.feed(1, &[ready()]);
+    let view = |f: &mut FakeAgents| f.w.dump().lines().find(|line| line.starts_with("--- image-view")).map(str::to_string);
+    f.w.press("1/sent:2.0");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=1 of=2")), "{}", f.w.dump());
+    // The other zone takes the focus and its input.
+    f.w.action("focus_zone_right");
+    assert_eq!(f.w.focus(), "agent stop=prompt", "the other zone's prompt: {}", f.w.dump());
+    f.w.keys("a right");
+    assert_eq!(f.w.focus(), "agent stop=prompt", "the keys went to the other zone's prompt");
+    assert_eq!(view(&mut f), None, "the dump is of the zone in front, which has no view");
+    // The first zone's view is still there: a press in it gives it the
+    // keys again, and its picture was not moved by the other zone's keys.
+    f.w.press("1/image-view:next");
+    f.w.keys("left");
+    f.w.action("focus_zone_left");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=1 of=2")), "next moved it, left moved it back: {}", f.w.dump());
+    // A press outside the picture, on the bare stage, closes it.
+    let zone = f.w.hit_or_panic("zone:1");
+    let previous = f.w.hit_or_panic("1/image-view:previous");
+    // The padding left of the buttons is the bare stage.
+    f.w.cx.simulate_click(gpui::point(zone.x - gpui::px(470.), previous.y), gpui::Modifiers::none());
+    f.w.settle();
+    f.w.action("focus_zone_left");
+    assert_eq!(view(&mut f), None, "{}", f.w.dump());
+}
+
+/// Show in Folder of the image view takes the path a row's link takes: an
+/// original that is as it was sent is shown by the folder opener, and the
+/// view stays open.
+#[cfg(unix)]
+#[test]
+fn show_in_folder_of_the_image_view_shows_the_original() {
+    use gpui::BorrowAppContext as _;
+    let dir = crate::test_support::TempDir::new("sent-view-show");
+    let log = dir.join("shown.txt");
+    let opener = dir.join("opener");
+    crate::test_support::write_executable(&opener, &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n", log.display()));
+    let path = dir.join("a.png").display().to_string();
+    std::fs::write(&path, b"abcd").unwrap();
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.cx.update(|_, cx| {
+        cx.update_global::<Settings, _>(|settings, _| {
+            settings.set_folder_opener(crate::settings::FolderOpener::Program(opener.display().to_string()))
+        })
+    });
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![kept_picture(&path, 1, 640, 480)]))]);
+    f.w.press("1/sent:2.0");
+    assert!(f.w.dump().contains("--- image-view entry=2 index=0"), "{}", f.w.dump());
+    f.w.press("1/image-view:show");
+    let shown = crate::test_support::wait::until("the folder opener ran", std::time::Duration::from_secs(10), || {
+        f.w.settle();
+        std::fs::read_to_string(&log).ok().filter(|shown| !shown.is_empty())
+    });
+    assert_eq!(shown.lines().collect::<Vec<_>>(), [path.as_str()]);
+    assert!(f.w.dump().contains("--- image-view entry=2 index=0"), "the view stays open");
 }
 
 // ---- remembered options (OpenSpec change `agents-option-memory`) ----

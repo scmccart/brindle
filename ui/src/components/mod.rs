@@ -58,6 +58,7 @@ pub mod edge_bar;
 pub mod empty;
 pub mod field;
 pub mod hover_card;
+pub mod image_view;
 pub mod input;
 pub mod input_group;
 pub mod item;
@@ -92,6 +93,7 @@ pub mod switch;
 pub mod table;
 pub mod tabs;
 pub mod textarea;
+pub mod thumbnail;
 pub mod toggle;
 pub mod tool;
 pub mod tooltip;
@@ -202,6 +204,14 @@ pub use sidebar_menu::{
     SidebarMenuSubButton, SidebarMenuSubButtonSize, SidebarMenuSubItem, skeleton_width,
 };
 pub use skeleton::{SKELETON_STEPS, Skeleton};
+pub use image_view::{
+    CLOSE_IMAGE_VIEW, IMAGE_VIEW_CONTEXT, ImageView, ImageViewFocus, ImageViewState, NEXT_IMAGE, PREVIOUS_IMAGE, SHOW_IN_FOLDER,
+    loaded_share, place_words,
+};
+pub use thumbnail::{
+    TILE_PICTURE_LEAST, TILE_PICTURE_MOST, TILE_WIDTH, Thumbnail, ThumbnailState, thumbnail_name, thumbnail_picture_height,
+    thumbnail_semantics,
+};
 pub use switch::Switch;
 pub use tabs::{
     Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMenuVia, TabMove, TabPart, TabTrigger, TriggerPress,

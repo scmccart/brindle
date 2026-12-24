@@ -544,6 +544,8 @@ impl ChatModel {
         if back {
             self.close_sheet();
         }
+        // A subagent's request that came with this copy covers the view.
+        self.image_follows();
         back
     }
 
@@ -586,6 +588,7 @@ impl ChatModel {
         self.threads.dropped = dropped;
         // The sheet closes with its entry gone.
         self.sheet_follows();
+        self.image_follows();
     }
 
     /// The list `which` names.

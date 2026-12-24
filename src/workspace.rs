@@ -2734,6 +2734,8 @@ impl Workspace {
         // Show Sent File in Folder…, while there is one that leads there
         // (OpenSpec change `agents-mcp-server`, decision 14).
         let agent_sent_file = self.active_agent(cx).is_some_and(|agent| !agent.read(cx).sent_choices().is_empty());
+        // Open Sent Image, while there is one (`agents-sent-files`).
+        let agent_sent_image = self.active_agent(cx).is_some_and(|agent| agent.read(cx).model().newest_image().is_some());
         // Restart Agent and Continue, while the zone's stopped agent can
         // continue its conversation (OpenSpec change
         // `agents-resume-asks-directory`, decision 6).
@@ -2748,6 +2750,7 @@ impl Workspace {
             agent_resume_goal: background.resume_goal,
             agent_clear_goal: background.clear_goal,
             agent_sent_file,
+            agent_sent_image,
             agent_options,
             agent_modes,
             agent_forget_options,
