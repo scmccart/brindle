@@ -13,6 +13,7 @@ mod config_edit;
 mod cursor;
 mod desktop;
 mod directory_palette;
+mod downloads;
 mod find_bar;
 mod grid_size;
 mod icon;
@@ -1631,10 +1632,12 @@ fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String
     let (zoom, notices, path) = (settings.zoom, settings.notices().to_vec(), settings.config_path().to_path_buf());
     let opener = settings.link_opener().clone();
     let folder_opener = settings.folder_opener().clone();
+    let sessions_dir = settings.sessions_dir().cloned();
     let mut settings = Settings::from_platform(config, report, path, cx)
         .with_notices(notices)
         .with_link_opener(opener)
-        .with_folder_opener(folder_opener);
+        .with_folder_opener(folder_opener)
+        .with_sessions_dir(sessions_dir);
     settings.zoom = zoom;
     cx.set_global(settings);
     // A renamed profile's remembered option values go with it, once for
@@ -2432,6 +2435,8 @@ fn main() {
     let link_opener = links::opener_from_env();
     // And what shows a sent file in its folder (`BRINDLE_FOLDER_OPENER`).
     let folder_opener = links::folder_opener_from_env();
+    // Where the files an agent sent are downloaded to (`BRINDLE_SESSIONS_DIR`).
+    let sessions_dir = downloads::dir_from_env();
     // This machine's terminal server, read once here as the config path
     // is: the helper lookup's inputs (the variables and the executable's
     // paths) and the server directory. Every start, attach and listing on
@@ -2510,7 +2515,8 @@ fn main() {
         let settings = Settings::from_platform(config, report, config_path, cx)
             .with_notices(notices)
             .with_link_opener(link_opener)
-            .with_folder_opener(folder_opener);
+            .with_folder_opener(folder_opener)
+            .with_sessions_dir(sessions_dir);
         cx.set_global(settings);
         cx.set_global(local_server);
         // The app icon follows the chrome's theme, a preview's included,

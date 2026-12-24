@@ -1,5 +1,6 @@
 //! App-wide settings shared by every window, stored as a GPUI global.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, Font, FontFallbacks, FontFeatures, Global, Pixels, SharedString, px};
@@ -25,6 +26,11 @@ pub struct Settings {
     /// OpenSpec change `agents-mcp-server`, decision 14). Never the link
     /// opener, which is often a browser.
     folder_opener: FolderOpener,
+    /// Where downloads of sent files go, read once from
+    /// `BRINDLE_SESSIONS_DIR` ([`SessionsDir`]; OpenSpec change
+    /// `agents-sent-files`, decision 8). None until it is set, so a test
+    /// never writes under the real home, and with no home directory.
+    sessions_dir: Option<SessionsDir>,
     /// Error from the last config load, which made the defaults apply.
     config_error: Option<String>,
     /// What the config's file says that Brindle didn't use as written.
@@ -79,6 +85,16 @@ pub enum FolderOpener {
     Desktop,
     /// This program, run with the file's path as its one argument.
     Program(String),
+}
+
+/// Where downloads of the files agents send go: `below`, one folder in
+/// another, in `base`. The links that lead to `base` are the user's own; no
+/// folder from there on may be one (`downloads`). `main` reads it once
+/// (`downloads::dir_from_env`, from `BRINDLE_SESSIONS_DIR`) into [`Settings`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionsDir {
+    pub base: PathBuf,
+    pub below: Vec<OsString>,
 }
 
 /// A font family the settings dialog chooses: Brindle's built-in list (no
@@ -160,6 +176,7 @@ impl Settings {
             config_path,
             link_opener: LinkOpener::Desktop,
             folder_opener: FolderOpener::Desktop,
+            sessions_dir: None,
             config_error: report.error,
             config_findings: report.findings,
             notices: Vec::new(),
@@ -240,6 +257,17 @@ impl Settings {
     /// What shows a sent file in its folder ([`Settings::with_folder_opener`]).
     pub fn folder_opener(&self) -> &FolderOpener {
         &self.folder_opener
+    }
+
+    /// These settings with downloads of sent files going to `dir`.
+    pub fn with_sessions_dir(mut self, dir: Option<SessionsDir>) -> Self {
+        self.sessions_dir = dir;
+        self
+    }
+
+    /// Where downloads of sent files go ([`Settings::with_sessions_dir`]).
+    pub fn sessions_dir(&self) -> Option<&SessionsDir> {
+        self.sessions_dir.as_ref()
     }
 
     /// What opens a clicked link ([`Settings::with_link_opener`]).

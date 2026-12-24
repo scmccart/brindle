@@ -47,6 +47,7 @@ mod change;
 mod children;
 mod choosing;
 mod code;
+pub mod downloads;
 mod dump;
 mod failure;
 mod git;

@@ -1568,6 +1568,7 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/model/sheet.rs",
     "src/agent/model/sent.rs",
     "src/agent/model/pictures.rs",
+    "src/agent/model/downloads.rs",
     "src/agent/model/choosing.rs",
     "src/agent/model/paging.rs",
     "src/agent/model/attention.rs",
@@ -1948,6 +1949,8 @@ const SEAMS: &[&str] = &[
     "src/desktop.rs",
     // opening links
     "src/links.rs",
+    // downloads of the files an agent sent
+    "src/downloads.rs",
     // small Windows helpers
     "src/win.rs",
     // the secret store, and workstation-lock events
@@ -3625,6 +3628,7 @@ const APP_BANDS: &[(&str, usize)] = &[
     ("notify", 6),
     ("zone_feed", 6),
     ("links", 6),
+    ("downloads", 6),
     ("session_env", 6),
     ("grid_size", 6),
     ("tab_note", 6),

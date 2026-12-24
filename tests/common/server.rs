@@ -88,6 +88,9 @@ pub fn isolate(command: &mut Command, run: &Isolation) {
         // case's server directory, so it is the case's alone and goes
         // with it.
         .env("BRINDLE_CACHE_DIR", cache_dir(run.server_dir))
+        // Where the files an agent sent are downloaded, and swept from
+        // (`agents-sent-files`): never `.brindle` in the user's home.
+        .env("BRINDLE_SESSIONS_DIR", sessions_dir(run.server_dir))
         // The data directory and Start Menu folder (`themed-app-icon`):
         // a run rewrites the app icon only where Brindle is installed,
         // and never the user's.
@@ -101,6 +104,12 @@ pub fn isolate(command: &mut Command, run: &Isolation) {
 /// `server_dir` is given: `cache` in it, removed with it after the case.
 pub fn cache_dir(server_dir: &Path) -> PathBuf {
     server_dir.join("cache")
+}
+
+/// The downloads' directory (`BRINDLE_SESSIONS_DIR`) of such a run:
+/// `sessions` in its server directory, removed with it too.
+pub fn sessions_dir(server_dir: &Path) -> PathBuf {
+    server_dir.join("sessions")
 }
 
 /// The variable that names another terminal server helper. On Windows
@@ -529,6 +538,14 @@ pub fn self_test() -> Result {
     let given = |name: &str| command.get_envs().find(|(var, _)| *var == name).and_then(|(_, value)| value);
     let cache = given("BRINDLE_CACHE_DIR");
     ensure!(cache == Some(server.join("cache").as_os_str()), "the cache directory given is {cache:?}");
+    let sessions = given("BRINDLE_SESSIONS_DIR");
+    ensure!(sessions == Some(server.join("sessions").as_os_str()), "the downloads' directory given is {sessions:?}");
+    // Whatever names a place Brindle writes, none is left to its default
+    // under the real home.
+    let places = ["BRINDLE_CONFIG", "BRINDLE_STATE_DIR", "BRINDLE_SERVER_DIR", "BRINDLE_CACHE_DIR", "BRINDLE_SESSIONS_DIR", "BRINDLE_TEST_DESKTOP_DIR"];
+    for place in places {
+        ensure!(given(place).is_some_and(|dir| !dir.is_empty()), "{place} isn't given");
+    }
     // And the case's own stand-in for the desktop (`themed-app-icon`).
     let stand_in = given("BRINDLE_TEST_DESKTOP_DIR");
     ensure!(stand_in == Some(desktop.as_os_str()), "the desktop directory given is {stand_in:?}");
