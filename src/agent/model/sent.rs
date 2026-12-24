@@ -1014,7 +1014,8 @@ impl ChatModel {
     /// The rows of the Show Sent File in Folder… palette: the files of the
     /// conversation shown that lead to their folder, the newest entry's
     /// first and each in the order sent. A file that was sent again is
-    /// listed once, where it was sent last. None for an agent on a remote.
+    /// listed once, where it was sent last. A file of a remote's, whose
+    /// server kept no copy, leads nowhere and is not listed.
     pub fn sent_choices(&self, place: &Place) -> Vec<SentChoice> {
         let mut choices: Vec<SentChoice> = Vec::new();
         // An agent may have sent any number, and this is on the UI thread.

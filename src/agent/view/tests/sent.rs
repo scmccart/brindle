@@ -545,3 +545,38 @@ fn a_call_brindle_allowed_says_so_and_asks_nothing() {
     }]);
     assert_eq!(lines(&mut f), ["rm -rf ~|Brindle allowed send_files"]);
 }
+
+/// "A narrow zone": thumbnails that don't fit three side by side wrap onto
+/// more rows, and every one stays inside the zone's width.
+#[test]
+fn thumbnails_wrap_in_a_narrow_zone_and_none_is_cut_off() {
+    use crate::agent::transcript::{ImageType, Picture, SentCopy, SentId, StoreName};
+    let kept = |n: u64| {
+        let store = StoreName::new("20261223-0000000000000001").expect("a store's name");
+        let path = format!("/p/{n}.png");
+        let original = Original { path: Some(path.clone()), bytes: 4, modified: None };
+        let picture = Picture::new(ImageType::Png, 64, 48);
+        SentFile::new(SentPath::new(&path), SentState::There { original, copy: SentCopy::Kept { store, id: SentId(n), picture } })
+    };
+    let mut f = Fixture::new();
+    let files: Vec<SentFile> = (1..=5).map(kept).collect();
+    f.feed(&[ready(), added(1, user("go")), added(2, sent(None, files))]);
+    let across = |f: &mut Fixture, width: f32| {
+        f.cx.simulate_resize(gpui::size(px(width), px(700.)));
+        f.settle();
+        ["sent:2.0", "sent:2.1", "sent:2.2", "sent:2.3", "sent:2.4"].map(|name| f.hit_or_panic(name)).to_vec()
+    };
+    let wide = across(&mut f, 900.);
+    let narrow = across(&mut f, 260.);
+    // A tile's centre, by its row.
+    let rows = |tiles: &[gpui::Point<Pixels>]| {
+        let mut tops: Vec<i64> = tiles.iter().map(|at| f32::from(at.y) as i64).collect();
+        tops.dedup();
+        tops.len()
+    };
+    assert_eq!(rows(&wide), 1, "five side by side: {wide:?}");
+    assert!(rows(&narrow) > 1, "wrapped: {narrow:?}");
+    for at in &narrow {
+        assert!(at.x > px(0.) && at.x < px(260.), "none is cut off: {at:?}");
+    }
+}

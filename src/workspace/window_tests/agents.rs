@@ -5214,6 +5214,43 @@ fn a_sent_picture_opens_its_view_which_steps_and_closes() {
     assert_eq!(answered, 0, "no key answered the request: {}", f.w.dump());
 }
 
+/// "Another zone": the view open in one zone of a split tab leaves the other
+/// zone uncovered and taking input, and a press in the view gives the view
+/// the keys again; and a press outside the picture closes it.
+#[test]
+fn the_image_view_leaves_another_zone_usable_and_a_press_outside_closes_it() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.w.action("split_agent_right");
+    f.w.choose_home_directory();
+    assert_eq!(f.starts.take_agents().len(), 2, "two zones");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![kept_picture("/p/a.png", 1, 640, 480), kept_picture("/p/b.png", 2, 480, 640)]))]);
+    f.feed(1, &[ready()]);
+    let view = |f: &mut FakeAgents| f.w.dump().lines().find(|line| line.starts_with("--- image-view")).map(str::to_string);
+    f.w.press("1/sent:2.0");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=1 of=2")), "{}", f.w.dump());
+    // The other zone takes the focus and its input.
+    f.w.action("focus_zone_right");
+    assert_eq!(f.w.focus(), "agent stop=prompt", "the other zone's prompt: {}", f.w.dump());
+    f.w.keys("a right");
+    assert_eq!(f.w.focus(), "agent stop=prompt", "the keys went to the other zone's prompt");
+    assert_eq!(view(&mut f), None, "the dump is of the zone in front, which has no view");
+    // The first zone's view is still there: a press in it gives it the
+    // keys again, and its picture was not moved by the other zone's keys.
+    f.w.press("1/image-view:next");
+    f.w.keys("left");
+    f.w.action("focus_zone_left");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=1 of=2")), "next moved it, left moved it back: {}", f.w.dump());
+    // A press outside the picture, on the bare stage, closes it.
+    let zone = f.w.hit_or_panic("zone:1");
+    let previous = f.w.hit_or_panic("1/image-view:previous");
+    // The padding left of the buttons is the bare stage.
+    f.w.cx.simulate_click(gpui::point(zone.x - gpui::px(470.), previous.y), gpui::Modifiers::none());
+    f.w.settle();
+    f.w.action("focus_zone_left");
+    assert_eq!(view(&mut f), None, "{}", f.w.dump());
+}
+
 /// Show in Folder of the image view takes the path a row's link takes: an
 /// original that is as it was sent is shown by the folder opener, and the
 /// view stays open.
