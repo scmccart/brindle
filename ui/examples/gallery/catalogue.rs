@@ -93,12 +93,14 @@ pub(crate) enum Page {
     // Brindle's own.
     ChoicePreview,
     Icons,
+    ImageView,
     Table,
     ThemeScope,
+    Thumbnail,
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 54] = [
+    pub(crate) const ALL: [Page; 56] = [
         Page::Alert,
         Page::Attachment,
         Page::Badge,
@@ -151,8 +153,10 @@ impl Page {
         Page::Tool,
         Page::ChoicePreview,
         Page::Icons,
+        Page::ImageView,
         Page::Table,
         Page::ThemeScope,
+        Page::Thumbnail,
     ];
 
     pub(crate) fn title(self) -> &'static str {
@@ -209,8 +213,10 @@ impl Page {
             Page::Tool => "Tool",
             Page::ChoicePreview => "Choice Preview",
             Page::Icons => "Icons",
+            Page::ImageView => "Image View",
             Page::Table => "Table",
             Page::ThemeScope => "Theme Scope",
+            Page::Thumbnail => "Thumbnail",
         }
     }
 
@@ -271,7 +277,7 @@ impl Page {
             | Page::Reasoning
             | Page::Suggestion
             | Page::Tool => Group::AiElements,
-            Page::ChoicePreview | Page::Icons | Page::Table | Page::ThemeScope => Group::Brindle,
+            Page::ChoicePreview | Page::Icons | Page::ImageView | Page::Table | Page::ThemeScope | Page::Thumbnail => Group::Brindle,
         }
     }
 
@@ -358,8 +364,10 @@ impl Page {
             Page::Tool => &["tool"],
             Page::ChoicePreview => &["choice_preview"],
             Page::Icons => &[],
+            Page::ImageView => &["image_view"],
             Page::Table => &["table"],
             Page::ThemeScope => &[],
+            Page::Thumbnail => &["thumbnail"],
         }
     }
 }
@@ -399,7 +407,7 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), listed.len(), "a page is listed twice: {listed:?}");
         assert_eq!(listed.len(), Page::ALL.len());
-        assert_eq!(listed.len(), 54);
+        assert_eq!(listed.len(), 56);
     }
 
     #[test]

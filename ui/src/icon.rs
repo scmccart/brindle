@@ -112,6 +112,10 @@ pub enum Icon {
     /// The sidebar trigger's (OpenSpec change `ui-sidebar`, shadcn's
     /// `PanelLeftIcon`).
     PanelLeft,
+    /// The image view's previous and next buttons (OpenSpec change
+    /// `agents-sent-files`, the Carousel's `ArrowLeft` and `ArrowRight`).
+    ArrowLeft,
+    ArrowRight,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -239,6 +243,16 @@ const ARROW_UP: &[Stroke] = &[
 const ARROW_DOWN: &[Stroke] = &[
     Stroke::Polyline(&[p(12., 5.), p(12., 19.)]),
     Stroke::Polyline(&[p(19., 12.), p(12., 19.), p(5., 12.)]),
+];
+// lucide `arrow-left`: m12 19-7-7 7-7, M19 12H5 (the image view's previous)
+const ARROW_LEFT: &[Stroke] = &[
+    Stroke::Polyline(&[p(12., 19.), p(5., 12.), p(12., 5.)]),
+    Stroke::Polyline(&[p(19., 12.), p(5., 12.)]),
+];
+// lucide `arrow-right`: M5 12h14, m12 5 7 7-7 7 (the image view's next)
+const ARROW_RIGHT: &[Stroke] = &[
+    Stroke::Polyline(&[p(5., 12.), p(19., 12.)]),
+    Stroke::Polyline(&[p(12., 5.), p(19., 12.), p(12., 19.)]),
 ];
 // lucide `columns-2`: rect width=18 height=18 x=3 y=3 rx=2, M12 3v18
 const COLUMNS_2: &[Stroke] = &[rect(3., 3., 18., 18., 2.), Stroke::Polyline(&[p(12., 3.), p(12., 21.)])];
@@ -668,7 +682,7 @@ const TARGET: &[Stroke] = &[
 const PANEL_LEFT: &[Stroke] = &[rect(3., 3., 18., 18., 2.), Stroke::Polyline(&[p(9., 3.), p(9., 21.)])];
 
 impl Icon {
-    pub const ALL: [Icon; 50] = [
+    pub const ALL: [Icon; 52] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -719,6 +733,8 @@ impl Icon {
         Icon::Bot,
         Icon::Target,
         Icon::PanelLeft,
+        Icon::ArrowLeft,
+        Icon::ArrowRight,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -773,6 +789,8 @@ impl Icon {
             Icon::Bot => BOT,
             Icon::Target => TARGET,
             Icon::PanelLeft => PANEL_LEFT,
+            Icon::ArrowLeft => ARROW_LEFT,
+            Icon::ArrowRight => ARROW_RIGHT,
         }
     }
 

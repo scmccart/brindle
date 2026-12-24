@@ -55,8 +55,10 @@ pub(crate) mod reasoning;
 pub(crate) mod response;
 pub(crate) mod tool;
 pub(crate) mod icons;
+pub(crate) mod image_view;
 pub(crate) mod table;
 pub(crate) mod theme_scope;
+pub(crate) mod thumbnail;
 
 pub(crate) use alert::*;
 pub(crate) use breadcrumb::*;
@@ -90,3 +92,5 @@ pub(crate) use textarea::*;
 pub(crate) use response::*;
 pub(crate) use table::{TABLE_NARROW, table_columns_fit};
 pub(crate) use theme_scope::*;
+pub(crate) use image_view::image_view_draws_its_picture;
+pub(crate) use thumbnail::thumbnail_draws_its_picture;

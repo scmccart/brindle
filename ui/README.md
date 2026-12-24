@@ -369,6 +369,7 @@ rule, not a convenience.
   rounded rectangles (`Stroke::Rect`) in the text colour, sized in rems:
   `Check`, `ChevronDown`, `ChevronUp`, `X`, `Search`, `Plus`, `Minus`,
   `Square`, `Copy`, `AppWindow`, `ArrowUp`, `ArrowDown`, `Columns2`, `Rows2`,
+  `ArrowLeft`, `ArrowRight`,
   `Lock`, `TriangleAlert`, `ClipboardPaste`, `Ban`, and for the AI elements
   `Send`, `Brain`, `FileText`, `Pencil`, `Trash`, `Move`, `Terminal`,
   `Globe`, `Wrench`, `CircleAlert`, `LoaderCircle`, `ShieldCheck`, `Image`,
@@ -968,6 +969,29 @@ rule, not a convenience.
     `.shimmer` position, error draws the border and description
     destructive), `AttachmentSize::{Default, Sm}`, and `.on_press` asking
     the owner. It takes no focus.
+  - `Thumbnail` (`components/thumbnail.rs`, gap G43): a picture an agent
+    sent, as a tile on the `Attachment`'s bordered `rounded-md` box: a
+    picture area of the muted colour with the picture contained in it, and
+    the file's name under it cut to one line. The area's height comes from
+    the picture's own size (`thumbnail_picture_height`, 24 to 132 px, 132 px
+    wide) before it loads, so the tile never changes size: a waiting or
+    loading tile shows a steady `Skeleton`, a failed one the `Image` icon,
+    and the title says which in its accessible name (`thumbnail_name`:
+    `x, loading`, `x`, `x, can't be drawn`). `.on_press` asks the owner;
+    no focus.
+  - `ImageView` (`components/image_view.rs`, gap G44, a `Dialog`'s shape
+    with the Carousel's buttons): a panel over the whole area of its
+    owner (an agent zone), a header with the file's name, `2 of 3` and a
+    `Show in Folder` button and a close button, and under it the picture
+    contained in the room left, with a round outline `previous` and `next`
+    button each side (`ArrowLeft`, `ArrowRight`, disabled at an end, as
+    the Carousel's are), or a `Progress` bar while it loads and the reason
+    when it can't be drawn. Keys in the `UiImageView` context: Left and `<`
+    ask for the previous, Right and `>` the next, Escape closes
+    (`Dismiss`); a press on the panel outside the picture and the controls
+    closes. The owner holds the focus handles (`ImageViewFocus`) and puts
+    focus back to where it was. Its accessible name is the file's name
+    described by its place.
   - `InputGroup` (`components/input_group.rs`, shadcn's Input Group): a
     `rounded-md` frame in the input colour (`input/30` in a dark set),
     the ring and the ring colour while the owner says its control is
@@ -980,7 +1004,8 @@ rule, not a convenience.
   `PromptSubmit`/`PromptStop`, `Dismiss`, `FocusNext`/`FocusPrev` and
   `ListUp`/`ListDown`/`ListFirst`/`ListLast`/`ListConfirm`, bound by
   `default_bindings()` in the key contexts `TextInput`, `TextArea`,
-  `PromptInput`, `UiLayer`, `UiCommand`, `UiFocusScope` and `UiList`. A text
+  `PromptInput`, `UiLayer`, `UiCommand`, `UiFocusScope`, `UiList` and
+  `UiImageView` (`ImagePrevious`, `ImageNext`). A text
   area shares every editing key of a text input but home and end.
 
 ## Deviations from shadcn
@@ -1873,6 +1898,21 @@ forces it), an *approved gap* (naming the change and gap id), or a
   between two items, `Button::trailing_icon_width` a button's width);
   `Breadcrumb::tooltip` puts shadcn's Tooltip over one page item, not over
   the trail, so a menu button beside it has none.
+- **G43, a thumbnail tile** (`agents-sent-files`, approved with the change's
+  mockup of 2026-12-23): shadcn's Attachment has a picture covering the
+  media square at a fixed size, but no tile whose picture keeps its own
+  proportions inside a fixed width, takes its final size before the picture
+  is decoded, or shows a picture that failed. `Thumbnail` is the Attachment's
+  bordered box (`rounded-md`, the border colour, `text-xs` title) with an
+  area of the muted colour over it; see its entry above.
+- **G44, an image view** (`agents-sent-files`, approved with the change's
+  mockup of 2026-12-23): shadcn's Dialog is a centred modal box and its
+  Carousel steps through slides with round outline buttons, but neither
+  fills an agent zone with one picture the person steps through, with
+  the picture's place (`2 of 3`), a way to show it in its folder, and arrow
+  keys. `ImageView` takes the Dialog's panel parts (title, description,
+  close button), the Carousel's two buttons and the Progress bar; see its
+  entry above.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`
