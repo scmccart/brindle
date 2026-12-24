@@ -5131,7 +5131,7 @@ fn a_sent_file_is_shown_in_its_folder_from_the_palette() {
     f.w.action("picker_confirm");
     let said = crate::test_support::wait::until("the notice line says why", std::time::Duration::from_secs(10), || {
         f.w.settle();
-        f.w.line("config").filter(|line| line.contains("the file is gone"))
+        f.w.line("config").filter(|line| line.contains("no longer kept"))
     });
     assert!(said.contains("gone.png in its folder"), "{said}");
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "no program ran for it");

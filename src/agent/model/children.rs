@@ -586,6 +586,7 @@ impl ChatModel {
         self.threads.dropped = dropped;
         // The sheet closes with its entry gone.
         self.sheet_follows();
+        self.image_follows();
     }
 
     /// The list `which` names.

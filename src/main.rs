@@ -1617,6 +1617,27 @@ fn apply_icon_theme(cx: &mut App) {
     icon::AppIconState::config_theme(&theme, cx);
 }
 
+/// How often the downloads of sent files are swept while Brindle runs.
+const DOWNLOAD_SWEEPS: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Sweeps the downloads of the files agents sent now and once a day (OpenSpec
+/// change `agents-sent-files`, decision 8), on the background executor, with
+/// the keep time that the config has by then.
+fn sweep_downloads(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            let settings = cx.update(|cx| {
+                let settings = Settings::get(cx);
+                Some((settings.sessions_dir()?.clone(), settings.config.agent.keep_days()))
+            });
+            let Some((dir, keep_days)) = settings else { return };
+            cx.background_executor().spawn(async move { agent::sweep_downloads(&dir, keep_days, SystemTime::now()) }).await;
+            cx.background_executor().timer(DOWNLOAD_SWEEPS).await;
+        }
+    })
+    .detach();
+}
+
 /// Binds the keys, and adds the config's keybindings that couldn't be bound
 /// to the window's config line.
 fn bind_keys(cx: &mut App) {
@@ -2603,6 +2624,7 @@ fn main() {
         let _ = socket;
         // What the launch asked for opens as the active tab.
         let asked = args.opening(profile, std::env::current_dir().ok());
+        sweep_downloads(cx);
         // Before the wait: the endpoints of profiles that connect at launch
         // start connecting while this machine's listing runs.
         watch_hosts(cx);

@@ -835,7 +835,8 @@ impl ChatModel {
             | ZoneSheet::Message { .. }
             | ZoneSheet::Commentary { .. }
             | ZoneSheet::Compaction { .. }
-            | ZoneSheet::Task { .. } => None,
+            | ZoneSheet::Task { .. }
+            | ZoneSheet::Image { .. } => None,
         }
     }
 
@@ -866,6 +867,7 @@ impl ChatModel {
                 | ZoneSheet::Tool { .. }
                 | ZoneSheet::Task { .. }
                 | ZoneSheet::Attachment { .. }
+                | ZoneSheet::Image { .. }
                 | ZoneSheet::Closed => None,
             };
             for which in [Which::Main, Which::Subagent] {
@@ -874,6 +876,8 @@ impl ChatModel {
                     list.hold_whole(message.filter(|(_, shown)| *shown == which).map(|(entry, _)| entry));
                 }
             }
+            // The open image goes with its view (`agents-sent-files`).
+            self.sent.close_image();
         }
         self.sheet = sheet;
     }
@@ -898,8 +902,9 @@ impl ChatModel {
             }
             // A compaction with a summary (`agents-air-extensions`).
             ZoneSheet::Compaction { entry } => self.compaction_summary(*entry).is_some(),
-            // An attachment opens through its row's press.
-            ZoneSheet::Attachment { .. } | ZoneSheet::Closed => false,
+            // An attachment opens through its row's press, and an image
+            // through `open_image`.
+            ZoneSheet::Attachment { .. } | ZoneSheet::Image { .. } | ZoneSheet::Closed => false,
         };
         if fits {
             self.list.close_rows();

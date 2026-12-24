@@ -1519,6 +1519,8 @@ impl AgentView {
             | ZoneSheet::Message { .. }
             | ZoneSheet::Task { .. } => true,
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => model.open_attachment().is_some(),
+            // Drawn over the zone, and not as a sheet.
+            ZoneSheet::Image { .. } => false,
         }
     }
 
@@ -1566,7 +1568,7 @@ impl AgentView {
             ZoneSheet::Message { entry } => {
                 model.sheet_message(model.shown_which(), *entry).map(|text| vec![SheetItem::Message(*entry, text)]).unwrap_or_default()
             }
-            ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
+            ZoneSheet::Attachment { .. } | ZoneSheet::Image { .. } | ZoneSheet::Closed => Vec::new(),
         };
         self.sheet_head = head;
         let mut changed = true;
@@ -1792,6 +1794,7 @@ impl AgentView {
             | ZoneSheet::Tool { .. }
             | ZoneSheet::Task { .. }
             | ZoneSheet::Attachment { .. }
+            | ZoneSheet::Image { .. }
             | ZoneSheet::Closed => None,
         };
         Some(
@@ -1975,6 +1978,7 @@ impl AgentView {
             | ZoneSheet::Compaction { .. }
             | ZoneSheet::Message { .. }
             | ZoneSheet::Attachment { .. }
+            | ZoneSheet::Image { .. }
             | ZoneSheet::Closed => None,
         }
     }

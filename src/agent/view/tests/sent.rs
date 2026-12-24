@@ -192,7 +192,7 @@ fn a_files_name_is_whole_beside_its_place_and_every_reason() {
 /// that found `words` wrong with it.
 fn found(f: &mut Fixture, path: &str, words: &str) {
     let at = SentAt { shown: Shown::Main, entry: EntryId(2), index: 0, path: path.into() };
-    f.zone.agent.update(f.cx, |agent, cx| agent.sent_tried(at, Some(words.into()), cx));
+    f.zone.agent.update(f.cx, |agent, cx| agent.sent_failed(at, words, cx));
     f.settle();
 }
 
@@ -262,7 +262,7 @@ fn a_file_gone_since_says_so_and_no_program_runs() {
     f.feed(&[ready(), added(1, user("go")), added(2, sent(None, vec![there("a.png", &real.display().to_string(), 1)]))]);
     std::fs::remove_file(&real).unwrap();
     f.press("sent:2.0");
-    until_it_says(&mut f, "the file is gone");
+    until_it_says(&mut f, "no longer kept");
     assert!(!folder_log.exists(), "no program ran");
 }
 
@@ -274,7 +274,7 @@ fn a_file_gone_since_says_so_and_no_program_runs() {
 fn what_a_press_found_is_told_on_its_own_row_alone() {
     use crate::actions::{AgentBackToMain, AgentNextSubagent};
     use crate::agent::transcript::{ChildState, ThreadId};
-    let gone_words = "the file is gone";
+    let gone_words = "no longer kept";
     let dir = crate::test_support::TempDir::new("sent-own-row");
     let (gone, here) = (dir.join("gone.png"), dir.join("here.png"));
     std::fs::write(&here, b"x").unwrap();
@@ -482,7 +482,7 @@ fn a_sent_file_stands_between_highlighted_code() {
     };
     let before = between(&mut f);
     let at = SentAt { shown: Shown::Main, entry: EntryId(3), index: 0, path: "/p/main.rs".into() };
-    f.zone.agent.update(f.cx, |agent, cx| agent.sent_tried(at, Some("the file is gone".into()), cx));
+    f.zone.agent.update(f.cx, |agent, cx| agent.sent_failed(at, "the file is gone", cx));
     f.settle();
     assert!(between(&mut f) > before, "the line under the row has its own room");
     assert_eq!(coloured(&mut f), [2, 4]);

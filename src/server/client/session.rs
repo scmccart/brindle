@@ -435,6 +435,12 @@ impl Session {
         self.running(|running| running.read_attachment(id, offset))
     }
 
+    /// Reads a piece of the core's copy of a file the agent sent, as
+    /// [`Session::read_attachment`], but never on the next link.
+    pub fn read_sent(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
+        self.running(|running| running.read_sent(id, offset))
+    }
+
     /// Searches the session's directory for files matching `query`
     /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`), as
     /// [`Session::prompt`]; the files reach the sink in place of a reply.
@@ -2199,6 +2205,15 @@ mod tests {
         recv(&agent.core);
         let refused = AgentEvent::Reply { request: gone, outcome: Err(ReplyError::Failed("attachment 9 is no longer kept".into())) };
         assert_eq!(next_life(&mut agent.feed), refused);
+
+        // `agents-sent-files`, decision 5: a sent file's copy, of the store
+        // that numbers its own.
+        let read = agent.session.read_sent(1, 0).unwrap();
+        let store = client::KeptStore::Sent;
+        let asked = client::AgentReadAttachment { req: read, session: AGENT, store, id: 1, offset: 0 };
+        assert_eq!(recv(&agent.core), ToCore::AgentReadAttachment(asked));
+        let piece = AgentEvent::Attachment { request: read, offset: 0, total: 3, data: b"ok\n".to_vec() };
+        assert_eq!(next_life(&mut agent.feed), piece);
     }
 
     /// `agent-text-large`: a text past one piece ([`client::MAX_PIECE`],

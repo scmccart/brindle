@@ -513,6 +513,18 @@ pub enum Gone {
 /// gave has none, so one now means something changed since. Does IO, so it
 /// runs on the opener's thread.
 fn still_there(path: &str) -> Result<(), Gone> {
+    file_at(path).map(drop)
+}
+
+/// The sent file at `path`, as [`show_in_folder`] would find it: a path it
+/// would refuse isn't looked at, so none on another computer is. Does IO.
+pub fn look_at(path: &str) -> Result<std::fs::Metadata, OpenError> {
+    let path = folder_plan(path, cfg!(windows)).map_err(OpenError::Folder)?;
+    file_at(&path).map_err(OpenError::Gone)
+}
+
+/// [`still_there`], and what the file is.
+fn file_at(path: &str) -> Result<std::fs::Metadata, Gone> {
     use std::path::Path;
 
     let path = Path::new(path);
@@ -530,8 +542,12 @@ fn still_there(path: &str) -> Result<(), Gone> {
         if last && !meta.is_file() || !last && !meta.is_dir() {
             return Err(Gone::NotAFile);
         }
+        if last {
+            return Ok(meta);
+        }
     }
-    Ok(())
+    // The root itself.
+    Err(Gone::NotAFile)
 }
 
 /// A symbolic link, or on Windows a junction (std counts the reparse points

@@ -3756,6 +3756,25 @@ impl Running {
         self.agent_request(|req| ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset }))
     }
 
+    /// Asks for a piece of the core's copy `id` of a file the agent sent,
+    /// from `offset`: as [`Running::read_attachment`], of the other store
+    /// (OpenSpec change `agents-sent-files`, decision 5). Never held for the
+    /// next link ([`NotSent::LinkDown`], [`Carry::Never`]): a download says
+    /// that the link is down, and is tried again by the person.
+    pub fn read_sent(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
+        let (session, store) = (self.id, client::KeptStore::Sent);
+        let mut state = self.conn.state.lock();
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        match state.link {
+            LinkPhase::Up(_) => {}
+            LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
+        }
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
+        self.conn.send(ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset }));
+        Ok(req)
+    }
+
     /// Sends the held prompt again (`AGENT_RESEND`).
     pub fn resend(&self) -> Result<RequestId, NotSent> {
         let session = self.id;
