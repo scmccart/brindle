@@ -193,8 +193,8 @@ pub enum Submit {
 pub enum First {
     /// The launch's prompt goes to the server now, once.
     Send(String),
-    /// A prompt typed before the session ran goes now, with the input's
-    /// attachments.
+    /// A prompt typed before the session ran goes now, with the
+    /// attachments of its enter.
     SendTyped(String),
     /// The launch's prompt can't be sent: it becomes the prompt input's
     /// draft, unsent.
@@ -392,13 +392,24 @@ impl ChatModel {
                 // and what the places are counted from goes with it.
                 let text = commands::command_text(draft).unwrap_or(draft).to_string();
                 let cut = draft.len() - text.len();
-                self.outbox.submit(marks.iter().map(|mark| Mark { at: mark.at.saturating_sub(cut), ..*mark }).collect(), fixed);
+                let attached = fixed.unwrap_or_else(|| self.outbox.entered(&marks, &[]));
+                self.outbox.submit(marks.iter().map(|mark| Mark { at: mark.at.saturating_sub(cut), ..*mark }).collect(), attached);
                 if self.prompt_status() == PromptStatus::Starting && self.session.handle() == SessionHandle::Starting {
                     self.early = Early::Typed(text);
                     return Submit::Held;
                 }
                 Submit::Send(text)
             }
+        }
+    }
+
+    /// Drops a held prompt that has neither words nor a pasted text any
+    /// more, its pasted text removed from the row since its enter: it is
+    /// blank, and a blank prompt isn't sent.
+    pub(super) fn drop_held_if_empty(&mut self) {
+        if matches!(&self.early, Early::Typed(text) if text.trim().is_empty()) && !self.outbox.submitted_paste() {
+            self.early = Early::None;
+            self.outbox.forget_submitted();
         }
     }
 
