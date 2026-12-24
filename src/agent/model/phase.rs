@@ -501,6 +501,7 @@ impl ChatModel {
             model.ledger.forget();
             model.refusal = None;
             model.early = super::prompt::Early::None;
+            model.forget_enter();
             model.set_sheet(super::ZoneSheet::Closed);
             // A read on its way went with the old session, and a download
             // with it (`agents-sent-files`).

@@ -37,12 +37,14 @@ use phase::Session;
 use crate::agent::transcript::{Activity, AgentTurn, Conversation, Slot, Window};
 #[cfg(test)]
 use phase::SessionLife;
+use behind::Behind;
 use prompt::Early;
 
 mod asks;
 mod attach;
 mod attention;
 mod background;
+mod behind;
 mod change;
 mod children;
 mod choosing;
@@ -251,6 +253,9 @@ pub struct ChatModel {
     /// A prompt held or handed while the agent starts
     /// (`agents-fast-start`, decision 6).
     early: Early,
+    /// An enter remembered while a prompt waits for its answer (OpenSpec
+    /// change `agents-enter-while-sending`).
+    behind: Option<Behind>,
     /// A spawned zone's start, for its steps and its log line
     /// (`agents-fast-start`, decisions 8 and 11).
     start: Option<Start>,
@@ -383,6 +388,7 @@ impl ChatModel {
             queue: QueueRow::None,
             list: ChatList::default(),
             early: first.map_or(Early::None, Early::Launch),
+            behind: None,
             start: None,
             starting_options: Vec::new(),
             ledger: Ledger::default(),
@@ -628,9 +634,14 @@ impl ChatModel {
         self.life_event(|model| model.session.set_handle(SessionHandle::Running))
     }
 
-    /// The link to the endpoint went down or came back.
+    /// The link to the endpoint went down or came back. An enter remembered
+    /// before it went doesn't outlive it.
     pub fn set_link(&mut self, link: Link) -> Absorbed {
         self.sent_online();
+        match link {
+            Link::Reconnecting => drop(self.forget_enter()),
+            Link::Up => {}
+        }
         self.life_event(|model| model.session.set_link(link))
     }
 
@@ -661,6 +672,7 @@ impl ChatModel {
     fn finish(&mut self, before: Before, splices: Vec<Splice>, status_from: StatusFrom) -> Absorbed {
         let replayed = status_from == StatusFrom::Replay;
         let running = self.session.handle() == SessionHandle::Running;
+        self.drop_enter_if_disabled();
         // Before the queue row, which shows a launch's prompt only while it
         // is held.
         let first = self.settle_early(status_from);

@@ -6,7 +6,7 @@ use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{AgentState, Slot};
 use brindle_remote_protocol::client::OptionValue;
 
-use super::attach::{Mark, Outgoing, outgoing};
+use super::attach::{Attached, Mark, Outgoing, outgoing};
 use super::{ChatModel, SessionHandle};
 use super::phase::{AgentPhase, DisabledWhy, Link, PromptStatus, SessionLife};
 use super::queue::NEEDS_LOGIN;
@@ -18,7 +18,7 @@ pub enum Why {
     Composing,
     Blank,
     NotReady(DisabledWhy),
-    /// A prompt is on its way.
+    /// A prompt is on its way, and an enter is remembered behind it.
     InFlight,
     /// A turn runs and the slot holds a prompt.
     AlreadyQueued,
@@ -180,6 +180,10 @@ pub enum Submit {
     /// the prompt is kept, the input holding its text as sent, and goes
     /// once it does.
     Held,
+    /// A prompt waits for its answer (OpenSpec change
+    /// `agents-enter-while-sending`): the enter is remembered behind it, the
+    /// input holding its text, until [`ChatModel::release`].
+    Behind,
     Nothing(Why),
 }
 
@@ -305,9 +309,23 @@ impl ChatModel {
     /// character in each one's place and `tokens` are their ids in order.
     /// The prompt is the text with them taken out, and each marked
     /// attachment goes at the place its token stood. A token alone is a
-    /// prompt: its text is empty and its attachment goes alone.
+    /// prompt: its text is empty and its attachment goes alone. While a
+    /// prompt waits for its answer the enter is remembered behind it, a
+    /// command's too, `draft` being what the input holds besides a typed one
+    /// ([`ChatModel::typed_ahead`]).
     pub fn submit_marked(&mut self, draft: &str, tokens: &[u64], composing: bool) -> Submit {
-        let Outgoing { text: draft, marks } = outgoing(draft, tokens);
+        let out = outgoing(draft, tokens);
+        if !composing && self.ahead_waits() {
+            return self.enter_while_waiting(out);
+        }
+        self.behind = None;
+        self.enter(out, None, composing)
+    }
+
+    /// What an enter with `out` does now, no prompt waiting: with the
+    /// attachments `fixed` at a remembered enter, else the input's.
+    pub(super) fn enter(&mut self, out: Outgoing, fixed: Option<Vec<Attached>>, composing: bool) -> Submit {
+        let Outgoing { text: draft, marks } = out;
         let draft = draft.as_str();
         // An option command is Brindle's (OpenSpec change `agents-commands`,
         // decision 6): carried out during a turn too, never queued.
@@ -359,7 +377,7 @@ impl ChatModel {
                 // and what the places are counted from goes with it.
                 let text = commands::command_text(draft).unwrap_or(draft).to_string();
                 let cut = draft.len() - text.len();
-                self.outbox.submit(marks.iter().map(|mark| Mark { at: mark.at.saturating_sub(cut), ..*mark }).collect());
+                self.outbox.submit(marks.iter().map(|mark| Mark { at: mark.at.saturating_sub(cut), ..*mark }).collect(), fixed);
                 if self.prompt_status() == PromptStatus::Starting && self.session.handle() == SessionHandle::Starting {
                     self.early = Early::Typed(text);
                     return Submit::Held;
@@ -743,7 +761,8 @@ mod tests {
         assert_eq!(zone.model.submit("again", true), Submit::Nothing(Why::Composing));
         assert_eq!(zone.model.submit(" \n", false), Submit::Nothing(Why::Blank));
         zone.model.sent(1, zone.model.sent_prompt("again", false));
-        assert_eq!(zone.model.submit("again", false), Submit::Nothing(Why::InFlight));
+        assert_eq!(zone.model.submit("again", false), Submit::Behind);
+        assert!(zone.model.forget_enter());
         assert_eq!(zone.model.replied(1, Ok(())), Replied::Taken);
         zone.model.sent(2, zone.model.sent_prompt("again", false));
         assert_eq!(zone.model.replied(2, Err("no".into())), Replied::Nothing, "a refused prompt keeps the draft");

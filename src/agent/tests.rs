@@ -1504,16 +1504,23 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
     zone.sink.reply(3, Ok(()));
     settle(&cx);
     zone.agent.read_with(&cx, |agent, _| assert!(agent.model().attachments().is_empty(), "taken, the draft clears"));
+    assert_eq!(zone.take_calls(), [Call::Prompt("again?".into())], "the enter meanwhile was remembered");
+    zone.sink.reply(4, Ok(()));
+    settle(&cx);
 
     // Escape mid-send: the upload stops, the draft stays, nothing more
-    // goes, and its late answer changes nothing.
+    // goes, and its late answer changes nothing. An enter remembered behind
+    // it is forgotten with it.
     zone.agent.update(&mut cx, |agent, cx| agent.attach_draft(Draft::text("out", "x\n"), "the output", cx));
     zone.agent.update(&mut cx, |agent, cx| agent.prompt("stop me", false, cx));
     assert_eq!(zone.take_calls(), [Call::Upload(UploadKind::Text, "out".into(), b"x\n".to_vec())]);
-    zone.agent.update(&mut cx, |agent, cx| agent.cancel(cx));
-    assert_eq!(zone.take_calls(), [Call::StopUpload(4)], "the send stops, not the agent");
+    zone.agent.update(&mut cx, |agent, cx| {
+        assert!(agent.prompt("and me", false, cx), "remembered");
+        agent.cancel(cx);
+    });
+    assert_eq!(zone.take_calls(), [Call::StopUpload(5)], "the send stops, not the agent");
     assert_eq!(status(&zone, &cx), PromptStatus::Ready);
-    zone.sink.reply(4, Err(ReplyError::Failed("upload 4 is incomplete".into())));
+    zone.sink.reply(5, Err(ReplyError::Failed("upload 5 is incomplete".into())));
     settle(&cx);
     assert_eq!(zone.take_calls(), []);
     zone.agent.read_with(&cx, |agent, _| {
@@ -1536,6 +1543,60 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
     });
     settle(&cx);
     assert_eq!(drained(&mut refused), [AttachNotice("a prompt takes at most 8 attachments".into())]);
+}
+
+/// `agents-enter-while-sending` decision 4: a command entered while a
+/// prompt waits runs once it is taken, taking only its own text out of the
+/// input; one refused, or a prompt refused ahead of it, leaves the input.
+#[test]
+fn a_command_behind_a_prompt_runs_after_it() {
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
+    let mut asks = cx.events::<AgentAsk, _>(&zone.agent);
+    zone.feed(&[ready()]);
+    settle(&cx);
+    let enter = |zone: &Zone, cx: &mut gpui::TestAppContext, text: &str| zone.agent.update(cx, |agent, cx| agent.prompt(text, false, cx));
+    drained(&mut updates);
+
+    assert!(enter(&zone, &mut cx, "one") && enter(&zone, &mut cx, "/exit"));
+    zone.sink.reply(1, Err("no".into()));
+    settle(&cx);
+    assert_eq!((drained(&mut asks), drained(&mut updates)), (vec![], vec![]), "refused: nothing runs");
+
+    assert!(enter(&zone, &mut cx, "one") && enter(&zone, &mut cx, "/exit now"));
+    zone.sink.reply(2, Ok(()));
+    settle(&cx);
+    assert_eq!((drained(&mut asks), drained(&mut updates)), (vec![], vec![AgentUpdate::PromptTaken]));
+    zone.agent.read_with(&cx, |agent, _| assert!(agent.model().refusal().is_some(), "its reason shows"));
+
+    assert!(enter(&zone, &mut cx, "one") && enter(&zone, &mut cx, "/exit"));
+    assert_eq!(drained(&mut asks), [], "not over the prompt ahead");
+    zone.sink.reply(3, Ok(()));
+    settle(&cx);
+    assert_eq!(drained(&mut asks), [AgentAsk::Close]);
+    assert_eq!(drained(&mut updates), [AgentUpdate::PromptTaken, AgentUpdate::PromptTaken], "each its own text");
+    assert_eq!(zone.take_calls(), ["one"; 3].map(|text| Call::Prompt(text.into())), "the commands reach no agent");
+}
+
+/// Escape, the stop button and `agent_cancel` stop the turn and forget the
+/// remembered enter with one press.
+#[test]
+fn a_stop_forgets_the_enter_behind_the_prompt() {
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    zone.feed(&[ready()]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("one", false, cx));
+    zone.feed(&[Event::Turn { state: TurnState::Working }]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| {
+        assert!(agent.prompt("two", false, cx));
+        agent.cancel(cx);
+    });
+    zone.sink.reply(1, Ok(()));
+    settle(&cx);
+    assert_eq!(zone.take_calls(), [Call::Prompt("one".into()), Call::Cancel]);
 }
 
 /// `agents-file-mentions` 4.4: typing an `@` word sends a search, its

@@ -135,8 +135,8 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("draft index=0 kind=image")
         .send("one")
         .key("enter")
-        // Streaming only once `one` is answered: enter sends nothing
-        // before, and the first image is still the draft's.
+        // Streaming only once `one` is answered: enter before is
+        // remembered, and the first image is still the draft's.
         .wait_for("--- prompt status=streaming")
         .attach_file(&second)
         .wait_for("draft index=0 kind=image")

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::TestAppContext;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
 
 use super::*;
@@ -59,9 +59,34 @@ mod air;
 mod codex;
 /// `agents-form-elicitation` tasks 4.1 and 4.3: an agent's form answered.
 mod questions;
+/// `agents-enter-while-sending` task 3.3: an enter before the last
+/// prompt's answer.
+mod behind;
 
 /// The kinds of the transcript events the client delivered, in order.
 type Kinds = Arc<Mutex<Vec<String>>>;
+
+/// Whether the client's answers wait before the zone hears them, and with
+/// them all that comes after: the round trip of a slow link.
+#[derive(Clone, Default)]
+struct Answers(Arc<(Mutex<bool>, Condvar)>);
+
+impl Answers {
+    fn hold(&self) {
+        *self.0.0.lock() = true;
+    }
+
+    fn let_go(&self) {
+        *self.0.0.lock() = false;
+        self.0.1.notify_all();
+    }
+
+    /// The client's thread, until they are let go, or a failed test left
+    /// them held.
+    fn wait(&self) {
+        self.0.1.wait_while_for(&mut self.0.0.lock(), |held| *held, HEARD_LIMIT);
+    }
+}
 
 /// The zone's sink, noting the kind (`event`) of each transcript event
 /// the client hands it before folding it as the zone's own sink does, and
@@ -71,6 +96,7 @@ struct Tap {
     kinds: Kinds,
     /// Set once the zone's sink was told the session runs.
     ran: Arc<AtomicBool>,
+    answers: Answers,
 }
 
 impl SessionSink for Tap {
@@ -104,6 +130,7 @@ impl SessionSink for Tap {
         self.sink.transcript(events)
     }
     fn reply(&mut self, request: RequestId, outcome: Result<(), ReplyError>) {
+        self.answers.wait();
         self.sink.reply(request, outcome);
     }
     fn running(&mut self) {
@@ -147,7 +174,7 @@ fn no_connect() -> Connect {
 fn connect_on(connection: Arc<Connection>, kinds: Kinds, ran: Arc<AtomicBool>) -> Connect {
     Box::new(move |_: Host, start: AgentStart, sink: Sink| -> Result<Box<dyn Requests>, Unsupported> {
         let AgentStart::Spawn(request) = start else { panic!("the zone attached a session") };
-        let tap = Tap { sink, kinds: kinds.clone(), ran: ran.clone() };
+        let tap = Tap { sink, kinds: kinds.clone(), ran: ran.clone(), answers: Answers::default() };
         let connection = connection.clone();
         let session = crate::server::client::Session::start_agent_from(move || Ok(connection), request, Box::new(tap));
         Ok(Box::new(AgentLink::of(session)))
@@ -201,6 +228,7 @@ struct Real {
     files: Files,
     kinds: Kinds,
     ran: Arc<AtomicBool>,
+    answers: Answers,
     agent: Entity<Agent>,
     view: Entity<AgentView>,
     cx: &'static mut VisualTestContext,
@@ -305,7 +333,8 @@ impl Real {
         let connection = core.connect(&format!("zone-{}", std::process::id()), OFFER);
         let (sink, feed) = Sink::with_fault(zone.fault.map(|marker| marker.as_bytes().to_vec()));
         let (kinds, ran) = (Kinds::default(), Arc::new(AtomicBool::new(false)));
-        let tap = Tap { sink, kinds: kinds.clone(), ran: ran.clone() };
+        let answers = Answers::default();
+        let tap = Tap { sink, kinds: kinds.clone(), ran: ran.clone(), answers: answers.clone() };
         let session = match zone.hold {
             Some(hold) => {
                 let on = connection.clone();
@@ -324,7 +353,7 @@ impl Real {
             Agent::from_parts(model, feed, Some(requests), command, Host::Local, None, connect, cx)
         });
         let (view, cx) = Self::window(&mut app, &agent);
-        Self { core, connection, files, kinds, ran, agent, view, cx }
+        Self { core, connection, files, kinds, ran, answers, agent, view, cx }
     }
 
     /// A test window showing `agent`'s zone, focused.

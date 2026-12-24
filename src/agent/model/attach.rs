@@ -879,6 +879,23 @@ pub struct Attached {
     pub draft: Draft,
 }
 
+/// The attachments a submit fixed for its send.
+#[derive(Debug, Clone)]
+enum Submitted {
+    /// The marked ones; the plain ones are those there as the send starts.
+    Marked(Vec<Attached>),
+    /// All of them, in the order they were attached: those of an enter
+    /// remembered behind another prompt (OpenSpec change
+    /// `agents-enter-while-sending`).
+    All(Vec<Attached>),
+}
+
+impl Default for Submitted {
+    fn default() -> Self {
+        Self::Marked(Vec::new())
+    }
+}
+
 /// The next prompt's attachments and the send in progress (OpenSpec change
 /// `agents-model-state-ownership`, decision 2): a key is never given
 /// twice, and the attachments stay as they are while a send holds them.
@@ -909,12 +926,11 @@ pub(super) struct Outbox {
     /// submit took, which the send that follows it places them by. A held
     /// first prompt keeps its places until it goes.
     places: Vec<Mark>,
-    /// The marked attachments the last submit had: what its send takes of
-    /// the marked ones, whatever the input does between the submit and the
-    /// send (a held prompt waits for its session). A marked paste made after
-    /// the submit is the next prompt's, and a deleted token doesn't change
-    /// what was sent.
-    submitted: Vec<Attached>,
+    /// What the last submit fixed of its send's attachments, whatever the
+    /// input does between the two (a held prompt waits for its session). A
+    /// marked paste made after the submit is the next prompt's, and a
+    /// deleted token doesn't change what was sent.
+    submitted: Submitted,
     /// The markers of drafts that went while their tokens may still be in
     /// the input: the shell takes those out ([`ChatModel::take_released`]).
     released: Vec<Marker>,
@@ -935,21 +951,29 @@ impl Outbox {
     }
 
     /// Remembers where each token stood in the text the last submit took,
-    /// and the marked attachments they stand for.
-    pub(super) fn submit(&mut self, places: Vec<Mark>) {
+    /// and the marked attachments they stand for, or all that a remembered
+    /// enter `fixed`.
+    pub(super) fn submit(&mut self, places: Vec<Mark>, fixed: Option<Vec<Attached>>) {
         let stood = |attached: &Attached| attached.draft.marker().is_some_and(|marker| places.iter().any(|mark| mark.marker == marker));
-        self.submitted = self.attached.iter().filter(|attached| stood(attached)).cloned().collect();
+        self.submitted = match fixed {
+            Some(all) => Submitted::All(all),
+            None => Submitted::Marked(self.attached.iter().filter(|attached| stood(attached)).cloned().collect()),
+        };
         self.places = places;
     }
 
-    /// What a send takes: the plain attachments as they are now, and the
-    /// marked ones its submit had, in the order they were attached. The
-    /// submit's stay, for a held prompt the server refuses as not ready
-    /// goes again with no new submit; they go when it is taken or
+    /// What a send takes: what its submit fixed, and unless that was all,
+    /// the plain attachments as they are now, in the order they were
+    /// attached. The submit's stay, for a held prompt the server refuses as
+    /// not ready goes again with no new submit; they go when it is taken or
     /// dropped (`forget_submitted`) or the next submit replaces them.
     fn take_submitted(&mut self) -> Vec<Attached> {
+        let marked = match &self.submitted {
+            Submitted::All(all) => return all.clone(),
+            Submitted::Marked(marked) => marked,
+        };
         let mut taken: Vec<Attached> = self.attached.iter().filter(|attached| attached.draft.marker().is_none()).cloned().collect();
-        taken.extend(self.submitted.iter().cloned());
+        taken.extend(marked.iter().cloned());
         taken.sort_by_key(|attached| attached.key);
         taken
     }
@@ -1019,10 +1043,10 @@ impl Outbox {
         self.take_where(|attached| sent.iter().any(|sent| sent.key == attached.key));
     }
 
-    /// The submit's marked attachments are no prompt's any more: it was
-    /// taken, or a held one was dropped for good.
+    /// What the submit fixed is no prompt's any more: it was taken, or a
+    /// held one was dropped for good.
     pub(super) fn forget_submitted(&mut self) {
-        self.submitted.clear();
+        self.submitted = Submitted::default();
     }
 
     /// The token of marker `marker` is gone from the input (the person
@@ -1232,6 +1256,7 @@ impl ChatModel {
     pub(super) fn upload_failed(&mut self, why: String) {
         self.outbox.end_send();
         self.handed_answered();
+        self.forget_enter();
         self.refusal = Some(why);
     }
 
@@ -1241,6 +1266,7 @@ impl ChatModel {
     pub fn stop_send(&mut self) -> Option<RequestId> {
         let sending = self.outbox.end_send()?;
         self.handed_answered();
+        self.forget_enter();
         if let Some(current) = sending.current {
             self.ledger.take(current);
         }

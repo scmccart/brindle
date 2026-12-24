@@ -108,6 +108,12 @@ impl Ledger {
         self.uncertain.is_some()
     }
 
+    /// Whether a typed prompt, whose text the input holds, waits for its
+    /// answer, or for the replay to settle it.
+    pub(super) fn typed_in_flight(&self) -> bool {
+        self.uncertain.as_ref().is_some_and(|uncertain| !uncertain.first) || self.holds(|sent| matches!(sent, Sent::Prompt(_)))
+    }
+
     /// A new session: nothing sent before is answered on it.
     pub(super) fn forget(&mut self) {
         self.pending.clear();
@@ -256,6 +262,14 @@ pub enum Sent {
     Goal(crate::agent::transcript::GoalAction),
 }
 
+impl Sent {
+    /// Whether it is a prompt, which another waits behind until it is
+    /// answered.
+    fn is_prompt(&self) -> bool {
+        matches!(self, Self::Prompt(_) | Self::FirstPrompt(_) | Self::Suggested(_) | Self::Retry)
+    }
+}
+
 /// What a palette's `AGENT_ARCHIVE` or `AGENT_RENAME` asked of a listed
 /// conversation (OpenSpec change `agents-air-session-management`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +353,7 @@ impl ChatModel {
     pub(super) fn settle_uncertain(&mut self, uncertain: Uncertain, decided: Option<Taken>) -> Replied {
         let Uncertain { sent, first } = uncertain;
         let taken = decided.unwrap_or_else(|| taken(&sent, self.list.entries(), self.pages.window(), self.session.slot()));
+        self.ahead_answered(taken == Taken::Yes);
         let draft = |text: String| if first { Replied::SetDraft(text) } else { Replied::Nothing };
         match taken {
             Taken::Yes => {
@@ -364,10 +379,7 @@ impl ChatModel {
     /// A prompt is on its way, or its answer was lost with the link and the
     /// replay hasn't said whether it arrived.
     pub(super) fn in_flight(&self) -> bool {
-        self.ledger.uncertain()
-            || self
-                .ledger
-                .holds(|sent| matches!(sent, Sent::Prompt(_) | Sent::FirstPrompt(_) | Sent::Suggested(_) | Sent::Retry))
+        self.ledger.uncertain() || self.ledger.holds(Sent::is_prompt)
     }
 
     /// What the ledger records for the predicted prompt `text` sent from
@@ -544,6 +556,7 @@ impl ChatModel {
             Sent::Upload => {
                 self.outbox.end_send();
                 self.handed_answered();
+                self.forget_enter();
                 Replied::Nothing
             }
         }
@@ -588,7 +601,18 @@ impl ChatModel {
         }
     }
 
+    /// `sent`'s answer; a prompt's is also the word an enter remembered
+    /// behind it waits for.
     fn answered(&mut self, sent: Sent, outcome: Result<(), ReplyError>) -> Replied {
+        let (prompt, taken) = (sent.is_prompt(), outcome.is_ok());
+        let replied = self.apply_answer(sent, outcome);
+        if prompt {
+            self.ahead_answered(taken);
+        }
+        replied
+    }
+
+    fn apply_answer(&mut self, sent: Sent, outcome: Result<(), ReplyError>) -> Replied {
         // A prompt whose answer was lost: the reconnect's replay says.
         let outcome = match (sent, outcome) {
             (Sent::Prompt(sent), Err(ReplyError::Unanswered(_))) => {

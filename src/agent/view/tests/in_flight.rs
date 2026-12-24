@@ -1,6 +1,7 @@
 //! What a person types or attaches between a prompt's enter and its answer
 //! (issue #337): the answer takes the prompt that was sent out of the
-//! input, and nothing else.
+//! input, and nothing else. An enter pressed in between is remembered
+//! (OpenSpec change `agents-enter-while-sending`).
 
 use super::*;
 use crate::agent::model::Draft;
@@ -202,6 +203,255 @@ fn a_file_attached_during_an_upload_waits_for_the_next_prompt() {
             if text == "and this?" && matches!(parts.as_slice(), [PromptAttachment::Link { path, .. }] if path == "late.rs")),
         "{calls:?}"
     );
+}
+
+/// `one` sent and its turn started, then `two` typed and entered, neither
+/// answered yet.
+fn two_behind_one() -> Fixture {
+    let mut f = sent("one");
+    f.cx.simulate_input("two");
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!((f.draft().as_str(), f.reason(), f.calls()), ("onetwo", None, vec![]), "remembered");
+    f
+}
+
+#[test]
+fn an_enter_behind_a_prompt_goes_at_its_answer_and_keeps_what_was_typed_since() {
+    let mut f = two_behind_one();
+    f.cx.simulate_input(" three");
+    f.cx.simulate_keystrokes("left left enter");
+    assert_eq!(f.calls(), [], "one enter is remembered");
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), f.calls()), ("two three", vec![Call::Prompt("two".into())]));
+    f.feed(&[Event::Queue { slot: Slot::waiting("two") }]);
+    taken(&mut f, 2);
+    assert_eq!((f.draft().as_str(), f.calls(), f.reason()), (" three", vec![], None));
+    f.cx.simulate_input("X");
+    assert_eq!(f.draft(), " thrXee", "the cursor is where it was");
+}
+
+/// A third prompt behind the second, once that one is on its way.
+#[test]
+fn each_prompt_on_its_way_can_have_one_behind_it() {
+    let mut f = two_behind_one();
+    f.cx.simulate_input("three");
+    taken(&mut f, 1);
+    f.cx.simulate_keystrokes("enter");
+    f.calls();
+    taken(&mut f, 2);
+    assert_eq!((f.draft().as_str(), f.calls()), ("three", vec![Call::Prompt("three".into())]));
+    taken(&mut f, 3);
+    assert_eq!(f.draft(), "");
+}
+
+#[test]
+fn enter_twice_on_one_text_sends_it_once() {
+    let mut f = sent("one");
+    f.cx.simulate_keystrokes("enter ctrl-enter");
+    f.cx.dispatch_action(crate::actions::AgentSubmit);
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), f.calls()), ("", vec![]));
+}
+
+/// Typed on both sides of the prompt on its way: both go, as they would
+/// with it gone.
+#[test]
+fn an_enter_covers_what_was_typed_around_the_prompt_ahead() {
+    let mut f = sent("one");
+    f.cx.simulate_input(" after");
+    f.cx.simulate_keystrokes("home");
+    f.cx.simulate_input("before");
+    f.cx.simulate_keystrokes("enter");
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), f.calls()), ("before after", vec![Call::Prompt("before after".into())]));
+    taken(&mut f, 2);
+    assert_eq!(f.draft(), "");
+}
+
+/// The prompt ahead was edited after its enter: its text is the person's,
+/// and the enter is for all of the input.
+#[test]
+fn an_enter_after_the_prompt_ahead_was_edited_covers_it_all() {
+    let mut f = sent("run testz");
+    f.cx.simulate_keystrokes("backspace");
+    f.cx.simulate_input("s");
+    f.cx.simulate_keystrokes("enter");
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), f.calls()), ("run tests", vec![Call::Prompt("run tests".into())]));
+    taken(&mut f, 2);
+    assert_eq!(f.draft(), "");
+}
+
+/// Edited after its enter, the second goes as it was and its text stays, as
+/// the first's does.
+#[test]
+fn a_remembered_text_edited_since_goes_as_it_was_and_stays() {
+    let mut f = two_behind_one();
+    f.cx.simulate_keystrokes("backspace");
+    taken(&mut f, 1);
+    assert_eq!(f.calls(), [Call::Prompt("two".into())]);
+    taken(&mut f, 2);
+    assert_eq!(f.draft(), "tw");
+}
+
+#[test]
+fn an_enter_behind_a_prompt_that_took_the_queue_keeps_its_text_with_the_reason() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), working()]);
+    f.cx.simulate_input("one");
+    f.cx.simulate_keystrokes("enter");
+    f.cx.simulate_input("two");
+    f.cx.simulate_keystrokes("enter");
+    f.feed(&[Event::Queue { slot: Slot::waiting("one") }]);
+    taken(&mut f, 1);
+    assert_eq!(f.calls(), [Call::Prompt("one".into())]);
+    assert_eq!(f.draft(), "two");
+    assert_eq!(f.reason().as_ref().map(SharedString::as_ref), Some(crate::agent::model::ALREADY_QUEUED));
+    // The next enter is for it alone, once the slot is free.
+    f.feed(&[Event::Queue { slot: Slot::Empty }]);
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.calls(), [Call::Prompt("two".into())]);
+}
+
+#[test]
+fn a_refusal_of_the_prompt_ahead_keeps_both_texts_and_sends_neither() {
+    let mut f = two_behind_one();
+    f.zone.sink.reply(1, Err("no".into()));
+    f.settle();
+    assert_eq!((f.draft().as_str(), f.calls()), ("onetwo", vec![]));
+    assert_eq!(f.reason().as_ref().map(SharedString::as_ref), Some("no"));
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.calls(), [Call::Prompt("onetwo".into())], "the next enter is for both");
+    taken(&mut f, 2);
+    assert_eq!((f.draft().as_str(), f.calls()), ("", vec![]));
+}
+
+#[test]
+fn emptying_the_input_takes_the_enter_back() {
+    // What was typed behind the first, or everything.
+    for keys in ["backspace backspace backspace", "ctrl-a backspace"] {
+        let mut f = two_behind_one();
+        f.cx.simulate_keystrokes(keys);
+        taken(&mut f, 1);
+        assert_eq!((f.draft().as_str(), f.calls()), ("", vec![]), "{keys}");
+    }
+    // One entered again after it.
+    let mut f = two_behind_one();
+    f.cx.simulate_keystrokes("backspace backspace backspace");
+    f.cx.simulate_input("three");
+    f.cx.simulate_keystrokes("enter");
+    taken(&mut f, 1);
+    assert_eq!(f.calls(), [Call::Prompt("three".into())]);
+}
+
+/// Decision 6's order: a list closes alone; the uploads stop; the turn
+/// stops; with neither, only the enter is forgotten.
+#[test]
+fn escape_forgets_the_enter_and_stops_what_runs() {
+    let mut f = two_behind_one();
+    f.cx.simulate_keystrokes("escape");
+    assert_eq!(f.calls(), [Call::Cancel], "one press");
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), f.calls()), ("two", vec![]));
+
+    // No turn yet.
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.cx.simulate_input("one");
+    f.cx.simulate_keystrokes("enter");
+    f.cx.simulate_input("two");
+    f.cx.simulate_keystrokes("enter escape");
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), f.calls()), ("two", vec![Call::Prompt("one".into())]));
+
+    // During the uploads.
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    attach(&mut f, Draft::text("notes", "some text"));
+    f.cx.simulate_input("one");
+    f.cx.simulate_keystrokes("enter");
+    f.cx.simulate_input("two");
+    f.cx.simulate_keystrokes("enter");
+    f.calls();
+    f.cx.simulate_keystrokes("escape");
+    assert_eq!(f.calls(), [Call::StopUpload(1)]);
+    assert_eq!((f.draft().as_str(), attached(&mut f)), ("onetwo", vec!["notes".to_owned()]));
+
+    // A list open over the remembered enter.
+    let mut f = sent("one");
+    f.cx.simulate_input("two");
+    f.cx.simulate_keystrokes("enter");
+    f.cx.simulate_input(" @ma");
+    for (request, query) in [(2, ""), (3, "ma")] {
+        let paths = vec!["src/main.rs".into()];
+        f.zone.sink.files(request, crate::server::agent::FoundFiles { query: query.into(), paths, partial: false });
+        f.settle();
+    }
+    assert!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().completion().is_some()));
+    f.calls();
+    f.cx.simulate_keystrokes("escape");
+    assert!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().completion().is_none()));
+    taken(&mut f, 1);
+    assert_eq!(f.calls(), [Call::Prompt("two".into())], "it closed the list alone");
+}
+
+/// The reconnect's replay shows the first was taken: what was entered
+/// behind it before the link dropped waits for another enter.
+#[test]
+fn a_dropped_link_keeps_the_text_behind_the_prompt() {
+    let mut f = two_behind_one();
+    f.zone.sink.link_down();
+    f.zone.sink.reply(1, Err(ReplyError::Unanswered("the link dropped".into())));
+    f.zone.sink.replay(true);
+    f.zone.feed(&[ready(), added(1, user("one")), added(2, agent("One."))]);
+    f.zone.sink.replay(false);
+    f.settle();
+    assert_eq!((f.draft().as_str(), f.calls()), ("two", vec![]));
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.calls(), [Call::Prompt("two".into())]);
+}
+
+/// Each prompt goes with its own pasted text, at its own place, the
+/// second's uploaded once the first is taken; a paste after both stays.
+#[test]
+fn pasted_texts_go_with_the_prompt_they_were_entered_with() {
+    let (first, second, third) = (super::paste::lines_of(300), super::paste::lines_of(301), super::paste::lines_of(302));
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.cx.simulate_input("a ");
+    super::paste::paste(&mut f, &first);
+    f.cx.simulate_keystrokes("enter");
+    f.cx.simulate_input("b ");
+    super::paste::paste(&mut f, &second);
+    f.cx.simulate_keystrokes("enter");
+    super::paste::paste(&mut f, &third);
+    assert_eq!(f.calls(), [Call::Upload(UploadKind::Text, "pasted text".into(), first.into_bytes())]);
+    taken(&mut f, 1);
+    let placed = |upload: u64| vec![PromptAttachment::Upload { upload, at: Some(2) }];
+    assert_eq!(f.calls(), [Call::PromptWith("a ".into(), placed(1))]);
+    taken(&mut f, 2);
+    assert_eq!(f.calls(), [Call::Upload(UploadKind::Text, "pasted text 2".into(), second.into_bytes())]);
+    assert_eq!(f.draft(), format!("b {0}{0}", brindle_ui::TOKEN_CHAR));
+    taken(&mut f, 3);
+    assert_eq!(f.calls(), [Call::PromptWith("b ".into(), placed(3))]);
+    taken(&mut f, 4);
+    assert_eq!((f.draft(), attached(&mut f)), (brindle_ui::TOKEN_CHAR.to_string(), vec!["pasted text 3".to_owned()]));
+    assert_eq!(f.calls(), []);
+}
+
+/// A command runs once the prompt ahead is taken, and takes only its own
+/// text out of the input.
+#[test]
+fn a_command_behind_a_prompt_leaves_what_was_typed_after_it() {
+    let mut f = sent("one");
+    let mut asks = f.cx.events::<crate::agent::AgentAsk, _>(&f.zone.agent);
+    f.cx.simulate_input("/exit");
+    f.cx.simulate_keystrokes("enter");
+    f.cx.simulate_input("more");
+    assert!(asks.try_recv().is_err(), "not before the prompt ahead is taken");
+    taken(&mut f, 1);
+    assert_eq!(asks.try_recv().ok(), Some(crate::agent::AgentAsk::Close));
+    assert_eq!((f.draft().as_str(), f.calls()), ("more", vec![]));
 }
 
 /// `brindle agent -p`: a first prompt that comes back goes before what was

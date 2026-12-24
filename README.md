@@ -1458,6 +1458,10 @@ input method composes or a `/` or `@` list shows, the keys do what they do
 without a list. To send a prompt that ends in a list item, press ctrl-enter
 (or enter twice: the first ends the list, the second sends).
 
+You don't have to wait for a prompt to be accepted before you send the next:
+enter meanwhile is remembered, and the text goes by itself once the first one is
+accepted. Escape takes it back, and so does emptying the input.
+
 A prompt sent while the agent works waits in a row above the input, and is
 sent when the turn ends normally; another one stays in the input. A turn that
 is stopped, fails or ends for a limit holds the waiting prompt instead (the

@@ -13,8 +13,9 @@ use crate::test_support::wait::until;
 
 /// What the dump shows while a turn runs and the prompt that started it is
 /// answered. `turn=working` alone shows sooner: the core sends the turn's
-/// event before the prompt's answer, and enter sends nothing in between
-/// (issue #337), so a test that goes on to type a prompt waits for this.
+/// event before the prompt's answer, and an enter in between is remembered
+/// until it comes (`behind.rs`), so a test of an enter that goes at once
+/// waits for this.
 pub(super) const WORKING: &str = "--- prompt status=streaming";
 
 /// The messages `path`'s agent recorded it was sent.
@@ -89,7 +90,7 @@ impl Real {
         let other = self.core.connect(token, OFFER);
         let (sink, feed) = Sink::with_fault(None);
         (self.kinds, self.ran) = (Kinds::default(), Arc::new(AtomicBool::new(false)));
-        let tap = Tap { sink, kinds: self.kinds.clone(), ran: self.ran.clone() };
+        let tap = Tap { sink, kinds: self.kinds.clone(), ran: self.ran.clone(), answers: self.answers.clone() };
         let attaching = other.clone();
         // As an agent zone attaches a listed session (`server::agent_link`).
         let request = AttachRequest { session, key, when: Attaching::Now { cols: 0, rows: 0 } };
