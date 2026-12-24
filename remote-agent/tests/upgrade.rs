@@ -624,6 +624,60 @@ fn a_call_under_way_when_the_core_goes_shows_its_files_once() {
     }
 }
 
+/// `agents-sent-files`, task 2.4, and the spec's "Across a core restart": a
+/// sent file's entry comes through a kill and an upgrade once, and its copy
+/// reads back from each core, though the original is gone. What the core
+/// before it left half written, or without an entry, isn't there any more,
+/// and no number is used twice.
+#[test]
+fn sent_files_read_back_from_every_core_after_them() {
+    let (mut dir, mut client) = agent_core("agent-upgrade-copies");
+    let (id, pid, server) = sending(&mut dir, &mut client);
+    let mut mcp = server.start();
+    let bytes: Vec<u8> = (0..1_500_000u32).map(|n| (n / 5 + n / 811) as u8).collect();
+    let (a, b) = (dir.file("a.bin", &bytes), dir.file("b.txt", b"second"));
+    assert_eq!(mcp.sent(&[&a, &b]), ("Shown: a.bin\nShown: b.txt".into(), false));
+    fs::remove_file(&a).unwrap();
+    let log = client.transcript_until(id, "has the files", mcp::sent_entries(1));
+    let sent = mcp::sent(&log);
+    let store = dir.path.join("cache").join("attachments").join(sent[0].1[0].kept().unwrap().0.as_str());
+    let names = || {
+        let mut names: Vec<String> =
+            fs::read_dir(&store).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(), ["1", "2", "expires"]);
+    for left in ["3", "3.part", "7.part"] {
+        fs::write(store.join(left), "left").unwrap();
+    }
+
+    for killed in [true, false] {
+        let mut next = if killed {
+            kill(client.core_pid());
+            assert!(client.closes());
+            start_core(&dir.path, &[]).unwrap();
+            let mut next = TestClient::hello(&dir.path, "a");
+            dir.track(next.core_pid());
+            let (start, _) = next.reconnect_replay();
+            assert_eq!((start.session, start.pid), (id, pid));
+            next
+        } else {
+            upgraded(&mut dir, &mut client, id, pid)
+        };
+        assert_eq!(mcp::sent(&next.transcript(id)), sent, "once, as it was; killed: {killed}");
+        assert!(next.read_sent(id, 1).unwrap() == bytes);
+        assert_eq!(next.read_sent(id, 2).unwrap(), b"second");
+        assert!(eventually(TIMEOUT, || names() == ["1", "2", "expires"]), "{:?}", names());
+        client = next;
+    }
+    assert_eq!(mcp.sent(&[&b]), ("Shown: b.txt".into(), false));
+    let log = client.transcript_until(id, "has both sends", mcp::sent_entries(2));
+    let numbers = |files: &[brindle_transcript::SentFile]| files.iter().map(|file| file.kept().unwrap().1.0).collect::<Vec<_>>();
+    assert_eq!(mcp::sent(&log).iter().map(|(_, files)| numbers(files)).collect::<Vec<_>>(), [vec![1, 2], vec![3]]);
+    assert_eq!(client.read_sent(id, 3).unwrap(), b"second");
+}
+
 /// The answer that was lost: the core went after it had shown the files. A
 /// repeat of the call gets the first answer from the next core, whatever is
 /// there now, and shows nothing twice.
