@@ -133,7 +133,7 @@ pub use code_block::{
 };
 pub use tool::Tool;
 pub use plan::{DISMISS_PLAN, Plan, PlanItem, PlanStatus};
-pub use button::Button;
+pub use button::{Button, Cut};
 pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CornerCutout, corner_cutouts};
 pub use checkbox::{Checkbox, CheckboxOther, toggle_request, toggles};
 pub use choice_preview::{ChoicePreview, PreviewPlacement};

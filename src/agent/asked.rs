@@ -181,6 +181,15 @@ pub fn on_one_line(text: &str, most: usize) -> String {
     }
 }
 
+/// An option's name as its button draws it (OpenSpec change
+/// `agents-permission-looks`): on one line that the button wraps, written
+/// out as the rest of a request is, whole. Whether the button cut it is
+/// what it drew in its font and width; the request says a cut one whole
+/// above its command.
+pub fn option_label(name: &str) -> String {
+    on_one_line(name, usize::MAX)
+}
+
 /// What a pending request shows, in the order it is drawn (OpenSpec change
 /// `agents-permission-row-order`): the call's detail, which the agent
 /// words; then what Brindle reads from the request, the fields of its raw
@@ -823,6 +832,30 @@ pub(in crate::agent) mod tests {
             .iter()
             .filter_map(|part| if let DetailPart::FromRequest { inputs } = part { Some(from_request_words(inputs, |_| true)) } else { None })
             .collect()
+    }
+
+    /// OpenSpec change `agents-permission-looks`: an option's text is drawn
+    /// on one line that wraps, written out as the rest of a request is: a
+    /// line break as `↵`, hidden and direction-turning characters spelled,
+    /// blank runs counted, and nothing cut by a count of characters (a cut
+    /// is the button's, from what it drew).
+    #[test]
+    fn an_options_text_is_one_written_out_line() {
+        let seven = "Allow once\nand the second line\nthe third\nfourth\nfifth\nsixth\nseventh";
+        let label = option_label(seven);
+        assert_eq!(label, "Allow once \u{21b5} and the second line \u{21b5} the third \u{21b5} fourth \u{21b5} fifth \u{21b5} sixth \u{21b5} seventh");
+        assert!(label.chars().count() < 100, "short, with seven lines");
+        let hostile = format!("Yes\u{202e}\u{1b}[2J{}no\r\nmore", " ".repeat(600));
+        let label = option_label(&hostile);
+        assert!(!label.contains(['\n', '\r', '\u{202e}']), "{label:?}");
+        assert!(label.contains("\u{27e8}U+202E\u{27e9}") && label.contains("600 spaces\u{27e9}"), "{label:?}");
+        let long = "word ".repeat(1000);
+        assert_eq!(option_label(&long), long.trim(), "whole: the button decides what it cut");
+        assert_eq!(option_label("Allow once"), "Allow once");
+        // Everything written out is left alone by a second time.
+        for text in [seven, hostile.as_str(), long.as_str()] {
+            assert_eq!(option_label(&option_label(text)), option_label(text));
+        }
     }
 
     /// N4: Codex's request names no command, and its call holds an empty

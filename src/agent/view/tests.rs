@@ -4813,3 +4813,106 @@ fn long_options_wrap_and_every_option_stays_in_reach() {
         }
     }
 }
+
+/// How many lines `text` takes in `width` as a request's option button
+/// draws it: the chrome's font, medium, at a small button's size.
+fn lines_in(f: &mut Fixture, text: &str, width: gpui::Pixels, rem: gpui::Pixels) -> usize {
+    use brindle_ui::{ActiveFont as _, ActiveTheme as _};
+    f.cx.update(|window, cx| {
+        let style = brindle_ui::button_style(ButtonVariant::Destructive, ButtonSize::Sm, &cx.ui_theme());
+        let size = style.text_size.to_pixels(rem);
+        let font = gpui::Font { weight: gpui::FontWeight::MEDIUM, ..gpui::font(cx.ui_font()) };
+        let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let shaped = window.text_system().shape_text(text.to_string().into(), size, &[run], Some(width), None);
+        shaped.map(|lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum()).unwrap_or(0)
+    })
+}
+
+/// OpenSpec change `agents-permission-looks`, the property of an option's
+/// text: all of it is on its button, or the row says it whole above the
+/// command, in the agent's words (above the call's detail). Whether a button
+/// cut it is what it drew, in the font in use: a text of under 100
+/// characters on seven lines, one of 5,000 with hidden and blank characters,
+/// Codex's, in a wide zone and in narrow ones, in the conversation that
+/// asked and for a subagent's request in the main one.
+#[test]
+fn an_option_cut_on_its_button_is_whole_above_the_command() {
+    use crate::agent::transcript::{Ask, Asked, AskedCommand, AskedRun, ThreadId};
+    let seven = "Allow once\nand the second line\nthe third\nfourth\nfifth\nsixth\nseventh";
+    let hostile = format!("Yes\u{202e}{}no\r\n{}", " ".repeat(600), "word ".repeat(1000));
+    let names = ["No", seven, hostile.as_str(), CODEX_OPTION, "Yes, proceed"];
+    let kinds = [PermissionKind::RejectOnce, PermissionKind::AllowOnce, PermissionKind::AllowAlways, PermissionKind::AllowAlways, PermissionKind::AllowOnce];
+    let buttons = ["confirmation-button-0", "confirmation-button-1", "confirmation-button-2", "confirmation-button-3", "confirmation-button-4"];
+    let lines = [
+        "confirmation-option-in-full-0",
+        "confirmation-option-in-full-1",
+        "confirmation-option-in-full-2",
+        "confirmation-option-in-full-3",
+        "confirmation-option-in-full-4",
+    ];
+    for in_main in [false, true] {
+        for width in [700., 320., 220.] {
+            let options: Vec<PermissionOption> =
+                names.iter().zip(kinds).enumerate().map(|(ix, (name, kind))| PermissionOption { id: format!("o{ix}"), name: (*name).into(), kind }).collect();
+            let Entry::Permission { call: named, outcome, .. } = permission() else { unreachable!() };
+            let run = Some(AskedRun::Command(AskedCommand { text: "rm -rf x".into(), cwd: None, cut: false }));
+            let ask = Entry::Permission {
+                call: named,
+                title: "Run command?".into(),
+                description: None,
+                asks: Some(Asked { run, input: Some(r#"{"command": "rm -rf x"}"#.into()) }),
+                options,
+                outcome,
+            };
+            let mut f = Fixture::new();
+            f.cx.simulate_resize(gpui::size(px(width), px(4000.)));
+            f.feed(&[ready(), added(1, user("go"))]);
+            f.feed(&match in_main {
+                true => vec![Event::Asked(Box::new(Ask { thread: ThreadId(1), entry: EntryId(3), request: ask, call: None }))],
+                false => vec![working(), added(2, ask)],
+            });
+            f.settle();
+            f.settle();
+            let detail = if in_main { "agent-ask-detail" } else { "agent-permission-detail" };
+            let case = format!("{width}px wide, in main: {in_main}");
+            let mut cut_ones = 0;
+            for (ix, name) in names.iter().enumerate() {
+                let button = bounds_of(&mut f, buttons[ix]);
+                let label = asked::option_label(name);
+                // The button's text has its width less its paddings and
+                // border.
+                // The conversation's rem is its own: a small button is 2rem.
+                let rem = bounds_of(&mut f, buttons[0]).size.height / 2.;
+                let inner = f.cx.update(|_, cx| {
+                    use brindle_ui::ActiveTheme as _;
+                    let style = brindle_ui::button_style(permission_variant(kinds[ix]), ButtonSize::Sm, &cx.ui_theme());
+                    let border = if style.border.is_some() { px(2.) } else { px(0.) };
+                    button.size.width - style.padding_x.to_pixels(rem) * 2. - border
+                });
+                // The width is known to a pixel or two: a text that needs
+                // more than the lines at the wider guess is cut, and one
+                // that doesn't at the narrower is whole; between them it
+                // may be either, as a word falls.
+                let (wide, narrow) = (lines_in(&mut f, &label, inner + px(2.), rem), lines_in(&mut f, &label, inner - px(2.), rem));
+                let line = f.cx.debug_bounds(lines[ix]);
+                assert!(wide <= brindle_ui::ACTION_LINES || line.is_some(), "{case}: option {ix} is cut ({wide} lines) and not said whole");
+                assert!(narrow > brindle_ui::ACTION_LINES || line.is_none(), "{case}: option {ix} is whole ({narrow} lines) yet said");
+                if let Some(line) = line {
+                    cut_ones += 1;
+                    let detail = bounds_of(&mut f, detail);
+                    assert!(line.bottom() <= detail.top(), "{case}: option {ix}'s line {line:?} is above the detail {detail:?}");
+                    assert!(line.bottom() <= button.top(), "{case}: and above the buttons");
+                }
+            }
+            // The 5,000 characters are cut in any zone; the seven short
+            // lines, in none of these.
+            assert!(cut_ones >= 1, "{case}");
+            assert!(f.cx.debug_bounds(lines[2]).is_some(), "{case}: 5,000 characters are cut");
+            assert!(width < 300. || f.cx.debug_bounds(lines[1]).is_none(), "{case}: seven short lines are whole");
+            assert!(f.cx.debug_bounds(lines[0]).is_none() && f.cx.debug_bounds(lines[4]).is_none(), "{case}: short ones are whole");
+            // Codex's shows whole in a zone of ordinary width.
+            assert!(width < 460. || f.cx.debug_bounds(lines[3]).is_none(), "{case}: Codex's is whole");
+            assert!(width > 250. || f.cx.debug_bounds(lines[3]).is_some(), "{case}: Codex's is cut in a narrow zone");
+        }
+    }
+}

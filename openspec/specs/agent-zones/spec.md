@@ -5492,7 +5492,7 @@ A command's block SHALL have, right above it, a muted line reading `From the req
 - **THEN** the line reads `From the request (input above, as it was asked: 312 lines, as it is now: 40 lines):`
 
 ### Requirement: A permission row's long options wrap
-A pending permission row's option buttons SHALL show an option's whole text on as many lines as it takes, up to six, never wider than the row, short ones side by side. One that needs more SHALL be cut at the sixth line with an ellipsis, so the other options stay in reach, and its accessible name SHALL be its whole text. A press on a wrapped button SHALL be held back as on any other when its request has just moved.
+A pending permission row's option buttons SHALL show an option's whole text on as many lines as it takes, up to six, never wider than the row, short ones side by side. An option's text SHALL be drawn on one line that wraps, written out as the rest of a request is: a line break as `↵`, hidden and direction-turning characters spelled, a long run of blank characters or lines counted. One that needs more SHALL be cut at the sixth line with an ellipsis, so the other options stay in reach, and its accessible name SHALL be its whole text. Whether it was cut SHALL be what its button drew, and then the row SHALL say the option whole in a line above the call's detail, among the agent's words, so that nothing depends on a tooltip. A press on a wrapped button SHALL be held back as on any other when its request has just moved.
 
 #### Scenario: Codex's long option
 - **WHEN** the agent asks permission with the option `Yes, and don't ask again for commands that start with …` of 198 characters, in a zone 700 pixels wide
@@ -5501,6 +5501,14 @@ A pending permission row's option buttons SHALL show an option's whole text on a
 #### Scenario: A hostile option
 - **WHEN** an option's name is 4,096 characters, between two short options
 - **THEN** its button is six lines tall at most, ending in an ellipsis, and both short options are in view
+
+#### Scenario: A short text with many lines
+- **WHEN** an option's name is `Allow once` and six more lines, under 100 characters
+- **THEN** its button shows it on one line that wraps, each break as `↵`, and says it whole above the command only if the button cut it
+
+#### Scenario: An option cut on its button
+- **WHEN** an option's name is 5,000 characters with a right-to-left override and 600 spaces in it
+- **THEN** its button ends in an ellipsis, and a line above the request's detail holds the whole text written out, with the override and the spaces spelled
 
 #### Scenario: A press on a wrapped button just after it moved
 - **WHEN** a request with a wrapped option comes under a pointer that rests there, and the user clicks on the option at once

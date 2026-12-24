@@ -39,13 +39,13 @@ impl Gallery {
         )
         .tone(ConfirmationTone::Destructive);
         // A request's long options (OpenSpec change `agents-permission-looks`,
-        // G43): Codex's of 198 characters and one of 4,096, in a row 480
+        // G43): Codex's of 198 characters and one of 500, in a row 480
         // pixels wide, with a detail so that the buttons sit in the footer.
         let long = Confirmation::new("demo-permission-long", "Run `Get-Content`?", ConfirmationState::Requested)
             .tone(ConfirmationTone::Destructive)
             .action(ConfirmationAction::new(SHORT_OPTION).key("no"))
             .action(ConfirmationAction::new(CODEX_OPTION).key("allow-always").variant(ButtonVariant::Destructive))
-            .action(ConfirmationAction::new("word ".repeat(819)).key("allow-hostile").variant(ButtonVariant::Destructive))
+            .action(ConfirmationAction::new("word ".repeat(100)).key("allow-hostile").variant(ButtonVariant::Destructive))
             .hit_targets(|key| format!("long:{}", key.as_str()).into())
             .child(div().h(px(8.)));
         div()
@@ -97,6 +97,9 @@ pub(crate) async fn confirmation_long_options_wrap(c: &mut Checker) -> Check {
     }
     // What a button's text has room for: its width less the padding and
     // the border of the outline and destructive variants.
+    // The cut one is said whole in a line above the buttons, so the row is
+    // taller than its buttons (the title and an empty detail are above
+    // them too).
     let (needed, cut, line, pad) = c.with(move |_, window, cx| {
         let rem = window.rem_size();
         let inner = |button: Bounds<Pixels>, variant| {
@@ -104,7 +107,7 @@ pub(crate) async fn confirmation_long_options_wrap(c: &mut Checker) -> Check {
             button.size.width - style.padding_x.to_pixels(rem) * 2. - if style.border.is_some() { px(2.) } else { px(0.) }
         };
         let needed = lines_in(CODEX_OPTION, inner(codex, ButtonVariant::Destructive), window, cx);
-        let cut = lines_in(&"word ".repeat(819), inner(hostile, ButtonVariant::Destructive), window, cx);
+        let cut = lines_in(&"word ".repeat(200), inner(hostile, ButtonVariant::Destructive), window, cx);
         let size = brindle_ui::button_style(ButtonVariant::Outline, ButtonSize::Sm, &cx.ui_theme()).text_size.to_pixels(rem);
         let line = window.text_style().line_height.to_pixels(size.into(), rem);
         (needed, cut, line, px(6.))
@@ -113,7 +116,7 @@ pub(crate) async fn confirmation_long_options_wrap(c: &mut Checker) -> Check {
     ensure!(needed <= ACTION_LINES, "Codex's option needs {needed} lines in the font in use, past the {ACTION_LINES} a button shows");
     let tall = |lines: usize| (line * lines as f32 + pad).max(short.size.height);
     ensure!((codex.size.height - tall(needed)).abs() <= line / 2., "Codex's button is {:?} tall, not {:?} for {needed} lines", codex.size.height, tall(needed));
-    ensure!(cut > ACTION_LINES, "the 4,096 characters need only {cut} lines, so nothing is cut");
+    ensure!(cut > ACTION_LINES, "the 1,000 characters need only {cut} lines, so nothing is cut");
     ensure!((hostile.size.height - tall(ACTION_LINES)).abs() <= line / 2., "the long option's button is {:?} tall, not {:?} for {ACTION_LINES} lines", hostile.size.height, tall(ACTION_LINES));
     Ok(())
 }

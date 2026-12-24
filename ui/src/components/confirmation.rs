@@ -33,15 +33,20 @@
 //! on as many lines as it takes up to [`ACTION_LINES`], never wider than the
 //! row, short ones side by side as before. shadcn's `Button` is
 //! `whitespace-nowrap`, so a long one ran out of its border at both ends. A
-//! label cut at the last line says whole what it says in its tooltip, past
-//! [`TIP_FROM`] characters (cut at [`TIP_LEN`]), and a screen reader reads it
-//! whole, since the button is named by its text.
+//! label is cut when the font and the width it is drawn in make it need more
+//! lines ([`Cut`], not an estimate from its characters). Then the
+//! confirmation draws the label whole as a line of its own in its detail,
+//! above what the owner puts there ([`in_full`]), so nothing depends on a
+//! hover; its tooltip repeats it up to [`TIP_LEN`] characters, and a screen
+//! reader reads it whole, since the button is named by its text. The owner
+//! gives a label on one line: it is drawn as it is given.
 //!
 //! An action may be disabled (drawn muted, no stop, asking nothing). The
 //! described, stacked actions the login row used are gone: the login is a
 //! questionnaire on [`RadioGroup`](crate::RadioGroup) (G1).
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -53,7 +58,7 @@ use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::item::{Item, ItemSize, ItemVariant};
 use crate::components::trace::{TraceIcon, TraceLine};
 use crate::components::tooltip::{Tooltip, TooltipFor as _};
-use crate::components::{Button, ItemKey};
+use crate::components::{Button, Cut, ItemKey, TraceText};
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
@@ -179,18 +184,15 @@ impl ConfirmationAction {
 /// a small window.
 pub const ACTION_LINES: usize = 6;
 
-/// A label of more characters than this has a tooltip with its text, since a
-/// label that long may be cut.
-pub const TIP_FROM: usize = 100;
-
 /// The most characters of a label its tooltip holds (cut with an ellipsis);
 /// the button's name, read by a screen reader, is whole.
 pub const TIP_LEN: usize = 800;
 
-/// The tooltip of an action reading `label`: the label, up to [`TIP_LEN`]
-/// characters, when it is long enough to be cut ([`TIP_FROM`]).
-pub fn action_tip(label: &str) -> Option<SharedString> {
-    if label.chars().count() <= TIP_FROM {
+/// The tooltip of an action reading `label`, which is `cut` at its last
+/// line: the label, up to [`TIP_LEN`] characters. A label that is whole on
+/// its button has none.
+pub fn action_tip(label: &str, cut: bool) -> Option<SharedString> {
+    if !cut {
         return None;
     }
     let tip: String = match label.char_indices().nth(TIP_LEN) {
@@ -198,6 +200,12 @@ pub fn action_tip(label: &str) -> Option<SharedString> {
         None => label.to_string(),
     };
     Some(tip.into())
+}
+
+/// The line that says a cut label whole, in the detail above the owner's
+/// children.
+pub fn in_full(label: &str) -> SharedString {
+    format!("Option, in full: {label}").into()
 }
 
 type OnAction = Rc<dyn Fn(&ItemKey, &mut Window, &mut App) + 'static>;
@@ -335,7 +343,7 @@ fn first_press(event: &ClickEvent) -> bool {
 }
 
 impl RenderOnce for Confirmation {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let frame = confirmation_frame(self.tone, &self.state, &t);
         // Answered: a trace line, the shield and the outcome.
@@ -351,7 +359,30 @@ impl RenderOnce for Confirmation {
         let on_action = self.on_action;
         let hit_targets = self.hit_targets;
         let (on_placed, holds_back) = (self.on_placed, self.holds_back);
-        let buttons = self.actions.into_iter().enumerate().map(|(ix, action)| {
+        // Whether each label was cut as the frame before drew it, kept by
+        // the action's key between frames.
+        let cuts: Vec<Cut> = self
+            .actions
+            .iter()
+            .map(|action| {
+                let id = ElementId::NamedChild(Arc::new(self.id.clone()), format!("cut-{}", action.key.as_str()).into());
+                window.use_keyed_state(id, cx, |_, _| Cut::default()).read(cx).clone()
+            })
+            .collect();
+        let lines: Vec<AnyElement> = self
+            .actions
+            .iter()
+            .zip(&cuts)
+            .enumerate()
+            .filter(|(_, (_, cut))| cut.get())
+            .map(|(ix, (action, _))| {
+                div()
+                    .debug_selector(move || format!("confirmation-option-in-full-{ix}"))
+                    .child(TraceText::new(in_full(&action.label)))
+                    .into_any_element()
+            })
+            .collect();
+        let buttons = self.actions.into_iter().zip(cuts).enumerate().map(|(ix, (action, cut))| {
             let id = ElementId::NamedInteger("confirmation-action".into(), ix as u64);
             let name = hit_targets.as_ref().map(|name| name(&action.key));
             let placed = on_placed.clone().map(|on_placed| {
@@ -359,9 +390,13 @@ impl RenderOnce for Confirmation {
                 canvas(|_, _, _| (), move |bounds, _, _, _| on_placed(&key, bounds)).absolute().top_0().left_0().size_full()
             });
             let holds_back = holds_back.clone();
-            let tip = action_tip(&action.label);
-            let mut button =
-                Button::new(id, action.label).variant(action.variant).size(ButtonSize::Sm).disabled(action.disabled).wrap(ACTION_LINES);
+            let tip = action_tip(&action.label, cut.get());
+            let mut button = Button::new(id, action.label)
+                .variant(action.variant)
+                .size(ButtonSize::Sm)
+                .disabled(action.disabled)
+                .wrap(ACTION_LINES)
+                .cut(&cut);
             if let Some(tip) = tip {
                 button = button.tooltip_with(move |_, _| Tooltip::new(tip.clone()).wide());
             }
@@ -400,7 +435,7 @@ impl RenderOnce for Confirmation {
         });
         let icon = confirmation_icon(&frame, self.icon);
         let color = frame.warning.then_some(t.destructive);
-        let has_detail = !self.children.is_empty();
+        let has_detail = !self.children.is_empty() || !lines.is_empty();
         let mut item = Item::new()
             .variant(ItemVariant::Outline)
             .size(ItemSize::Sm)
@@ -408,6 +443,7 @@ impl RenderOnce for Confirmation {
             .title(self.title.clone())
             .surface(frame.warning.then_some(frame.background), frame.warning.then_some(frame.border))
             .debug_selector(if frame.warning { "confirmation-destructive" } else { "confirmation" })
+            .children(lines)
             .children(self.children);
         let semantics = confirmation_semantics(&self.title, self.description.as_ref());
         if let Some(description) = self.description {
@@ -632,6 +668,7 @@ mod tests {
     /// short ones, Codex's long one of 198 characters, and one of 5,000.
     struct Long {
         labels: Vec<String>,
+        width: f32,
     }
 
     impl Render for Long {
@@ -641,7 +678,7 @@ mod tests {
                 confirmation = confirmation.action(ConfirmationAction::new(label.clone()).key(format!("option-{ix}")));
             }
             // With a detail, as a request has, the buttons sit in the footer.
-            div().w(px(400.)).child(confirmation.child(div().h(px(10.))))
+            div().w(px(self.width)).child(confirmation.child(div().h(px(10.))))
         }
     }
 
@@ -655,7 +692,7 @@ mod tests {
         let hostile = "word ".repeat(1000);
         let mut app = test_support::app();
         let labels = vec!["No".to_string(), codex.to_string(), "Yes".to_string(), hostile.clone(), "Last".to_string()];
-        let (_, cx) = app.add_window_view(move |_, _| Long { labels });
+        let (_, cx) = app.add_window_view(move |_, _| Long { labels, width: 400. });
         cx.simulate_resize(gpui::size(px(800.), px(2000.)));
         cx.run_until_parked();
         let row = cx.debug_bounds("item-actions").expect("the buttons");
@@ -688,7 +725,7 @@ mod tests {
     #[test]
     fn short_actions_are_as_they_were() {
         let mut app = test_support::app();
-        let (_, cx) = app.add_window_view(|_, _| Long { labels: vec!["No".into(), "Yes".into()] });
+        let (_, cx) = app.add_window_view(|_, _| Long { labels: vec!["No".into(), "Yes".into()], width: 400. });
         cx.simulate_resize(gpui::size(px(800.), px(600.)));
         cx.run_until_parked();
         let (a, b) = (button_at(cx, 0), button_at(cx, 1));
@@ -697,21 +734,52 @@ mod tests {
         assert_eq!(f32::from(a.size.height), 2. * rem, "the small size's h-8");
     }
 
-    /// A tooltip for a label long enough to be cut, with its text up to a
-    /// bound; none for a short one.
+    /// A tooltip only for a label that is cut, with its text up to a bound.
     #[test]
-    fn a_long_label_has_a_tooltip() {
-        assert_eq!(action_tip("Allow once"), None);
-        assert_eq!(action_tip(&"a".repeat(TIP_FROM)), None);
+    fn a_cut_label_has_a_tooltip() {
+        assert_eq!(action_tip("Allow once", false), None);
+        let long = "x".repeat(5000);
+        assert_eq!(action_tip(&long, false), None, "whole on its button: nothing to add");
         let codex = "x".repeat(198);
-        assert_eq!(action_tip(&codex).as_deref(), Some(codex.as_str()));
-        let hostile = "é".repeat(5000);
-        let tip = action_tip(&hostile).expect("a tip");
+        assert_eq!(action_tip(&codex, true).as_deref(), Some(codex.as_str()));
+        let hostile = "\u{e9}".repeat(5000);
+        let tip = action_tip(&hostile, true).expect("a tip");
         assert_eq!(tip.chars().count(), TIP_LEN + 1);
         assert!(tip.ends_with('\u{2026}'));
     }
 
-    type Places = Vec<(ItemKey, Bounds<Pixels>)>;
+    /// OpenSpec change `agents-permission-looks`: whether a label is cut is
+    /// what its button drew in the font and the width it has, and a cut one
+    /// is said whole in a line of the confirmation's detail, with no hover:
+    /// not a short label, not Codex's in a row it fits, Codex's in a narrow
+    /// one, and a label of thousands of characters in any.
+    #[test]
+    fn a_cut_label_is_said_whole_above_the_detail() {
+        let codex = "Yes, and don't ask again for commands that start with `Get-Content -LiteralPath \"C:\\Users\\user\\AppData\\Local\\brindle-capture-33aa3211\\cache\\attachments\\20261128-18ec3b74e239dba8\\1\" -Tail 5`";
+        let hostile = "word ".repeat(1000);
+        for (width, says) in [(400., [false, false, true]), (700., [false, false, true]), (170., [false, true, true])] {
+            let mut app = test_support::app();
+            let labels = vec!["No".to_string(), codex.to_string(), hostile.clone()];
+            let (_, cx) = app.add_window_view(move |_, _| Long { labels, width });
+            cx.simulate_resize(gpui::size(px(800.), px(4000.)));
+            // The frame after the first one draws what the first one found.
+            cx.run_until_parked();
+            cx.run_until_parked();
+            for (ix, cut) in says.into_iter().enumerate() {
+                let name = ["confirmation-option-in-full-0", "confirmation-option-in-full-1", "confirmation-option-in-full-2"][ix];
+                assert_eq!(cx.debug_bounds(name).is_some(), cut, "option {ix} at {width}");
+            }
+            if says[1] {
+                // Above what the owner put in the detail.
+                let line = cx.debug_bounds("confirmation-option-in-full-1").expect("the line");
+                let buttons = cx.debug_bounds("item-actions").expect("the buttons");
+                assert!(line.bottom() <= buttons.top(), "{line:?} above {buttons:?}");
+            }
+        }
+        assert_eq!(in_full("Yes, always").as_ref(), "Option, in full: Yes, always");
+    }
+
+        type Places = Vec<(ItemKey, Bounds<Pixels>)>;
 
     /// An owner that holds presses back: the last places it was told, what
     /// it was asked for, and whether it holds.
