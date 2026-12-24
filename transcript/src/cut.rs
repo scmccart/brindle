@@ -11,14 +11,16 @@
 //! | A tool call | its id, title, kind, state, and the end of its last output | its other content, locations, input, and result; `more` says so |
 //! | A permission request | its options' ids, and the start of its other texts, ending in `…`; what it asked, its command marked `cut` | the ends of those texts |
 //! | A notice, a failure, a compaction | the start of its fields, ending in `…`, and the end of a compaction's summary | the rest |
+//! | Sent files | every file's name, size, and why it isn't shown, and the start of the caption and of each path given, ending in `…` | the real paths; files not looked at yet never are |
 //!
 //! A cut never changes whether a request was answered, or how:
 //! [`Entry::is_cut_of`], which the fold checks.
 
 use crate::event::counted;
 use crate::{
-    Asked, AskedCommand, AskedDir, AskedRun, Citation, CompactionStatus, CompactionTrigger, Entry, Failure, Form, Output, PermissionOption, QuestionOutcome,
-    ToolItem, escaped_len,
+    Asked, AskedCommand, AskedDir, AskedRun, Citation, CompactionStatus, CompactionTrigger, Entry, Failure, Form,
+    NotShown, Original, Output, PermissionOption, QuestionOutcome, SentFile, SentFiles, SentPath, SentState, ToolItem,
+    escaped_len,
 };
 
 /// What `asks` says within `room` more encoded bytes than its marks take:
@@ -300,6 +302,38 @@ impl Entry {
                     summary,
                 })
             }
+            // Every file stays listed by its name with what was found of it.
+            // A real path that was cut would name another file, so it goes.
+            Self::Sent { caption, files } => {
+                let path_share = limit / 2 / files.len().max(1);
+                let cut = |file: SentPath, state: SentState| SentFile {
+                    path: start_within(&file.path, path_share),
+                    ..SentFile::new(file, state)
+                };
+                let files = match files {
+                    // A path that was cut can't be looked at, so nothing is.
+                    SentFiles::Looking { files } => files
+                        .iter()
+                        .map(|file| cut(file.clone(), SentState::NotShown { why: NotShown::TooSlow }))
+                        .collect(),
+                    SentFiles::Looked { files } => files
+                        .iter()
+                        .map(|file| {
+                            let state = match &file.state {
+                                SentState::There { original } => SentState::There {
+                                    original: Original { path: None, ..original.clone() },
+                                },
+                                SentState::NotShown { why } => SentState::NotShown { why: *why },
+                            };
+                            cut(SentPath { name: file.name.clone(), path: file.path.clone() }, state)
+                        })
+                        .collect(),
+                };
+                Self::Sent {
+                    caption: caption.as_deref().map(|caption| start_within(caption, text_share)),
+                    files: SentFiles::Looked { files },
+                }
+            }
         }
     }
 }
@@ -362,7 +396,7 @@ fn start_within(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fuzz::{XorShift, tool_item};
+    use crate::fuzz::{XorShift, sent_state, tool_item};
     use crate::*;
 
     /// `len` bytes of `"`, which escapes to twice its bytes.
@@ -631,6 +665,42 @@ mod tests {
         }
     }
 
+    /// `agents-mcp-server`, decision 9: the largest sent-files entry a
+    /// subagent's short log can end in keeps every name and what was found.
+    #[test]
+    fn sent_files_keep_every_name_and_lose_the_real_paths() {
+        let given: Vec<String> = (0..MAX_SENT_FILES).map(|n| format!("/{}/{n}{}.png", quotes(3_000), quotes(250))).collect();
+        let paths = SentPath::all(&given).unwrap();
+        let state = |n: usize| match n % 2 {
+            0 => SentState::There {
+                original: Original { path: Some(quotes(MAX_PATH)), bytes: u64::MAX, modified: Some(i64::MIN) },
+            },
+            _ => SentState::NotShown { why: NotShown::Unreadable },
+        };
+        let files: Vec<SentFile> = paths.iter().enumerate().map(|(n, path)| SentFile::new(path.clone(), state(n))).collect();
+        let entry = Entry::Sent {
+            caption: Some(quotes(MAX_SENT_CAPTION)),
+            files: SentFiles::Looked { files: files.clone() },
+        };
+        let cut = entry.cut_to(LEAST_CUT);
+        assert!(cut.measure() <= LEAST_CUT && cut.is_cut_of(&entry), "{}", cut.measure());
+        let Entry::Sent { files: SentFiles::Looked { files: kept }, .. } = &cut else {
+            panic!("{cut:?}");
+        };
+        assert_eq!(kept.len(), MAX_SENT_FILES);
+        for (kept, held) in kept.iter().zip(&files) {
+            assert_eq!((&kept.name, kept.is_there()), (&held.name, held.is_there()));
+            assert!(kept.path.ends_with('…') && kept.path.starts_with("/\""));
+            assert!(!matches!(&kept.state, SentState::There { original: Original { path: Some(_), .. } }));
+        }
+        // Files not looked at yet can't be any more: their paths were cut.
+        let looking = Entry::Sent { caption: None, files: SentFiles::Looking { files: paths } };
+        let Entry::Sent { files: SentFiles::Looked { files }, .. } = looking.cut_to(LEAST_CUT) else {
+            panic!("still looking");
+        };
+        assert!(files.iter().all(|file| file.state == SentState::NotShown { why: NotShown::TooSlow }));
+    }
+
     /// Task 2.1's property: every kind of entry, with each field a random
     /// size up to its producer's bound and text that needs escaping, is cut
     /// within any bound from [`LEAST_CUT`] up, to an entry of its kind that
@@ -661,7 +731,19 @@ mod tests {
     /// An entry of the kind `round` names, its fields up to their bounds.
     fn large(rng: &mut XorShift, round: usize) -> Entry {
         let field = TEXT_CHUNK;
-        match round % 10 {
+        match round % 11 {
+            10 => {
+                let given: Vec<String> = (0..1 + rng.below(MAX_SENT_FILES)).map(|_| sized(rng, 2 * MAX_PATH)).collect();
+                let files = SentPath::all(&given).unwrap_or_default();
+                Entry::Sent {
+                    caption: sent_caption(&sized(rng, 2 * MAX_SENT_CAPTION)),
+                    files: if rng.below(3) == 0 {
+                        SentFiles::Looking { files }
+                    } else {
+                        SentFiles::Looked { files: files.into_iter().map(|file| SentFile::new(file, sent_state(rng))).collect() }
+                    },
+                }
+            }
             0 => Entry::User {
                 text: sized(rng, 1024 * 1024),
                 attachments: (0..rng.below(9))

@@ -16,7 +16,7 @@
 //! - **A core restart ends it.** A holder session whose meta names an
 //!   agent is hung up when it is adopted ([`Core::adopt_command`]), and
 //!   its agent's reducer answers what waited on it
-//!   ([`Input::TerminalsLost`], stepped by `checkpoint::adopt`).
+//!   ([`Input::TerminalsLost`], stepped by `checkpoint::adopt_with`).
 
 use brindle_remote_protocol::SessionId;
 use brindle_remote_protocol::holder::{self as h1, SessionMeta, ToHolder};

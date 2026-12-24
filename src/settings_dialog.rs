@@ -1119,6 +1119,7 @@ pub struct SettingsDialog {
     var_lists: Vec<var_list::VarList>,
     terminals_handle: FocusHandle,
     share_process_handle: FocusHandle,
+    brindle_tools_handle: FocusHandle,
     add_option_handle: FocusHandle,
     /// The profile editor's default checkbox.
     default_handle: FocusHandle,
@@ -1376,6 +1377,7 @@ impl SettingsDialog {
             var_lists: var_list::ListId::ALL.iter().map(|&list| var_list::VarList::new(list, cx)).collect(),
             terminals_handle: cx.focus_handle(),
             share_process_handle: cx.focus_handle(),
+            brindle_tools_handle: cx.focus_handle(),
             add_option_handle: cx.focus_handle(),
             default_handle: cx.focus_handle(),
             edit_remote_handle: cx.focus_handle(),
@@ -1521,6 +1523,9 @@ impl SettingsDialog {
         }
         if self.share_process_handle.is_focused(window) {
             return Some(profiles::Field::ShareProcess.label());
+        }
+        if self.brindle_tools_handle.is_focused(window) {
+            return Some(profiles::Field::BrindleTools.label());
         }
         if let Some((b, _)) = self.buttons.iter().find(|(_, h)| h.is_focused(window)) {
             return Some(b.label());

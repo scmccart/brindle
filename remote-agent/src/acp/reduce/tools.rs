@@ -117,7 +117,7 @@ pub(in crate::acp) fn tool_index(transcript: &Transcript, epoch: EntryId) -> BTr
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect()
@@ -217,7 +217,12 @@ impl Step<'_> {
     pub(super) fn tool_call(&mut self, thread: Thread, call: ToolCall) {
         let id = bound(clean(&call.call));
         let title = bound(clean(&call.title));
-        let entry = match self.tool(thread, &id) {
+        // What it says of Brindle's own tool, before anything is cut
+        // (`agents-mcp-server`, decision 8).
+        let said = self.mcp_said(&id, &call.call, &call.detail.mcp);
+        let held = self.tool(thread, &id);
+        let opened = held.is_none();
+        let entry = match held {
             // An agent may send `tool_call` again for a call it already
             // named: its fields change the entry.
             Some(entry) => {
@@ -230,11 +235,13 @@ impl Step<'_> {
             keep_plan_file(&mut self.s.plan_files, &id, path);
         }
         self.tool_detail(thread, entry, call.detail);
+        self.own_call(thread, &id, opened, said);
     }
 
     /// A tool call's update in `thread`'s log.
     pub(super) fn tool_change(&mut self, thread: Thread, change: ToolChange) {
         let id = bound(clean(&change.call));
+        let said = self.mcp_said(&id, &change.call, &change.detail.mcp);
         // A cleared field goes back to what a call with none has: its id
         // for a title, `other`, `pending`.
         let title = change
@@ -267,6 +274,7 @@ impl Step<'_> {
             keep_plan_file(&mut self.s.plan_files, &id, path);
         }
         self.tool_detail(thread, entry, change.detail);
+        self.own_call(thread, &id, false, said);
     }
 
     pub(super) fn add_tool(
@@ -277,6 +285,7 @@ impl Step<'_> {
         kind: ToolKind,
         status: ToolStatus,
     ) -> EntryId {
+        self.s.own_calls.forget(thread, &call);
         let entry = self.add_in(thread, Entry::tool(call.clone(), title, kind, status));
         // Only an entry the log took (a faulted step adds none), so the
         // book stays the log's index (decision 2).
@@ -897,6 +906,7 @@ mod tests {
             fault: None,
             now: agent.now,
             event_limit: MAX_EVENT,
+            repeats: false,
             asking: Vec::new(),
         };
         step.tool_change(Thread::Main, change(Patch::Keep, Patch::Keep, Patch::Keep));
@@ -1142,6 +1152,7 @@ mod tests {
             fault: None,
             now: agent.now,
             event_limit: MAX_EVENT,
+            repeats: false,
             asking: Vec::new(),
         };
         step.respawn(Start::New);
@@ -1245,6 +1256,7 @@ mod tests {
             fault: None,
             now: agent.now,
             event_limit: MAX_EVENT,
+            repeats: false,
             asking: Vec::new(),
         };
         let filler = "f".repeat(TEXT_CHUNK);
@@ -1337,6 +1349,7 @@ mod tests {
                 | Event::Asked(_)
                 | Event::AskSettled { .. }
                 | Event::Cut { .. }
+                | Event::SentLooked { .. }
                 | Event::Task { .. }
                 | Event::TaskRemoved { .. }
                 | Event::Goal { .. } => None,
@@ -1422,6 +1435,7 @@ mod tests {
             fault: None,
             now: agent.now,
             event_limit: MAX_EVENT,
+            repeats: false,
             asking: Vec::new(),
         };
         let filler = "f".repeat(TEXT_CHUNK);

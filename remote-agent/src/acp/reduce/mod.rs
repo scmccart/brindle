@@ -56,6 +56,7 @@ use std::time::{Duration, Instant};
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{BillingSetting, OptionValue, Reply, StartingOption, Suggestions};
 use brindle_remote_protocol::serde_json::{Map, Value};
+use brindle_remote_protocol::tools::ToolToken;
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
@@ -103,6 +104,7 @@ mod lifecycle;
 mod list;
 mod login;
 mod options;
+mod own_calls;
 mod permission;
 mod plans;
 mod question;
@@ -110,12 +112,14 @@ mod rename;
 mod restore;
 mod rewind;
 mod send_now;
+mod sent;
 mod starting;
 mod suggestion;
 mod tasks;
 mod terminals;
 mod text;
 mod tools;
+mod tools_server;
 mod turn;
 mod usage;
 
@@ -139,9 +143,13 @@ pub(in crate::acp) use terminals::{Offer, Terminal, Terminals, env_len};
 pub use tools::{MAX_OPEN_OUTPUTS, OpenOutput};
 pub(in crate::acp) use usage::UsageFacts;
 pub(super) use tools::{ToolBook, tool_index};
+pub(in crate::acp) use own_calls::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
+pub use sent::{EntryLooked, SentCall, ToLookAt, ToolAnswer};
+pub use tools_server::{ENDPOINT_VARIABLE, TOKEN_VARIABLE, TOOL, ToolServer, ToolSupply, Tools, Which};
+pub(in crate::acp) use tools_server::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Start as ToolStart, Starts, Told};
 
 #[cfg(test)]
-pub(super) use harness::{blocked_apart, check_children};
+pub(super) use harness::{blocked_apart, check_children, over};
 #[cfg(test)]
 pub(super) use permission::pending_permissions;
 
@@ -492,6 +500,18 @@ pub struct AgentSession {
     /// in the checkpoint on its own: a session adopted with its process
     /// takes it back from its conversation.
     pub(super) login: Option<brindle_transcript::Login>,
+    /// Brindle's own MCP server in the session (OpenSpec change
+    /// `agents-mcp-server`): whether its starts name it, the tokens they
+    /// gave, and the last calls. Checkpointed.
+    pub(super) tools: Tools,
+    /// The agent's calls of its tool that are held, by their structured
+    /// names (decision 8). Checkpointed.
+    pub(super) own_calls: OwnCalls,
+    /// What a start written by the next step may name (decision 3), its
+    /// token fresh: set by the core's shell before a step that may write one
+    /// ([`Self::may_start`]), none where the server can't be offered. Never
+    /// checkpointed.
+    pub tool_supply: Option<ToolSupply>,
 }
 
 /// Where a source keeps its files for an agent
@@ -581,7 +601,22 @@ impl AgentSession {
             quota: None,
             quota_offered: false,
             login: None,
+            tools: Tools::default(),
+            own_calls: OwnCalls::default(),
+            tool_supply: None,
         }
+    }
+
+    /// Whether the agent is given Brindle's MCP server, by the profile of
+    /// the spawn or restart about to start it (`agents-mcp-server`,
+    /// decision 7).
+    pub fn set_tools(&mut self, wanted: bool) {
+        self.tools = Tools::wanted(wanted);
+    }
+
+    /// Brindle's MCP server in the session.
+    pub fn tools(&self) -> &Tools {
+        &self.tools
     }
 
     /// The session joins an agent process under `slot` (OpenSpec change
@@ -930,7 +965,8 @@ impl AgentSession {
         &self.phase
     }
 
-    #[cfg(test)]
+    /// The session's directory, which its conversation is opened or continued
+    /// in.
     pub fn cwd(&self) -> &str {
         &self.cwd
     }
@@ -1024,6 +1060,16 @@ pub enum Input<'a> {
     /// it (`agents-billing-plan`, decision 6): stepped once a report
     /// changed it, and when the conversation opens.
     Spent(Vec<brindle_transcript::SpentCost>),
+    /// The process of Brindle's MCP server that was given `token` is there
+    /// (OpenSpec change `agents-mcp-server`, decision 4).
+    ToolSeen { token: &'a ToolToken },
+    /// The files of a call of its tool were looked at (decisions 5 and 10):
+    /// answered in [`Output::tool`].
+    ToolSent(SentCall<'a>),
+    /// The files of entries shown as still to be looked at were
+    /// ([`AgentSession::to_look_at`]): every one that is done now in one
+    /// step, since each step that completes any makes a checkpoint.
+    ToolLooked(Vec<EntryLooked>),
 }
 
 /// A read of the agent's own files the core's shell runs for the reducer
@@ -1477,6 +1523,10 @@ pub enum Moment {
     /// `agents-air-session-management`, decision 4): the cut, or the
     /// refusal that leaves the log, and the rewind no longer out.
     Rewound,
+    /// Brindle's file tool said it is there, or files it sent were answered
+    /// for or looked at (OpenSpec change `agents-mcp-server`, decision 5):
+    /// kept ahead of the call's answer, so a new core answers it the same.
+    Tools,
 }
 
 impl Moment {
@@ -1578,6 +1628,14 @@ pub struct Output {
     /// process's quota watch with when it began. When both are set, the
     /// end came first.
     pub turn_ended: bool,
+    /// The answer to an [`Input::ToolSent`], for its tool process once the
+    /// checkpoint is taken (OpenSpec change `agents-mcp-server`, decision
+    /// 5).
+    pub tool: Option<ToolAnswer>,
+    /// The files of replayed calls of that tool to look at, their entries
+    /// added in this step (decision 9). An adopted session gives what a core
+    /// before it left ([`AgentSession::to_look_at`]).
+    pub look: Vec<ToLookAt>,
 }
 
 /// The answer to a client's rewind, fork, archive or rename `req`: what it
@@ -1600,8 +1658,8 @@ pub enum Settled {
 
 impl Output {
     /// This output and then `later`'s, as one: the events, thread events, asks, stdin,
-    /// terminal operations, usage reports and managed answers appended, the later reply, wake, list answer and read (the earlier
-    /// reply, list answer and read when the later has none), the
+    /// terminal operations, usage reports, managed answers and files to look at appended, the later reply, wake, list answer, tool answer and read (the earlier
+    /// reply, list answer, tool answer and read when the later has none), the
     /// checkpoint by [`Moment::wins`], and a release from either, the
     /// later's when both have one.
     pub fn then(self, later: Output) -> Output {
@@ -1621,6 +1679,8 @@ impl Output {
             managed,
             turn_began,
             turn_ended,
+            tool,
+            look,
         } = later;
         let mut both = self;
         both.events.extend(events);
@@ -1630,6 +1690,7 @@ impl Output {
         both.terminals.extend(terminals);
         both.usage.extend(usage);
         both.managed.extend(managed);
+        both.look.extend(look);
         Output {
             turn_began: both.turn_began || turn_began,
             turn_ended: both.turn_ended || turn_ended,
@@ -1639,6 +1700,7 @@ impl Output {
             wake,
             listed: listed.or(both.listed),
             read: read.or(both.read),
+            tool: tool.or(both.tool),
             ..both
         }
     }
@@ -1675,6 +1737,7 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
         fault: None,
         now,
         event_limit,
+        repeats: false,
     };
     match input {
         Input::Joined { greeted } => step.joined(greeted),
@@ -1733,6 +1796,12 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
         Input::Quota(snapshot) => step.quota_read(snapshot),
         Input::Login(login) => step.login_read(login),
         Input::Spent(spent) => step.spent_counted(spent),
+        Input::ToolSeen { token } => step.tool_seen(token),
+        Input::ToolSent(sent) => {
+            step.flush_bad();
+            step.files_sent(sent);
+        }
+        Input::ToolLooked(looked) => looked.into_iter().for_each(|looked| step.files_looked_at(looked)),
     }
     step.finish()
 }
@@ -1746,6 +1815,9 @@ struct Step<'s> {
     now: Instant,
     /// The most one event may encode to: [`MAX_EVENT`], lower in tests.
     event_limit: usize,
+    /// The line being read has a key twice, so what it says can't be decided
+    /// on ([`own_calls`]). Looked at only where that is.
+    repeats: bool,
     /// The subagents' requests that waited before the step, which the main
     /// conversation was told of (OpenSpec change `agents-breadcrumb-menus`,
     /// decision 4).
@@ -1761,6 +1833,9 @@ impl Step<'_> {
             self.out.stdin.clear();
             self.out.read = None;
             self.out.usage.clear();
+            // Nor does its tool say files are shown that aren't.
+            self.out.tool = self.out.tool.take().map(|_| ToolAnswer::Over);
+            self.out.look.clear();
             self.fail(&reason);
         }
         // Before the trims, which may take a request's call; settled after
@@ -1768,6 +1843,7 @@ impl Step<'_> {
         let asks = self.new_asks();
         self.trim();
         self.trim_children();
+        self.settle_own_calls();
         self.settle_asks(asks);
         self.out.wake = self.s.process.bad.map(|bad| bad.last + BAD_RUN_QUIET);
         self.out
@@ -2286,13 +2362,13 @@ impl Step<'_> {
         if self.stopping() {
             self.hold_unsent(HoldReason::OutputLost);
         }
-        if self.s.rpc.forget(Purpose::Prompt) {
+        let turn_lost = self.s.rpc.forget(Purpose::Prompt);
+        if turn_lost {
             self.hold_unsent(HoldReason::OutputLost);
             self.cancel_lost_turn();
             self.s.process.run = None;
             self.turn(TurnState::failed(lost));
             self.mark(Moment::TurnEnded);
-            self.clear_after_turn();
         }
         // A rewind's answer lost with the tail: the log stays, and says so
         // (`agents-air-session-management`, decision 13).
@@ -2309,6 +2385,7 @@ impl Step<'_> {
         {
             let (old, greeting) = (clearing.old.clone(), greeting.clone());
             self.notice(NoticeLevel::Warning, NoticeWeight::Normal, clear::CLEAR_LOST.to_owned());
+            self.s.tools.not_opened();
             self.become_ready(old, greeting);
             return;
         }
@@ -2369,6 +2446,12 @@ impl Step<'_> {
             };
             self.refuse(message);
         }
+        // The clear that waited for the turn's end starts last: nothing
+        // above, which forgets what was asked before the loss, is to take
+        // its `session/new` for one whose answer was lost.
+        if turn_lost {
+            self.clear_after_turn();
+        }
     }
 
     /// A turn whose prompt the lost output forgot (OpenSpec change
@@ -2422,7 +2505,11 @@ impl Step<'_> {
 
     fn line(&mut self, line: &[u8]) {
         match envelope::decode(line) {
-            Ok(message) => self.message(message),
+            Ok(message) => {
+                self.repeats =
+                    self.s.tools.is_on() && own_calls::decides(&message) && envelope::repeats_a_key(line);
+                self.message(message);
+            }
             // An empty line is no message and no fault.
             Err(Malformed::Blank) => {}
             Err(Malformed::InvalidRequest) => {
@@ -2898,6 +2985,7 @@ impl Step<'_> {
             | Event::Asked(_)
             | Event::AskSettled { .. }
             | Event::Cut { .. }
+            | Event::SentLooked { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => return,
@@ -2993,6 +3081,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Revised { id, .. }
         | Event::Compacted { id, .. }
         | Event::Cut { id, .. }
+        | Event::SentLooked { id, .. }
         | Event::Pointed { id, .. } => Some((*id, None)),
         Event::Suggested { .. }
         | Event::Rewound { .. }
@@ -3038,7 +3127,7 @@ fn text_len(entry: &Entry) -> Option<usize> {
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_)
+        | Entry::Failure(_) | Entry::Sent { .. }
         | Entry::Compaction { .. } => None,
     }
 }
@@ -5012,7 +5101,7 @@ mod tests {
                 | Entry::Tool { .. }
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_)
+                | Entry::Failure(_) | Entry::Sent { .. }
                 | Entry::Compaction { .. } => None,
             })
             .collect();
@@ -6740,6 +6829,8 @@ mod tests {
             }],
             turn_began: false,
             turn_ended: true,
+            tool: Some(ToolAnswer::Over),
+            look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(1), paths: Vec::new() }],
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -6764,8 +6855,12 @@ mod tests {
             }],
             turn_began: true,
             turn_ended: false,
+            tool: None,
+            look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(2), paths: Vec::new() }],
         };
         let both = earlier.clone().then(later);
+        assert_eq!(both.look.iter().map(|look| look.entry.0).collect::<Vec<_>>(), [1, 2], "both outputs' files, in order");
+        assert_eq!(both.tool, Some(ToolAnswer::Over), "the earlier answer, the later having none");
         assert_eq!((both.turn_began, both.turn_ended), (true, true), "either output's turn marks");
         assert_eq!(both.managed.iter().map(|m| m.req).collect::<Vec<_>>(), [5, 6], "both outputs' answers, in order");
         assert_eq!(both.read, earlier.read, "the earlier read, the later asking none");

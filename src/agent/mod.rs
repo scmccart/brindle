@@ -81,6 +81,7 @@ use crate::agent::model::{
     ListFor, Choose, LoginChoice, LoginZoneEnd, NotSent, Offer, OnChoosing, ProfileFound, QuestionReply, Replied, Sent, Splice,
     Submit, Tidy, Unqueue, ActionsKey, MessageActions, EpochSeconds,
 };
+use crate::links;
 use crate::server::agent::ForkedConversation;
 use crate::agent::commands::{CompletionKey, RenameRoute, ZoneCommand, ZoneRun};
 use crate::agent::spawn::AgentSpawnRequest;
@@ -532,6 +533,10 @@ pub enum AgentAsk {
     /// `agent_stop_task` (OpenSpec change `agents-air-background-work`,
     /// decision 10): the window's palette of the tasks the agent can stop.
     StopTaskPalette,
+    /// `agent_show_sent_file` (OpenSpec change `agents-mcp-server`,
+    /// decision 14): the window's palette of the sent files that can be
+    /// shown in their folder.
+    SentPalette,
     /// A fork made conversation `id` in `cwd` (`AGENT_FORKED`, decision
     /// 5): the window asks where to open it.
     Forked { id: String, cwd: String },
@@ -543,8 +548,9 @@ pub enum AgentAsk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentTidied(pub Tidy, pub Result<(), String>);
 
-/// An attachment the zone refused (OpenSpec change `agents-prompt-context`):
-/// its words, for the window's notice line.
+/// An attachment the zone refused (OpenSpec change `agents-prompt-context`),
+/// or another thing asked of it that can't be done, a sent file that is gone
+/// for one: its words, for the window's notice line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachRefused(pub String);
 
@@ -2757,6 +2763,67 @@ impl Agent {
         let zone = self.directory.as_ref().map(|dir| dir.to_string_lossy());
         let conversation = self.model.conversation().map(|conversation| conversation.cwd.as_str());
         model::git_dir(zone.as_deref(), conversation, home.as_deref(), self.host.path_style(LOCAL_PATH_STYLE))
+    }
+
+    /// Where the zone's agent runs, as a sent file's row needs it: this
+    /// machine, or a remote with its name, its home directory as far as its
+    /// own connection's server has said it, and how it writes a path
+    /// (OpenSpec change `agents-mcp-server`, decision 14).
+    pub fn sent_place(&self) -> model::sent::Place {
+        match &self.host {
+            Host::Local => model::sent::Place::Here,
+            Host::Remote { .. } => model::sent::Place::Remote {
+                host: self.host.label(),
+                home: self.requests().and_then(|requests| requests.home()).map(|home| home.as_str().to_string()),
+                style: self.host.path_style(LOCAL_PATH_STYLE),
+            },
+        }
+    }
+
+    /// The Show Sent File in Folder… palette's rows now
+    /// ([`ChatModel::sent_choices`]).
+    pub fn sent_choices(&self) -> Vec<model::sent::SentChoice> {
+        self.model.sent_choices(&self.sent_place())
+    }
+
+    /// Shows sent file `at` selected in its folder
+    /// ([`links::show_in_folder`]), looking at it first on a thread of its
+    /// own (`process R13`). When it is gone, or a link, a folder or a pipe
+    /// now, nothing is opened and its row says so; when the palette asked
+    /// (`by`), the window's notice line does too.
+    pub fn show_sent(&mut self, at: model::sent::SentAt, by: model::sent::ShownBy, cx: &mut Context<Self>) {
+        let opener = Settings::get(cx).folder_opener().clone();
+        let opened = links::show_in_folder(&at.path, &opener, cx);
+        cx.spawn(async move |this, cx| {
+            // An opener that went without a word has nothing to say.
+            let shown = opened.await.unwrap_or(Ok(()));
+            let failed = shown.err().map(|error| (links::show_failure_text(&at.path, &error), links::reason(&error)));
+            if let Some((why, _)) = &failed {
+                log::warn!("{why}");
+            }
+            this.update(cx, |this, cx| {
+                let (why, note) = failed.unzip();
+                if let (Some(why), model::sent::ShownBy::Palette) = (why, by) {
+                    cx.emit(AttachRefused(why));
+                }
+                this.sent_tried(at, note, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Showing `at` in its folder worked, or `note` says why not, on its row.
+    fn sent_tried(&mut self, at: model::sent::SentAt, note: Option<String>, cx: &mut Context<Self>) {
+        // What is waiting to be drawn goes first, so the block's place is
+        // the scroller's.
+        self.emit_splices(Due::All, cx);
+        match self.model.sent_tried(at, note) {
+            Some((model::Which::Main, splice)) => self.splices(vec![splice], cx),
+            Some((model::Which::Subagent, splice)) => self.subagent_splices(vec![splice], cx),
+            None => {}
+        }
+        cx.notify();
     }
 
     /// The full directory the agent really runs in, as far as the zone's

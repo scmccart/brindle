@@ -125,6 +125,9 @@ impl ChatModel {
             // A fetch in flight belongs to the copy that is gone.
             self.ledger.forget_fetches();
         }
+        if changes.reset || changes.cleared.is_some() {
+            self.sent_notes.forget();
+        }
         let absorbing = self.list.absorb(&changes, entries);
         if !changes.reset && changes.trimmed_through.is_some() {
             // The sheet closes with its entry gone.

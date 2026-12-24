@@ -1822,6 +1822,40 @@ fn the_share_agent_process_switch_toggles_and_saves() {
     assert_eq!(w.hit("settings-field:Share agent process"), Err(crate::pointer_hook::Miss::Absent), "no switch for a terminal profile");
 }
 
+/// `agents-mcp-server` 5.2: the agent editor's "Brindle tools" switch is on
+/// when the profile has no key, toggles by a press and by space, and a save
+/// writes `brindle_tools = false`; turning it back on and saving removes the
+/// key. A terminal profile's editor shows no such switch.
+#[test]
+fn the_brindle_tools_switch_toggles_and_saves() {
+    let config = format!("{CONFIG}\n{AGENT_TABLE}");
+    let mut w = opened(&config);
+    w.actions(&["settings_last", "settings_edit"]);
+    assert!(w.shown().contains(" tools=on"), "on by default: {}", w.shown());
+    let over = w.hit_or_panic("settings-field:Directory");
+    wheel_to(&mut w, "settings-field:Brindle tools", over);
+    w.press("settings-field:Brindle tools");
+    assert_eq!(w.stop().as_deref(), Some("Brindle tools"));
+    assert!(w.shown().contains(" tools=off"), "the press: {}", w.shown());
+    w.keys("space");
+    assert!(w.shown().contains(" tools=on"), "space: {}", w.shown());
+    w.keys("space");
+    w.action("settings_confirm");
+    let want = config.replace("env = { AGENT_LOG = \"debug\" }\n", "env = { AGENT_LOG = \"debug\" }\nbrindle_tools = false\n");
+    assert_eq!(w.config_text(), want, "the saved config");
+
+    w.action("settings_edit");
+    assert!(w.shown().contains(" tools=off"), "reopened: {}", w.shown());
+    wheel_to(&mut w, "settings-field:Brindle tools", over);
+    w.press("settings-field:Brindle tools");
+    w.action("settings_confirm");
+    assert_eq!(w.config_text(), config, "turned back on, the key goes");
+
+    let mut w = editing_shell(&config);
+    assert!(w.shown().contains("kind=terminal") && w.shown().contains(" tools=-"), "{}", w.shown());
+    assert_eq!(w.hit("settings-field:Brindle tools"), Err(crate::pointer_hook::Miss::Absent), "no switch for a terminal profile");
+}
+
 /// `profiles-ask-directory` 4.3: the editor's "Ask for directory" select
 /// is the stop after Directory, read as a combo box of that name;
 /// choosing `always` from its menu and saving writes `ask_cwd = true`,
@@ -1869,30 +1903,30 @@ fn billing_is_chosen_from_its_menu_and_saved() {
     let mut w = opened(&config);
     w.actions(&["settings_last", "settings_edit"]);
     w.tree().find(brindle_ui::a11y::Role::ComboBox, "Billing");
-    assert!(w.shown().ends_with(" billing=auto"), "{}", w.shown());
+    assert!(w.shown().ends_with(" billing=auto tools=on"), "{}", w.shown());
     let over = w.hit_or_panic("settings-field:Directory");
     wheel_to(&mut w, "settings-field:Billing", over);
     w.press("settings-field:Billing");
     assert_eq!(w.stop().as_deref(), Some("Billing"));
     // Automatic, Subscription, then API.
     w.keys("down down enter");
-    assert!(w.shown().ends_with(" billing=api"), "after the menu: {}", w.shown());
+    assert!(w.shown().ends_with(" billing=api tools=on"), "after the menu: {}", w.shown());
     w.action("settings_confirm");
     let written = w.config_text();
     let want = config.replace("env = { AGENT_LOG = \"debug\" }\n", "env = { AGENT_LOG = \"debug\" }\nbilling = \"api\"\n");
     assert_eq!(written, want, "the saved config");
 
     w.action("settings_edit");
-    assert!(w.shown().ends_with(" billing=api"), "reopened: {}", w.shown());
+    assert!(w.shown().ends_with(" billing=api tools=on"), "reopened: {}", w.shown());
     wheel_to(&mut w, "settings-field:Billing", over);
     w.press("settings-field:Billing");
     w.keys("up up enter");
-    assert!(w.shown().ends_with(" billing=auto"), "{}", w.shown());
+    assert!(w.shown().ends_with(" billing=auto tools=on"), "{}", w.shown());
     w.action("settings_confirm");
     assert_eq!(w.config_text(), config, "automatic again, the key goes");
 
     let mut w = editing_shell(&config);
-    assert!(w.shown().contains("kind=terminal") && w.shown().ends_with(" billing=-"), "{}", w.shown());
+    assert!(w.shown().contains("kind=terminal") && w.shown().ends_with(" billing=- tools=-"), "{}", w.shown());
     assert_eq!(w.hit("settings-field:Billing"), Err(crate::pointer_hook::Miss::Absent), "no choice for a terminal profile");
 }
 

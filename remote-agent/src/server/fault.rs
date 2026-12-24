@@ -49,13 +49,20 @@ pub const AGENT_WARM_MS: &str = "BRINDLE_TEST_AGENT_WARM_MS";
 /// `inject_share_fault` in `core/processes.rs` panics, inside the guarded
 /// call to `Connection::route`, on the process's stdout holding its marker.
 pub const SHARE_PANIC: &str = "BRINDLE_TEST_SHARE_PANIC";
+/// The core's switch that holds a look at an agent's sent file (OpenSpec
+/// change `agents-mcp-server`): it names a file, and `hold_at_gate` in
+/// `core/sent_files.rs` keeps a thread that looks at a path in the folder
+/// `<that file>.held` from going on until the file exists, as a file server
+/// that is gone would. Like `SEARCH_GATE` it injects no panic, and exists
+/// only in debug builds.
+pub const LOOK_GATE: &str = "BRINDLE_TEST_LOOK_GATE";
 
 /// The switches this build honours, as `--list-fault-switches` prints
 /// them: all in a debug build, none in a release build, which never reads
 /// them (`process R20`).
 pub fn honoured() -> &'static [&'static str] {
     if cfg!(debug_assertions) {
-        &[HOLDER_PANIC, FEED_PANIC, ACP_PANIC, ACP_PANIC_LATE, HOLDER_EXIT, SEARCH_GATE, AGENT_WARM_MS, SHARE_PANIC]
+        &[HOLDER_PANIC, FEED_PANIC, ACP_PANIC, ACP_PANIC_LATE, HOLDER_EXIT, SEARCH_GATE, AGENT_WARM_MS, SHARE_PANIC, LOOK_GATE]
     } else {
         &[]
     }
@@ -136,7 +143,8 @@ mod tests {
                     "BRINDLE_TEST_HOLDER_EXIT",
                     "BRINDLE_TEST_SEARCH_GATE",
                     "BRINDLE_TEST_AGENT_WARM_MS",
-                    "BRINDLE_TEST_SHARE_PANIC"
+                    "BRINDLE_TEST_SHARE_PANIC",
+                    "BRINDLE_TEST_LOOK_GATE"
                 ]
             );
         } else {

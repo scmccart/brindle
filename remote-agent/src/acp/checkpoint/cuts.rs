@@ -5,15 +5,22 @@
 //! the reducer through random steps, cuts among them, and reads a
 //! checkpoint after every one. The subagents' logs are cut too (OpenSpec
 //! change `agents-breadcrumb-menus`), by trims, by being made short, and
-//! entry by entry, with requests open in them.
+//! entry by entry, with requests open in them. So are the files the agent
+//! sends with Brindle's own tool, its calls, and the starts whose tokens
+//! take them (OpenSpec change `agents-mcp-server`): a token takes files
+//! while its start is the conversation's, and never again.
 
 use std::collections::BTreeSet;
 
 use brindle_remote_protocol::client::Reply;
 use brindle_remote_protocol::serde_json::{Value, json};
-use brindle_transcript::{Entry, EntryId, Transcript};
+use brindle_remote_protocol::tools::{FileAnswer, ToolToken};
+use brindle_transcript::{
+    Entry, EntryId, NotShown, Original, PermissionOutcome, SentFile, SentPath, SentState, Thread, Transcript,
+};
 
-use crate::acp::reduce::{Command, Input, Output, Phase, blocked_apart, check_children};
+use crate::acp::reduce::{Command, Input, Output, Phase, blocked_apart, check_children, over};
+use crate::acp::reduce::{SentCall, TOOL, ToolAnswer, ToolServer, ToolSupply, Which};
 use crate::acp::rpc::{Ask, Purpose};
 
 use super::harness::*;
@@ -33,6 +40,8 @@ struct Run {
     /// did.
     selected: usize,
     chosen: usize,
+    /// The tokens given to its starts, in order.
+    tokens: Vec<ToolToken>,
     /// The next id for whatever a step names.
     n: u64,
     cuts: Cuts,
@@ -55,6 +64,26 @@ struct Cuts {
     ask_settled: usize,
     /// The steps after which a rewind had left subagents' logs behind.
     past: usize,
+    /// The sends that were shown, in the main log and in a subagent's, those
+    /// of a start that was over, and the ones looked at later.
+    shown: usize,
+    shown_apart: usize,
+    refused: usize,
+    looked: usize,
+    /// The requests for the tool itself that Brindle allowed.
+    allowed: usize,
+}
+
+/// The name of Brindle's MCP server here.
+const SERVER: &str = "brindle-3f9c2a1b";
+
+/// How many files `thread`'s log shows as sent.
+fn sent_in(session: &AgentSession, thread: Thread) -> usize {
+    let log = match thread {
+        Thread::Main => Some(&session.transcript),
+        Thread::Child(child) => session.thread_log(child),
+    };
+    log.map_or(0, |log| log.entries().filter(|(_, entry)| matches!(entry, Entry::Sent { .. })).count())
 }
 
 impl Run {
@@ -62,6 +91,7 @@ impl Run {
     /// of AIR's session management.
     fn ready(closes: bool) -> Self {
         let mut agent = Agent::new();
+        agent.s.set_tools(true);
         agent.spawned();
         let mut run = Self {
             stored: Stored::whole(&agent.s),
@@ -71,6 +101,7 @@ impl Run {
             answered_late: 0,
             selected: 0,
             chosen: 0,
+            tokens: Vec::new(),
             n: 0,
             cuts: Cuts::default(),
             told: Transcript::new(),
@@ -115,16 +146,52 @@ impl Run {
         self.feed(&result(
             id,
             json!({"protocolVersion": 1, "agentCapabilities": capabilities,
-                "agentInfo": {"name": "fake", "version": "1.0"}, "authMethods": auth_methods(),
+                "agentInfo": {"name": "claude-agent-acp", "version": "1.0"}, "authMethods": auth_methods(),
                 "_meta": {"jetbrains": {"air": {"version": 1,
                     "capabilities": ["sessionIndex", "sessionArchive", "sessionRename", "sessionRewind"]}}}}),
         ));
     }
 
     fn step(&mut self, input: Input<'_>) -> Output {
-        let open = self.agent.s.rpc.waiting().len() + self.agent.s.rpc.children_waiting().len();
+        let open = self.open_requests();
         let ends = matches!(input, Input::Exited { .. });
+        // As the core's shell supplies a start. A joined process's start is
+        // written in the step of its greeting's answer, which this can't
+        // tell from another line, so those are supplied too.
+        if self.agent.s.may_start(&input) || matches!(self.agent.s.phase, Phase::Spawning { .. }) {
+            let mut bits = [0; 16];
+            bits[..8].copy_from_slice(&self.next().to_be_bytes());
+            let token = ToolToken::new(bits);
+            let server = ToolServer { name: SERVER.into(), command: "/opt/helper".into(), endpoint: "/run/core".into() };
+            self.agent.s.tool_supply = Some(ToolSupply { server, token });
+        } else {
+            self.agent.s.tool_supply = None;
+        }
+        let supplied = self.agent.s.tool_supply.clone();
         let out = self.agent.step(input);
+        if let (Some(supplied), None) = (supplied, &self.agent.s.tool_supply) {
+            self.tokens.push(supplied.token);
+        }
+        self.took(out, open, ends)
+    }
+
+    fn open_requests(&self) -> usize {
+        self.agent.s.rpc.waiting().len() + self.agent.s.rpc.children_waiting().len()
+    }
+
+    /// What a step did, `open` requests having waited before it; `ends` for
+    /// one that ends the process.
+    fn took(&mut self, out: Output, open: usize, ends: bool) -> Output {
+        let added = out.events.iter().chain(out.threads.iter().map(|(_, event)| event));
+        let allowed = added.filter(|event| {
+            let Event::Added { entry: Entry::Permission { outcome, .. }, .. } = event else {
+                return false;
+            };
+            matches!(outcome, Some(PermissionOutcome::AllowedByBrindle { .. }))
+        });
+        let allowed = allowed.count();
+        self.cuts.allowed += allowed;
+        self.chosen += allowed;
         for line in sent(&out.stdin) {
             self.answered_late += usize::from(line["id"].as_str().is_some_and(|id| self.ended.contains(id)));
             let Some(answers) = line["id"].as_str().and_then(|id| self.asked.get_mut(id)) else {
@@ -134,7 +201,7 @@ impl Run {
             let picked = &line["result"]["outcome"]["outcome"];
             self.selected += usize::from(picked == "selected" || line["result"]["action"] == "accept");
         }
-        let left = self.agent.s.rpc.waiting().len() + self.agent.s.rpc.children_waiting().len();
+        let left = self.open_requests();
         for event in &out.events {
             let cut = match event {
                 Event::Cleared { .. } => &mut self.cuts.clears,
@@ -220,6 +287,102 @@ impl Run {
                 "params": {"sessionId": session, "toolCall": {"toolCallId": call},
                     "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}})
         }))
+    }
+
+    /// A call of Brindle's own tool in the conversation of `session`.
+    fn own_call(&mut self, session: &str, call: &str) {
+        let name = format!("mcp__{SERVER}__{TOOL}");
+        self.on(session, json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Send", "status": "pending",
+            "name": name, "_meta": {"claudeCode": {"toolName": name}}}));
+    }
+
+    /// The agent asks `session`'s person whether it may make that call, and
+    /// Brindle answers for them when it is the first time and the server is
+    /// there.
+    fn own_ask(&mut self, session: &str, call: &str) {
+        if self.no_process() {
+            return;
+        }
+        let id = format!("ask-{}", self.next());
+        self.asked.insert(id.clone(), 0);
+        self.feed(&line(json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": session, "toolCall": {"toolCallId": call, "rawInput": {"files": ["/p/a"]}},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}})));
+    }
+
+    /// Whether no process is there to say anything.
+    fn no_process(&self) -> bool {
+        matches!(self.agent.s.phase, Phase::Restarting { .. } | Phase::Refused | Phase::Broken | Phase::Exited)
+    }
+
+    /// The files of a call of the tool were looked at, for one of the tokens
+    /// given so far. They are shown exactly when it is the conversation's
+    /// start's, the call is new, and one of them is there; and in one log.
+    fn send(&mut self, rng: &mut XorShift) {
+        let newest = self.tokens.len().saturating_sub(1 + rng.below(2));
+        let at = if rng.below(4) == 0 { rng.below(self.tokens.len()) } else { newest };
+        let Some(token) = self.tokens.get(at).cloned() else {
+            return;
+        };
+        let now = self.agent.s.tools().named(&token) == Some(Which::Now);
+        let call = rng.below(6) as u64;
+        let told = self.agent.s.tools().now().and_then(|start| start.calls().told(call)).map(<[_]>::to_vec);
+        let files: Vec<(SentFile, FileAnswer)> = (0..=rng.below(3))
+            .map(|n| {
+                let path = SentPath::new(&format!("/p/{n}-{}.png", "\"".repeat(rng.below(300))));
+                if rng.below(3) == 0 {
+                    (SentFile::new(path, SentState::NotShown { why: NotShown::Missing }), FileAnswer::NotFound)
+                } else {
+                    let original = Original { path: None, bytes: 1, modified: None };
+                    (SentFile::new(path, SentState::There { original }), FileAnswer::Shown)
+                }
+            })
+            .collect();
+        let answers: Vec<FileAnswer> = files.iter().map(|(_, answer)| *answer).collect();
+        let shows = now && told.is_none() && answers.contains(&FileAnswer::Shown);
+        let out = self.step(Input::ToolSent(SentCall { token: &token, call, caption: Some("Done"), files }));
+        let sent = |event: &Event| matches!(event, Event::Added { entry: Entry::Sent { .. }, .. });
+        let main = out.events.iter().filter(|event| sent(event)).count();
+        let apart = out.threads.iter().filter(|(_, event)| sent(event)).count();
+        assert_eq!(main + apart, usize::from(shows), "shown once, or not at all");
+        let want = if now { ToolAnswer::Told(told.unwrap_or(answers)) } else { ToolAnswer::Over };
+        assert_eq!(out.tool, Some(want));
+        self.cuts.shown += main;
+        self.cuts.shown_apart += apart;
+        self.cuts.refused += usize::from(!now);
+    }
+
+    /// An entry of a replayed send, in the main log or a subagent's.
+    fn resend(&mut self, rng: &mut XorShift) {
+        if self.no_process() {
+            return;
+        }
+        let threads: Vec<Thread> = self.agent.s.children.all().map(|held| Thread::Child(held.thread)).collect();
+        let thread = if rng.below(2) == 0 { Thread::Main } else { *threads.get(rng.below(8)).unwrap_or(&Thread::Main) };
+        let open = self.open_requests();
+        let before = sent_in(&self.agent.s, thread);
+        let (_, out) = self.agent.s.replay_sent_for_test(thread, &["/p/a.png", "~/b.png"]);
+        assert!(sent_in(&self.agent.s, thread) <= before + 1);
+        self.took(out, open, false);
+    }
+
+    /// The files of an entry still to be looked at were, or of one that has
+    /// gone since.
+    fn look(&mut self, rng: &mut XorShift) {
+        let left = self.agent.s.to_look_at();
+        let Some(look) = left.get(rng.below(left.len())) else {
+            return;
+        };
+        let files: Vec<SentFile> = look
+            .paths
+            .iter()
+            .map(|path| SentFile::new(SentPath::new(path), SentState::NotShown { why: NotShown::Missing }))
+            .collect();
+        let entry = if rng.below(4) == 0 { EntryId(look.entry.0 + 1) } else { look.entry };
+        self.step(Input::ToolLooked(vec![crate::acp::reduce::EntryLooked { thread: look.thread, entry, files }]));
+        let now = self.agent.s.to_look_at().len();
+        assert_eq!(now + usize::from(entry == look.entry), left.len(), "its own entry, and no other");
+        self.cuts.looked += left.len() - now;
     }
 
     /// The agent answers one of the requests it owes an answer, any way it
@@ -319,7 +482,42 @@ impl Run {
     fn random(&mut self, rng: &mut XorShift, closes: bool) -> &'static str {
         let call = format!("c{}", rng.below(4));
         let child = format!("kid{}", rng.below(8));
-        match rng.below(48) {
+        match rng.below(60) {
+            // Brindle's own tool.
+            48..=50 => {
+                let session = if rng.below(2) == 0 { self.session() } else { child };
+                let call = format!("own-{}", self.next());
+                self.own_call(&session, &call);
+                if rng.below(2) == 0 {
+                    self.own_ask(&session, &call);
+                }
+                if rng.below(3) > 0 {
+                    self.send(rng);
+                }
+                if rng.below(2) == 0 {
+                    let status = if rng.below(4) == 0 { "failed" } else { "completed" };
+                    self.on(&session, json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": status}));
+                }
+                "a call of the tool"
+            }
+            51..=54 => {
+                self.send(rng);
+                "files sent"
+            }
+            55 | 56 => {
+                if let Some(token) = self.tokens.last().cloned() {
+                    self.step(Input::ToolSeen { token: &token });
+                }
+                "the server's word"
+            }
+            57 | 58 => {
+                self.resend(rng);
+                "files to look at again"
+            }
+            59 => {
+                self.look(rng);
+                "files looked at"
+            }
             0..=2 => {
                 self.prompt();
                 "a prompt"
@@ -481,6 +679,9 @@ impl Run {
                 || read.rpc.children_waiting() != session.rpc.children_waiting()
                 || read.anchors != session.anchors
                 || read.phase != session.phase
+                || read.tools() != session.tools()
+                || read.own_calls != session.own_calls
+                || read.to_look_at() != session.to_look_at()
             {
                 return Err(format!("{how} reads as another session"));
             }
@@ -496,6 +697,9 @@ impl Run {
             return Err(format!("a subagent's record and its waiting requests differ: {thread} is {state:?}"));
         }
         check_children(session);
+        if self.no_process() && !over(session) {
+            return Err("a start outlives its process".into());
+        }
         let mut attached = Transcript::new();
         for event in session.asks() {
             attached.apply(&event).expect("it folds");
@@ -556,6 +760,11 @@ fn whatever_cuts_the_log_the_next_checkpoint_reads_and_every_request_is_answered
         total.asked += run.cuts.asked;
         total.ask_settled += run.cuts.ask_settled;
         total.past += run.cuts.past;
+        total.shown += run.cuts.shown;
+        total.shown_apart += run.cuts.shown_apart;
+        total.refused += run.cuts.refused;
+        total.looked += run.cuts.looked;
+        total.allowed += run.cuts.allowed;
     }
     assert!(failures.is_empty(), "{failures:#?}");
     assert!(
@@ -565,6 +774,10 @@ fn whatever_cuts_the_log_the_next_checkpoint_reads_and_every_request_is_answered
     assert!(
         total.child_trims > 20 && total.child_cuts > 20 && total.past > 50 && total.asked > 50 && total.ask_settled > 50,
         "and every cut of a subagent's log: {total:?}"
+    );
+    assert!(
+        total.shown > 100 && total.shown_apart > 20 && total.refused > 50 && total.looked > 20 && total.allowed > 20,
+        "and every way of a sent file: {total:?}"
     );
 }
 

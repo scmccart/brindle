@@ -1089,7 +1089,7 @@ mod tests {
                     | Entry::Tool { .. }
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
-                    | Entry::Failure(_)
+                    | Entry::Failure(_) | Entry::Sent { .. }
                     | Entry::Compaction { .. } => None,
                 })
                 .collect()

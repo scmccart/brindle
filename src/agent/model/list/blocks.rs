@@ -15,7 +15,7 @@ use crate::agent::asked::{self, Call, Heading, Pending, Says};
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, FileChange, MessagePhase, NoticeLevel,
-    PermissionKind, PermissionOption, PermissionOutcome, Severity, ThreadId, ToolKind, ToolStatus,
+    PermissionKind, PermissionOption, PermissionOutcome, SentFiles, Severity, ThreadId, ToolKind, ToolStatus,
 };
 
 use super::super::attach::AttachedState;
@@ -137,6 +137,11 @@ pub enum BlockBody {
     /// ([`super::steps::summary`]), how it is drawn, whether the group is
     /// open, and the group's key (its first entry), which a press toggles.
     Steps { title: SharedString, description: Option<SharedString>, tone: SummaryTone, open: bool, key: EntryId },
+    /// Files an agent sent (OpenSpec change `agents-mcp-server`, decision
+    /// 14): a line saying how many, the caption, and a row for each file.
+    /// The rows ([`super::super::sent::rows`]) depend on where the agent
+    /// runs, which the view knows, so the block holds the entry's own files.
+    Sent { caption: Option<SharedString>, files: Arc<SentFiles> },
 }
 
 /// A user message's attachment `index`, a row in its bubble under its text
@@ -369,6 +374,12 @@ pub fn line_summary(answer: Option<&SharedString>, summary: Option<&SharedString
     }
 }
 
+/// What a request the server answered itself says in an option's place
+/// (OpenSpec change `agents-mcp-server`, decision 8). It names the one tool
+/// it answers for, in Brindle's own words: the title beside it is the
+/// agent's, which may change it to anything after the answer.
+pub const ALLOWED_BY_BRINDLE: &str = "Brindle allowed send_files";
+
 /// What an answered permission request's call line says first: the chosen
 /// option's name (its id when the request lists none by it), or
 /// `Cancelled`; `None` for a request not answered.
@@ -380,6 +391,7 @@ pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
             None => option.clone().into(),
         },
         PermissionOutcome::Cancelled => "Cancelled".into(),
+        PermissionOutcome::AllowedByBrindle { .. } => ALLOWED_BY_BRINDLE.into(),
     })
 }
 
@@ -393,7 +405,7 @@ pub(in crate::agent::model) fn relayed_parent(entries: &[(EntryId, Entry)], id: 
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Thought { .. } | Entry::User { .. } => {
             Some(*own)
         }
-        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => None,
+        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } | Entry::Compaction { .. } => None,
     })
 }
 
@@ -633,6 +645,10 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             let (line, tone) = compaction_line(status, facts, error.as_deref());
             one(BlockBody::Compaction { line: line.into(), tone, summary: !summary.is_empty() })
         }
+        // Its rows are the view's, which knows where the agent runs.
+        Entry::Sent { caption, files } => {
+            one(BlockBody::Sent { caption: caption.clone().map(Into::into), files: Arc::new(files.clone()) })
+        }
     }
 }
 
@@ -655,7 +671,7 @@ pub(in crate::agent::model) fn render_entry(entry: &Entry) -> Option<(Vec<Part>,
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_)
+        | Entry::Failure(_) | Entry::Sent { .. }
         | Entry::Compaction { .. } => return None,
     };
     let render = || if whole { markdown::render_whole(text) } else { markdown::render_cited(text, citations) };
@@ -789,7 +805,7 @@ impl ChatList {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_)
+                    | Entry::Failure(_) | Entry::Sent { .. }
                     | Entry::Compaction { .. } => None,
                 };
                 let call_summary = tool::review(tool_entry).as_ref().map(tool::review_words).or_else(|| tool::summary(tool_entry));
@@ -802,9 +818,11 @@ impl ChatList {
             },
             Entry::Relayed { .. } => ToolDraw { after: relayed_parent(&self.entries, id), ..ToolDraw::default() },
             Entry::Agent { .. } => ToolDraw { commentary: self.commentary_steps.contains(&id), ..ToolDraw::default() },
-            Entry::Thought { .. } | Entry::Notice { .. } | Entry::Compaction { .. } | Entry::Question { .. } => {
-                ToolDraw::default()
-            }
+            Entry::Thought { .. }
+            | Entry::Notice { .. }
+            | Entry::Compaction { .. }
+            | Entry::Question { .. }
+            | Entry::Sent { .. } => ToolDraw::default(),
         }
     }
 
@@ -840,7 +858,7 @@ impl ChatList {
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => Place::Own,
         }
     }
@@ -894,7 +912,7 @@ impl ChatList {
                         | Entry::Agent { .. }
                         | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_)
+                        | Entry::Failure(_) | Entry::Sent { .. }
                         | Entry::Compaction { .. },
                         _,
                     ) => false,
@@ -940,7 +958,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) => None,
+            | Entry::Failure(_) | Entry::Sent { .. } => None,
         }
     }
 
@@ -961,7 +979,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1010,7 +1028,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1026,7 +1044,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1108,7 +1126,7 @@ impl ChatList {
             Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => Role::Cut,
         }
     }
@@ -1342,6 +1360,7 @@ impl ChatList {
             | BlockBody::Relayed { .. }
             | BlockBody::Commentary { .. }
             | BlockBody::Steps { .. }
+            | BlockBody::Sent { .. }
             | BlockBody::Question { .. } => None,
         }
     }
@@ -1367,6 +1386,7 @@ impl ChatList {
             | BlockBody::Compaction { .. }
             | BlockBody::Relayed { .. }
             | BlockBody::Commentary { .. }
+            | BlockBody::Sent { .. }
             | BlockBody::Steps { .. } => None,
         }
     }
@@ -1384,7 +1404,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         })
     }
@@ -1429,7 +1449,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => return None,
         };
         let table = markdown::table_at(text, start)?;
@@ -1457,7 +1477,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1481,7 +1501,7 @@ impl ChatList {
                     })
                     .sum(),
                 Entry::Compaction { summary, .. } => summary.len(),
-                Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
+                Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } => 0,
             };
         }
         held.rendered = self.rendered.values().flatten().map(|part| markdown::shown_text(&part.block).len()).sum();
@@ -1497,7 +1517,7 @@ impl ChatList {
                 }
                 // A failure's and a compaction's words are short and their
                 // own.
-                BlockBody::Failure { .. } | BlockBody::Compaction { .. } | BlockBody::Question { .. } => {}
+                BlockBody::Failure { .. } | BlockBody::Compaction { .. } | BlockBody::Question { .. } | BlockBody::Sent { .. } => {}
                 // A pending permission's detail is its own, not a copy of
                 // an entry's.
                 BlockBody::Permission { .. }
@@ -2245,6 +2265,8 @@ mod tests {
         for (outcome, words) in [
             (PermissionOutcome::Selected { option: "reject-once".into() }, "Reject"),
             (PermissionOutcome::Cancelled, "Cancelled"),
+            // The server's own answer (`agents-mcp-server`, decision 8).
+            (PermissionOutcome::AllowedByBrindle { option: "allow-once".into() }, ALLOWED_BY_BRINDLE),
         ] {
             let mut zone = Zone::ready();
             zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
@@ -2265,6 +2287,32 @@ mod tests {
         zone.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Cancelled }]);
         assert!(!hidden(&zone.model, 2), "a request naming no held call keeps its line");
         assert_eq!(line_summary(Some(&"Allow once".into()), Some(&"+12 \u{2212}3".into())).map(|s| s.to_string()).as_deref(), Some("Allow once · +12 \u{2212}3"));
+    }
+
+    /// OpenSpec change `agents-mcp-server`, tasks 2.2 and 5.4: sent files
+    /// are a block of their own, which holds the caption and the entry's
+    /// files (the view draws their rows), and a look that ends draws it
+    /// again.
+    #[test]
+    fn sent_files_are_a_block_that_a_look_completes() {
+        use crate::agent::transcript::{NotShown, Original, SentFile, SentPath, SentState};
+        let paths = SentPath::all(&["/p/a.png", "/p/gone.png"]).expect("files");
+        let sent_of = |zone: &Zone| {
+            let BlockBody::Sent { caption, files } = own(&zone.model, 2) else { panic!("not sent files") };
+            (caption.as_ref().map(|caption| caption.to_string()), files.clone())
+        };
+        let mut zone = Zone::ready();
+        let sent = Entry::Sent { caption: Some("Before\nand after".into()), files: SentFiles::Looking { files: paths.clone() } };
+        zone.feed(&[added(1, user("go")), added(2, sent)]);
+        let (caption, files) = sent_of(&zone);
+        assert_eq!(caption.as_deref(), Some("Before\nand after"));
+        assert_eq!(*files, SentFiles::Looking { files: paths.clone() });
+        let there = SentState::There { original: Original { path: None, bytes: 9, modified: None } };
+        let gone = SentState::NotShown { why: NotShown::Missing };
+        let looked = paths.into_iter().zip([there, gone]).map(|(path, state)| SentFile::new(path, state)).collect::<Vec<_>>();
+        zone.feed(&[Event::SentLooked { id: EntryId(2), files: looked.clone() }]);
+        assert_eq!(*sent_of(&zone).1, SentFiles::Looked { files: looked });
+        assert_drawn_afresh(&zone.model);
     }
 
     /// OpenSpec change `agents-ui-reference-gaps`, decision 5: a tool call
@@ -3048,6 +3096,7 @@ mod step_groups {
                     BlockBody::Question { summary: Some(_), .. } => "answered".into(),
                     BlockBody::Failure { .. } => "failure".into(),
                     BlockBody::Compaction { .. } => "compaction".into(),
+                    BlockBody::Sent { .. } => "sent".into(),
                 };
                 let inset = match block.inset {
                     Inset::None => String::new(),

@@ -14,7 +14,7 @@ use brindle_term_core::status::State;
 use crate::links::Plan;
 
 use super::{ChatModel, Removal, SendNowHow, Shown, ZoneSheet};
-use crate::agent::transcript::SendingHow;
+use crate::agent::transcript::{NotShown, SendingHow, SentFiles, SentState};
 use super::list::ChatList;
 use crate::agent::transcript::{ChildEnd, ChildState};
 use super::attach::{AttachedState, Draft};
@@ -136,6 +136,45 @@ use super::queue::{QueueRow, Resend, hold_word, stop_word};
 use super::recovery::Offer;
 
 /// A tool entry's content in the dump (decision 12), open or not: a
+/// A sent-files entry's file lines (OpenSpec change `agents-mcp-server`,
+/// task 5.6): `--- sent entry=N index=I name="…" path="…"`, then `bytes=N`
+/// of a file that is there, `why=missing|not-a-file|unreadable|network|
+/// too-slow|hidden` of one that isn't shown, or `looking` while its look
+/// isn't done. The name and path are the entry's own, already made safe.
+fn sent_lines(id: EntryId, entry: &Entry) -> String {
+    let Entry::Sent { files, .. } = entry else { return String::new() };
+    let line = |index: usize, name: &str, path: &str, what: String| {
+        format!("--- sent entry={id} index={index} name={name:?} path={path:?} {what}\n")
+    };
+    match files {
+        SentFiles::Looking { files } => {
+            files.iter().enumerate().map(|(index, file)| line(index, &file.name, &file.path, "looking".into())).collect()
+        }
+        SentFiles::Looked { files } => files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                let what = match &file.state {
+                    SentState::There { original } => format!("bytes={}", original.bytes),
+                    SentState::NotShown { why } => format!("why={}", not_shown_word(*why)),
+                };
+                line(index, &file.name, &file.path, what)
+            })
+            .collect(),
+    }
+}
+
+fn not_shown_word(why: NotShown) -> &'static str {
+    match why {
+        NotShown::Missing => "missing",
+        NotShown::NotAFile => "not-a-file",
+        NotShown::Unreadable => "unreadable",
+        NotShown::Network => "network",
+        NotShown::TooSlow => "too-slow",
+        NotShown::Hidden => "hidden",
+    }
+}
+
 /// `--- item` line per content item, a `--- hunk` line per hunk after its
 /// diff's, a `--- location` line per location, and a `--- raw` line for
 /// each raw value its detail shows. Nothing for the other entries.
@@ -673,6 +712,7 @@ impl ChatModel {
                 out.push_str(&self.attached_lines(*id, entry));
             }
             out.push_str(&tool_lines(*id, entry));
+            out.push_str(&sent_lines(*id, entry));
             if main {
                 out.push_str(&self.question_lines(*id, entry));
             }
@@ -1199,8 +1239,18 @@ impl ChatModel {
                     Some(ToolHint::Skill { .. }) => " hint=skill".into(),
                     Some(ToolHint::Subagent) => " hint=subagent".into(),
                 };
+                // Whether Brindle answered the call's permission itself
+                // (`agents-mcp-server`, task 5.6).
+                let allowed = if list.entries().iter().any(|(_, held)| {
+                    matches!(held, Entry::Permission { call: Some(held_call), outcome: Some(PermissionOutcome::AllowedByBrindle { .. }), .. }
+                        if held_call == call)
+                }) {
+                    " allowed-by=brindle"
+                } else {
+                    ""
+                };
                 format!(
-                    "tool call={call:?} kind={} status={} open={} items={}{more}{summary}{review}{hint} {title:?}",
+                    "tool call={call:?} kind={} status={} open={} items={}{more}{summary}{review}{hint}{allowed} {title:?}",
                     tool_kind_word(*kind),
                     tool_status_word(*status),
                     // `yes` while the zone's sheet shows it.
@@ -1217,6 +1267,7 @@ impl ChatModel {
                     None => "pending".to_string(),
                     Some(PermissionOutcome::Selected { option }) => format!("selected:{option}"),
                     Some(PermissionOutcome::Cancelled) => "cancelled".to_string(),
+                    Some(PermissionOutcome::AllowedByBrindle { option }) => format!("brindle:{option}"),
                 };
                 // The parts of its tool call's detail shown with it, only
                 // when there are some (decision 12).
@@ -1281,6 +1332,16 @@ impl ChatModel {
                 // `yes` while the zone's sheet shows its summary.
                 let open = if self.sheet == (ZoneSheet::Compaction { entry: id }) { " open=yes" } else { "" };
                 format!("{line} summary={}{open}", summary.len())
+            }
+            // Each file's own line comes with its row (`agents-mcp-server`,
+            // task 5.6).
+            Entry::Sent { caption, files } => {
+                let state = match files {
+                    SentFiles::Looking { .. } => "looking",
+                    SentFiles::Looked { .. } => "looked",
+                };
+                let caption = caption.as_ref().map(|caption| format!(" {caption:?}")).unwrap_or_default();
+                format!("sent files={} state={state}{caption}", files.len())
             }
         }
     }
@@ -2549,5 +2610,78 @@ mod tests {
         let row = crate::agent::markdown::TABLE_ROWS;
         let want = format!("--- agent-selection from=1.0.{first_texts}:0 to=1.0.{first_texts}:3 \"r{row}\"\n");
         assert!(dump.contains(&want), "{want}{dump}");
+    }
+
+    /// `agents-mcp-server` 5.6, "Sent files in the dump": the entry's line
+    /// has the kind, how many, its state and its caption, then a `--- sent`
+    /// line for each file with its name and path and its size or why not,
+    /// which `--wait-for` matches as well; a file whose look isn't done
+    /// says `looking`.
+    #[test]
+    fn the_dump_shows_sent_files_a_line_each() {
+        use crate::agent::transcript::{Event, NotShown, Original, SentFile, SentPath, SentState};
+        let paths = SentPath::all(&["/p/a.png", "/p/gone.png", "/p/net.png"]).expect("files");
+        let mut zone = Zone::ready();
+        let looking = Entry::Sent { caption: Some("Before and after".into()), files: SentFiles::Looking { files: paths.clone() } };
+        zone.feed(&[added(1, user("go")), added(2, looking)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- entry 2 sent files=3 state=looking \"Before and after\"\n"), "{dump}");
+        assert!(dump.contains("--- sent entry=2 index=1 name=\"gone.png\" path=\"/p/gone.png\" looking\n"), "{dump}");
+        let states = [
+            SentState::There { original: Original { path: Some("/p/a.png".into()), bytes: 2048, modified: None } },
+            SentState::NotShown { why: NotShown::Missing },
+            SentState::NotShown { why: NotShown::Network },
+        ];
+        let files = paths.into_iter().zip(states).map(|(path, state)| SentFile::new(path, state)).collect();
+        zone.feed(&[Event::SentLooked { id: EntryId(2), files }]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        for text in [&dump, &wait] {
+            assert!(text.contains("--- entry 2 sent files=3 state=looked \"Before and after\"\n"), "{text}");
+            assert!(text.contains("--- sent entry=2 index=0 name=\"a.png\" path=\"/p/a.png\" bytes=2048\n"), "{text}");
+            assert!(text.contains("--- sent entry=2 index=1 name=\"gone.png\" path=\"/p/gone.png\" why=missing\n"), "{text}");
+            assert!(text.contains("--- sent entry=2 index=2 name=\"net.png\" path=\"/p/net.png\" why=network\n"), "{text}");
+        }
+    }
+
+    /// Every reason has a word of its own in the dump, and the words
+    /// differ.
+    #[test]
+    fn every_reason_a_file_isnt_shown_has_its_own_word() {
+        let words: Vec<_> = crate::agent::transcript::NotShown::ALL.iter().map(|why| not_shown_word(*why)).collect();
+        let mut sorted = words.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), words.len(), "{words:?}");
+        assert_eq!(words, ["missing", "not-a-file", "unreadable", "network", "too-slow", "hidden"]);
+    }
+
+    /// `agents-mcp-server` 5.6, "Brindle's own approval in the dump": a
+    /// call whose permission Brindle answered says `allowed-by=brindle`
+    /// and the dump has no pending permission; one a person answered, or
+    /// that waits, doesn't say it.
+    #[test]
+    fn the_dump_says_a_call_was_allowed_by_brindle() {
+        use crate::agent::transcript::PermissionOutcome;
+        let outcomes = [
+            (Some(PermissionOutcome::AllowedByBrindle { option: "allow-once".into() }), true),
+            (Some(PermissionOutcome::Selected { option: "allow-once".into() }), false),
+            (None, false),
+        ];
+        for (outcome, allowed) in outcomes {
+            let mut zone = Zone::ready();
+            let Entry::Permission { call, title, description, asks, options, .. } = permission("Send files") else { unreachable!() };
+            zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, in_progress("call_2", Vec::new()))]);
+            zone.feed(&[added(3, Entry::Permission { call, title, description, asks, options, outcome: None })]);
+            if let Some(outcome) = outcome {
+                zone.feed(&[Event::Answered { id: EntryId(3), outcome }]);
+            }
+            let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+            let tool = dump.lines().find(|line| line.starts_with("--- entry 2 tool ")).expect("the call's line");
+            assert_eq!(tool.contains(" allowed-by=brindle "), allowed, "{tool}");
+            if allowed {
+                assert!(!dump.contains("outcome=pending"), "no pending permission: {dump}");
+            }
+        }
     }
 }

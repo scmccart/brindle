@@ -146,6 +146,9 @@ impl Step<'_> {
         let thread = self
             .child_of(&request.session_id)
             .map_or(Thread::Main, Thread::Child);
+        // Decided before anyone is told of the request, and before any of
+        // it is cut (`agents-mcp-server`, decision 8).
+        let own = self.own_permission(thread, &request);
         // At most `MAX_PERMISSION_OPTIONS`, each with an id an answer can
         // send back as it came (`agents-event-bounds` decision 3): one that
         // is empty, past `MAX_PERMISSION_ID` or holds a control character
@@ -212,7 +215,7 @@ impl Step<'_> {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_)
+                    | Entry::Failure(_) | Entry::Sent { .. }
                     | Entry::Compaction { .. } => None,
                 }
             })
@@ -227,6 +230,9 @@ impl Step<'_> {
             AirRecord::Absent | AirRecord::Unread { .. } => (title, None),
         };
         let shown = !options.is_empty();
+        if let Some(call) = &call {
+            self.own_asked(thread, call);
+        }
         let entry = self.add_in(
             thread,
             Entry::Permission {
@@ -235,7 +241,9 @@ impl Step<'_> {
                 description,
                 asks,
                 options,
-                outcome: None,
+                // Answered as it is added, so no copy of the log shows it
+                // waiting.
+                outcome: own.clone().map(|option| PermissionOutcome::AllowedByBrindle { option }),
             },
         );
         if !unknown.is_empty() {
@@ -257,7 +265,10 @@ impl Step<'_> {
                 ),
             );
         }
-        if !shown {
+        if let Some(option) = own {
+            let answer = Request::PermissionAnswer { id: &id, option: Some(&option) };
+            self.out.stdin.extend(self.s.rpc.dialect().encode(answer));
+        } else if !shown {
             self.cancel_now(thread, entry, &id);
             self.notice_in(
                 thread,

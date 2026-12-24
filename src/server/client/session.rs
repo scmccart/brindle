@@ -1849,6 +1849,7 @@ mod tests {
             suggestions: crate::config::Suggestions::On,
             alone: false,
             billing: crate::config::ProfileBilling::Auto,
+            tools: false,
         }
     }
 
@@ -2049,7 +2050,7 @@ mod tests {
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_)
+                | Entry::Failure(_) | Entry::Sent { .. }
                 | Entry::Compaction { .. } => None,
             })
             .collect()
@@ -2289,6 +2290,8 @@ mod tests {
             alone: true,
             // A profile with `billing = "api"` (`agents-billing-plan` 4.1).
             billing: crate::config::ProfileBilling::Api,
+            // A profile with `brindle_tools` on (`agents-mcp-server` 5.1).
+            tools: true,
         };
         let req = agent.session.restart(request.clone()).unwrap();
         let sent = client::AgentRestart {
@@ -2301,6 +2304,7 @@ mod tests {
             suggestions: client::Suggestions::Off,
             alone: true,
             billing: client::BillingSetting::Api,
+            tools: true,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentRestart(sent));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1;

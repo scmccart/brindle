@@ -951,6 +951,13 @@ pub struct Profile {
     /// terminal profile.
     #[serde(rename = "share_process")]
     pub(crate) share_process_key: Option<bool>,
+    /// Whether an agent profile's agents are given Brindle's MCP server,
+    /// which lets them show files in the conversation (OpenSpec change
+    /// `agents-mcp-server`, decision 15): read through
+    /// [`Profile::brindle_tools`], `true` when absent; a config error on a
+    /// terminal profile.
+    #[serde(rename = "brindle_tools")]
+    pub(crate) brindle_tools_key: Option<bool>,
     /// How an agent profile's agent is paid for (OpenSpec change
     /// `agents-billing-plan`, decision 2): read through
     /// [`Profile::billing`], `auto` when absent. A value that is none of
@@ -1386,6 +1393,20 @@ impl Profile {
         self.share_process_key.unwrap_or(true)
     }
 
+    /// Sets the `brindle_tools` key as the settings dialog writes it
+    /// (`None`: absent, which reads as `true`).
+    pub(crate) fn set_brindle_tools(&mut self, key: Option<bool>) {
+        self.brindle_tools_key = key;
+    }
+
+    /// Whether the profile's agents are given Brindle's MCP server
+    /// (`brindle_tools`, `true` when absent, so a profile written before
+    /// the key existed reads as on). It applies when an agent starts or a
+    /// conversation is continued. Only an agent profile's is read.
+    pub fn brindle_tools(&self) -> bool {
+        self.brindle_tools_key.unwrap_or(true)
+    }
+
     /// Sets the `billing` key as the settings dialog writes it
     /// ([`ProfileBilling::Auto`] is written as no key).
     pub(crate) fn set_billing(&mut self, billing: ProfileBilling) {
@@ -1547,6 +1568,12 @@ impl Config {
         });
         if let Some(profile) = terminal_sharing {
             bail!("profile {:?}: `share_process` applies only to agent profiles", profile.name);
+        }
+        let terminal_with_tools = config.profiles.iter().find(|profile| {
+            profile.brindle_tools_key.is_some() && profile.kind == ProfileKind::Terminal
+        });
+        if let Some(profile) = terminal_with_tools {
+            bail!("profile {:?}: `brindle_tools` applies only to agent profiles", profile.name);
         }
         findings.extend(clamped);
         // A terminal profile's starting values are ignored (decision 10),
@@ -2530,6 +2557,28 @@ mod tests {
         assert!(!profile.share_process());
         profile.set_share_process(None);
         assert!(profile.share_process());
+    }
+
+    /// `agents-mcp-server` decision 15: an agent profile's agents get
+    /// Brindle's tools unless it says not to, and a profile written before the
+    /// key existed reads as on; a terminal profile can't say.
+    #[test]
+    fn an_agent_profile_says_whether_its_agents_get_brindles_tools() {
+        let agent = |extra: &str| {
+            let text = format!("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\n{extra}");
+            parsed(&text).unwrap().profiles.remove(0)
+        };
+        assert!(agent("").brindle_tools(), "an old profile without the key is on");
+        assert!(agent("brindle_tools = true").brindle_tools());
+        assert!(!agent("brindle_tools = false").brindle_tools());
+        assert!(parsed("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\nbrindle_tools = 1").is_err());
+        let error = parsed("[[profiles]]\nname = \"Shell\"\nbrindle_tools = false").unwrap_err();
+        assert_eq!(format!("{error:#}"), "profile \"Shell\": `brindle_tools` applies only to agent profiles");
+        let mut profile = Profile::with_kind(ProfileKind::Agent, "Mine");
+        profile.set_brindle_tools(Some(false));
+        assert!(!profile.brindle_tools());
+        profile.set_brindle_tools(None);
+        assert!(profile.brindle_tools());
     }
 
     /// The mappings a scope's table holds, as text.

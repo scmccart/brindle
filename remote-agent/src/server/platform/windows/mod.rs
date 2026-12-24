@@ -13,6 +13,10 @@ pub mod dir;
 pub mod event_loop;
 pub mod files;
 pub use files::PATH_STYLE;
+// Its item is the platform's; `platform::follow` is the neutral module that
+// decides where a path goes.
+mod follow;
+pub use follow::follow_links;
 pub mod listen;
 pub mod lock;
 // Its items are the platform's (`platform::spawn_piped`); `platform::piped`

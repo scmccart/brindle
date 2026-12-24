@@ -60,6 +60,7 @@ use crate::actions::{
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentSteps, ToggleAgentThoughts, ToggleDetailNotices,
     AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall, AgentRewind, AgentFork,
     AgentBackToMain, AgentNextSubagent, AgentPreviousSubagent, AgentStopTask, AgentPauseGoal, AgentResumeGoal, AgentClearGoal,
+    AgentShowSentFile,
 };
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
@@ -67,7 +68,7 @@ use crate::agent::markdown::{LinkAction, PartPlace, link_action};
 use brindle_ui::{HitTargetExt as _, PromptTarget, ResponseTarget};
 use std::rc::Rc;
 use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
-use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
+use crate::agent::model::{ALLOWED_BY_BRINDLE, ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
     BackgroundChoice, DirFit, LineFit, LineWidths, LinePress, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
@@ -160,6 +161,7 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
         | BlockBody::Compaction { .. }
+        | BlockBody::Sent { .. }
         | BlockBody::Question { .. } => (true, true),
         // An open group's first step's inset sets it apart from its summary.
         BlockBody::Steps { open, .. } => (true, !open),
@@ -715,6 +717,7 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::Notice { .. }
         | BlockBody::Failure { .. }
         | BlockBody::Compaction { .. }
+        | BlockBody::Sent { .. }
         | BlockBody::Question { .. }
         | BlockBody::Steps { .. } => PartGap::Block,
     }
@@ -2698,6 +2701,7 @@ impl AgentView {
                 | BlockBody::Compaction { .. }
                 | BlockBody::Relayed { .. }
                 | BlockBody::Commentary { .. }
+                | BlockBody::Sent { .. }
                 | BlockBody::Steps { .. } => Vec::new(),
             })
             .collect();
@@ -2794,6 +2798,12 @@ impl AgentView {
     /// `agent_stop_task`: the window's palette of the tasks to stop.
     fn stop_task_palette(&mut self, _: &AgentStopTask, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |_, cx| cx.emit(AgentAsk::StopTaskPalette));
+    }
+
+    /// `agent_show_sent_file`: the window's palette of the sent files that
+    /// can be shown in their folder.
+    fn sent_palette(&mut self, _: &AgentShowSentFile, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |_, cx| cx.emit(AgentAsk::SentPalette));
     }
 
     /// `agent_pause_goal`, `agent_resume_goal` and `agent_clear_goal`
@@ -3526,6 +3536,10 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
         };
     }
     let Some(block) = this.agent.read(cx).model().blocks_of(which).get(ix).cloned() else { return div().into_any_element() };
+    // Sent files, drawn by `sent.rs` from where the agent runs.
+    if let BlockBody::Sent { caption, files } = &block.body {
+        return sent::element(this, which, &block, caption.as_ref(), files, cx);
+    }
     // The view's stops are the conversation shown's.
     let shown = this.agent.read(cx).model().shown_which() == which;
     // A permission's buttons' handles by option, a failure's by action.
@@ -4337,6 +4351,7 @@ fn block_element(
                     None => ConfirmationState::Accepted { label: option.clone().into() },
                 },
                 Some(PermissionOutcome::Cancelled) => ConfirmationState::Cancelled,
+                Some(PermissionOutcome::AllowedByBrindle { .. }) => ConfirmationState::Accepted { label: ALLOWED_BY_BRINDLE.into() },
             };
             // Drawn as a risk while pending; the component draws an
             // answered one plain whatever its tone.
@@ -4493,6 +4508,8 @@ fn block_element(
         // drawn by `render_block`, from the view's controls.
         BlockBody::Question { message, summary: Some(summary) } => question::summary_row(entry, message, summary),
         BlockBody::Question { summary: None, .. } => div().into_any_element(),
+        // Drawn by `render_block` from where the agent runs (`sent.rs`).
+        BlockBody::Sent { .. } => div().into_any_element(),
     }
 }
 
@@ -4840,6 +4857,7 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::next_subagent))
             .on_action(cx.listener(Self::previous_subagent))
             .on_action(cx.listener(Self::stop_task_palette))
+            .on_action(cx.listener(Self::sent_palette))
             .on_action(cx.listener(Self::pause_goal))
             .on_action(cx.listener(Self::resume_goal))
             .on_action(cx.listener(Self::clear_goal))
@@ -4972,6 +4990,7 @@ fn drag_listeners(view: WeakEntity<AgentView>) -> gpui::Canvas<()> {
 }
 
 mod question;
+mod sent;
 
 mod request_guard;
 use request_guard::{Guarding, RequestGuard};

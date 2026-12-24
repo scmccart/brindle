@@ -272,6 +272,10 @@ pub enum ConversationAsk {
     /// `agents-air-background-work`): the window's palette of the tasks to
     /// stop.
     StopTaskPalette { zone: ZoneId },
+    /// `agent_show_sent_file` in `zone` (OpenSpec change
+    /// `agents-mcp-server`): the window's palette of the sent files that can
+    /// be shown in their folder.
+    SentPalette { zone: ZoneId },
     /// A fork from `zone` made `conversation` in `cwd` (decision 5): the
     /// window asks where it opens.
     Forked { zone: ZoneId, conversation: String, cwd: String },
@@ -972,6 +976,7 @@ impl ZoneTreeView {
                     AgentAsk::RewindPalette => cx.emit(ConversationAsk::RewindPalette { zone: id }),
                     AgentAsk::ForkPalette => cx.emit(ConversationAsk::ForkPalette { zone: id }),
                     AgentAsk::StopTaskPalette => cx.emit(ConversationAsk::StopTaskPalette { zone: id }),
+                    AgentAsk::SentPalette => cx.emit(ConversationAsk::SentPalette { zone: id }),
                     AgentAsk::Forked { id: conversation, cwd } => {
                         cx.emit(ConversationAsk::Forked { zone: id, conversation: conversation.clone(), cwd: cwd.clone() })
                     }

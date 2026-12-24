@@ -379,6 +379,7 @@ impl Fold {
             | Event::Asked(_)
             | Event::AskSettled { .. }
             | Event::Cut { .. }
+            | Event::SentLooked { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => None,
@@ -406,6 +407,7 @@ impl Fold {
             | Event::Revised { id, .. }
             | Event::Compacted { id, .. }
             | Event::Cut { id, .. }
+            | Event::SentLooked { id, .. }
             | Event::Pointed { id, .. }
                 if !held(id) => {}
             Event::Added { id, .. } => changes.added(*id),
@@ -425,6 +427,8 @@ impl Fold {
             // A cut entry is another in its place (`agents-breadcrumb-menus`,
             // decision 5).
             Event::Cut { id, .. } => changes.replaced(*id),
+            // Sent files were looked at (`agents-mcp-server`, decision 9).
+            Event::SentLooked { id, .. } => changes.replaced(*id),
             // A rewind (decision 4) cuts entries the zone shows: it starts
             // over from the transcript, as after a clear.
             Event::Rewound { .. } => changes.reset = true,
@@ -493,7 +497,7 @@ fn text_len(entry: &Entry) -> usize {
         Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => text.len(),
         // A compaction's summary grows by `Appended` (agents-air-extensions).
         Entry::Compaction { summary, .. } => summary.len(),
-        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
+        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } => 0,
     }
 }
 

@@ -78,6 +78,24 @@
 //!   creates (never a sleep).
 //! - `record-env <path>`: write the agent's environment to the file, one
 //!   `KEY=value` line per variable, sorted by name ([`env_text`]).
+//! - `mcp-start`: start that server and initialize it at once, as an agent
+//!   does when it opens a conversation, so Brindle knows it is there
+//!   before the agent asks permission to use it.
+//! - `mcp-call <tool> [<json>]`: call `tool` of the MCP server the last
+//!   `session/new`, `session/load` or `session/resume` an `expect` matched
+//!   gave the agent (its command, arguments and variables, as the agent
+//!   starts it), with the JSON object as its arguments, and wait for the
+//!   answer. The agent starts the server on its first call, and again when
+//!   a later conversation names another. It is the agent's, as a real one
+//!   uses it: the script's own `send` steps tell Brindle about the call.
+//!   An agent that names itself `claude-agent-acp` in its `initialize`
+//!   (`agentInfo.name`) is the one Brindle gives its server, and lets the
+//!   call be allowed by Brindle (OpenSpec change `agents-mcp-server`).
+//! - A `send` writes `<mcp-server>` as the name that conversation gave the
+//!   MCP server ([`with_server`]), for the tool name `mcp__NAME__TOOL` a
+//!   call of it is told by.
+//! - `record-mcp <path>`: each later `mcp-call`'s answer is appended to
+//!   this file, one JSON line each.
 //! - `exit <code>`: exit with that status.
 //! - `once <path>` … `again`: on the script's first run (no file at
 //!   `path`) the agent creates the file and plays the steps up to `again`,
@@ -178,6 +196,21 @@ pub enum Step {
     },
     RecordEnv {
         path: String,
+    },
+    /// Each later `mcp-call`'s answer is appended to `path`, one JSON line.
+    RecordMcp {
+        path: String,
+    },
+    /// Starts the MCP server the agent was last given and initializes it,
+    /// as an agent does when it opens a conversation; an `mcp-call` that
+    /// comes first starts it as late as that.
+    McpStart,
+    /// Calls `tool` of the MCP server the agent was last given in a
+    /// `session/new`, `session/load` or `session/resume`, with `arguments`,
+    /// and waits for its answer (OpenSpec change `agents-mcp-server`).
+    McpCall {
+        tool: String,
+        arguments: Value,
     },
     Exit {
         code: i32,
@@ -362,6 +395,9 @@ pub fn parse(text: &str) -> Result<Script, BadScript> {
             | Step::WaitFile { .. }
             | Step::Pace { .. }
             | Step::RecordEnv { .. }
+            | Step::RecordMcp { .. }
+            | Step::McpStart
+            | Step::McpCall { .. }
             | Step::Exit { .. }
             | Step::Once { .. } => {}
         }
@@ -489,6 +525,25 @@ fn step(word: &str, rest: &str) -> Result<Step, Problem> {
         "record-env" => Step::RecordEnv {
             path: needed("record-env", "a file")?,
         },
+        "record-mcp" => Step::RecordMcp {
+            path: needed("record-mcp", "a file")?,
+        },
+        "mcp-start" => Step::McpStart,
+        "mcp-call" => {
+            let text = needed("mcp-call", "a tool")?;
+            let (tool, arguments) = text
+                .split_once(char::is_whitespace)
+                .map_or((text.as_str(), ""), |(tool, rest)| (tool, rest.trim()));
+            let arguments = if arguments.is_empty() {
+                json!({})
+            } else {
+                json_value("mcp-call", arguments)?
+            };
+            Step::McpCall {
+                tool: tool.to_owned(),
+                arguments,
+            }
+        }
         "once" => Step::Once {
             path: needed("once", "a file")?,
         },
@@ -629,6 +684,95 @@ pub struct Received {
     pub id: Option<Value>,
     /// The ACP session its `params.sessionId` names, if any.
     pub session: Option<String>,
+    /// The MCP server a `session/new`, `session/load` or `session/resume`
+    /// gives the agent to run, if it gives one.
+    pub server: Option<McpServer>,
+}
+
+/// An MCP server an agent is given to start, as a client names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    /// The name the conversation gave it, which an agent that joins it to
+    /// a tool's name (`mcp__NAME__TOOL`) calls the server by.
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl McpServer {
+    /// The first server of `params.mcpServers` that names a command.
+    fn of(params: &Value) -> Option<Self> {
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        let server = params
+            .get("mcpServers")?
+            .as_array()?
+            .iter()
+            .find(|server| server.get("command").is_some_and(Value::is_string))?;
+        let args = server.get("args").and_then(Value::as_array);
+        let env = server.get("env").and_then(Value::as_array);
+        Some(Self {
+            name: server.get("name").and_then(text).unwrap_or_default(),
+            command: text(server.get("command")?)?,
+            args: args
+                .map(|args| args.iter().filter_map(text).collect())
+                .unwrap_or_default(),
+            env: env
+                .map(|env| {
+                    env.iter()
+                        .filter_map(|variable| {
+                            Some((text(variable.get("name")?)?, text(variable.get("value")?)?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// What a script writes where the name of its MCP server goes: the name is
+/// made at each start, so a `send` can't spell it.
+pub const SERVER_NAME: &str = "<mcp-server>";
+
+/// `line` with [`SERVER_NAME`] replaced by the name of `server`, the last
+/// one a conversation gave the agent; as it is when there is none.
+pub fn with_server(line: &str, server: Option<&McpServer>) -> String {
+    match server {
+        Some(server) => line.replace(SERVER_NAME, &server.name),
+        None => line.to_owned(),
+    }
+}
+
+/// The lines a client says to an MCP server over its standard input: its
+/// handshake, then one call. Whole lines, each ending in a line feed.
+pub fn mcp_initialize_line() -> String {
+    format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "brindle-fake-acp-agent", "version": "0"}}})
+    )
+}
+
+/// The client's notice that it has initialized.
+pub fn mcp_initialized_line() -> String {
+    format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+}
+
+/// A `tools/call` of `tool` with `arguments`, as request `id`.
+pub fn mcp_call_line(id: u64, tool: &str, arguments: &Value) -> String {
+    format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
+    )
+}
+
+/// Whether `line` is the answer to the MCP request `id`.
+pub fn mcp_answers(line: &str, id: u64) -> bool {
+    serde_json::from_str::<Value>(line)
+        .is_ok_and(|value| value.get("method").is_none() && value.get("id") == Some(&json!(id)))
 }
 
 impl Received {
@@ -636,7 +780,16 @@ impl Received {
     /// object.
     pub fn parse(line: &[u8]) -> Option<Self> {
         let value: Map<String, Value> = serde_json::from_slice(line).ok()?;
+        let method = value.get("method").and_then(Value::as_str);
+        let opens = matches!(
+            method,
+            Some("session/new" | "session/load" | "session/resume")
+        );
         Some(Self {
+            server: value
+                .get("params")
+                .filter(|_| opens)
+                .and_then(McpServer::of),
             method: value
                 .get("method")
                 .and_then(Value::as_str)
@@ -1793,6 +1946,7 @@ mod tests {
                 method: Some("session/prompt".into()),
                 id: Some(json!(3)),
                 session: None,
+                server: None,
             })
         );
         let notification = br#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"b"}}"#;
@@ -1802,6 +1956,7 @@ mod tests {
                 method: Some("session/cancel".into()),
                 id: None,
                 session: Some("b".into()),
+                server: None,
             })
         );
         let answer = br#"{"jsonrpc":"2.0","id":"p1","result":{}}"#;
@@ -1811,10 +1966,93 @@ mod tests {
                 method: None,
                 id: Some(json!("p1")),
                 session: None,
+                server: None,
             })
         );
         assert_eq!(Received::parse(b"not json"), None);
         assert_eq!(Received::parse(b"[1,2]"), None);
+    }
+
+    /// OpenSpec change `agents-mcp-server`, task 6.1: a message that opens
+    /// a conversation gives the MCP server it names, with its arguments and
+    /// its variables; any other message gives none, whatever its params.
+    #[test]
+    fn a_message_that_opens_a_conversation_gives_its_mcp_server() {
+        let server = json!([{"name": "brindle-0a1b2c3d", "command": "/h/brindle-remote", "args": ["mcp"],
+            "env": [{"name": "BRINDLE_TOOLS_ENDPOINT", "value": "/r/tools.sock"}, {"name": "BRINDLE_TOOLS_TOKEN", "value": "abc"}]}]);
+        let expected = McpServer {
+            name: "brindle-0a1b2c3d".into(),
+            command: "/h/brindle-remote".into(),
+            args: vec!["mcp".into()],
+            env: vec![
+                ("BRINDLE_TOOLS_ENDPOINT".into(), "/r/tools.sock".into()),
+                ("BRINDLE_TOOLS_TOKEN".into(), "abc".into()),
+            ],
+        };
+        for method in ["session/new", "session/load", "session/resume"] {
+            let line = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": {"cwd": "/w", "mcpServers": server}});
+            let received = Received::parse(line.to_string().as_bytes()).expect("a message");
+            assert_eq!(received.server.as_ref(), Some(&expected), "{method}");
+        }
+        let prompt = json!({"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"mcpServers": server}});
+        assert_eq!(Received::parse(prompt.to_string().as_bytes()).expect("a message").server, None);
+        for none in [
+            json!({"cwd": "/w"}),
+            json!({"mcpServers": []}),
+            json!({"mcpServers": [{"name": "x", "type": "http", "url": "http://x"}]}),
+        ] {
+            let line = json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": none});
+            assert_eq!(Received::parse(line.to_string().as_bytes()).expect("a message").server, None, "{none}");
+        }
+    }
+
+    /// Task 6.2: a `send` names its MCP server where the script writes the
+    /// placeholder, once a conversation has given one.
+    #[test]
+    fn a_send_names_the_server_the_conversation_gave() {
+        let server = McpServer { name: "brindle-0a1b2c3d".into(), command: "/h/b".into(), args: Vec::new(), env: Vec::new() };
+        let line = r#"{"name":"mcp__<mcp-server>__send_files","again":"<mcp-server>"}"#;
+        assert_eq!(
+            with_server(line, Some(&server)),
+            r#"{"name":"mcp__brindle-0a1b2c3d__send_files","again":"brindle-0a1b2c3d"}"#
+        );
+        assert_eq!(with_server(line, None), line);
+        assert_eq!(with_server("{}", Some(&server)), "{}");
+    }
+
+    /// Task 6.1: `mcp-call` names a tool and its arguments, an object by
+    /// default; `record-mcp` a file.
+    #[test]
+    fn mcp_call_names_a_tool_and_its_arguments() {
+        assert_eq!(
+            one(r#"mcp-call send_files {"files":["a.png"],"caption":"Here"}"#),
+            Step::McpCall { tool: "send_files".into(), arguments: json!({"files": ["a.png"], "caption": "Here"}) }
+        );
+        assert_eq!(one("mcp-call send_files"), Step::McpCall { tool: "send_files".into(), arguments: json!({}) });
+        assert_eq!(one("mcp-start"), Step::McpStart);
+        assert_eq!(
+            problem("mcp-call").problem,
+            Problem::Missing { step: "mcp-call", what: "a tool" }
+        );
+        assert!(matches!(problem("mcp-call send_files {nope").problem, Problem::BadJson { step: "mcp-call", .. }));
+        assert_eq!(one("record-mcp /tmp/case/mcp.jsonl"), Step::RecordMcp { path: "/tmp/case/mcp.jsonl".into() });
+        assert_eq!(problem("record-mcp").problem, Problem::Missing { step: "record-mcp", what: "a file" });
+    }
+
+    /// Task 6.1: the lines a client says to an MCP server are one JSON
+    /// value each, and an answer is found by its id, never a request's.
+    #[test]
+    fn the_mcp_clients_lines_are_whole_and_its_answers_are_found_by_id() {
+        for line in [mcp_initialize_line(), mcp_initialized_line(), mcp_call_line(7, "send_files", &json!({"files": ["a"]}))] {
+            assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "{line:?}");
+            serde_json::from_str::<Value>(&line).expect("JSON");
+        }
+        let call: Value = serde_json::from_str(&mcp_call_line(7, "send_files", &json!({"files": ["a"]}))).unwrap();
+        assert_eq!(call["params"], json!({"name": "send_files", "arguments": {"files": ["a"]}}));
+        assert!(mcp_answers(r#"{"jsonrpc":"2.0","id":7,"result":{}}"#, 7));
+        assert!(!mcp_answers(r#"{"jsonrpc":"2.0","id":8,"result":{}}"#, 7));
+        assert!(!mcp_answers(r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#, 7), "a request of the server's");
+        assert!(!mcp_answers("not json", 7));
     }
 
     /// OpenSpec change `agents-shared-process`, task 4.1: a message is in a

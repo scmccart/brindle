@@ -420,6 +420,7 @@ fn detail_of(block: &Block) -> &[ShownPart] {
         | BlockBody::Compaction { .. }
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
+        | BlockBody::Sent { .. }
         | BlockBody::Steps { .. } => &[],
     }
 }
@@ -475,6 +476,7 @@ impl AgentView {
             | BlockBody::Compaction { .. }
             | BlockBody::Relayed { .. }
             | BlockBody::Commentary { .. }
+            | BlockBody::Sent { .. }
             | BlockBody::Steps { .. } => BlockLights::default(),
         }
     }
@@ -543,6 +545,7 @@ impl AgentView {
                 | BlockBody::Failure { .. }
                 | BlockBody::Compaction { .. }
                 | BlockBody::Relayed { .. }
+                | BlockBody::Sent { .. }
                 | BlockBody::Steps { .. }
                 | BlockBody::Commentary { .. } => {}
             }

@@ -1215,7 +1215,7 @@ fn brindle_ui_does_no_io_of_its_own() {
 /// process R6: the protocols' message modules are codecs and nothing else.
 #[test]
 fn the_wire_modules_do_no_io() {
-    let files: Vec<PathBuf> = ["client", "holder", "wire", "version", "relay", "fuzz"]
+    let files: Vec<PathBuf> = ["client", "holder", "wire", "version", "relay", "tools", "fuzz"]
         .iter()
         .map(|module| PathBuf::from(format!("remote-protocol/src/{module}.rs")))
         .collect();
@@ -1510,6 +1510,7 @@ const PURE_MODULES: &[&str] = &[
     "transcript/src/cut.rs",
     "transcript/src/form.rs",
     "transcript/src/list_pages.rs",
+    "transcript/src/sent.rs",
     "src/notify/kitty.rs",
     "src/grid_size.rs",
     "src/tab_note.rs",
@@ -1564,6 +1565,7 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/model/login.rs",
     "src/agent/model/recovery.rs",
     "src/agent/model/sheet.rs",
+    "src/agent/model/sent.rs",
     "src/agent/model/choosing.rs",
     "src/agent/model/paging.rs",
     "src/agent/model/attention.rs",
@@ -1627,6 +1629,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/server/platform/pipe_state.rs",
     "remote-agent/src/server/platform/wait.rs",
     "remote-agent/src/server/platform/piped.rs",
+    "remote-agent/src/server/platform/follow.rs",
     "remote-agent/src/conpty/choice.rs",
     "remote-agent/src/conpty/hosts.rs",
     "remote-agent/src/pty/program.rs",
@@ -1637,13 +1640,18 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/server/core/ignore.rs",
     "remote-agent/src/server/core/dirs.rs",
     "remote-agent/src/server/core/git.rs",
+    "remote-agent/src/server/core/sent.rs",
+    "remote-agent/src/server/core/tools.rs",
+    "remote-agent/src/server/core/looks.rs",
     "remote-agent/src/server/holder/policy.rs",
     "remote-agent/src/server/login_env.rs",
+    "remote-agent/src/server/mcp/protocol.rs",
     "remote-agent/src/acp/envelope.rs",
     "remote-agent/src/acp/forms.rs",
     "remote-agent/src/acp/dialect.rs",
     "remote-agent/src/acp/v1/decode.rs",
     "remote-agent/src/acp/v1/encode.rs",
+    "remote-agent/src/acp/v1/mcp.rs",
     "remote-agent/src/acp/diff.rs",
     "remote-agent/src/acp/patch.rs",
     "remote-agent/src/acp/air.rs",
@@ -1692,6 +1700,9 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/reduce/send_now.rs",
     "remote-agent/src/acp/reduce/asks.rs",
     "remote-agent/src/acp/reduce/children.rs",
+    "remote-agent/src/acp/reduce/tools_server.rs",
+    "remote-agent/src/acp/reduce/own_calls.rs",
+    "remote-agent/src/acp/reduce/sent.rs",
     "remote-agent/src/acp/checkpoint/mod.rs",
     "remote-agent/src/acp/checkpoint/format.rs",
     "remote-agent/src/acp/checkpoint/state.rs",

@@ -30,10 +30,13 @@ fn hello_script(received: &Path) -> String {
 }
 
 /// An agent profile `Fake` running the fake agent on `script`, as TOML to
-/// add to the test config.
+/// add to the test config. Brindle's tools are off (`brindle_tools`): on,
+/// a fake agent that never starts the server gets a hidden notice, which
+/// counts in the dump and takes an entry number. `agent-send-files` turns
+/// them on.
 fn fake_profile(ctx: &Ctx, script: &Path) -> String {
     format!(
-        "\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\n",
+        "\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\nbrindle_tools = false\n",
         ctx.fake_agent.display(),
         script.display()
     )

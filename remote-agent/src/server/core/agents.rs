@@ -64,7 +64,7 @@
 //!   connection's, memory only, and ends at its detach or the session's next
 //!   replay. A thread's fetch reads its own log.
 //! - **Adopting:** the holder's checkpoint is kept until its tail comes;
-//!   then [`checkpoint::adopt`] rebuilds the session and the tail is fed
+//!   then [`checkpoint::adopt_with`] rebuilds the session and the tail is fed
 //!   as stdout. A session that exited while no core ran gets its exit once
 //!   its stderr tail follows the tail.
 //! - **Ending** (change `agents-session-recovery`, decisions 5 and 6): an
@@ -125,6 +125,7 @@ use std::time::Instant;
 use brindle_remote_protocol::client::{self, AgentActivity, AgentInfo, Exit, JsonObject, ToClient};
 use brindle_remote_protocol::holder as h1;
 use brindle_remote_protocol::serde_json;
+use brindle_remote_protocol::tools::ToolToken;
 use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_term_core::directory::normal_dir;
 use brindle_transcript::{
@@ -136,6 +137,7 @@ use super::clients::error;
 use super::git;
 use super::policy::{self, AgentCheckpoint, CheckpointForm, FetchView, Stored};
 use super::sessions::{Life, PendingReplay, Restart, RestartStage, SpawnRequest, command_line};
+use super::tools::{self, Begin, Calls};
 use super::{Core, log};
 use crate::acp::checkpoint;
 use crate::acp::quota::QuotaMark;
@@ -245,6 +247,10 @@ pub(super) struct Agent {
     /// when no snapshot came since. Memory only: a turn adopted by a new
     /// core counts as begun at its end.
     turn_began: Option<QuotaMark>,
+    /// When its calls of Brindle's own tool were taken (OpenSpec change
+    /// `agents-mcp-server`, decision 11), whichever start they were of.
+    /// Memory only: a new core counts from none.
+    tool_calls: Calls,
 }
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
@@ -386,6 +392,17 @@ impl Agent {
             released: false,
             start: None,
             turn_began: None,
+            tool_calls: Calls::default(),
+        }
+    }
+
+    /// Whether call `call` of the start `token` names is looked at at `now`,
+    /// `running` being those that are ([`tools::begin`]). None while it is
+    /// adopted.
+    pub(super) fn begin_call(&mut self, token: &ToolToken, call: u64, running: &[u64], now: Instant) -> Option<Begin> {
+        match &self.acp {
+            Acp::Adopting { .. } => None,
+            Acp::Running(acp) => Some(tools::begin(acp.tools(), token, call, running, &mut self.tool_calls, now)),
         }
     }
 
@@ -471,6 +488,21 @@ impl Agent {
     pub(super) fn set_billing(&mut self, billing: client::BillingSetting) {
         if let Some(acp) = self.running() {
             acp.set_billing(billing);
+        }
+    }
+
+    /// This agent given Brindle's own MCP server, or not, as its profile
+    /// says (`SPAWN_AGENT`'s `tools`; OpenSpec change `agents-mcp-server`,
+    /// decision 7).
+    pub(super) fn with_tools(mut self, tools: bool) -> Self {
+        self.set_tools(tools);
+        self
+    }
+
+    /// Sets what [`Agent::with_tools`] sets, as a restart says.
+    pub(super) fn set_tools(&mut self, tools: bool) {
+        if let Some(acp) = self.running() {
+            acp.set_tools(tools);
         }
     }
 
@@ -736,7 +768,10 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
         | Input::Spent(_)
         | Input::Tick
         | Input::Files { .. }
-        | Input::Quota(_) => return false,
+        | Input::Quota(_)
+        | Input::ToolSeen { .. }
+        | Input::ToolSent(_)
+        | Input::ToolLooked { .. } => return false,
     };
     fault::holds(bytes, marker)
 }
@@ -1268,15 +1303,19 @@ impl<L: EventLoop> Core<L> {
         };
         let session_cwd = session.meta.cwd.clone();
         if let Some(agent) = session.agent() {
-            let (cwd, billing) = match &agent.acp {
-                Acp::Running(acp) => (acp.transcript().conversation().map(|c| c.cwd.clone()), acp.billing()),
-                Acp::Adopting { .. } => (None, client::BillingSetting::Auto),
+            let (cwd, billing, tools) = match &agent.acp {
+                Acp::Running(acp) => (
+                    acp.transcript().conversation().map(|c| c.cwd.clone()),
+                    acp.billing(),
+                    acp.tools().is_on(),
+                ),
+                Acp::Adopting { .. } => (None, client::BillingSetting::Auto, false),
             };
             agent.clear_restart = cwd
                 .or(session_cwd)
                 .filter(|_| !clear.command.is_empty())
                 .map(|cwd| LoginRestart {
-                    restart: clear.restart(billing),
+                    restart: clear.restart(billing, tools),
                     cwd,
                 });
         }
@@ -1560,6 +1599,18 @@ impl<L: EventLoop> Core<L> {
         }
         acp.others = others;
         acp.quota_offered = quota_offered;
+        // What a start this step writes names (`agents-mcp-server`, decision
+        // 4), its token used once. Giving it looks at the disk, so only a
+        // step that may write one has it, and it is kept while the next
+        // still may (a clear waiting for its turn's end): one look a start,
+        // however much the agent says.
+        if acp.tools().is_on() && acp.may_start(&input) {
+            if acp.tool_supply.is_none() {
+                acp.tool_supply = self.offer.supply(now);
+            }
+        } else {
+            acp.tool_supply = None;
+        }
         let logging_in = acp.logging_in();
         // A step that only carries the total the ledger already has is never
         // recounted: its events would give the ledger that session's title,
@@ -1658,6 +1709,11 @@ impl<L: EventLoop> Core<L> {
             managed,
             turn_began,
             turn_ended,
+            // The answer to a call of Brindle's own tool
+            // (`agents-mcp-server`, decision 5).
+            tool,
+            // The files of replayed calls of it (decision 9).
+            look,
         } = output;
         // What the agent reported for the usage ledger (`agents-usage-ledger`).
         self.fold_usage(id, usage);
@@ -1743,6 +1799,13 @@ impl<L: EventLoop> Core<L> {
         if policy::agent_checkpoint_due(at, since) {
             self.checkpoint_agent(id, at);
         }
+        // With where the checkpoint that has it ends, which its connection
+        // waits for (`tool_conns.rs`).
+        if let Some(answer) = tool {
+            let holder = self.sessions.get(&id).map(|session| session.holder);
+            let stored = holder.and_then(|holder| Some((holder, self.holder_queue_end(holder)?)));
+            self.tool_told = Some((answer, stored));
+        }
         // Nothing reaches an agent being hung up, or gone. A line longer
         // than a frame (a prompt with its images) goes in pieces, to the
         // member's process (`agents-shared-process`).
@@ -1807,6 +1870,9 @@ impl<L: EventLoop> Core<L> {
         // worker; what it finds is stepped when it returns.
         if let Some(request) = read {
             self.request_read(id, request);
+        }
+        if !look.is_empty() {
+            self.look_at_entries(id, look, Instant::now());
         }
         reply
     }
@@ -2054,7 +2120,7 @@ impl<L: EventLoop> Core<L> {
     }
 
     /// An adopted agent session's tail came after its checkpoint: the
-    /// session is rebuilt ([`checkpoint::adopt`], under `catch_unwind`),
+    /// session is rebuilt ([`checkpoint::adopt_with`], under `catch_unwind`),
     /// what that did is applied, and the tail is fed as stdout.
     pub(super) fn agent_adopted(&mut self, id: SessionId, truncated: bool, tail: &[u8]) {
         let now = Instant::now();
@@ -2069,7 +2135,7 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         let adopted = panic::catch_unwind(AssertUnwindSafe(|| {
-            checkpoint::adopt(stored, truncated, &cwd, VERSION, platform::DIRECTORY_STYLE, now)
+            checkpoint::adopt_with(stored, truncated, &cwd, VERSION, platform::DIRECTORY_STYLE, now, || self.offer.supply(now))
         }));
         let (acp, stepped) = match adopted {
             Ok(adopted) => {
@@ -2115,6 +2181,9 @@ impl<L: EventLoop> Core<L> {
             Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events, Answers::Write),
             Stepped::Faulted(output) => self.agent_faulted(id, output, Answers::Write),
         };
+        // The files its log shows as still to be looked at
+        // (`agents-mcp-server`, decision 9).
+        self.look_again(id, now);
         // A member's record holds no output: its process's tail is fed once
         // the holder's records are all in (`agents-shared-process`,
         // decision 14), and one stored before its agent was greeted joins
@@ -2143,7 +2212,7 @@ impl<L: EventLoop> Core<L> {
     /// its new agent there under its own id, with its meta (the new command
     /// in it) in the `SPAWN_PIPES`. Its state is stored right after, so a
     /// core that adopts the agent before its `SPAWNED` continues the
-    /// conversation ([`checkpoint::adopt`](crate::acp::checkpoint::adopt)).
+    /// conversation ([`checkpoint::adopt_with`](crate::acp::checkpoint::adopt_with)).
     /// Nothing for a session that isn't a waiting restart.
     pub(super) fn send_restart(&mut self, holder: Token, id: SessionId) {
         let Some(session) = self.sessions.get_mut(&id) else {
@@ -2195,6 +2264,7 @@ impl<L: EventLoop> Core<L> {
         let offer = restart.restart.terminals.then(|| restart.restart.env.clone());
         let suggestions = restart.restart.suggestions;
         let billing = restart.restart.billing;
+        let tools = restart.restart.tools;
         // Its own files are read from where its new environment says
         // (`agents-usage-codex`, decision 7).
         let env = restart.restart.env.clone();
@@ -2208,6 +2278,7 @@ impl<L: EventLoop> Core<L> {
             agent.offer_terminals(offer.as_ref());
             agent.set_suggestions(suggestions);
             agent.set_billing(billing);
+            agent.set_tools(tools);
         }
     }
 

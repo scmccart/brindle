@@ -70,6 +70,7 @@ mod quota;
 mod recovery;
 mod request_places;
 mod selection;
+pub mod sent;
 mod sheet;
 mod startup;
 mod suggestion;
@@ -96,7 +97,7 @@ pub use asks::AskRow;
 pub use request_places::{Placed, RequestButton, RequestKey, RequestPlaces, Viewed};
 pub use goal::{goal_actions, goal_line, goal_on};
 pub use list::blocks::{
-    Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, UserShown, line_summary,
+    ALLOWED_BY_BRINDLE, Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, UserShown, line_summary,
     message_size_words, more_lines_words,
 };
 pub use list::steps::SummaryTone;
@@ -216,7 +217,7 @@ impl RenderStats {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => {}
         }
     }
@@ -334,6 +335,9 @@ pub struct ChatModel {
     /// The zone's directory's git state, and when it asks for it (OpenSpec
     /// change `agents-git-status`, decision 5).
     git: GitWatch,
+    /// What showing sent files in their folders found wrong (OpenSpec
+    /// change `agents-mcp-server`, decision 14).
+    sent_notes: sent::SentNotes,
 }
 
 /// How the agent's own turn ended (OpenSpec change
@@ -402,6 +406,7 @@ impl ChatModel {
             chosen: options::Chosen::default(),
             conversation_values: options::ConversationValues::default(),
             git: GitWatch::default(),
+            sent_notes: sent::SentNotes::default(),
         }
     }
 

@@ -168,8 +168,9 @@ debug_without_env_values!(AgentSpawnRequest {
     suggestions,
     alone,
     billing,
+    tools,
 });
-debug_without_env_values!(AgentRestartRequest { command, args, terminals, suggestions, alone, billing });
+debug_without_env_values!(AgentRestartRequest { command, args, terminals, suggestions, alone, billing, tools });
 
 /// An agent session's start, as `SPAWN_AGENT` sends it.
 #[derive(Clone, PartialEq, Eq)]
@@ -221,6 +222,10 @@ pub struct AgentSpawnRequest {
     /// `billing`, the profile's `billing`; OpenSpec change
     /// `agents-billing-plan`, decision 2).
     pub billing: ProfileBilling,
+    /// Whether the agent is given Brindle's MCP server (`SPAWN_AGENT`'s
+    /// `tools`, the profile's `brindle_tools`; OpenSpec change
+    /// `agents-mcp-server`, decision 15).
+    pub tools: bool,
 }
 
 /// Codex's own switch for its predicted prompt (codex-acp's AIR doc,
@@ -305,6 +310,7 @@ impl AgentSpawnRequest {
             suggestions: self.suggestions,
             alone: self.alone,
             billing: self.billing,
+            tools: self.tools,
         }
     }
 }
@@ -327,6 +333,9 @@ pub struct AgentRestartRequest {
     /// `AGENT_RESTART`'s `billing`: the profile's `billing` (OpenSpec
     /// change `agents-billing-plan`, decision 2).
     pub billing: ProfileBilling,
+    /// `AGENT_RESTART`'s `tools`: the profile's `brindle_tools` (OpenSpec
+    /// change `agents-mcp-server`, decision 15).
+    pub tools: bool,
 }
 
 /// One page of listed conversations delivered past [`crate::server::SessionSink`],
@@ -446,6 +455,7 @@ mod tests {
             suggestions: Suggestions::On,
             alone: false,
             billing: ProfileBilling::Auto,
+            tools: true,
         };
         let printed = format!("{spawn:?} {:?}", spawn.clone().restart());
         assert!(printed.contains("OPENAI_API_KEY"), "{printed}");
@@ -470,6 +480,7 @@ mod tests {
             suggestions: Suggestions::On,
             alone: false,
             billing: ProfileBilling::Subscription,
+            tools: true,
         };
         let keeping = Keeping { dir: Some("/att".into()), keep_days: Some(7) };
         assert_eq!(base.clone().keeping(keeping.clone()).keeping, keeping);
@@ -525,6 +536,7 @@ mod tests {
                 suggestions: Suggestions::On,
                 alone: false,
                 billing: ProfileBilling::Subscription,
+                tools: true,
             }
         );
     }

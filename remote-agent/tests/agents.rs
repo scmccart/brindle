@@ -279,7 +279,7 @@ fn says(log: &Transcript) -> Vec<String> {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect()
@@ -367,6 +367,7 @@ fn shape(event: &Event) -> String {
             Entry::Notice { text, .. } => format!("notice {text}"),
             Entry::Failure(failure) => format!("failure {}", failure.title),
             Entry::Compaction { compaction, .. } => format!("compaction {compaction}"),
+            Entry::Sent { files, .. } => format!("sent {}", files.len()),
         },
         Event::Appended { text, .. } => format!("appended {text}"),
         Event::Cited { citation, .. } => format!("cited {}", citation.uri),
@@ -395,6 +396,7 @@ fn shape(event: &Event) -> String {
         Event::Asked(ask) => format!("asked {} {}", ask.thread, ask.entry),
         Event::AskSettled { thread, entry } => format!("ask settled {thread} {entry}"),
         Event::Cut { id, entry } => format!("cut {id} {}", entry.kind()),
+        Event::SentLooked { id, files } => format!("sent looked {id} {}", files.len()),
         Event::Window { from, earlier } => format!("window {from} {earlier}"),
         Event::Commands { commands, .. } => format!(
             "commands {}",
@@ -639,6 +641,7 @@ fn kind(event: &Event) -> &'static str {
         Event::Asked(_) => "asked",
         Event::AskSettled { .. } => "ask_settled",
         Event::Cut { .. } => "cut",
+        Event::SentLooked { .. } => "sent_looked",
         Event::Task { .. } => "task",
         Event::TaskRemoved { .. } => "task_removed",
         Event::Goal { .. } => "goal",

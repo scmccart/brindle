@@ -1,0 +1,10 @@
+c>a	{"method":"initialize"}
+a>c	{"answer":"initialize","session":null,"ms":1821,"result":{"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.119.2"},"loadSession":true,"mcpCapabilities":{"http":true,"sse":true,"acp":true},"sessionCapabilities":["additionalDirectories","close","delete","fork","list","options","resume","status","subagents","systemPrompt","title"]}}
+c>a	{"method":"session/new","session":null,"server":"t1"}
+mcp	{"event":"start","server":"t1","console":false}
+mcp	{"event":"method","server":"t1","method":"server/discover"}
+mcp	{"event":"method","server":"t1","method":"initialize","version":"2025-11-25","client":"claude-code","clientVersion":"2.1.355"}
+mcp	{"event":"method","server":"t1","method":"notifications/initialized"}
+mcp	{"event":"method","server":"t1","method":"tools/list"}
+a>c	{"answer":"session/new","session":null,"ms":1434,"made":"s1"}
+mcp	{"event":"end","server":"t1"}

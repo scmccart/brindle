@@ -703,7 +703,8 @@ impl Session {
                     .offering(spawn.terminals.then_some(&spawn.env))
                     .reading(&spawn.env)
                     .suggesting(spawn.suggestions)
-                    .billed(spawn.billing),
+                    .billed(spawn.billing)
+                    .with_tools(spawn.tools),
                 )),
                 0,
                 0,
@@ -935,6 +936,7 @@ impl<L: EventLoop> Core<L> {
                         suggestions: spawn.suggestions,
                         alone: spawn.alone,
                         billing: spawn.billing,
+                        tools: spawn.tools,
                     };
                     agent.start = Some(LoginRestart { restart, cwd: cwd.clone() });
                 }
@@ -2423,6 +2425,7 @@ mod tests {
                     suggestions: Default::default(),
                     alone: false,
                     billing: Default::default(),
+                    tools: false,
                 },
                 cwd: "/w".into(),
             },

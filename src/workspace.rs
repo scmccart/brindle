@@ -38,6 +38,7 @@ use crate::actions::*;
 use crate::agent::conversations::ZoneAt;
 use crate::agent::commands::OptionPick;
 use crate::agent::model::Offer;
+use crate::agent::model::sent::SentAt;
 use crate::agent::{Agent, AttachRefused, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
@@ -506,6 +507,10 @@ enum PaletteKind {
     /// (`agent_stop_task`, OpenSpec change `agents-air-background-work`),
     /// their ids by row.
     AgentStopTask { from: ZoneAt, ids: Vec<String> },
+    /// The files agent zone `from` was sent that can be shown in their
+    /// folder (`agent_show_sent_file`, OpenSpec change
+    /// `agents-mcp-server`), by row.
+    AgentSent { from: ZoneAt, files: Vec<SentAt> },
     /// Where a fork from `from` opens (decision 5): its conversation, in
     /// `cwd`, of `profile` on `host`; the rows are [`Place::ALL`].
     ForkPlace(Box<points::ForkPlace>),
@@ -521,9 +526,11 @@ impl PaletteKind {
             Self::NewTab { .. } => PaletteRole::NewTab,
             Self::Commands { .. } => PaletteRole::Commands,
             Self::Prompt | Self::RenameConversation(_) => PaletteRole::Prompt,
-            Self::AgentRewind { .. } | Self::AgentFork { .. } | Self::ForkPlace(_) | Self::AgentStopTask { .. } => {
-                PaletteRole::AgentPoints
-            }
+            Self::AgentRewind { .. }
+            | Self::AgentFork { .. }
+            | Self::ForkPlace(_)
+            | Self::AgentStopTask { .. }
+            | Self::AgentSent { .. } => PaletteRole::AgentPoints,
             Self::Sessions { .. } => PaletteRole::Sessions,
             Self::SplitProfile { .. } => PaletteRole::SplitProfile,
             Self::Conversations(_) | Self::ConversationsProfile { .. } => PaletteRole::Conversations,
@@ -2500,6 +2507,7 @@ impl Workspace {
             ConversationAsk::StopTaskPalette { zone } => {
                 self.open_stop_task_palette(ZoneAt { tab, zone: *zone }, window, cx)
             }
+            ConversationAsk::SentPalette { zone } => self.open_sent_palette(ZoneAt { tab, zone: *zone }, window, cx),
             ConversationAsk::ForkPalette { zone } => self.open_fork_palette(ZoneAt { tab, zone: *zone }, window, cx),
             ConversationAsk::Forked { zone, conversation, cwd } => {
                 self.ask_fork_place(ZoneAt { tab, zone: *zone }, conversation.clone(), cwd.clone(), window, cx);
@@ -2723,6 +2731,9 @@ impl Workspace {
             .and_then(|t| t.zones()?.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .map(|view| view.read(cx).agent().read(cx).model().background_actions())
             .unwrap_or_default();
+        // Show Sent File in Folder…, while there is one that leads there
+        // (OpenSpec change `agents-mcp-server`, decision 14).
+        let agent_sent_file = self.active_agent(cx).is_some_and(|agent| !agent.read(cx).sent_choices().is_empty());
         // Restart Agent and Continue, while the zone's stopped agent can
         // continue its conversation (OpenSpec change
         // `agents-resume-asks-directory`, decision 6).
@@ -2736,6 +2747,7 @@ impl Workspace {
             agent_pause_goal: background.pause_goal,
             agent_resume_goal: background.resume_goal,
             agent_clear_goal: background.clear_goal,
+            agent_sent_file,
             agent_options,
             agent_modes,
             agent_forget_options,
@@ -2866,7 +2878,8 @@ impl Workspace {
             PaletteKind::AgentRewind { .. }
             | PaletteKind::AgentFork { .. }
             | PaletteKind::ForkPlace(_)
-            | PaletteKind::AgentStopTask { .. } => {
+            | PaletteKind::AgentStopTask { .. }
+            | PaletteKind::AgentSent { .. } => {
                 self.points_confirmed(ix, window, cx);
             }
             // A prompt has no rows to confirm.
@@ -3044,6 +3057,7 @@ impl Workspace {
                     | PaletteKind::AgentRewind { .. }
                     | PaletteKind::AgentFork { .. }
                     | PaletteKind::AgentStopTask { .. }
+                    | PaletteKind::AgentSent { .. }
                     | PaletteKind::ForkPlace(_)
                     | PaletteKind::RenameConversation(_),
                 ..

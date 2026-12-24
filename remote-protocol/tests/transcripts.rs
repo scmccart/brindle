@@ -32,6 +32,7 @@ use brindle_remote_protocol::Frame;
 use brindle_remote_protocol::client::{self, KillTarget, Policy, VersionRange};
 use brindle_remote_protocol::holder::{self, Previous};
 use brindle_remote_protocol::relay;
+use brindle_remote_protocol::tools;
 use serde_json::json;
 
 /// Declares an enum's forms: a function naming the form of a value, from a
@@ -470,6 +471,27 @@ const ALONE_FORMS: &[&str] = &[
     "client::AgentRestart.alone=false",
 ];
 
+/// Whether a `SPAWN_AGENT` or an `AGENT_RESTART` asks for Brindle's MCP
+/// server (`agents-mcp-server`, decision 15).
+fn spawn_tools_form(spawn: &client::SpawnAgent) -> &'static str {
+    match spawn.tools {
+        true => "client::SpawnAgent.tools=true",
+        false => "client::SpawnAgent.tools=false",
+    }
+}
+fn restart_tools_form(restart: &client::AgentRestart) -> &'static str {
+    match restart.tools {
+        true => "client::AgentRestart.tools=true",
+        false => "client::AgentRestart.tools=false",
+    }
+}
+const TOOLS_FORMS: &[&str] = &[
+    "client::SpawnAgent.tools=true",
+    "client::SpawnAgent.tools=false",
+    "client::AgentRestart.tools=true",
+    "client::AgentRestart.tools=false",
+];
+
 /// Whether a directory completion says a bound stopped its read.
 fn dirs_partial_form(completion: &client::DirCompletion) -> &'static str {
     match completion.partial {
@@ -504,6 +526,10 @@ const PERMISSION_OPTION_FORMS: &[&str] = &[
 ];
 forms!(relay_form, RELAY_FORMS, relay::RelayMessage, "relay::RelayMessage::":
     Host, Heartbeat, Error);
+forms!(tool_to_core_form, TOOL_TO_CORE_FORMS, tools::ToolToCore, "tools::ToolToCore::": Hello, Send);
+forms!(core_to_tool_form, CORE_TO_TOOL_FORMS, tools::CoreToTool, "tools::CoreToTool::": Welcome, Sent, Error);
+forms!(file_answer_form, FILE_ANSWER_FORMS, tools::FileAnswer, "tools::FileAnswer::":
+    Shown, NotFound, Network, TooSlow, Hidden);
 forms!(policy_form, POLICY_FORMS, Policy, "client::Policy::": Kill, Detach);
 forms!(kill_target_form, KILL_TARGET_FORMS, KillTarget, "client::KillTarget::": Session, All);
 forms!(previous_form, PREVIOUS_FORMS, Previous, "holder::Previous::": None, Handover, Crash);
@@ -611,6 +637,10 @@ fn expected_forms() -> Vec<&'static str> {
         BACKGROUND_FORMS,
         GOAL_ACTION_FORMS,
         LIST_PAGE_FORMS,
+        TOOLS_FORMS,
+        TOOL_TO_CORE_FORMS,
+        CORE_TO_TOOL_FORMS,
+        FILE_ANSWER_FORMS,
     ]
     .concat()
 }
@@ -624,15 +654,19 @@ enum Step {
     Holder(holder::ToCore),
     /// A frame of the relay's own, from `brindle-remote relay`.
     Relay(relay::RelayMessage),
+    /// A frame of Brindle's MCP server, from `brindle-remote mcp`.
+    Tool(tools::ToolToCore),
+    CoreToTool(tools::CoreToTool),
 }
 
 impl Step {
     fn sender(&self) -> &'static str {
         match self {
             Self::Client(_) => "client",
-            Self::CoreToClient(_) | Self::CoreToHolder(_) => "core",
+            Self::CoreToClient(_) | Self::CoreToHolder(_) | Self::CoreToTool(_) => "core",
             Self::Holder(_) => "holder",
             Self::Relay(_) => "relay",
+            Self::Tool(_) => "tool",
         }
     }
 
@@ -643,6 +677,8 @@ impl Step {
             Self::CoreToHolder(m) => m.encode(),
             Self::Holder(m) => m.encode(),
             Self::Relay(m) => m.encode(),
+            Self::Tool(m) => m.encode(),
+            Self::CoreToTool(m) => m.encode(),
         }
         .unwrap()
     }
@@ -654,6 +690,8 @@ impl Step {
             Self::CoreToHolder(m) => format!("{m:?}"),
             Self::Holder(m) => format!("{m:?}"),
             Self::Relay(m) => format!("Relay{m:?}"),
+            Self::Tool(m) => format!("Tool{m:?}"),
+            Self::CoreToTool(m) => format!("Tool{m:?}"),
         };
         debug.split('(').next().unwrap().to_string()
     }
@@ -693,6 +731,7 @@ impl Step {
                     forms.push(cwd_required_form(spawn));
                     forms.push(suggestions_form(&spawn.suggestions));
                     forms.push(spawn_alone_form(spawn));
+                    forms.push(spawn_tools_form(spawn));
                     forms.push(billing_form(&spawn.billing));
                 }
                 if let client::ToCore::AgentChoose(choose) = message {
@@ -701,6 +740,7 @@ impl Step {
                 if let client::ToCore::AgentRestart(restart) = message {
                     forms.push(suggestions_form(&restart.suggestions));
                     forms.push(restart_alone_form(restart));
+                    forms.push(restart_tools_form(restart));
                     forms.push(billing_form(&restart.billing));
                 }
                 if let client::ToCore::AgentReply(reply) = message {
@@ -846,6 +886,14 @@ impl Step {
                 }
                 forms
             }
+            Self::Tool(message) => vec![tool_to_core_form(message)],
+            Self::CoreToTool(message) => {
+                let mut forms = vec![core_to_tool_form(message)];
+                if let tools::CoreToTool::Sent(sent) = message {
+                    forms.extend(sent.files().iter().map(file_answer_form));
+                }
+                forms
+            }
         }
     }
 }
@@ -864,6 +912,8 @@ enum Protocol {
     /// The link to a `brindle-remote relay`: the client protocol and the
     /// relay's own frames.
     Relay,
+    /// The tool protocol, on the socket clients use.
+    Tool,
     Holder,
 }
 
@@ -877,6 +927,8 @@ impl Protocol {
                 Step::CoreToClient(client::ToClient::decode(frame)?)
             }
             (Self::Relay, "relay") => Step::Relay(relay::RelayMessage::decode(frame)?),
+            (Self::Tool, "tool") => Step::Tool(tools::ToolToCore::decode(frame)?),
+            (Self::Tool, "core") => Step::CoreToTool(tools::CoreToTool::decode(frame)?),
             (Self::Holder, "core") => Step::CoreToHolder(holder::ToHolder::decode(frame)?),
             (Self::Holder, "holder") => Step::Holder(holder::ToCore::decode(frame)?),
             _ => panic!("unknown sender {sender:?}"),
@@ -890,6 +942,7 @@ impl Protocol {
             Self::Client3 => "protocol 3 (client <-> core)",
             Self::Client4 => "protocol 4 (client <-> core)",
             Self::Relay => "relay link (Brindle <-> brindle-remote relay)",
+            Self::Tool => "tool protocol 1 (brindle-remote mcp <-> core)",
             Self::Holder => "H1 (core <-> holder)",
         }
     }
@@ -2166,7 +2219,126 @@ fn transcripts() -> Vec<Transcript> {
     .chain(manage_transcripts())
     .chain(background_transcripts())
     .chain(shared_process_transcripts())
+    .chain(tool_transcripts())
     .collect()
+}
+
+/// Added by `agents-mcp-server` (its design decisions 5 and 15): the tool
+/// protocol of Brindle's MCP server, and within protocol 4 `tools` on
+/// `SPAWN_AGENT` and `AGENT_RESTART`.
+fn tool_transcripts() -> Vec<Transcript> {
+    let token = |digit: char| tools::ToolToken::parse(&digit.to_string().repeat(32)).expect("a token");
+    let hello = |token: tools::ToolToken| {
+        Step::Tool(tools::ToolToCore::Hello(tools::ToolHello { min: 1, max: 1, token, build: "d3f2".into() }))
+    };
+    let welcome = || Step::CoreToTool(tools::CoreToTool::Welcome(tools::ToolWelcome { version: 1 }));
+    let send = |call: u64, files: &[&str], caption: Option<&str>| {
+        let files = files.iter().map(|path| (*path).to_owned()).collect();
+        let send = tools::ToolSend::new(call, files, caption.map(str::to_owned)).expect("a send");
+        Step::Tool(tools::ToolToCore::Send(send))
+    };
+    let sent = |files: &[tools::FileAnswer]| {
+        Step::CoreToTool(tools::CoreToTool::Sent(tools::ToolSent::new(files.to_vec()).expect("an answer")))
+    };
+    let refused = |message: &str| Step::CoreToTool(tools::CoreToTool::error(message));
+    vec![
+        Transcript {
+            name: "tools-send",
+            protocol: Protocol::Tool,
+            about: "Connections of one MCP server, one after another: it says it is there; it sends two files with a caption; then four of which three can't be shown, and that call again after its answer was lost.",
+            steps: vec![
+                hello(token('a')),
+                welcome(),
+                hello(token('a')),
+                welcome(),
+                send(81_985_529_216_486_895, &["/home/u/out/a.png", "~/out/b \"2\".png"], Some("Before and after")),
+                sent(&[tools::FileAnswer::Shown, tools::FileAnswer::Shown]),
+                hello(token('a')),
+                welcome(),
+                send(7, &["chart.png", "gone.png", "\\\\host\\share\\a.png", "/slow/a.png"], None),
+                hello(token('a')),
+                welcome(),
+                send(7, &["chart.png", "gone.png", "\\\\host\\share\\a.png", "/slow/a.png"], None),
+                sent(&[
+                    tools::FileAnswer::Shown,
+                    tools::FileAnswer::NotFound,
+                    tools::FileAnswer::Network,
+                    tools::FileAnswer::TooSlow,
+                ]),
+            ],
+        },
+        Transcript {
+            name: "tools-send-hidden",
+            protocol: Protocol::Tool,
+            about: "A call for one file whose name holds a zero-width space: the answer says so, and not whether the file is there.",
+            steps: vec![
+                hello(token('a')),
+                welcome(),
+                send(9, &["/p/a\u{200b}.png"], None),
+                sent(&[tools::FileAnswer::Hidden]),
+            ],
+        },
+        Transcript {
+            name: "tools-refused",
+            protocol: Protocol::Tool,
+            about: "Refusals: a token that names no current conversation, a hello offering no version the core speaks, a call past the rate, and a message that doesn't read.",
+            steps: vec![
+                hello(token('b')),
+                refused("Brindle no longer has this conversation"),
+                Step::Tool(tools::ToolToCore::Hello(tools::ToolHello {
+                    min: 2,
+                    max: 3,
+                    token: token('a'),
+                    build: "ffff".into(),
+                })),
+                refused("no common protocol version: offered 2–3, supported 1"),
+                hello(token('a')),
+                welcome(),
+                send(8, &["/home/u/out/a.png"], None),
+                refused("too many files were sent in the last 10 minutes; try again later"),
+                refused("bad TOOL_SEND"),
+            ],
+        },
+        Transcript {
+            name: "client-agent-tools",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 SPAWN_AGENT and AGENT_RESTART with tools: a session whose agent is given Brindle's MCP server sends a file, and is continued with the server once its agent has exited.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    cwd: Some("/home/u/src".into()),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    tools: true,
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume"), ready()]),
+                transcript(
+                    1,
+                    vec![json!({"event": "added", "id": 1, "entry": {"type": "sent", "files": {"state": "looked", "files": [
+                        {"name": "a.png", "path": "out/a.png", "state": "there",
+                         "original": {"path": "/home/u/src/out/a.png", "bytes": 2048, "modified": 1_766_448_000_000_000_000_i64}}]}}})],
+                ),
+                transcript(
+                    1,
+                    vec![json!({"event": "agent", "state": {"agent": "exited", "code": 1, "stderr": ""}})],
+                ),
+                c(client::ToCore::AgentRestart(client::AgentRestart {
+                    req: 2,
+                    session: 1,
+                    command: "fake-acp-agent".into(),
+                    tools: true,
+                    ..Default::default()
+                })),
+                ok(2),
+                transcript(1, vec![ready()]),
+            ],
+        },
+    ]
 }
 
 /// Added by `agents-shared-process`, within protocol 4 before it shipped
@@ -2233,6 +2405,7 @@ fn shared_process_transcripts() -> Vec<Transcript> {
                     suggestions: client::Suggestions::On,
                     alone: true,
                     billing: client::BillingSetting::Auto,
+                    tools: false,
                 })),
                 ok(2),
                 transcript(1, vec![ready()]),
@@ -4441,6 +4614,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     suggestions: client::Suggestions::Off,
                     alone: false,
                     billing: client::BillingSetting::Auto,
+                    tools: false,
                 })),
                 ok(3),
                 transcript(1, vec![ready()]),
@@ -4633,6 +4807,7 @@ fn client_terminal_transcripts() -> Vec<Transcript> {
                     suggestions: client::Suggestions::On,
                     alone: false,
                     billing: client::BillingSetting::Auto,
+                    tools: false,
                 })),
                 ok(2),
             ],
@@ -6761,6 +6936,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     suggestions: client::Suggestions::On,
                     alone: false,
                     billing: client::BillingSetting::Auto,
+                    tools: false,
                 })),
                 ok(12),
                 transcript(

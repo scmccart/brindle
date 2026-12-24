@@ -84,6 +84,7 @@ pub fn block_leaves(body: &BlockBody) -> Vec<TextLeaf> {
         | BlockBody::Compaction { .. }
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
+        | BlockBody::Sent { .. }
         | BlockBody::Steps { .. } => Vec::new(),
     }
 }
@@ -101,6 +102,7 @@ fn has_texts(body: &BlockBody) -> bool {
         | BlockBody::Compaction { .. }
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
+        | BlockBody::Sent { .. }
         | BlockBody::Steps { .. } => false,
     }
 }

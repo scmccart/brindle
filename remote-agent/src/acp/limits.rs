@@ -29,6 +29,7 @@
 //! | `Added` of a failure; `Revised` | an incident, title, details and reason of [`FIELD_LIMIT`] each, three actions (`agents-air-extensions`) | [`FAILURE_EVENT`] |
 //! | `Added` of a compaction; `Compacted` | one `chunks` piece of its summary, an id, error and two `Other` names of [`FIELD_LIMIT`], three counts | [`COMPACTION_EVENT`] |
 //! | `Suggested` | a [`MAX_SUGGESTION`] prediction | [`SUGGESTED_EVENT`] |
+//! | `Added` of sent files; `SentLooked` (`agents-mcp-server`, decision 9) | a [`MAX_SENT_CAPTION`] caption and [`MAX_SENT_FILES`] files of a [`MAX_SENT_NAME`] name, the [`MAX_PATH`] path given and the real one, a size and a time | [`SENT_EVENT`] |
 //! | `ToolItems` | items of at most T of `wire_len` together, or one larger item alone (at most [`LARGEST_ITEM`]) | [`TOOL_ITEMS_EVENT`] |
 //! | `ToolOutput` | a piece or the filter's held line, a [`SIGNAL_RESERVE`] name | 2T + 128 + F |
 //! | `Added` of a permission | call, title, an AIR description and a command of [`FIELD_LIMIT`], its [`MAX_PATH`] directory, a raw input of [`RAW_LIMIT`],[`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
@@ -94,7 +95,10 @@
 //! (an open output and [`CHILD_PLANS_LIMIT`] of plans); they, the
 //! [`MAX_CHILDREN`] records, the
 //! [`MAX_TASKS`] tasks, the goal and the plan files are
-//! [`CHILDREN_CHECKPOINT`].
+//! [`CHILDREN_CHECKPOINT`]. The starts of Brindle's own MCP server, their
+//! tokens and last calls (`agents-mcp-server`, decision 5) are
+//! [`TOOLS_STATE`], under 8 KiB, and the calls of its tool that are held
+//! (decision 8) are [`OWN_CALLS_STATE`], under 1.5 MiB.
 //! [`LARGEST_CHECKPOINT`] sums them.
 //!
 //! **Every other bound and its home**: `TEXT_CHUNK`, `ITEM_LIMIT`,
@@ -130,10 +134,12 @@ use brindle_remote_protocol::MAX_FRAME_PAYLOAD_SIZE;
 use brindle_remote_protocol::client::{AGENT_PAGE_ENVELOPE, TRANSCRIPT_ENVELOPE};
 use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
 use brindle_remote_protocol::client::{MAX_STARTING_OPTIONS, MAX_STARTING_TEXT};
+use brindle_remote_protocol::tools::{MAX_SEND_CAPTION, MAX_SEND_FILES, MAX_SEND_PATH};
 use brindle_transcript::{
     ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, LEAST_CUT, LIST_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
     MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT,
-    PLAN_TEXT, PLANS_LIMIT, MAX_CITATIONS, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
+    PLAN_TEXT, PLANS_LIMIT, MAX_CITATIONS, MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, PROMPT_IMAGES, RAW_LIMIT,
+    SIGNAL_RESERVE, TEXT_CHUNK,
 };
 pub use brindle_transcript::form::{MAX_ANSWER_TEXT, MAX_FORM_PATTERN};
 
@@ -144,7 +150,7 @@ use super::reduce::{MAX_OPTION_ID, MAX_OPTION_NAME};
 use super::rpc::MAX_WAITING;
 use super::scan::MAX_METHOD;
 use crate::usage::{MAX_SPENT, MAX_TEXT as USAGE_TEXT};
-use super::reduce::MAX_OPEN_OUTPUTS;
+use super::reduce::{MAX_LAST_CALLS, MAX_OPEN_OUTPUTS, MAX_OWN_CALL_ID, MAX_OWN_CALLS, MAX_SERVER_NAME};
 use super::reduce::attach::EMBED_LIMIT;
 
 /// The most the log keeps, measured (`agents-sessions` decision 14, each
@@ -428,6 +434,13 @@ pub const COMPACTION_EVENT: usize = 2 * TEXT_CHUNK + COMPACTION_FIELDS + EVENT_F
 
 /// The most a `Suggested` encodes to (decision 8).
 pub const SUGGESTED_EVENT: usize = 2 * MAX_SUGGESTION + EVENT_FIELDS;
+
+/// The most a sent-files entry's `Added` or a `SentLooked` encodes to
+/// (OpenSpec change `agents-mcp-server`, decision 9): its caption, and each
+/// file's name, the path given and the real one, none of which holds a
+/// control character, escaped, with a size, a time and the field names.
+pub const SENT_EVENT: usize =
+    2 * MAX_SENT_CAPTION + MAX_SENT_FILES * (2 * MAX_SENT_NAME + 2 * 2 * MAX_PATH + 192) + EVENT_FIELDS;
 
 /// The largest one tool item measures (`ToolItem::wire_len`): an output's
 /// text, command, directory and exit.
@@ -755,8 +768,10 @@ pub const CHILDREN_CHECKPOINT: usize = MAX_FULL_LOGS * (2 * CHILD_LOG_LIMIT + CH
 
 /// The most a whole checkpoint of a reachable session encodes to (I2):
 /// the log and the rest of the state, the plans, held and dismissed,
-/// within [`PLANS_LIMIT`] together (`agents-plans`, decision 12), and the
-/// subagents, tasks, goal and plan files ([`CHILDREN_CHECKPOINT`]).
+/// within [`PLANS_LIMIT`] together (`agents-plans`, decision 12), the
+/// subagents, tasks, goal and plan files ([`CHILDREN_CHECKPOINT`]), and the
+/// starts of Brindle's MCP server ([`TOOLS_STATE`]) with its tool's calls
+/// that are held ([`OWN_CALLS_STATE`]).
 pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + PLANS_LIMIT
     + MAX_LINE
@@ -768,7 +783,28 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + 2 * ANCHORS_LIMIT
     + CHILDREN_CHECKPOINT
     + LISTS_STATE
+    + TOOLS_STATE
+    + OWN_CALLS_STATE
     + STATE_PARTS) as u64;
+
+/// The most the state's `tools` encodes to (OpenSpec change
+/// `agents-mcp-server`, decision 5): two starts, each with its token's 32
+/// digits, its server's [`MAX_SERVER_NAME`] name escaped, two flags, and
+/// [`MAX_LAST_CALLS`] calls of a 20-digit number and [`MAX_SEND_FILES`]
+/// answers of at most 12 bytes with their quotes and comma.
+pub const TOOLS_STATE: usize =
+    2 * (32 + 2 * MAX_SERVER_NAME + 96 + MAX_LAST_CALLS * (MAX_SEND_FILES * 12 + 64)) + 64;
+
+/// The most the state's `own_calls` encodes to (the same change, decision
+/// 8): [`MAX_OWN_CALLS`] calls, each with its id and its server's name, and
+/// what a replayed one sent, whose texts hold no control character once
+/// they are safe to show, so they at most double. A caption's line breaks do
+/// too.
+pub const OWN_CALLS_STATE: usize = MAX_OWN_CALLS
+    * (2 * (MAX_OWN_CALL_ID + MAX_SERVER_NAME + MAX_SENT_CAPTION)
+        + MAX_SENT_FILES * (2 * (MAX_SENT_NAME + MAX_PATH) + 32)
+        + 128)
+    + 32;
 
 // I1: one event fits either frame with its envelope, and the largest of
 // each row is within `MAX_EVENT`.
@@ -800,6 +836,13 @@ const _: () = assert!(CITED_EVENT <= MAX_EVENT);
 const _: () = assert!(FAILURE_EVENT <= MAX_EVENT);
 const _: () = assert!(COMPACTION_EVENT <= MAX_EVENT);
 const _: () = assert!(SUGGESTED_EVENT <= MAX_EVENT);
+// Sent files are one event, and far under the largest entry (I2).
+const _: () = assert!(SENT_EVENT <= MAX_EVENT && SENT_EVENT <= LARGEST_ENTRY);
+// What the tool protocol lets through is what an entry holds: the two
+// crates can't name each other.
+const _: () = assert!(
+    MAX_SEND_FILES == MAX_SENT_FILES && MAX_SEND_PATH == MAX_PATH && MAX_SEND_CAPTION == MAX_SENT_CAPTION
+);
 const _: () = assert!(CHILD_EVENT <= MAX_EVENT);
 const _: () = assert!(TASK_EVENT <= MAX_EVENT);
 const _: () = assert!(TASK_REMOVED_EVENT <= MAX_EVENT);
@@ -866,9 +909,12 @@ mod tests {
     use super::super::plain;
     use super::super::envelope::Id;
     use super::super::reduce::{
-        AgentSession, Command, CommandEvent, Input, OpenOutput, Terminal, greeted, step,
+        AgentSession, Command, CommandEvent, Input, LastCalls, Missing, OpenOutput, OwnCall, OwnCalls, OwnStage, Resent,
+        Starts, Terminal, Told, ToolStart, Tools, greeted, step,
     };
+    use brindle_transcript::{SentPath, Thread, ThreadId};
     use super::*;
+    use brindle_remote_protocol::tools::{FileAnswer, ToolToken};
     use brindle_term_core::shell_integration::PathStyle;
     use brindle_transcript::LimitHit;
     use std::collections::BTreeMap;
@@ -1285,6 +1331,67 @@ mod tests {
             .collect();
         session.keys = (0..MAX_OPTIONS).map(|n| (id(n), OptionKey::Config { id: id(n) })).collect();
         session.modes = (0..MAX_OPTIONS).map(|n| (id(n), quotes(MAX_OPTION_ID))).collect();
+        session.tools = largest_tools();
+        session.own_calls = largest_own_calls();
+    }
+
+    /// As many of its tool's calls as are held, each a replayed one with
+    /// every field at its bound.
+    fn largest_own_calls() -> OwnCalls {
+        let call = |n: usize| OwnCall {
+            thread: Thread::Child(ThreadId(u32::MAX)),
+            call: format!("{n}{}", quotes(MAX_OWN_CALL_ID - 1)),
+            server: quotes(MAX_SERVER_NAME),
+            stage: OwnStage::Replayed {
+                sent: Some(Resent {
+                    caption: brindle_transcript::sent_caption(&quotes(2 * MAX_SENT_CAPTION)),
+                    files: vec![SentPath::new(&quotes(2 * MAX_PATH)); MAX_SENT_FILES],
+                }),
+            },
+        };
+        OwnCalls((0..MAX_OWN_CALLS).map(call).collect())
+    }
+
+    /// `agents-mcp-server`, decision 8: as the test below, for the calls.
+    #[test]
+    fn the_largest_held_calls_fit_their_part() {
+        let mut session = AgentSession::ready_for_test();
+        let encoded = |session: &AgentSession| checkpoint::encode(session).expect("it fits").bytes.len();
+        let without = encoded(&session);
+        session.own_calls = largest_own_calls();
+        let added = encoded(&session) - without;
+        assert!(added <= OWN_CALLS_STATE && added > OWN_CALLS_STATE * 3 / 4, "{added} of {OWN_CALLS_STATE}");
+    }
+
+    /// Two starts of Brindle's MCP server with every field at its bound.
+    fn largest_tools() -> Tools {
+        let start = |n: u8| ToolStart {
+            token: ToolToken::new([n; 16]),
+            server: quotes(MAX_SERVER_NAME),
+            seen: false,
+            judged: false,
+            calls: LastCalls(
+                (0..MAX_LAST_CALLS as u64)
+                    .map(|n| Told { call: u64::MAX - n, files: vec![FileAnswer::NotFound; MAX_SEND_FILES] })
+                    .collect(),
+            ),
+        };
+        Tools::On(Starts { now: Some(start(1)), next: Some(start(2)), missing: Missing::Unsaid })
+    }
+
+    /// `agents-mcp-server`, decision 5: the largest `tools` a session keeps
+    /// is within its part of the sum, which isn't loose either.
+    #[test]
+    fn the_largest_tools_fit_their_part() {
+        let mut session = AgentSession::ready_for_test();
+        let encoded = |session: &AgentSession| checkpoint::encode(session).expect("it fits").bytes;
+        let without = encoded(&session).len();
+        session.tools = largest_tools();
+        let with = encoded(&session);
+        let back = checkpoint::decode(&with, Instant::now()).expect("it reads");
+        assert_eq!(back.tools(), session.tools());
+        let added = with.len() - without;
+        assert!(added <= TOOLS_STATE && added > TOOLS_STATE * 3 / 4, "{added} of {TOOLS_STATE}");
     }
 
     /// The sums design decision 4 states, pinned so a change to a bound
@@ -1305,9 +1412,12 @@ mod tests {
         // its login and total (`agents-billing-plan`, under 6 KiB more),
         // and one more request out (`agents-prompt-ghost-text-send-now`):
         // 68,160,997 with four subagent logs, and sixty short ones more
-        // (`agents-breadcrumb-menus`).
-        assert_eq!(LARGEST_CHECKPOINT, 85_003_237);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 15_660_059);
+        // (`agents-breadcrumb-menus`), and Brindle's MCP server's starts
+        // (`agents-mcp-server`), with its tool's calls that are held.
+        assert_eq!(TOOLS_STATE, 5_440);
+        assert_eq!(OWN_CALLS_STATE, 1_469_472);
+        assert_eq!(LARGEST_CHECKPOINT, 85_003_237 + 5_440 + 1_469_472);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_185_147);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.
@@ -1715,6 +1825,31 @@ mod tests {
             error: Some(field.clone()),
             clear_summary: true,
         };
+        // Sent files at every bound (`agents-mcp-server`, decision 9): what
+        // the producer's constructors make of the longest texts given.
+        let sent = |n: usize| {
+            let path = brindle_transcript::SentPath::new(&format!("{}/{n}{}", quotes(MAX_PATH - 300), quotes(400)));
+            let original = brindle_transcript::Original {
+                path: Some(quotes(MAX_PATH)),
+                bytes: u64::MAX,
+                modified: Some(i64::MIN),
+            };
+            brindle_transcript::SentFile::new(path, brindle_transcript::SentState::There { original })
+        };
+        let sent: Vec<brindle_transcript::SentFile> = (0..MAX_SENT_FILES).map(sent).collect();
+        assert!(sent.iter().all(|file| file.path.len() == MAX_PATH && file.name.len() > MAX_SENT_NAME - 4));
+        let sent_entry = Entry::Sent {
+            caption: brindle_transcript::sent_caption(&quotes(2 * MAX_SENT_CAPTION)),
+            files: brindle_transcript::SentFiles::Looked { files: sent.clone() },
+        };
+        for (name, event) in [
+            ("sent", Event::Added { id, entry: sent_entry.clone() }),
+            ("sent looked", Event::SentLooked { id, files: sent }),
+            ("sent cut", Event::Cut { id, entry: sent_entry.cut_to(SHORT_LOG_TRIM_TO) }),
+        ] {
+            assert_fits(name, &event);
+            assert!(event.encoded_len() <= SENT_EVENT, "{name}: {} bytes", event.encoded_len());
+        }
         let air: [(&str, Event, usize); 5] = [
             ("failure", Event::Added { id, entry: Entry::Failure(failure.clone()) }, FAILURE_EVENT),
             ("revised", Event::Revised { id, failure }, FAILURE_EVENT),
@@ -1930,6 +2065,12 @@ mod tests {
                 options: Vec::new(),
                 outcome: Some(PermissionOutcome::Cancelled),
             },
+            Entry::Sent {
+                caption: None,
+                files: brindle_transcript::SentFiles::Looking {
+                    files: vec![brindle_transcript::SentPath { name: String::new(), path: String::new() }],
+                },
+            },
         ];
         for entry in smallest {
             let mut log = Transcript::new();
@@ -1953,7 +2094,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_)
+                        | Entry::Failure(_) | Entry::Sent { .. }
                         | Entry::Compaction { .. } => 0,
                     })
                     .sum::<usize>();
@@ -2497,7 +2638,8 @@ mod tests {
             | Event::Cut { id, .. }
             | Event::ToolOutput { id, .. } => Some(*id),
             Event::Asked(_) | Event::AskSettled { .. } => None,
-            Event::Appended { .. } | Event::Cited { .. }
+            Event::SentLooked { .. }
+            | Event::Appended { .. } | Event::Cited { .. }
             | Event::Answered { .. }
             | Event::Replied { .. }
             | Event::Queue { .. }
@@ -2703,7 +2845,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_)
+                        | Entry::Failure(_) | Entry::Sent { .. }
                         | Entry::Compaction { .. } => None,
                     });
                     let waiting = s.transcript().entries().find_map(|(id, entry)| match entry {
@@ -2717,7 +2859,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_)
+                        | Entry::Failure(_) | Entry::Sent { .. }
                         | Entry::Compaction { .. } => None,
                     });
                     let command = match (waiting, s.transcript().slot()) {
@@ -2956,7 +3098,7 @@ mod tests {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_)
+                    | Entry::Failure(_) | Entry::Sent { .. }
                     | Entry::Compaction { .. } => None,
                 });
                 let command = match (waiting, s.transcript().slot()) {

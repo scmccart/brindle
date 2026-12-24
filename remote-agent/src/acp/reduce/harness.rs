@@ -43,6 +43,11 @@ pub(in crate::acp) fn blocked_apart(s: &AgentSession) -> Option<(brindle_transcr
     s.transcript.children().iter().find(apart).map(|child| (child.thread, child.state.clone()))
 }
 
+/// Whether no start of Brindle's MCP server is the session's any more.
+pub(in crate::acp) fn over(s: &AgentSession) -> bool {
+    matches!(&s.tools, Tools::Off | Tools::On(Starts { now: None, next: None, .. })) && s.own_calls.0.is_empty()
+}
+
 /// What holds of every subagent's log after a step (OpenSpec change
 /// `agents-breadcrumb-menus`, decision 5): it is within its size's limit,
 /// at most four are full, the requests it shows pending are the ones
@@ -171,7 +176,15 @@ impl Agent {
     }
 
     fn step_once(&mut self, input: Input<'_>) -> Output {
+        let may_start = self.s.may_start(&input);
         let out = run(&mut self.s, input, self.now, self.event_limit);
+        // The shell gives a step what its start names only when it may write
+        // one (`agents-mcp-server`, decision 4).
+        for line in out.stdin.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+            let line: Value = serde_json::from_slice(line).expect("a JSON line");
+            let starts = matches!(line["method"].as_str(), Some("session/new" | "session/load" | "session/resume"));
+            assert!(may_start || !starts, "a start nobody expected: {line}");
+        }
         for event in &out.events {
             assert_eq!(Event::from_value(&event.to_value()).as_ref(), Ok(event));
             self.client
@@ -243,6 +256,9 @@ impl Agent {
                 "a process the session is done with has requests out: {:?}",
                 self.s.rpc
             );
+            // No token of it names anything (`agents-mcp-server`, decision
+            // 4), and none of its calls is held.
+            assert!(over(&self.s), "a start outlives its process: {:?} {:?}", self.s.tools, self.s.own_calls);
         }
         for line in out.stdin.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
             self.sent
@@ -344,7 +360,7 @@ impl Agent {
                 | Entry::Tool { .. }
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
-                | Entry::Failure(_)
+                | Entry::Failure(_) | Entry::Sent { .. }
                 | Entry::Compaction { .. } => None,
             })
             .collect()
@@ -498,6 +514,7 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Asked(_) => "asked".into(),
             Event::AskSettled { .. } => "ask_settled".into(),
             Event::Cut { .. } => "cut".into(),
+            Event::SentLooked { .. } => "sent looked".into(),
             Event::Task { .. } => "task".into(),
             Event::TaskRemoved { .. } => "task removed".into(),
             Event::Goal { goal: Some(_) } => "goal".into(),
@@ -518,6 +535,7 @@ pub(super) fn entry_kind(entry: &Entry) -> &'static str {
         Entry::Notice { .. } => "notice",
         Entry::Failure(_) => "failure",
         Entry::Compaction { .. } => "compaction",
+        Entry::Sent { .. } => "sent",
     }
 }
 
@@ -607,10 +625,19 @@ pub(super) fn title_of(agent: &Agent) -> Option<&str> {
 
 /// `initialize`'s answer offering `capabilities`.
 pub(super) fn initialized(id: u64, capabilities: Value) -> String {
+    initialized_as("fake", id, capabilities)
+}
+
+/// Claude's adapter, as it names itself: one whose way of naming an MCP call
+/// a capture pins (`own_calls`).
+pub(super) const CLAUDE: &str = "@agentclientprotocol/claude-agent-acp";
+
+/// [`initialized`] by an agent that calls itself `name`.
+pub(super) fn initialized_as(name: &str, id: u64, capabilities: Value) -> String {
     result(
         id,
         json!({"protocolVersion": 1, "agentCapabilities": capabilities,
-               "agentInfo": {"name": "fake", "version": "2.0"}}),
+               "agentInfo": {"name": name, "version": "2.0"}}),
     )
 }
 

@@ -95,8 +95,59 @@ fn outcome(rng: &mut XorShift) -> PermissionOutcome {
     if rng.chance(2) {
         PermissionOutcome::Cancelled
     } else {
-        PermissionOutcome::Selected { option: text(rng) }
+        let option = text(rng);
+        // From what was drawn, so the generator's stream stays as it was
+        // (`agents-mcp-server`).
+        if option.len() % 4 == 1 {
+            PermissionOutcome::AllowedByBrindle { option }
+        } else {
+            PermissionOutcome::Selected { option }
+        }
     }
+}
+
+/// What was found of a sent file (`agents-mcp-server`).
+pub(crate) fn sent_state(rng: &mut XorShift) -> SentState {
+    match rng.below(NotShown::ALL.len() + 3) {
+        n if n < NotShown::ALL.len() => SentState::NotShown { why: NotShown::ALL[n] },
+        _ => SentState::There {
+            original: Original {
+                path: rng.chance(2).then(|| short_text(rng)),
+                bytes: rng.next(),
+                modified: rng.chance(2).then(|| rng.next() as i64),
+            },
+        },
+    }
+}
+
+/// An entry of the files `drawn` names, one a line, looked at or not.
+fn sent(drawn: &str) -> Entry {
+    let mut rng = XorShift::new(drawn.len() as u64);
+    let given: Vec<&str> = drawn.lines().take(MAX_SENT_FILES).collect();
+    let files = SentPath::all(&given).unwrap_or_else(|| vec![SentPath::new("/p/a.png")]);
+    Entry::Sent {
+        caption: sent_caption(drawn),
+        files: if rng.chance(2) {
+            SentFiles::Looking { files }
+        } else {
+            SentFiles::Looked { files: files.into_iter().map(|file| SentFile::new(file, sent_state(&mut rng))).collect() }
+        },
+    }
+}
+
+/// The look that completes the newest entry still looking, when there is
+/// one.
+fn looked(ids: &[(EntryId, Entry)]) -> Option<Event> {
+    ids.iter().rev().find_map(|(id, entry)| match entry {
+        Entry::Sent { files: SentFiles::Looking { files }, .. } => {
+            let mut rng = XorShift::new(id.0);
+            Some(Event::SentLooked {
+                id: *id,
+                files: files.iter().map(|file| SentFile::new(file.clone(), sent_state(&mut rng))).collect(),
+            })
+        }
+        _ => None,
+    })
 }
 
 const TEXT_FORMATS: [TextFormat; 4] = [TextFormat::Email, TextFormat::Uri, TextFormat::Date, TextFormat::DateTime];
@@ -370,11 +421,15 @@ fn entry(rng: &mut XorShift) -> Entry {
                 .collect(),
             outcome: rng.chance(3).then(|| outcome(rng)),
         },
-        _ => Entry::Notice {
-            level: NOTICE_LEVELS[rng.below(NOTICE_LEVELS.len())],
-            weight: if rng.chance(2) { NoticeWeight::Detail } else { NoticeWeight::Normal },
-            text: text(rng),
-        },
+        _ => {
+            let level = NOTICE_LEVELS[rng.below(NOTICE_LEVELS.len())];
+            let weight = if rng.chance(2) { NoticeWeight::Detail } else { NoticeWeight::Normal };
+            let text = text(rng);
+            // Sent files take a third of the notices, from what was drawn,
+            // so the generator's stream stays as it was
+            // (`agents-mcp-server`).
+            if text.len() % 3 == 1 { sent(&text) } else { Entry::Notice { level, weight, text } }
+        }
     }
 }
 
@@ -1109,6 +1164,13 @@ fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
     match rng.below(29) {
         27 => Event::Asked(Box::new(ask(rng))),
+        28 if near % 3 == 1 => Event::SentLooked {
+            id,
+            files: match sent(&text(rng)) {
+                Entry::Sent { files: SentFiles::Looked { files }, .. } => files,
+                _ => Vec::new(),
+            },
+        },
         28 => Event::Cut { id, entry: entry(rng) },
         25 => Event::Pointed {
             id,
@@ -1342,7 +1404,11 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
                     .find(|(_, entry)| matches!(entry, Entry::Compaction { .. }))?;
                 compacted(rng, *id)
             }
-            2 => suggested(rng),
+            // A look at sent files that ends takes the prediction's place.
+            2 => match (suggested(rng), looked(&ids)) {
+                (_, Some(looked)) => looked,
+                (suggested, None) => suggested,
+            },
             _ => Event::Queue { slot: slot(rng) },
         },
         7 => match rng.below(7) {
@@ -1409,6 +1475,20 @@ const WORDS: &[&str] = &[
     "subagent",
     "backgrounded",
     "steered",
+    "sent",
+    "sent_looked",
+    "files",
+    "looking",
+    "looked",
+    "there",
+    "not_shown",
+    "original",
+    "why",
+    "missing",
+    "caption",
+    "path",
+    "bytes",
+    "modified",
     "thread",
     "end",
     "log",
@@ -2162,6 +2242,7 @@ fn live_points_and_rewinds_after_a_page_keep_the_copy_equal_to_the_servers_suffi
                 | Event::Asked(_)
                 | Event::AskSettled { .. }
                 | Event::Cut { .. }
+                | Event::SentLooked { .. }
                 | Event::Task { .. }
                 | Event::TaskRemoved { .. }
                 | Event::Goal { .. } => {}

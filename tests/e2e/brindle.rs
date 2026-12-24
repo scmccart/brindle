@@ -1057,7 +1057,7 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 46] = [
+const AGENT_LINES: [&str; 47] = [
     "agent ",
     // The zone's git row (OpenSpec change `agents-git-status`).
     "git ",
@@ -1103,6 +1103,8 @@ const AGENT_LINES: [&str; 46] = [
     "hunk ",
     "location ",
     "raw ",
+    // A sent-files entry's files (OpenSpec change `agents-mcp-server`).
+    "sent ",
     // A question's card and its summary (OpenSpec change
     // `agents-form-elicitation`).
     "card ",
@@ -1545,6 +1547,13 @@ impl Dump {
     /// "TEXT"`.
     pub fn agent_raws(&self, entry: u64) -> Vec<&str> {
         self.entry_lines("raw ", entry)
+    }
+
+    /// Sent-files entry `entry`'s files (`--- sent entry=N index=I name="…"
+    /// path="…" bytes=B|why=W`), each as `index=I name="…" path="…"
+    /// bytes=B|why=W`.
+    pub fn agent_sent(&self, entry: u64) -> Vec<&str> {
+        self.entry_lines("sent ", entry)
     }
 
     /// User entry `entry`'s attachments (`--- attached entry=N index=I

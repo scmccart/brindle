@@ -13,7 +13,7 @@ You are editing the protocols between Brindle, the server core, the holders and 
 - A new message type or a changed meaning is a new protocol version, sent only on connections that negotiated it (`process R4`, `R5`).
 - Every message has a transcript test in both directions, and every decoder is in `fuzz.rs` (`process R6`). Never edit an existing fixture to make a change pass.
 - Decoders return `Err` on any input and never panic; frames and blobs have a bound (`railway R5`, `process R7`).
-- `client.rs`, `holder.rs`, `wire.rs`, `version.rs` and `relay.rs` are codecs only: no IO, clock or thread (`process R6`).
+- `client.rs`, `holder.rs`, `wire.rs`, `version.rs`, `relay.rs` and `tools.rs` are codecs only: no IO, clock or thread (`process R6`). `tools.rs` reads what an agent's child sends: its errors and `Debug` forms quote nothing of a message.
 - Errors are `io::Result` with a meaningful kind or a small enum (`NegotiationError`, `access::Refusal`); no `anyhow` (`railway R2`).
 - Dependencies are `serde`, `serde_json` and `windows` only (`ports R3`). Pure helpers that read Windows names are tested on Linux too, so no `Path` on Windows paths (`fcis R7`). The decisions behind `win.rs` and the Windows server's pipes are in ungated modules: `access.rs` (who may use a pipe: `admit_client`, `Dacl`), `hresult.rs` (an `HRESULT`'s Win32 code) and `server_dir.rs` (pipe names, holder sockets, helper copies); none of them is platform-gated.
 

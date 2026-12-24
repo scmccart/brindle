@@ -130,7 +130,7 @@ fn resolve(anchor: &Anchor, log: &Transcript, anchors: &Anchors) -> Option<Entry
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         }),
         AnchorKind::Compaction => compaction::find(log, &anchor.id),
@@ -149,7 +149,7 @@ fn identified(id: EntryId, entry: &Entry, messages: &BTreeSet<EntryId>) -> bool 
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_) => messages.contains(&id),
+        | Entry::Failure(_) | Entry::Sent { .. } => messages.contains(&id),
     }
 }
 
@@ -172,7 +172,7 @@ pub fn place(anchor: &Anchor, log: &Transcript, anchors: &Anchors) -> Option<Ent
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         },
         Position::After => {

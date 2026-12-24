@@ -107,6 +107,9 @@ pub enum Field {
     Terminals,
     /// An agent's "Share agent process" (`share_process`) switch.
     ShareProcess,
+    /// An agent's "Brindle tools" (`brindle_tools`, OpenSpec change
+    /// `agents-mcp-server`) switch.
+    BrindleTools,
     /// An agent's "Billing" (`billing`, OpenSpec change
     /// `agents-billing-plan`): automatic, subscription or API.
     Billing,
@@ -115,7 +118,7 @@ pub enum Field {
     AskCwd,
 }
 
-pub const FIELDS: [Field; 16] = [
+pub const FIELDS: [Field; 17] = [
     Field::Name,
     Field::Type,
     Field::Remote,
@@ -128,6 +131,7 @@ pub const FIELDS: [Field; 16] = [
     Field::Options,
     Field::Terminals,
     Field::ShareProcess,
+    Field::BrindleTools,
     Field::Billing,
     Field::Theme,
     Field::FontSize,
@@ -227,6 +231,7 @@ impl Field {
             Field::Options => "Starting options",
             Field::Terminals => "Run commands",
             Field::ShareProcess => "Share agent process",
+            Field::BrindleTools => "Brindle tools",
             Field::Billing => "Billing",
             Field::AskCwd => "Ask for directory",
         }
@@ -249,6 +254,7 @@ impl Field {
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess
+            | Field::BrindleTools
             | Field::Billing
             | Field::AskCwd => "",
         }
@@ -375,6 +381,9 @@ struct Values {
     /// An agent's `share_process` (OpenSpec change `agents-shared-process`,
     /// decision 15): kept while a terminal profile is edited.
     share_process: bool,
+    /// An agent's `brindle_tools` (OpenSpec change `agents-mcp-server`,
+    /// decision 15): kept while a terminal profile is edited.
+    brindle_tools: bool,
     /// An agent's `billing` (OpenSpec change `agents-billing-plan`): kept
     /// while a terminal profile is edited.
     billing: ProfileBilling,
@@ -433,6 +442,7 @@ impl Values {
             options,
             terminals: p.terminals(),
             share_process: p.share_process(),
+            brindle_tools: p.brindle_tools(),
             billing: p.billing(),
             ask: p.ask_cwd,
             texts,
@@ -584,7 +594,8 @@ impl ProfileEditor {
             | Field::Default
             | Field::Options
             | Field::Terminals
-            | Field::ShareProcess => Vec::new(),
+            | Field::ShareProcess
+            | Field::BrindleTools => Vec::new(),
         }
     }
 
@@ -692,6 +703,7 @@ impl ProfileEditor {
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess
+            | Field::BrindleTools
             | Field::Billing
             | Field::AskCwd => None,
         }
@@ -713,6 +725,7 @@ impl ProfileEditor {
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess
+            | Field::BrindleTools
             | Field::Billing
             | Field::AskCwd => None,
         }
@@ -753,7 +766,7 @@ impl ProfileEditor {
         FIELDS
             .into_iter()
             .filter(|f| *f != Field::Type || new)
-            .filter(|f| !matches!(f, Field::Options | Field::Terminals | Field::ShareProcess | Field::Billing) || agent)
+            .filter(|f| !matches!(f, Field::Options | Field::Terminals | Field::ShareProcess | Field::BrindleTools | Field::Billing) || agent)
             .collect()
     }
 
@@ -776,7 +789,8 @@ impl ProfileEditor {
             | Field::Default
             | Field::Options
             | Field::Terminals
-            | Field::ShareProcess => 0,
+            | Field::ShareProcess
+            | Field::BrindleTools => 0,
         }
     }
 
@@ -799,7 +813,8 @@ impl ProfileEditor {
             | Field::Default
             | Field::Options
             | Field::Terminals
-            | Field::ShareProcess => None,
+            | Field::ShareProcess
+            | Field::BrindleTools => None,
         }
     }
 
@@ -842,7 +857,8 @@ impl ProfileEditor {
             | Field::Default
             | Field::Options
             | Field::Terminals
-            | Field::ShareProcess => {}
+            | Field::ShareProcess
+            | Field::BrindleTools => {}
         }
     }
 
@@ -870,6 +886,15 @@ impl ProfileEditor {
 
     pub fn toggle_share_process(&mut self) {
         self.values.share_process = !self.values.share_process;
+    }
+
+    /// The Brindle tools switch (`brindle_tools`).
+    pub fn brindle_tools(&self) -> bool {
+        self.values.brindle_tools
+    }
+
+    pub fn toggle_brindle_tools(&mut self) {
+        self.values.brindle_tools = !self.values.brindle_tools;
     }
 
     /// The option rows as `(id, key, value)`, in the order shown.
@@ -1026,6 +1051,7 @@ impl ProfileEditor {
         if agent {
             profile.set_terminals((!self.values.terminals).then_some(false));
             profile.set_share_process((!self.values.share_process).then_some(false));
+            profile.set_brindle_tools((!self.values.brindle_tools).then_some(false));
             profile.set_billing(self.values.billing);
         }
         Ok(profile)
@@ -1578,6 +1604,11 @@ impl ProfilesState {
                     (true, true) => "on",
                     (true, false) => "off",
                 };
+                let tools = match (agent, editor.brindle_tools()) {
+                    (false, _) => "-",
+                    (true, true) => "on",
+                    (true, false) => "off",
+                };
                 let options = if agent {
                     let rows: Vec<String> = editor.option_rows().map(|(_, key, value)| format!("{key}={value}")).collect();
                     format!("[{}]", rows.join(", "))
@@ -1587,7 +1618,7 @@ impl ProfilesState {
                 let env_vars = editor.values.env.vars();
                 let context = RowContext { env_vars: &env_vars, ignore_case: editor.env_ignores_case() };
                 format!(
-                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?} env=[{}] secrets=[{}] ask={} billing={}\n",
+                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?} env=[{}] secrets=[{}] ask={} billing={} tools={}\n",
                     editor.text(Field::Name),
                     field,
                     editor.theme().unwrap_or("follow global"),
@@ -1608,6 +1639,7 @@ impl ProfilesState {
                     editor.values.secrets.describe(context),
                     ask_label(editor.ask()),
                     if agent { billing_key(editor.billing()) } else { "-" },
+                    tools,
                 )
             }
             Mode::ConfirmDelete => format!(
@@ -1793,6 +1825,7 @@ impl SettingsDialog {
             Field::Default => (!editor.default_locked()).then(|| self.default_handle.clone()),
             Field::Terminals => Some(self.terminals_handle.clone()),
             Field::ShareProcess => Some(self.share_process_handle.clone()),
+            Field::BrindleTools => Some(self.brindle_tools_handle.clone()),
             Field::Theme | Field::Type | Field::Remote | Field::AskCwd | Field::Billing => {
                 self.profile_select(field).map(|s| s.focus_handle(cx))
             }
@@ -1846,6 +1879,7 @@ impl SettingsDialog {
                 | Field::Default
                 | Field::Terminals
                 | Field::ShareProcess
+                | Field::BrindleTools
                 | Field::Billing
                 | Field::AskCwd => stops.extend(self.profile_field_handle(editor, field, cx)),
             }
@@ -2085,6 +2119,7 @@ impl SettingsDialog {
                 Field::Default => this.render_default_toggle(editor, cx),
                 Field::Terminals => this.render_terminals_toggle(editor, cx),
                 Field::ShareProcess => this.render_share_process_toggle(editor, cx),
+                Field::BrindleTools => this.render_brindle_tools_toggle(editor, cx),
                 Field::Options => this.render_options(editor, &errors, cx),
                 Field::Env => this.render_var_list(ListId::ProfileEnv, cx),
                 Field::Secrets => this.render_var_list(ListId::ProfileSecrets, cx),
@@ -2256,6 +2291,19 @@ impl SettingsDialog {
             .focus(&self.share_process_handle)
             .on_click(cx.listener(|this, _: &bool, window, cx| this.edit_profile(window, cx, |e| e.toggle_share_process())))
             .hit_target(field_name(Field::ShareProcess.label()));
+        switch_row(switch, NOTE)
+    }
+
+    /// The "Brindle tools" switch (`brindle_tools`, OpenSpec change
+    /// `agents-mcp-server`, decision 15) and its note, laid out as the
+    /// "Share agent process" row. The note says when it applies.
+    fn render_brindle_tools_toggle(&self, editor: &ProfileEditor, cx: &mut Context<Self>) -> AnyElement {
+        const NOTE: &str = "Lets the agent show files in the conversation; applies when an agent starts or a conversation is continued";
+        let switch = Switch::new("profile-brindle-tools", Field::BrindleTools.label(), editor.brindle_tools())
+            .description(Some(NOTE))
+            .focus(&self.brindle_tools_handle)
+            .on_click(cx.listener(|this, _: &bool, window, cx| this.edit_profile(window, cx, |e| e.toggle_brindle_tools())))
+            .hit_target(field_name(Field::BrindleTools.label()));
         switch_row(switch, NOTE)
     }
 
@@ -3381,6 +3429,7 @@ quoted = "true"
         assert_eq!(terminal.kind(), ProfileKind::Terminal);
         assert!(terminal.options.is_empty() && terminal.terminals());
         assert!(terminal.share_process_key.is_none(), "a terminal profile writes no share_process");
+        assert!(terminal.brindle_tools_key.is_none(), "a terminal profile writes no brindle_tools");
         let editor = state.editor_mut().unwrap();
         editor.choose(Field::Type, 1);
         assert_eq!(editor.option_rows().count(), 1, "kept while open");
@@ -3539,7 +3588,8 @@ quoted = "true"
         let editor = state.editor().unwrap();
         let fields = editor.visible_fields();
         let at = |field| fields.iter().position(|f| *f == field);
-        assert_eq!(at(Field::Billing), at(Field::ShareProcess).map(|n| n + 1), "after Share agent process: {fields:?}");
+        assert_eq!(at(Field::BrindleTools), at(Field::ShareProcess).map(|n| n + 1), "after Share agent process: {fields:?}");
+        assert_eq!(at(Field::Billing), at(Field::BrindleTools).map(|n| n + 1), "after Brindle tools: {fields:?}");
         assert_eq!(editor.choice_labels(Field::Billing, &[]), ["Automatic", "Subscription", "API, billed per use"]);
         assert_eq!((editor.choice_index(Field::Billing), editor.billing()), (Some(0), ProfileBilling::Auto));
         assert_eq!(editor.choice_count(Field::Billing), 3);
@@ -3572,6 +3622,32 @@ quoted = "true"
         state.editor_mut().unwrap().choose(Field::Billing, 1);
         assert_eq!(f.save(&mut state), Ok(true));
         assert!(f.text().contains("billing = \"subscription\"") && !f.text().contains("free"), "{}", f.text());
+    }
+
+    /// `agents-mcp-server` 5.2: the "Brindle tools" switch is on for a
+    /// profile with no key, shows for an agent's editor alone, saves
+    /// `brindle_tools = false`, and writes no key when on again.
+    #[test]
+    fn brindle_tools_writes_false_or_removes_the_key() {
+        let mut f = Fixture::new(RICH);
+        let mut shell = f.state();
+        shell.start_edit(&themes()).unwrap();
+        assert!(!shell.editor().unwrap().visible_fields().contains(&Field::BrindleTools), "a terminal profile has none");
+        let mut state = agent_editor(&f);
+        let editor = state.editor_mut().unwrap();
+        assert!(editor.brindle_tools(), "on when the file has no key");
+        assert!(editor.visible_fields().contains(&Field::BrindleTools));
+        assert_eq!(Field::BrindleTools.label(), "Brindle tools");
+        editor.toggle_brindle_tools();
+        assert!(!state.editor_result().unwrap().unwrap().brindle_tools());
+        assert_eq!(f.save(&mut state), Ok(true));
+        assert!(f.text().contains("brindle_tools = false"), "{}", f.text());
+        let mut state = agent_editor(&f);
+        let editor = state.editor_mut().unwrap();
+        assert!(!editor.brindle_tools(), "off as saved");
+        editor.toggle_brindle_tools();
+        assert_eq!(f.save(&mut state), Ok(true));
+        assert!(!f.text().contains("brindle_tools"), "{}", f.text());
     }
 
     /// 3.5: the editor's dump line.

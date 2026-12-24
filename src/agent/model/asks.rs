@@ -134,6 +134,7 @@ fn shown(id: EntryId, call: Option<&Entry>, parts: Vec<DetailPart>) -> Vec<Shown
         | Entry::Question { .. }
         | Entry::Notice { .. }
         | Entry::Failure(_)
+        | Entry::Sent { .. }
         | Entry::Compaction { .. }) => &[],
     };
     parts
@@ -181,6 +182,7 @@ fn copies(call: &Entry) -> Vec<(usize, String)> {
         | Entry::Question { .. }
         | Entry::Notice { .. }
         | Entry::Failure(_)
+        | Entry::Sent { .. }
         | Entry::Compaction { .. } => Vec::new(),
     }
 }

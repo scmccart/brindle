@@ -1770,7 +1770,7 @@ impl Connection {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
         let AgentSpawnRequest {
             command, args, cwd, env, profile, conversation, start, keeping, options, terminals, cwd_required, suggestions,
-            alone, billing,
+            alone, billing, tools,
         } = request;
         let started = self.ask("start the agent session", abandon, None, |req, reply| {
             let spawn = SpawnAgent {
@@ -1791,6 +1791,7 @@ impl Connection {
                 suggestions: wire_suggestions(suggestions),
                 alone,
                 billing: wire_billing(billing),
+                tools,
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -3802,10 +3803,10 @@ impl Running {
     /// as transcript events.
     pub fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {
         let session = self.id;
-        let AgentRestartRequest { command, args, env, terminals, suggestions, alone, billing } = request;
+        let AgentRestartRequest { command, args, env, terminals, suggestions, alone, billing, tools } = request;
         let suggestions = wire_suggestions(suggestions);
         let billing = wire_billing(billing);
-        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions, alone, billing }))
+        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions, alone, billing, tools }))
     }
 
     /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
@@ -3830,7 +3831,7 @@ impl Running {
         let clear = match restart {
             // A clear keeps its agent process's sharing: `AGENT_CLEAR` has
             // no `alone` (`agents-shared-process`, decision 15).
-            Some(AgentRestartRequest { command, args, env, terminals, suggestions, alone: _, billing: _ }) => client::AgentClear {
+            Some(AgentRestartRequest { command, args, env, terminals, suggestions, alone: _, billing: _, tools: _ }) => client::AgentClear {
                 req,
                 session,
                 command,
@@ -4827,7 +4828,7 @@ mod tests {
             ..SpawnAgent::default()
         });
         let restart =
-            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true, suggestions: client::Suggestions::On, alone: false, billing: Default::default() });
+            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true, suggestions: client::Suggestions::On, alone: false, billing: Default::default(), tools: false });
         assert_eq!(env_of(frame(&restart, None)), own);
         let started = env_of(frame(&agent, Some(&endpoint)));
         assert_eq!((started["PATH"].as_str(), started["MODEL"].as_str()), ("/home/u/.local/bin:/usr/bin", "small"));

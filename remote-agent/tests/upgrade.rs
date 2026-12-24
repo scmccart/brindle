@@ -22,6 +22,7 @@ use brindle_remote_protocol::SessionId;
 use brindle_remote_protocol::client::{self, ReplayStart};
 use brindle_remote_protocol::holder as h1;
 use brindle_remote_protocol::serde_json::json;
+use brindle_remote_protocol::tools::CoreToTool;
 use brindle_transcript::{
     AgentState, DiffLine, Entry, Exit, FileChange, FileOp, HoldReason, SendingHow, Slot, StartStage, StopReason, ToolItem,
     TurnState,
@@ -529,7 +530,7 @@ fn says(log: &Transcript) -> Vec<String> {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect()
@@ -554,6 +555,140 @@ fn upgraded(dir: &mut TempDir, client: &mut TestClient, session: SessionId, pid:
     let (start, _) = client.reconnect_replay();
     assert_eq!((start.session, start.pid), (session, pid));
     client
+}
+
+/// A ready agent session with Brindle's tools, its agent's pid, and the MCP
+/// server its agent was told of (OpenSpec change `agents-mcp-server`).
+fn sending(dir: &mut TempDir, client: &mut TestClient) -> (SessionId, u32, mcp::Server) {
+    let (script, record) = started(&dir.path, "sends");
+    let (id, pid) = client.spawn_agent(mcp::with_tools(&script.write()));
+    dir.track(pid);
+    client.transcript_until(id, "is ready", agent_ready);
+    (id, pid, mcp::server_named(&record, 0))
+}
+
+/// Waits until the cores of `dir` have taken `count` calls.
+fn took_calls(dir: &TempDir, count: usize) {
+    let taken = || core_messages(dir).iter().filter(|message| message.contains("its agent sends")).count();
+    assert!(eventually(TIMEOUT, || taken() == count), "{} calls were taken; the log:\n{}", taken(), core_messages(dir).join("\n"));
+}
+
+/// The names in each of the log's sent-files entries.
+fn sent_names(log: &Transcript) -> Vec<Vec<String>> {
+    mcp::sent(log).into_iter().map(|(_, files)| files.into_iter().map(|file| file.name).collect()).collect()
+}
+
+/// Task 4.6 of `agents-mcp-server`: the core steps down, or is killed,
+/// after it took a call and before it answered. The server asks the next
+/// core, the files show once, and the tool gets one answer.
+#[test]
+fn a_call_under_way_when_the_core_goes_shows_its_files_once() {
+    if skip_without_switch("BRINDLE_TEST_LOOK_GATE") {
+        return;
+    }
+    for killed in [false, true] {
+        let mut dir = TempDir::new("agent-upgrade-call");
+        let gate = dir.path.join("gate");
+        let held = dir.path.join("gate.held");
+        fs::create_dir(&held).unwrap();
+        fs::write(held.join("a.png"), "x").unwrap();
+        let env = [("BRINDLE_TEST_LOOK_GATE", gate.to_str().unwrap())];
+        start_core(&dir.path, &env).unwrap();
+        let mut client = TestClient::hello(&dir.path, "a");
+        dir.track(client.core_pid());
+        let (id, pid, server) = sending(&mut dir, &mut client);
+        let mut mcp = server.start();
+        let call = mcp.send_files(&[held.join("a.png").to_str().unwrap()], Some("Done"));
+        took_calls(&dir, 1);
+        if killed {
+            kill(client.core_pid());
+            assert!(client.closes());
+        } else {
+            step_down(&mut client);
+        }
+        start_core(&dir.path, &env).unwrap();
+        let mut client = TestClient::hello(&dir.path, "a");
+        dir.track(client.core_pid());
+        let (start, _) = client.reconnect_replay();
+        assert_eq!((start.session, start.pid), (id, pid), "the agent runs on");
+        took_calls(&dir, 2);
+        assert_eq!(sent_names(&client.transcript(id)).len(), 0, "not before they were looked at");
+        fs::write(&gate, "").unwrap();
+        assert_eq!(mcp.told(call), ("Shown: a.png".into(), false), "killed: {killed}");
+        client.transcript_until(id, "has the file", mcp::sent_entries(1));
+        // The next call and its answer: there is no second one of the first.
+        let file = dir.file("b.png", b"x");
+        assert_eq!(mcp.sent(&[&file]), ("Shown: b.png".into(), false));
+        let log = client.transcript_until(id, "has both", mcp::sent_entries(2));
+        assert_eq!(sent_names(&log), [["a.png"], ["b.png"]]);
+    }
+}
+
+/// The answer that was lost: the core went after it had shown the files. A
+/// repeat of the call gets the first answer from the next core, whatever is
+/// there now, and shows nothing twice.
+#[test]
+fn a_call_answered_by_the_core_before_is_answered_the_same() {
+    let (mut dir, mut client) = agent_core("agent-upgrade-answer");
+    let (id, pid, server) = sending(&mut dir, &mut client);
+    let file = dir.file("a.png", b"x");
+    let ask = |call: u64| {
+        let mut tool = mcp::Tool::welcomed(&server.endpoint, &server.token);
+        tool.send_call(call, &[&file]);
+        tool.recv()
+    };
+    let first = ask(7);
+    assert!(matches!(first, Some(CoreToTool::Sent(_))), "{first:?}");
+    // Killed right after the answer: the entry is its holder's by then.
+    kill(client.core_pid());
+    assert!(client.closes());
+    fs::remove_file(&file).unwrap();
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    client.reconnect_replay();
+    assert_eq!(ask(7), first);
+    let mut client = upgraded(&mut dir, &mut client, id, pid);
+    assert_eq!(ask(7), first);
+    // Another call is another matter.
+    assert_ne!(ask(8), first);
+    assert_eq!(sent_names(&client.transcript(id)), [["a.png"]]);
+    client.detach(id);
+    client.attach_agent(id).unwrap();
+    assert_eq!(sent_names(&client.transcript(id)), [["a.png"]]);
+}
+
+/// The spec's "An upgrade between two calls", and one made while no core is
+/// there: with the server of the build before, and the server of the next
+/// build with the core before.
+#[test]
+fn a_server_of_another_build_goes_on_across_an_upgrade() {
+    let mut dir = TempDir::new("agent-upgrade-builds");
+    let (old, _) = other_build_copy(&dir);
+    let env = [("BRINDLE_TEST_HOLDER_CORE_ARGS", "--version")];
+    retry_busy_exec(|| start(&old, "serve", &dir.path, &env)).unwrap();
+    let mut client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    let (id, pid, server) = sending(&mut dir, &mut client);
+    let same = |a: &Path, b: &Path| fs::canonicalize(a).unwrap() == fs::canonicalize(b).unwrap();
+    assert!(same(Path::new(&server.command), &old), "the core's own program: {}", server.command);
+    let files: Vec<String> = (0..4).map(|n| dir.file(&format!("{n}.png"), b"x")).collect();
+    let mut before = server.start();
+    let mut next = mcp::Mcp::begun_with(Path::new(BIN), &server.endpoint, &server.token);
+    assert_eq!(before.sent(&[&files[0]]), ("Shown: 0.png".into(), false));
+    assert_eq!(next.sent(&[&files[1]]), ("Shown: 1.png".into(), false));
+
+    step_down(&mut client);
+    let away = before.send_files(&[&files[2]], None);
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    let (start, _) = client.reconnect_replay();
+    assert_eq!((start.session, start.pid), (id, pid));
+    assert_eq!(before.told(away), ("Shown: 2.png".into(), false));
+    assert_eq!(next.sent(&[&files[3]]), ("Shown: 3.png".into(), false));
+    let log = client.transcript_until(id, "has the files", mcp::sent_entries(4));
+    assert_eq!(sent_names(&log), [["0.png"], ["1.png"], ["2.png"], ["3.png"]]);
 }
 
 /// OpenSpec change `agents-session-list`, task 3.2: a choosing session
@@ -749,7 +884,7 @@ fn an_upgrade_keeps_a_tool_calls_file_change_and_its_open_output() {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect();
@@ -1075,7 +1210,7 @@ fn an_upgrade_mid_load_leaves_the_next_core_to_finish_it() {
             | Entry::Tool { .. }
             | Entry::Permission { .. }
             | Entry::Question { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect();

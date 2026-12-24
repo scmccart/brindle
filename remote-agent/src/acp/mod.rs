@@ -33,7 +33,7 @@
 //!   which turns the agent's stdout, the client's commands and the holder's
 //!   events into transcript events, stdin bytes, replies and checkpoints.
 //! - [`checkpoint`]: an [`reduce::AgentSession`] encoded for its holder and
-//!   decoded by the next core ([`checkpoint::adopt`]), or adopted as a
+//!   decoded by the next core ([`checkpoint::adopt_with`]), or adopted as a
 //!   conversation that could not be restored.
 //!
 //! Each is a whole pure module (`fcis` R2, R3; `PURE_MODULES`).

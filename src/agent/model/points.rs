@@ -158,7 +158,7 @@ fn message_rows(log: &[(EntryId, Entry)], allows: impl Fn(&Entry) -> bool) -> Ve
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect()
@@ -210,6 +210,7 @@ pub fn user_part(body: &BlockBody) -> bool {
         | BlockBody::Commentary { .. }
         | BlockBody::Compaction { .. }
         | BlockBody::Question { .. }
+        | BlockBody::Sent { .. }
         | BlockBody::Steps { .. } => false,
     }
 }
@@ -356,7 +357,7 @@ impl ChatModel {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         }
     }

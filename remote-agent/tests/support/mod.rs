@@ -21,6 +21,7 @@ mod capability;
 #[allow(unused_imports)]
 pub use capability::*;
 pub mod fake_agent;
+pub mod mcp;
 pub mod programs;
 #[cfg(unix)]
 pub mod relay;
@@ -131,6 +132,13 @@ impl TempDir {
     /// Kills `pid` when the directory is dropped, if it still runs.
     pub fn track(&mut self, pid: u32) {
         self.pids.push(pid);
+    }
+
+    /// Writes `bytes` to the file `name` in it, and gives its path.
+    pub fn file(&self, name: &str, bytes: &[u8]) -> String {
+        let path = self.path.join(name);
+        fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
     }
 
     /// Every log in the directory, concatenated.
@@ -1947,6 +1955,23 @@ impl TestClient {
         args: &[&str],
         env: BTreeMap<String, String>,
     ) -> Result<(), client::ErrorMessage> {
+        self.restart_as(session, command, args, env, false)
+    }
+
+    /// [`TestClient::restart`], its agent given Brindle's MCP server
+    /// (OpenSpec change `agents-mcp-server`).
+    pub fn restart_with_tools(&mut self, session: SessionId, script: &Path) -> Result<(), client::ErrorMessage> {
+        self.restart_as(session, FAKE_AGENT, &[&script.display().to_string()], base_env(), true)
+    }
+
+    fn restart_as(
+        &mut self,
+        session: SessionId,
+        command: &str,
+        args: &[&str],
+        env: BTreeMap<String, String>,
+        tools: bool,
+    ) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
         self.send(client::ToCore::AgentRestart(client::AgentRestart {
             req,
@@ -1958,6 +1983,7 @@ impl TestClient {
             suggestions: client::Suggestions::On,
             alone: false,
             billing: client::BillingSetting::Auto,
+            tools,
         }));
         self.agent_reply(req)
     }
@@ -2641,6 +2667,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         suggestions: client::Suggestions::On,
         alone: false,
         billing: client::BillingSetting::Auto,
+        tools: false,
     }
 }
 

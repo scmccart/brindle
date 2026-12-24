@@ -7,6 +7,7 @@ use crate::Output;
 use crate::background::{Ask, BackgroundTask, Child, Goal, ThreadId};
 use crate::billing::{Login, SpentCost};
 use crate::quota::QuotaSnapshot;
+use crate::sent::{SentFile, SentFiles};
 
 /// The most text one event carries in a field that grows ([`Event::Added`]'s
 /// text and [`Event::Appended`]): longer text is split, at a character
@@ -473,6 +474,15 @@ pub enum Entry {
         #[serde(default)]
         summary: String,
     },
+    /// Files the agent sent to the user (OpenSpec change
+    /// `agents-mcp-server`, decision 9), with what it said of them, left
+    /// out when it said nothing. A live send is added once its files were
+    /// looked at; a replayed one is completed by [`Event::SentLooked`].
+    Sent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+        files: SentFiles,
+    },
 }
 
 /// A failure the agent reported (OpenSpec change `agents-air-extensions`,
@@ -680,7 +690,8 @@ impl Entry {
             | Self::Question { .. }
             | Self::Notice { .. }
             | Self::Failure(_)
-            | Self::Compaction { .. } => false,
+            | Self::Compaction { .. }
+            | Self::Sent { .. } => false,
         }
     }
 
@@ -696,7 +707,8 @@ impl Entry {
             | Self::Question { .. }
             | Self::Notice { .. }
             | Self::Failure(_)
-            | Self::Compaction { .. } => None,
+            | Self::Compaction { .. }
+            | Self::Sent { .. } => None,
         }
     }
 
@@ -712,7 +724,8 @@ impl Entry {
             | Self::Question { .. }
             | Self::Notice { .. }
             | Self::Failure(_)
-            | Self::Compaction { .. } => &[],
+            | Self::Compaction { .. }
+            | Self::Sent { .. } => &[],
         }
     }
 
@@ -746,7 +759,8 @@ impl Entry {
             | Self::Question { .. }
             | Self::Notice { .. }
             | Self::Failure(_)
-            | Self::Compaction { .. } => None,
+            | Self::Compaction { .. }
+            | Self::Sent { .. } => None,
         }
     }
 
@@ -762,7 +776,8 @@ impl Entry {
             | Self::Question { .. }
             | Self::Notice { .. }
             | Self::Failure(_)
-            | Self::Compaction { .. } => &[],
+            | Self::Compaction { .. }
+            | Self::Sent { .. } => &[],
         }
     }
 
@@ -795,7 +810,8 @@ impl Entry {
             | Self::Permission { .. }
             | Self::Question { .. }
             | Self::Notice { .. }
-            | Self::Failure(_) => None,
+            | Self::Failure(_)
+            | Self::Sent { .. } => None,
         }
     }
 
@@ -818,6 +834,7 @@ impl Entry {
             Self::Notice { .. } => "notice",
             Self::Failure(_) => "failure",
             Self::Compaction { .. } => "compaction",
+            Self::Sent { .. } => "sent",
         }
     }
 
@@ -1439,6 +1456,11 @@ pub enum PermissionOutcome {
     Selected { option: String },
     /// The turn was cancelled, or the agent withdrew the request.
     Cancelled,
+    /// The server chose the option with this id itself, for a call of
+    /// Brindle's own tool (OpenSpec change `agents-mcp-server`, decision
+    /// 8). A variant and not a mark on [`PermissionOutcome::Selected`], so
+    /// no reader can take it for a person's choice.
+    AllowedByBrindle { option: String },
 }
 
 /// A question's form (OpenSpec change `agents-form-elicitation`, decision
@@ -2644,6 +2666,12 @@ pub enum Event {
     /// kind, and one that would answer a request
     /// ([`Entry::is_cut_of`]).
     Cut { id: EntryId, entry: Entry },
+    /// The files of sent-files entry `id` were looked at (OpenSpec change
+    /// `agents-mcp-server`, decision 9). Only ever live: a replay and a page
+    /// send the entry as it is. The fold refuses it for another kind of
+    /// entry, for one whose files were looked at already, and for other
+    /// files than the entry's.
+    SentLooked { id: EntryId, files: Vec<SentFile> },
     /// The background task with this id is gone; nothing when none has it.
     TaskRemoved { id: String },
     /// The agent's goal (decision 12); left out, there is none.
@@ -2717,6 +2745,7 @@ impl Event {
             Self::Asked(_) => "asked",
             Self::AskSettled { .. } => "ask_settled",
             Self::Cut { .. } => "cut",
+            Self::SentLooked { .. } => "sent_looked",
             Self::Task { .. } => "task",
             Self::TaskRemoved { .. } => "task_removed",
             Self::Goal { .. } => "goal",

@@ -32,7 +32,7 @@ use brindle_remote_protocol::serde_json::{Map, Value};
 
 use crate::acp::envelope::Id;
 use crate::acp::forms::{
-    Answer, CommandExit, Continued, ListStage, OptionKey, PromptPart, Request, TerminalRefusal,
+    Answer, CommandExit, Continued, ListStage, McpServer, OptionKey, PromptPart, Request, TerminalRefusal,
 };
 use crate::acp::limits::{MAX_TERMINAL_REQUESTS, MAX_TERMINALS};
 
@@ -91,13 +91,15 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             cwd,
             directories,
             suggestions,
+            server,
         } => call(
             id,
             "session/new",
             &format!(
-                r#"{{"cwd":{}{},"mcpServers":[]{}}}"#,
+                r#"{{"cwd":{}{},"mcpServers":[{}]{}}}"#,
                 quote(cwd),
                 additional(directories),
+                server.map(stdio_server).unwrap_or_default(),
                 predictions(suggestions)
             ),
         ),
@@ -108,13 +110,15 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             cwd,
             directories,
             suggestions,
+            server,
         } => {
             let method = continue_method(how);
             let params = format!(
-                r#"{{"sessionId":{},"cwd":{}{},"mcpServers":[]{}}}"#,
+                r#"{{"sessionId":{},"cwd":{}{},"mcpServers":[{}]{}}}"#,
                 quote(session),
                 quote(cwd),
                 additional(directories),
+                server.map(stdio_server).unwrap_or_default(),
                 predictions(suggestions)
             );
             call(id, method, &params)
@@ -390,6 +394,24 @@ fn block(part: PromptPart<'_>) -> String {
             quote(kind.mime())
         ),
     }
+}
+
+/// An MCP server of a session request's `mcpServers`, run over stdio, which
+/// every agent takes (`agents-mcp-server`, decision 2).
+fn stdio_server(server: &McpServer) -> String {
+    let args: Vec<String> = server.args.iter().map(|arg| quote(arg)).collect();
+    let env: Vec<String> = server
+        .env
+        .iter()
+        .map(|(name, value)| format!(r#"{{"name":{},"value":{}}}"#, quote(name), quote(value)))
+        .collect();
+    format!(
+        r#"{{"name":{},"command":{},"args":[{}],"env":[{}]}}"#,
+        quote(&server.name),
+        quote(&server.command),
+        args.join(","),
+        env.join(",")
+    )
 }
 
 /// A session request's `additionalDirectories` field, with its comma, or
@@ -681,6 +703,7 @@ mod tests {
                 cwd: "/w",
                 directories: &dirs,
                 suggestions: Suggestions::On,
+                server: None,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":\
              {\"cwd\":\"/w\",\"additionalDirectories\":[\"/home/u/.cache/brindle/attachments/s1\"],\"mcpServers\":[]}}\n"
@@ -691,6 +714,7 @@ mod tests {
                 cwd: "/w",
                 directories: &[],
                 suggestions: Suggestions::On,
+                server: None,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":\
              {\"cwd\":\"/w\",\"mcpServers\":[]}}\n"
@@ -703,12 +727,19 @@ mod tests {
                 cwd: "/w",
                 directories: &dirs,
                 suggestions: Suggestions::On,
+                server: None,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/resume\",\"params\":\
              {\"sessionId\":\"s1\",\"cwd\":\"/w\",\"additionalDirectories\":[\"/home/u/.cache/brindle/attachments/s1\"],\"mcpServers\":[]}}\n"
         );
         for line in [
-            encode(Request::NewSession { id: 2, cwd: "/w", directories: &dirs, suggestions: Suggestions::On }),
+            encode(Request::NewSession {
+                id: 2,
+                cwd: "/w",
+                directories: &dirs,
+                suggestions: Suggestions::On,
+                server: None,
+            }),
             encode(Request::Continue {
                 id: 3,
                 how: Continued::Load,
@@ -716,10 +747,54 @@ mod tests {
                 cwd: "/w",
                 directories: &dirs,
                 suggestions: Suggestions::On,
+                server: None,
             }),
         ] {
             let value: serde_json::Value = serde_json::from_slice(&line).unwrap();
             assert_eq!(value["params"]["additionalDirectories"][0], dirs[0].as_str());
+        }
+    }
+
+    /// Brindle's own MCP server, in ACP's stdio form (`agents-mcp-server`,
+    /// decision 3), its values quoted whatever they hold.
+    #[test]
+    fn session_requests_name_brindles_server_when_it_is_given() {
+        let server = McpServer {
+            name: "brindle-3f9c2a1b".into(),
+            command: "C:\\Users\\u \"x\"\\brindle-remote.exe".into(),
+            args: vec!["mcp".into()],
+            env: vec![("BRINDLE_TOOLS_ENDPOINT".into(), "\\\\.\\pipe\\b\n".into()), ("BRINDLE_TOOLS_TOKEN".into(), "00ff".into())],
+        };
+        let servers = "\"mcpServers\":[{\"name\":\"brindle-3f9c2a1b\",\
+             \"command\":\"C:\\\\Users\\\\u \\\"x\\\"\\\\brindle-remote.exe\",\"args\":[\"mcp\"],\"env\":[\
+             {\"name\":\"BRINDLE_TOOLS_ENDPOINT\",\"value\":\"\\\\\\\\.\\\\pipe\\\\b\\n\"},\
+             {\"name\":\"BRINDLE_TOOLS_TOKEN\",\"value\":\"00ff\"}]}]";
+        assert_eq!(
+            text(encode(Request::NewSession {
+                id: 2,
+                cwd: "/w",
+                directories: &[],
+                suggestions: Suggestions::On,
+                server: Some(&server),
+            })),
+            format!("{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{{\"cwd\":\"/w\",{servers}}}}}\n")
+        );
+        for (how, method) in [(Continued::Resume, "session/resume"), (Continued::Load, "session/load")] {
+            assert_eq!(
+                text(encode(Request::Continue {
+                    id: 3,
+                    how,
+                    session: "s1",
+                    cwd: "/w",
+                    directories: &[],
+                    suggestions: Suggestions::On,
+                    server: Some(&server),
+                })),
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"{method}\",\"params\":\
+                     {{\"sessionId\":\"s1\",\"cwd\":\"/w\",{servers}}}}}\n"
+                )
+            );
         }
     }
 
@@ -734,6 +809,7 @@ mod tests {
                 cwd: "/w",
                 directories: &[],
                 suggestions: Suggestions::Off,
+                server: None,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":\
              {\"cwd\":\"/w\",\"mcpServers\":[],\"_meta\":{\"claudeCode\":{\"options\":{\"promptSuggestions\":false}}}}}\n"
@@ -746,6 +822,7 @@ mod tests {
                 cwd: "/w",
                 directories: &[],
                 suggestions: Suggestions::Off,
+                server: None,
             });
             let value: serde_json::Value = serde_json::from_slice(&line).unwrap();
             assert_eq!(value["params"]["_meta"]["claudeCode"]["options"]["promptSuggestions"], false);

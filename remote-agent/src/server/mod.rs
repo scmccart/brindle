@@ -4,7 +4,8 @@
 //! confinement. What they need from the operating system is in
 //! [`platform`]. On Linux, the relay (`relay`) reaches the core for a
 //! client on another machine, and reads the login shell's environment
-//! with [`login_env`]'s decisions.
+//! with [`login_env`]'s decisions. [`mcp`] is the MCP server that an agent
+//! starts, which hands the files it sends to the core.
 
 pub mod build_id;
 pub mod check;
@@ -17,6 +18,7 @@ pub mod event_loop;
 pub mod fault;
 pub mod holder;
 pub mod login_env;
+pub mod mcp;
 pub mod platform;
 #[cfg(target_os = "linux")]
 pub mod relay;

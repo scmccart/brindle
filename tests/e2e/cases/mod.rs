@@ -16,6 +16,7 @@ mod agent_shared;
 mod agent_start;
 mod agent_options;
 mod agent_plans;
+mod agent_send_files;
 mod agent_background;
 mod agent_settings;
 mod attach;
@@ -80,6 +81,7 @@ fn unix() -> Vec<Case> {
         display("remote-ssh-home-directory", remote::ssh_home_directory),
         display("remote-ssh-terminal-directory-gone", remote::ssh_terminal_directory_gone),
         display("remote-agent-ssh", remote::agent_ssh),
+        display("remote-agent-sends-files", remote::agent_send_files),
         display("remote-agent-directory", remote::agent_directory),
         display("remote-agent-split-asks", remote::agent_split_asks),
         display("remote-agent-login-terminal", remote::agent_login_terminal),
@@ -204,6 +206,7 @@ fn unix() -> Vec<Case> {
         // The agent profile is only listed: its agent never runs.
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
+        display("agent-send-files", agent_send_files::local).needs_fake_agent(),
         display("agent-subagent-open", agent_background::subagent_open).needs_fake_agent(),
         display("agent-subagent-attention", agent_background::subagent_attention).needs_fake_agent(),
         display("agent-subagent-ask-main", agent_background::subagent_ask_main).needs_fake_agent(),

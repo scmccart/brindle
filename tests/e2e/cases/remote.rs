@@ -481,6 +481,68 @@ pub fn agent_ssh(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// Files an agent in the container sends (OpenSpec change
+/// `agents-mcp-server`, task 6.2), as `agent-send-files` does on this
+/// machine: the fake agent in the container calls the MCP server its
+/// conversation was given there, the dump has the container's two files
+/// and the call's line says Brindle allowed it, and a press on a row runs
+/// no program here, since the files aren't on this machine. Skips like
+/// [`agent_ssh`].
+pub fn agent_send_files(ctx: &Ctx) -> Result<Outcome> {
+    let needs = match Needs::check(ctx)? {
+        Ok(needs) => needs,
+        Err(skip) => return Ok(skip),
+    };
+    let Some(fake) = static_fake_agent()? else {
+        return Ok(Outcome::Skip(format!(
+            "the static fake ACP agent isn't built ({} is missing): run {}",
+            crate::common::fake_agent::STATIC_LINUX,
+            crate::common::fake_agent::STATIC_LINUX_BUILD
+        )));
+    };
+    use super::agent_send_files::{ODD, check_dump, sender};
+    let ssh = Ssh::start(ctx, &needs.image, Net::Published)?;
+    let agent = "/usr/local/bin/brindle-fake-acp-agent";
+    let (script, received, told) = ("/root/agent.script", "/root/received.jsonl", "/root/told.jsonl");
+    ssh.container.copy_to(&fake, agent)?;
+    ssh.container.exec(&["chmod", "755", agent])?;
+    // The files are in the container only: made here and copied in.
+    let (a, b) = ("/root/out/a.png".to_string(), format!("/root/out/{ODD}"));
+    ssh.container.exec(&["mkdir", "-p", "/root/out"])?;
+    for (name, bytes, at) in [("a.png", &b"123"[..], &a), (ODD, &b"1234"[..], &b)] {
+        let made = ctx.dir.join(format!("made-{}", if name == ODD { "odd" } else { "a" }));
+        std::fs::write(&made, bytes).map_err(|e| e.to_string())?;
+        ssh.container.copy_to(&made, at)?;
+    }
+    let sender = sender(Path::new(received), Path::new(told), &[&a, &b]).write(ctx, "sender")?;
+    ssh.container.copy_to(&sender, script)?;
+    let opened = ctx.dir.join("opened.log");
+    let opener = super::links::script(ctx, "folder-opener", &format!("echo opened >> '{}'\n", opened.display()))?;
+
+    let config = ssh.agent_profile(AGENT_PROFILE, agent, script);
+    let out = needs
+        .run(ctx, "send", &config)
+        .agent(AGENT_PROFILE)
+        .env("BRINDLE_FOLDER_OPENER", &opener.display().to_string())
+        .first_prompt("send them")
+        .keep_detached()
+        .wait_for("agent \"Sent.\"")
+        .click_element("sent:4.0")
+        .dump_at(30.0)
+        .run()?;
+    super::agent::waited(&out)?;
+    check_dump(&out, &a, &b)?;
+    ensure!(
+        out.dump.agent.iter().any(|line| line.starts_with("entry 2 tool ") && line.contains(" allowed-by=brindle ")),
+        "the call's line says Brindle allowed it: {:?}",
+        out.dump.agent
+    );
+    ensure!(!opened.exists(), "a press on a file of the container ran a program here");
+    let told = ssh.container.exec(&["cat", told])?;
+    ensure!(told.contains("Shown: a.png"), "what the agent was told: {told}");
+    Ok(Outcome::Pass)
+}
+
 /// The directory palette over SSH (OpenSpec change `agents-directory-picker`):
 /// the agent profile `Remote Agent` opened from a window with a local shell
 /// tab asks where first, lists the container's folders for a typed path (the
