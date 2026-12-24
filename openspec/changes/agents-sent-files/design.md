@@ -203,7 +203,7 @@ No data to move. Rolling back leaves stores that the sweep removes, and download
 
 ## Spec notes
 
-"Sent files in the conversation", "Showing a sent file in its folder", "Showing a sent file from the keyboard", and "Where a remote's sent file is" come from `agents-mcp-server`'s delta, since they aren't in the main specs until it is archived. They were compared with that delta on 2026-12-23. Compare them with the main specs once it is archived (task 1.1).
+"Sent files in the conversation", "Showing a sent file in its folder", "Showing a sent file from the keyboard", and "Where a remote's sent file is" come from `agents-mcp-server`. They were compared with the main specs on 2026-12-23, once it was archived (task 1.1), and differ from them only in what this change adds.
 
 ## Decisions by the user
 
