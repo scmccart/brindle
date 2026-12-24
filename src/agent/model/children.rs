@@ -623,6 +623,13 @@ impl ChatModel {
         self.list_of(self.shown_which())
     }
 
+    /// Whether the shown conversation has a step group whose summary spins,
+    /// as a running subagent keeps one after the turn ended: the view wants
+    /// the motion clock while it does.
+    pub fn steps_moving(&self) -> bool {
+        self.shown_list().steps_moving()
+    }
+
     /// Which list the zone shows.
     pub fn shown_which(&self) -> Which {
         match self.threads.shown() {

@@ -25,6 +25,9 @@
 //! of `agents-ui-ai-elements`).
 //!
 //! Brindle addition (G14): `TraceLine::struck`, a cancelled plan step's text struck through.
+//! Brindle addition (agents-subagent-spawn-line): `TraceLine::also_described`,
+//! words only assistive technology reads after the description (a subagent's
+//! task, which the line shows beneath it).
 //!
 //! Accessibility: a pressable line is a button ([`trace_trigger_semantics`]),
 //! a collapsible's with its open state; a line that doesn't open, and the
@@ -101,6 +104,7 @@ pub struct TraceLine {
     title: SharedString,
     description: Option<SharedString>,
     description_icon: Option<Icon>,
+    also_described: Option<SharedString>,
     status: TraceStatus,
     shimmer: Option<f32>,
     struck: bool,
@@ -120,6 +124,7 @@ impl TraceLine {
             title: title.into(),
             description: None,
             description_icon: None,
+            also_described: None,
             status: TraceStatus::Plain,
             shimmer: None,
             struck: false,
@@ -149,6 +154,13 @@ impl TraceLine {
     /// step's `arrow-up`).
     pub fn description_icon(mut self, icon: Icon) -> Self {
         self.description_icon = Some(icon);
+        self
+    }
+
+    /// Words that assistive technology reads after the description, shown
+    /// nowhere on the line (the owner draws them elsewhere).
+    pub fn also_described(mut self, words: impl Into<SharedString>) -> Self {
+        self.also_described = Some(words.into());
         self
     }
 
@@ -230,12 +242,22 @@ pub fn trace_trigger_semantics(title: &SharedString, description: Option<&Shared
     }
 }
 
+/// What assistive technology reads as a line's description: the visible
+/// words, then the `also` words, joined by `. `.
+pub fn spoken_description(shown: Option<&SharedString>, also: Option<&SharedString>) -> Option<SharedString> {
+    match (shown, also) {
+        (Some(shown), Some(also)) => Some(format!("{shown}. {also}").into()),
+        (Some(words), None) | (None, Some(words)) => Some(words.clone()),
+        (None, None) => None,
+    }
+}
+
 impl RenderOnce for TraceLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let colors = trace_colors(self.status, &t);
         let name = self.title.clone();
-        let described = self.description.clone();
+        let described = spoken_description(self.description.as_ref(), self.also_described.as_ref());
         let icon = match self.icon {
             TraceIcon::Icon(icon) => IconElement::new(icon).size(rems(1.)).color(colors.icon).into_any_element(),
             TraceIcon::Spinner(step) => Spinner::new().step(step).size(rems(1.)).color(colors.icon).into_any_element(),
@@ -461,6 +483,15 @@ mod tests {
         assert_eq!((s.role, s.name.as_deref()), (Role::Button, Some("Ran cargo test")));
         assert_eq!((s.description.as_deref(), s.state.expanded), (Some("exit 1"), Some(false)));
         assert_eq!(trace_trigger_semantics(&"Read".into(), None, None).state.expanded, None);
+    }
+
+    #[test]
+    fn the_spoken_description_adds_words_no_one_sees() {
+        let (shown, also): (SharedString, SharedString) = ("failed".into(), "Count them".into());
+        assert_eq!(spoken_description(Some(&shown), Some(&also)).as_deref(), Some("failed. Count them"));
+        assert_eq!(spoken_description(None, Some(&also)).as_deref(), Some("Count them"));
+        assert_eq!(spoken_description(Some(&shown), None).as_deref(), Some("failed"));
+        assert_eq!(spoken_description(None, None), None);
     }
 
     #[test]

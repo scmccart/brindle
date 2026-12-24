@@ -196,8 +196,12 @@ fn a_subagents_start_line_shows_its_task_and_opens_its_conversation() {
     f.calls();
     assert!(f.hit_names().iter().any(|name| name == "subagent:2"), "{:?}", f.hit_names());
     assert!(f.cx.debug_bounds("agent-subagent-task").is_some(), "the task is the line's second line");
-    let outline = f.outline();
-    assert!(outline.contains("lister") && outline.contains("List files in directory"), "{outline}");
+    // One button, the task its description (no second control).
+    f.outline();
+    let tree = crate::test_support::a11y::A11yTree::read(f.cx);
+    let line = tree.find(brindle_ui::a11y::Role::Button, "lister");
+    assert_eq!(line.description.as_deref(), Some("List files in directory"));
+    assert!(tree.try_find(brindle_ui::a11y::Role::Button, "List files in directory").is_none(), "no second button");
     f.press("subagent:2");
     f.cx.run_until_parked();
     assert_eq!(f.calls(), [Call::Watch(Some(1))]);
@@ -205,6 +209,19 @@ fn a_subagents_start_line_shows_its_task_and_opens_its_conversation() {
     let conversation = f.conversation_handle();
     assert_eq!(f.focused(), Some(conversation), "focus on the conversation");
 
+    // Back, and a press on the task's own text opens it as the line does.
+    f.cx.dispatch_action(AgentBackToMain);
+    f.settle();
+    f.calls();
+    // Its text starts at the row's left; the row itself runs on past it.
+    let row = f.cx.debug_bounds("agent-subagent-task").expect("the task is drawn");
+    let task = gpui::point(row.origin.x + gpui::px(12.), row.center().y);
+    f.cx.simulate_mouse_move(task, None, Modifiers::none());
+    f.cx.simulate_mouse_down(task, gpui::MouseButton::Left, Modifiers::none());
+    f.cx.simulate_mouse_up(task, gpui::MouseButton::Left, Modifiers::none());
+    f.settle();
+    f.cx.run_until_parked();
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)), "a press on the task's text shows the subagent");
     // Back, and the subagent ended: the line still opens it.
     f.cx.dispatch_action(AgentBackToMain);
     f.settle();
@@ -213,6 +230,25 @@ fn a_subagents_start_line_shows_its_task_and_opens_its_conversation() {
     f.press("subagent:2");
     f.cx.run_until_parked();
     assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+}
+
+/// Review S2 (`agents-subagent-spawn-line`, "Motion only while an agent
+/// works"): a group a running subagent holds live keeps the clock after the
+/// turn ended, a subagent that waits for approval too (its group's spinner
+/// is drawn), and it stops when the subagent ends; in a shown subagent's
+/// conversation the main list's group wants none.
+#[test]
+fn a_running_subagents_group_keeps_the_motion_clock_after_the_turn() {
+    let mut f = Fixture::new();
+    let running = |f: &mut Fixture| f.cx.update(|_, cx| Motion::running(cx));
+    f.feed(&[ready(), added(1, user("go")), working()]);
+    f.feed(&[lister(1, "List files", ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+    f.feed(&[added(3, agent("Started it.")), Event::Turn { state: TurnState::Ended { stop: crate::agent::transcript::StopReason::EndTurn } }]);
+    assert!(running(&mut f), "the subagent runs: the group's spinner and the line's shimmer move");
+    f.feed(&[lister(1, "List files", ChildState::Blocked)]);
+    assert!(running(&mut f), "waiting for approval: the group still spins");
+    f.feed(&[lister(1, "List files", ChildState::Ended { end: ChildEnd::Completed })]);
+    assert!(!running(&mut f), "ended: nothing moves");
 }
 
 /// A subagent sent no task has no second line; one that waits says so.
@@ -259,8 +295,10 @@ fn a_resume_draws_a_messaged_line_that_opens_the_subagent() {
     f.calls();
     assert!(f.hit_names().iter().any(|name| name == "subagent-message:2"), "{:?}", f.hit_names());
     assert!(f.cx.debug_bounds("agent-subagent-task").is_some());
-    let outline = f.outline();
-    assert!(outline.contains("Messaged helper") && outline.contains("Now count them"), "{outline}");
+    f.outline();
+    let tree = crate::test_support::a11y::A11yTree::read(f.cx);
+    let line = tree.find(brindle_ui::a11y::Role::Button, "Messaged helper");
+    assert_eq!(line.description.as_deref(), Some("Now count them"));
     f.press("subagent-message:2");
     f.cx.run_until_parked();
     assert_eq!(f.calls(), [Call::Watch(Some(1))]);

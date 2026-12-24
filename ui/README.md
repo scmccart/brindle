@@ -2111,6 +2111,13 @@ the additions listed for it.
   colour (an error notice, a failed fetch).
 - `Marker::on_press` (G4): a marker's text as a link-style button that asks
   the owner and takes no focus (the failed Earlier row's retry).
+- `Marker::repeats_a_press` (agents-subagent-spawn-line): a pressed marker
+  that is no button of its own for assistive technology, its press
+  repeating another control's (a subagent's task under its line).
+- `TraceLine::also_described` (agents-subagent-spawn-line), and
+  `Tool::also_described`: words that assistive technology reads after the
+  line's description and nothing shows (the task a subagent's line shows
+  beneath it).
 - `CodeBlock::show_all` (G8): a footer holding a small ghost `Show all`
   button that asks the owner and takes no focus (a capped tool detail).
 - `Button::wrap` (G43): a label that wraps on up to a number of lines,

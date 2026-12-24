@@ -62,6 +62,13 @@ pub(super) struct ChatList {
     /// The newest grouped run is live: its summary stands for the working
     /// row (decision 3).
     steps_live: bool,
+    /// Some drawn group's summary spins, held live by the turn or by a
+    /// running subagent.
+    steps_moving: bool,
+    /// The tool calls drawn as a Messaged line now, so a call that becomes
+    /// or stops being one is spliced for its item's new height
+    /// (`agents-subagent-spawn-line` review N2 and N5).
+    messaged_drawn: BTreeSet<EntryId>,
     /// The commentary messages drawn as steps (OpenSpec change
     /// `agents-air-codex`, decision 4), as their blocks are now.
     commentary_steps: BTreeSet<EntryId>,

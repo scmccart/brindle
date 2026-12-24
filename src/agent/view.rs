@@ -1412,8 +1412,9 @@ impl AgentView {
         this
     }
 
-    /// Wants the motion clock while the working row shows or the Earlier
-    /// row loads.
+    /// Wants the motion clock while the working row shows, the Earlier row
+    /// loads, or the shown conversation has a step group that spins (a
+    /// running subagent holds one live after its turn).
     fn refresh_motion(&self, cx: &mut Context<Self>) {
         let loads = |earlier: &Earlier| match earlier {
             Earlier::Loading { .. } => true,
@@ -1421,7 +1422,7 @@ impl AgentView {
         };
         let loading = loads(&self.earlier) || loads(&self.subagent_earlier);
         let model = self.agent.read(cx).model();
-        let working = model.working_row().is_some() || model.working_row_of(Which::Subagent).is_some();
+        let working = model.working_row().is_some() || model.working_row_of(Which::Subagent).is_some() || model.steps_moving();
         // The startup block's running step spins and shimmers.
         let starting = self.agent.read(cx).model().tail_now().iter().any(|item| matches!(item, TailItem::Step(..)));
         Motion::want(cx.entity_id(), working || loading || starting, cx);
@@ -4775,7 +4776,10 @@ fn conversation_line(
         .opens_sheet(open.clone())
         .hit_target(hit);
     let Some(task) = task else { return line.into_any_element() };
-    let task = Marker::new(task).truncate().debug_selector("agent-subagent-task").on_press(open);
+    // The task is the line's description for assistive technology, and the
+    // text under it a press like the line's, no second button.
+    let line = line.also_described(task.clone());
+    let task = Marker::new(task).truncate().debug_selector("agent-subagent-task").repeats_a_press().on_press(open);
     div()
         .child(line)
         .child(div().id((id, "task")).child(TraceContent::new().child(task)))

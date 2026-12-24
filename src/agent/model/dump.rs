@@ -1114,7 +1114,7 @@ impl ChatModel {
         }
         for child in children {
             let parent = child.parent.map_or_else(|| "main".to_string(), |parent| parent.0.to_string());
-            let state = child_state_word(&child.state);
+            let state = entry_state_word(&child.state);
             out.push_str(&format!("--- child thread={} parent={parent} name={:?} state={state}", child.thread.0, child.name));
             if let Some(call) = child.call {
                 out.push_str(&format!(" call={call}"));
@@ -1374,7 +1374,7 @@ impl ChatModel {
                 Some(child) => {
                     let task = if child.task.is_empty() { String::new() } else { format!(" task={:?}", child.task) };
                     let linked = if child.call.is_some() { " linked" } else { "" };
-                    format!("subagent thread={} name={:?} state={}{task}{linked}", thread.0, child.name, child_state_word(&child.state))
+                    format!("subagent thread={} name={:?} state={}{task}{linked}", thread.0, child.name, entry_state_word(&child.state))
                 }
                 None => format!("subagent thread={} state=unknown", thread.0),
             },
@@ -1389,7 +1389,7 @@ impl ChatModel {
 
 /// A subagent's state as the dump's `--- child` and subagent entry lines
 /// say it.
-fn child_state_word(state: &ChildState) -> String {
+fn entry_state_word(state: &ChildState) -> String {
     match state {
         ChildState::Running => "running".to_string(),
         ChildState::Blocked => "blocked".to_string(),

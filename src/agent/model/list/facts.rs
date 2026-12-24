@@ -253,11 +253,10 @@ impl Facts {
         self.lines.retain(|id| *id > through);
         // A message whose call went draws itself at its own place now.
         self.messaged.retain(|call, message| {
-            let kept = *call > through;
-            if !kept && *message > through {
+            if *call <= through && *message > through {
                 moved.insert(*message);
             }
-            kept && *message > through
+            *message > through
         });
         let gone: Vec<EntryId> = self.pending.range(..=through).map(|(id, _)| *id).collect();
         for id in gone {

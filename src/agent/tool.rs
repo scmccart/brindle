@@ -794,6 +794,18 @@ pub fn messaged_title(name: &str) -> SharedString {
     format!("Messaged {name}").into()
 }
 
+/// Whether subagent `thread`'s start entry in the conversation `log` draws a
+/// line ([`spawn_line`] says `Shown`), without building it.
+pub fn spawn_shown(log: Option<ThreadId>, thread: ThreadId, children: &[Child]) -> bool {
+    children.iter().any(|child| child.thread == thread && child.parent == log && child.call.is_none())
+}
+
+/// Whether a message to subagent `thread` in the conversation `log` draws a
+/// line ([`message_line`] says `Shown`), without building it.
+pub fn message_shown(log: Option<ThreadId>, thread: ThreadId, children: &[Child]) -> bool {
+    children.iter().any(|child| child.thread == thread && child.parent == log)
+}
+
 /// Whether the start entry of subagent `thread` in the conversation `log`
 /// keeps its step group live: its subagent runs or waits and draws it
 /// ([`spawn_line`] says `Shown`), as a linked call's line does through the

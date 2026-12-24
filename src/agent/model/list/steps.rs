@@ -78,6 +78,10 @@ pub(super) struct StepRun {
     /// What its newest pending request or question asks, if one is pending.
     pub pending: Option<Ask>,
     pub state: RunState,
+    /// Whether the run stands for the turn's working row: it is the newest
+    /// run of a turn that works or stops. A run a running subagent holds
+    /// live elsewhere does not (`agents-subagent-spawn-line` review S1).
+    pub turn: bool,
 }
 
 impl StepRun {
@@ -195,6 +199,7 @@ pub(super) fn step_runs(
                     drawn: Vec::new(),
                     pending: None,
                     state: RunState::Done { steps: 0, failed: 0, added: 0, removed: 0 },
+                    turn: false,
                 });
                 run.members.push(*id);
                 if drawn {
@@ -209,6 +214,7 @@ pub(super) fn step_runs(
     runs.extend(newest);
     for (index, run) in runs.iter_mut().enumerate() {
         let newest = index == at;
+        run.turn = newest && live != Live::Over;
         let child = run.members.iter().any(|id| child_runs(*id));
         run.state = match (newest, live, run.pending) {
             (true, Live::Working | Live::Stopping, Some(ask)) => RunState::Waiting(ask),

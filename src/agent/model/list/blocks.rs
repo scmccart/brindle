@@ -493,6 +493,9 @@ struct StepsNow {
     draws: BTreeMap<EntryId, StepDraw>,
     heads: BTreeMap<EntryId, (bool, SharedString)>,
     live: bool,
+    /// Some drawn group's summary spins: its run is `Live` or `Stopping`,
+    /// whatever holds it live.
+    moving: bool,
     /// The commentary messages that are steps (OpenSpec change
     /// `agents-air-codex`, decision 4).
     commentary: BTreeSet<EntryId>,
@@ -941,7 +944,7 @@ impl ChatList {
                 SpawnLine::Linked | SpawnLine::Unknown => None,
             },
             Entry::SubagentMessage { thread, name, task, call } => {
-                if call.is_some_and(|call| self.held(call).is_some()) {
+                if call.is_some_and(|call| self.call_stands(call)) {
                     return None;
                 }
                 match tool::message_line(context.thread, *thread, name, task.as_deref(), context.children) {
@@ -963,6 +966,35 @@ impl ChatList {
         }
     }
 
+    /// Whether the held call `call` stands for its message entry's line: a
+    /// call that failed shows its own row and failure, and the message
+    /// draws at its own place (review N2).
+    fn call_stands(&self, call: EntryId) -> bool {
+        matches!(self.held(call), Some(Entry::Tool { status, .. }) if *status != ToolStatus::Failed)
+    }
+
+    /// Whether message entry `entry` draws a line, as [`Self::line_draw`]
+    /// says, without building it.
+    fn line_shows(&self, entry: &Entry, context: &Context) -> bool {
+        match entry {
+            Entry::Subagent { thread } => tool::spawn_shown(context.thread, *thread, context.children),
+            Entry::SubagentMessage { thread, call, .. } => {
+                !call.is_some_and(|call| self.call_stands(call)) && tool::message_shown(context.thread, *thread, context.children)
+            }
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Question { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Sent { .. }
+            | Entry::Compaction { .. } => false,
+        }
+    }
+
     /// The Messaged line tool entry `call` is drawn as (decision 6a): the
     /// line of the message entry of this list that names it, when the
     /// subagent is one of conversation `log`'s and the list holds the call.
@@ -970,7 +1002,9 @@ impl ChatList {
     pub(in crate::agent::model) fn call_message(&self, call: EntryId, log: Option<ThreadId>, children: &[Child]) -> Option<MessageLine> {
         let message = self.facts.messaged.get(&call)?;
         let Entry::SubagentMessage { thread, name, task, .. } = self.held(*message)? else { return None };
-        self.held(call)?;
+        if !self.call_stands(call) {
+            return None;
+        }
         match tool::message_line(log, *thread, name, task.as_deref(), children) {
             line @ MessageLine::Shown { .. } => Some(line),
             MessageLine::Unknown => None,
@@ -1029,6 +1063,23 @@ impl ChatList {
             Rows::All => self.entries.iter().map(|(id, _)| *id).collect(),
             Rows::Only(ids) => ids.into_iter().collect(),
         };
+        // The calls that became, or stopped being, a Messaged line: their
+        // rows change height whatever their blocks say.
+        let flips: Vec<(EntryId, bool)> = ids
+            .iter()
+            .filter(|id| matches!(self.held(**id), Some(Entry::Tool { .. })))
+            .filter_map(|id| {
+                let now = self.call_message(*id, context.thread, context.children).is_some();
+                (now != self.messaged_drawn.contains(id)).then_some((*id, now))
+            })
+            .collect();
+        for (id, now) in &flips {
+            if *now {
+                self.messaged_drawn.insert(*id);
+            } else {
+                self.messaged_drawn.remove(id);
+            }
+        }
         let stale: Vec<EntryId> = ids
             .into_iter()
             .filter_map(|id| self.held(id).map(|entry| (id, entry)))
@@ -1076,7 +1127,14 @@ impl ChatList {
             })
             .map(|(id, _)| id)
             .collect();
-        stale.into_iter().filter_map(|id| self.redraw(id, context)).collect()
+        let mut splices: Vec<Splice> = stale.iter().filter_map(|id| self.redraw(*id, context)).collect();
+        for (id, _) in flips {
+            let range = self.entry_blocks(id);
+            if !range.is_empty() && !stale.contains(&id) {
+                splices.push(Splice { count: range.len(), range });
+            }
+        }
+        splices
     }
 
     /// Redraws each failure alert whose drawn buttons aren't the ones it
@@ -1283,10 +1341,10 @@ impl ChatList {
             // nothing (a call is linked, no record, a call's row is the
             // line) is passed over (`agents-subagent-spawn-line`,
             // decisions 4 and 8).
-            Entry::Subagent { .. } | Entry::SubagentMessage { .. } => match self.line_draw(entry, context) {
-                Some(_) => Role::Step { drawn: true, pending: None },
-                None => Role::Skip,
-            },
+            Entry::Subagent { .. } | Entry::SubagentMessage { .. } if self.line_shows(entry, context) => {
+                Role::Step { drawn: true, pending: None }
+            }
+            Entry::Subagent { .. } | Entry::SubagentMessage { .. } => Role::Skip,
             Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Notice { .. }
@@ -1335,10 +1393,11 @@ impl ChatList {
             // AI Elements' `open ?? running`, held open while a request or
             // a question in it waits.
             let open = run.pending.is_some() || self.steps_toggled.get(&run.key).copied().unwrap_or(run.state.live());
-            now.live |= run.state.live();
+            now.live |= run.turn;
+            now.moving |= matches!(run.state, steps::RunState::Live | steps::RunState::Stopping);
             let (title, description, tone) = steps::summary(run.state);
             let title: SharedString = match (&agent_row, run.state) {
-                (Some(row), steps::RunState::Live) => row.text(),
+                (Some(row), steps::RunState::Live) if run.turn => row.text(),
                 (Some(_) | None, _) => title.into(),
             };
             now.heads.insert(run.key, (open, title.clone()));
@@ -1359,6 +1418,7 @@ impl ChatList {
         self.steps = now.draws;
         self.step_heads = now.heads;
         self.steps_live = now.live;
+        self.steps_moving = now.moving;
         self.commentary_steps = now.commentary;
     }
 
@@ -1400,6 +1460,7 @@ impl ChatList {
         self.steps = now.draws;
         self.step_heads = now.heads;
         self.steps_live = now.live;
+        self.steps_moving = now.moving;
         self.commentary_steps = now.commentary;
         changed.into_iter().filter_map(|id| self.redraw(id, context)).collect()
     }
@@ -1408,6 +1469,14 @@ impl ChatList {
     /// summary's title, in order.
     pub(in crate::agent::model) fn step_groups(&self) -> impl Iterator<Item = (EntryId, bool, &SharedString)> {
         self.step_heads.iter().map(|(key, (open, title))| (*key, *open, title))
+    }
+
+    /// Whether a drawn step group's summary spins now (a run `Live` or
+    /// `Stopping`), which a running subagent can hold after its turn ended
+    /// (`agents-subagent-spawn-line` review S2): the view wants the motion
+    /// clock for it.
+    pub(in crate::agent::model) fn steps_moving(&self) -> bool {
+        self.steps_moving
     }
 
     /// Whether commentary message `id` is drawn as a step.
@@ -3413,25 +3482,73 @@ mod step_groups {
         assert_drawn_afresh(&zone.model);
     }
 
-    /// Task 3.2: two lines are two steps, a call row drawn as one among
-    /// them; the call is never counted failed.
+    /// Task 3.2: a call drawn as a Messaged line and a message with no call
+    /// are two steps, neither failed.
     #[test]
-    fn two_lines_make_two_steps_and_a_messaged_call_is_never_failed() {
+    fn two_lines_make_two_steps() {
         let mut zone = Zone::ready();
-        let mut failed = send_message("c1");
-        if let Entry::Tool { status, .. } = &mut failed {
-            *status = ToolStatus::Failed;
-        }
         zone.feed(&[
             added(1, user("go")),
             lister(1, None, ended()),
-            added(2, failed),
+            added(2, send_message("c1")),
             added(3, message(1, Some("Now count them"), Some(2))),
             added(4, message(1, Some("And again"), None)),
             added(5, agent("ok")),
             end_turn(),
         ]);
         assert_eq!(shape(&zone.model), ["1 user", "2 steps:Took 2 steps:closed", "5 agent"]);
+        assert_drawn_afresh(&zone.model);
+    }
+
+    /// Review N2: a SendMessage call that failed shows its tool row with its
+    /// failure, also when it failed after its resume, and its Messaged line
+    /// then stands at its own place.
+    #[test]
+    fn a_failed_send_message_call_shows_its_failure_and_the_message_stands_alone() {
+        let mut zone = Zone::ready();
+        let status = (ToolStatus::Completed, false, false);
+        zone.feed(&[
+            added(1, user("go")),
+            lister(1, None, ended()),
+            added(2, send_message("c1")),
+            added(3, message(1, Some("Now count them"), Some(2))),
+            added(4, agent("ok")),
+            end_turn(),
+        ]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 tool", "4 agent"]);
+        assert!(matches!(zone.model.tool_line(Which::Main, EntryId(2), status), ToolLine::Messaged { .. }));
+        let failed = Event::ToolChanged {
+            id: EntryId(2),
+            title: None,
+            kind: None,
+            status: Some(ToolStatus::Failed),
+            locations: None,
+            input: None,
+            result: None,
+            more: None,
+            hint: None,
+            backgrounded: false,
+        };
+        let absorbed = zone.feed(&[failed]);
+        assert!(!absorbed.splices.is_empty());
+        assert!(matches!(zone.model.tool_line(Which::Main, EntryId(2), status), ToolLine::Own), "the failure shows");
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Took 2 steps, 1 failed:closed", "4 agent"]);
+        assert_drawn_afresh(&zone.model);
+    }
+
+    /// Review N5: when the message entry arrives, the call's row is spliced
+    /// for its new line.
+    #[test]
+    fn a_message_arriving_splices_its_calls_row() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), lister(1, None, ended()), added(2, send_message("c1")), added(3, agent("ok")), end_turn()]);
+        let at = zone.model.list.entry_blocks(EntryId(2)).start;
+        let absorbed = zone.feed(&[added(4, message(1, Some("Now count them"), Some(2)))]);
+        assert!(
+            absorbed.splices.iter().any(|splice| splice.range == (at..at + 1) && splice.count == 1),
+            "{:?} for the row at {at}",
+            absorbed.splices
+        );
         assert_drawn_afresh(&zone.model);
     }
 
@@ -3605,6 +3722,51 @@ mod step_groups {
         assert!(dump.contains("--- entry 3 subagent thread=2 name=\"lister\" state=completed task=\"List files in directory\" linked\n"), "{dump}");
         assert!(dump.contains("--- entry 5 subagent-message thread=1 name=\"lister\" task=\"Now count them\" call=4\n"), "{dump}");
         assert!(dump.contains("--- entry 6 subagent-message thread=1 name=\"lister\"\n"), "{dump}");
+    }
+
+    /// Review S1: a group a running subagent holds live stands for the
+    /// turn's working row only while it is the newest run of a working
+    /// turn; a start line's group elsewhere is no working row.
+    #[test]
+    fn a_group_held_live_by_a_subagent_stands_for_the_working_row_only_when_newest_in_a_working_turn() {
+        let mut zone = Zone::ready();
+        let first = [added(1, user("go")), turn(TurnState::Working), lister(1, None, ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })];
+        zone.feed(&first);
+        assert_eq!(zone.model.tail_now(), [], "the newest run of a working turn: its summary stands for the row");
+        // The agent writes text after the spawn: the run is no longer the newest.
+        zone.feed(&[added(3, agent("Started it."))]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Working\u{2026}:open", "2 subagent+<>", "3 agent"]);
+        assert_eq!(zone.model.tail_now(), [TailItem::Working], "text after the spawn: the working row is back");
+        // The turn ends and the next prompt is sent, with no step yet.
+        zone.feed(&[end_turn(), added(4, user("more")), turn(TurnState::Working)]);
+        assert_eq!(zone.model.tail_now(), [TailItem::Working], "the old group is no working row");
+        assert_drawn_afresh(&zone.model);
+    }
+
+    /// Review S1, the agent's own turn: the old group isn't retitled with
+    /// the profile's name.
+    #[test]
+    fn a_group_held_live_by_a_subagent_is_not_titled_as_the_agents_own_turn() {
+        use crate::agent::transcript::AgentTurn;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), lister(1, None, ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+        zone.feed(&[added(3, agent("Started it.")), end_turn(), agent_turn(AgentTurn::Running)]);
+        let titles: Vec<String> = zone.model.step_groups().map(|(_, _, title)| title.to_string()).collect();
+        assert_eq!(titles, ["Working\u{2026}"], "{titles:?}");
+        assert_eq!(zone.model.tail_now().len(), 1, "the agent's own turn has its working row");
+    }
+
+    /// The newest run's own turn still stands for the row: the title it
+    /// was given (`agents-form-elicitation`, decision 14) stays.
+    #[test]
+    fn the_newest_run_of_the_agents_own_turn_keeps_its_title() {
+        use crate::agent::transcript::AgentTurn;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), end_turn(), agent_turn(AgentTurn::Running), added(2, read("a"))]);
+        let titles: Vec<String> = zone.model.step_groups().map(|(_, _, title)| title.to_string()).collect();
+        assert_eq!(titles.len(), 1);
+        assert_ne!(titles[0], "Took 1 step");
+        assert_eq!(zone.model.tail_now(), []);
     }
 
     fn read(call: &str) -> Entry {
