@@ -702,7 +702,7 @@ impl Step<'_> {
                 let server = self.tool_server();
                 let line =
                     self.s.rpc.new_session(&self.s.cwd, &directories, self.s.suggestions, server.as_ref(), instructions);
-                self.out.instructions = instructions;
+                self.out.instructions = instructions.map(instructions::given_line);
                 self.agent(AgentState::starting_in(StartStage::Opening));
                 self.s.phase = Phase::Creating {
                     greeting,
@@ -722,7 +722,7 @@ impl Step<'_> {
                     .map_or_else(|| self.s.cwd.clone(), |conversation| conversation.cwd.clone());
                 let server = self.tool_server();
                 let line = self.s.rpc.new_session(&cwd, &directories, self.s.suggestions, server.as_ref(), instructions);
-                self.out.instructions = instructions;
+                self.out.instructions = instructions.map(instructions::given_line);
                 self.agent(AgentState::starting_in(StartStage::Opening));
                 self.s.phase = Phase::Creating {
                     greeting,
@@ -785,7 +785,7 @@ impl Step<'_> {
             }
             Choice::Neither => return self.continue_refused(origin, greeting, CANT_CONTINUE.to_owned()),
         };
-        self.out.instructions = instructions;
+        self.out.instructions = instructions.map(instructions::given_line);
         self.out.stdin.extend(line);
         self.mark(Moment::BeforeRequest);
     }
@@ -919,8 +919,8 @@ impl Step<'_> {
             }
             // The text may be why (`agents-brindle-instructions`, decision
             // 3).
-            Answer::Error(_) if self.may_leave_instructions_out() => {
-                self.start_without_instructions(clearing.map_or(Start::New, Start::Clear), greeting);
+            Answer::Error(error) if self.may_leave_instructions_out(error) => {
+                self.start_without_instructions(clearing.map_or(Start::New, Start::Clear), greeting, error);
             }
             // A joiner the agent refuses runs alone (`agents-shared-process`,
             // decision 10).
@@ -1073,9 +1073,9 @@ impl Step<'_> {
             }
             // The text may be why (`agents-brindle-instructions`, decision
             // 3).
-            Answer::Error(_) if self.may_leave_instructions_out() => {
+            Answer::Error(error) if self.may_leave_instructions_out(error) => {
                 let start = again(conversation, self.s.cwd.clone());
-                return self.start_without_instructions(start, greeting);
+                return self.start_without_instructions(start, greeting, error);
             }
             // A joiner the agent refuses runs alone (`agents-shared-process`,
             // decision 10): the same continue, in a process of its own.

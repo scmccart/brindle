@@ -430,7 +430,8 @@ fn additional(directories: &[String]) -> String {
 /// empty, so the line is as before. With the predictions off, it asks
 /// claude-agent-acp not to predict the next prompt (`agents-air-extensions`,
 /// decision 8). `instructions` go in Antigravity's own form, the one its
-/// 1.6.1 took in the live check (`agents-brindle-instructions`, decision 1).
+/// 1.6.4 obeyed in the live check (`agents-brindle-instructions`, decision
+/// 1).
 fn start_meta(suggestions: Suggestions, instructions: Option<&str>) -> String {
     let mut members = Vec::new();
     match suggestions {

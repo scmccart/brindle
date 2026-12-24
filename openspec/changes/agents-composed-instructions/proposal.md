@@ -26,7 +26,7 @@ What helps an agent work well in Brindle differs by agent, and what a person wan
 
 ### The setting
 
-- An agent profile's editor shows the text as it is sent, with a switch for Brindle's lines, **on by default**, and a field for the person's own, which go after Brindle's.
+- An agent profile's editor shows the text as it is sent, with a switch for Brindle's lines (its default is to decide), and a field for the person's own, which go after Brindle's.
 - The switch turns off Brindle's lines alone. The person's own are sent as long as there are any.
 - A change counts from the next conversation. A running one keeps what it started with.
 
@@ -67,6 +67,8 @@ If nothing shows a gain for Claude and Codex, the person's own lines are still w
 1. **Is the questions line worth having?** No agent gained by it alone yet.
 2. **Own lines for each profile, or one set for all agents?** Recommended: for each profile, as its other settings are.
 3. **What a continued conversation is sent** when the settings changed since it started. ACP asks for the text it started with, which Brindle would then have to keep.
+4. **Is the switch for Brindle's lines on by default?** The user hasn't answered this. The check showed a gain for Antigravity, none for Claude, and a gain and a loss for Codex. Recommended: on for the agents where a check showed a gain, which are the only ones with a line of Brindle's.
+5. **What a fork is sent.** ACP says that a client SHOULD give `session/fork` the text of the conversation it forks. Brindle's fork sends none today, which is enough for Antigravity: Brindle closes the fork at once, and its own zone loads it with the text. For Claude and Codex, whose field is ACP's, it should be sent, or left out for a reason.
 
 ## Alternatives
 

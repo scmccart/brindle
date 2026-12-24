@@ -1675,10 +1675,10 @@ pub struct Output {
     /// later by itself. An adopted session gives what a core before it left
     /// ([`AgentSession::to_look_at`]).
     pub look: Vec<ToLookAt>,
-    /// Brindle's instructions, when a start in `stdin` carries them, for
-    /// the core's log (OpenSpec change `agents-brindle-instructions`,
-    /// decision 5).
-    pub instructions: Option<&'static str>,
+    /// What the core's log says of its agent and Brindle's instructions
+    /// (OpenSpec change `agents-brindle-instructions`, decision 5): that a
+    /// start in `stdin` carries them, or that the agent refused one.
+    pub instructions: Option<String>,
 }
 
 /// The answer to a client's rewind, fork, archive or rename `req`: what it
@@ -7246,7 +7246,7 @@ mod tests {
             turn_ended: true,
             tool: Some(ToolAnswer::Over),
             look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(1), paths: Vec::new() }],
-            instructions: Some("the text"),
+            instructions: Some("is given the text".into()),
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -7276,7 +7276,7 @@ mod tests {
             instructions: None,
         };
         let both = earlier.clone().then(later);
-        assert_eq!(both.instructions, Some("the text"), "the earlier start's, the later having none");
+        assert_eq!(both.instructions, earlier.instructions, "the earlier start's, the later having none");
         assert_eq!(both.look.iter().map(|look| look.entry.0).collect::<Vec<_>>(), [1, 2], "both outputs' files, in order");
         assert_eq!(both.tool, Some(ToolAnswer::Over), "the earlier answer, the later having none");
         assert_eq!((both.turn_began, both.turn_ended), (true, true), "either output's turn marks");

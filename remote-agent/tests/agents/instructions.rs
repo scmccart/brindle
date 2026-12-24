@@ -47,4 +47,6 @@ fn only_an_agent_that_takes_instructions_is_given_them_and_a_refusal_costs_one_m
     assert_eq!(sent(&record, "session/new", 1)["params"].get("_meta"), None);
     assert_ne!(server_named(&record, 0).token, server_named(&record, 1).token, "a token is one start's");
     assert_eq!(logged(&dir, id), 1);
+    let refused = format!("session {id}: its agent refused to start with Brindle's instructions: \"unknown field\"");
+    assert!(core_messages(&dir).contains(&refused), "{:?}", core_messages(&dir));
 }

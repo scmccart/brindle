@@ -565,7 +565,7 @@ A client SHALL be able to start an agent session that continues a conversation b
 - **THEN** the agent receives `session/resume` for `s1`, and the log holds a notice that the conversation continued without its earlier messages
 
 ### Requirement: An agent that can't continue the conversation
-When the agent started to continue a conversation offers neither `session/load` nor `session/resume`, or answers either with an error other than an authentication error, the server SHALL record the agent as failed with a message saying so, send nothing more and hang it up, and the session SHALL then end as after a version mismatch. An authentication error SHALL leave the agent needing a login, as for `session/new`.
+When the agent started to continue a conversation offers neither `session/load` nor `session/resume`, or answers either with an error other than an authentication error and no other requirement has it asked again, the server SHALL record the agent as failed with a message saying so, send nothing more and hang it up, and the session SHALL then end as after a version mismatch. An authentication error SHALL leave the agent needing a login, as for `session/new`.
 
 #### Scenario: Neither offered after an update
 - **WHEN** a client continues an ended session and the agent started again offers neither `session/load` nor `session/resume`
@@ -5062,7 +5062,7 @@ When an agent's `initialize` answer has `agentCapabilities._meta.antigravity.sys
 - **THEN** that request carries the text
 
 ### Requirement: A start refused with Brindle's instructions
-When an agent answers a start that carried Brindle's instructions with an error other than a login demand, the server SHALL send the same request once more without them, before anything else the refusal leads to, unless the agent had begun to replay the conversation. The second answer SHALL stand. A conversation opened that way SHALL get a notice of weight `detail` saying so. The next start SHALL carry them again. A core restart between the two SHALL change none of this.
+When an agent answers a start that carried Brindle's instructions with an error other than a login demand or a usage limit, the server SHALL send the same request once more without them, before anything else the refusal leads to, unless the agent had begun to replay the conversation. The second answer SHALL stand. A conversation opened that way SHALL get a notice of weight `detail` saying so. The next start SHALL carry them again. A core restart between the two SHALL change none of this.
 
 #### Scenario: Refused, then opened
 - **WHEN** an agent answers `session/new` with an error, and the second one, without the text, with a session
@@ -5070,7 +5070,7 @@ When an agent answers a start that carried Brindle's instructions with an error 
 
 #### Scenario: Refused twice
 - **WHEN** the agent answers the second request with an error too
-- **THEN** no third is sent, and the start fails with the second error's message
+- **THEN** no third is sent to that process, and the second error does what a refusal without the instructions does: a start in a process of its own fails with that error's message
 
 #### Scenario: A load that had begun
 - **WHEN** an agent replays a message and then answers `session/load` with an error
@@ -5081,8 +5081,12 @@ When an agent answers a start that carried Brindle's instructions with an error 
 - **THEN** the request is sent once more without the text
 
 ### Requirement: What Brindle tells an agent can be found out
-Each time the server sends an agent Brindle's instructions, it SHALL write one line to its log with the session and the text as sent.
+Each time the server sends an agent Brindle's instructions, it SHALL write one line to its log with the session and the text as sent. When a refused start is sent again without them, it SHALL write one with the session and the agent's error.
 
 #### Scenario: In the log
 - **WHEN** a session starts with an agent that takes the instructions
 - **THEN** the core's log has one line that names the session and holds the text
+
+#### Scenario: A refusal in the log
+- **WHEN** an agent answers a start with the instructions with the error `unknown field`, and the start is sent again
+- **THEN** the core's log has one line that names the session and holds `unknown field`

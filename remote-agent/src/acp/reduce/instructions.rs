@@ -5,19 +5,24 @@
 //! - **Only an agent that offers to take it gets it**, by its `initialize`
 //!   answer, never by its name.
 //! - **A refused start is sent once more without it.** Why an agent refused
-//!   can't be told from its error, so any error but a login's demand counts,
-//!   unless the agent had begun to replay the conversation. The second
-//!   answer stands.
+//!   can't be told from its error, so any error but a login's demand or a
+//!   usage limit counts, unless the agent had begun to replay the
+//!   conversation. The second answer stands.
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
 use brindle_transcript::{Entry, NoticeLevel, NoticeWeight};
 
-use super::lifecycle::{Greeting, Phase, Replay, Start};
+use crate::acp::envelope::RpcError;
+use crate::acp::forms::Failure;
+
+use super::failures::error_words;
+use super::lifecycle::{Greeting, Phase, REPLAY_SHOWN, Replay, Start};
 use super::{AgentSession, Step};
 
-/// The notice when a conversation opened only without the text.
-pub const LEFT_OUT: &str = "the agent refused Brindle's instructions, so this conversation goes on without them";
+/// The notice when a conversation opened only without the text: what is
+/// known, since the text may not be why.
+pub const LEFT_OUT: &str = "the agent refused to start with Brindle's instructions, so it was started without them";
 
 /// Whether the session's starts carry Brindle's text.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -59,6 +64,16 @@ pub(super) fn compose(instructions: Instructions) -> Option<&'static str> {
     }
 }
 
+/// The log's words, after "its agent", for a start that carries `text`.
+pub(super) fn given_line(text: &str) -> String {
+    format!("is given Brindle's instructions: {text:?}")
+}
+
+/// The same for the agent's refusal of one.
+fn refused_line(error: &RpcError) -> String {
+    format!("refused to start with Brindle's instructions: {:?}", error_words(error))
+}
+
 impl AgentSession {
     /// Whether a start that carries the text is out, so its answer may send
     /// it again without.
@@ -69,18 +84,28 @@ impl AgentSession {
 }
 
 impl Step<'_> {
-    /// Whether the start the agent refused goes out again without the text:
-    /// it carried it, and the agent replayed nothing, which a second load
-    /// would show twice.
-    pub(super) fn may_leave_instructions_out(&self) -> bool {
-        self.s.instructions_out() && !self.replayed()
+    /// Whether the start the agent refused with `error` goes out again
+    /// without the text: it carried it, the text may be why, and the agent
+    /// replayed nothing, which a second load would show twice.
+    pub(super) fn may_leave_instructions_out(&self, error: &RpcError) -> bool {
+        let may_be_why = match self.s.rpc.dialect().failure(error) {
+            Failure::InvalidParams | Failure::Other => true,
+            Failure::AuthRequired | Failure::QuotaExceeded { .. } | Failure::VersionRefused { .. } => false,
+        };
+        may_be_why && self.s.instructions_out() && !self.replayed()
     }
 
+    /// Whether the load that is out has replayed anything.
     fn replayed(&self) -> bool {
         match &self.s.phase {
             Phase::Loading { replay: Replay::Muted { updates }, .. } => *updates > 0,
+            // Its own entries follow its notice; a choice refused before it
+            // may have left some.
             Phase::Loading { replay: Replay::Shown, .. } => {
-                self.s.transcript.entries().any(|(_, entry)| !matches!(entry, Entry::Notice { .. }))
+                let newest = self.s.transcript.entries().rev().map(|(_, entry)| entry);
+                newest
+                    .take_while(|entry| !matches!(entry, Entry::Notice { text, .. } if text == REPLAY_SHOWN))
+                    .any(|entry| !matches!(entry, Entry::Notice { .. }))
             }
             Phase::Spawning { .. }
             | Phase::Creating { .. }
@@ -98,10 +123,11 @@ impl Step<'_> {
         }
     }
 
-    /// Sends the refused `start` once more, without the text.
-    pub(super) fn start_without_instructions(&mut self, start: Start, greeting: Greeting) {
+    /// Sends the `start` refused with `error` once more, without the text.
+    pub(super) fn start_without_instructions(&mut self, start: Start, greeting: Greeting, error: &RpcError) {
         self.s.instructions = Instructions::LeftOut;
         self.send_start(start, greeting);
+        self.out.instructions = Some(refused_line(error));
     }
 
     /// The conversation is open: says so when that took leaving the text
@@ -167,6 +193,10 @@ mod tests {
         .collect()
     }
 
+    const GIVEN: &str = "is given Brindle's instructions: \"You are running in Brindle, a GUI client.\\n\
+        - Track multi-step work with your plan tool (`update_steps`). Keep it current.\"";
+    const REFUSED: &str = "refused to start with Brindle's instructions: \"unknown _meta\"";
+
     fn left_out(agent: &Agent) -> usize {
         agent.notices().iter().filter(|text| *text == LEFT_OUT).count()
     }
@@ -177,7 +207,7 @@ mod tests {
         agent.spawned();
         let out = agent.feed(&initialized(1, taking(both())));
         assert_eq!(carried(&agent, "session/new"), [true]);
-        assert_eq!(out.instructions, Some(TEXT), "for the log");
+        assert_eq!(out.instructions.as_deref(), Some(GIVEN));
         let out = agent.feed(&result(2, json!({"sessionId": "s1"})));
         assert_eq!(out.instructions, None);
         assert_eq!(agent.notices(), Vec::<String>::new());
@@ -212,29 +242,47 @@ mod tests {
 
     #[test]
     fn a_load_a_resume_and_a_clear_carry_it_and_a_fork_doesnt() {
-        let fresh = continuing(taking(both()));
-        assert_eq!(carried(&fresh, "session/load"), [true]);
+        let mut fresh = Agent::new();
+        fresh.s = AgentSession::continuing(conversation_s1(Continuation::ResumeAndLoad), "0.3.0".into(), PathStyle::Posix);
+        fresh.spawned();
+        let out = fresh.feed(&initialized(1, taking(both())));
+        assert_eq!((carried(&fresh, "session/load"), out.instructions.as_deref()), (vec![true], Some(GIVEN)));
 
         let mut agent = started(Agent::new(), taking(json!({"loadSession": true,
             "sessionCapabilities": {"resume": {}, "fork": {}}})));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         agent.cmd(Command::Fork { req: 3, entry: None });
         assert_eq!(carried(&agent, "session/fork"), [false], "its own zone loads it, with the text");
-        agent.cmd(Command::Clear);
-        assert_eq!(carried(&agent, "session/new"), [true, true]);
+        let out = agent.cmd(Command::Clear);
+        assert_eq!((carried(&agent, "session/new"), out.instructions.as_deref()), (vec![true, true], Some(GIVEN)));
         let id = id_of(&agent, "session/new");
         agent.feed(&result(id, json!({"sessionId": "s2"})));
         agent.exit();
         let greeting = agent.restart();
-        agent.feed(&initialized(greeting, taking(both())));
-        assert_eq!(carried(&agent, "session/resume"), [true]);
+        let out = agent.feed(&initialized(greeting, taking(both())));
+        assert_eq!((carried(&agent, "session/resume"), out.instructions.as_deref()), (vec![true], Some(GIVEN)));
+
+        // Another version of the agent, which no longer offers to take it.
+        agent.exit();
+        let greeting = agent.restart();
+        let out = agent.feed(&initialized(greeting, both()));
+        assert_eq!((carried(&agent, "session/resume"), out.instructions), (vec![true, false], None));
+    }
+
+    /// A usage limit says why itself, and asking again would meet it again.
+    #[test]
+    fn a_start_refused_at_a_usage_limit_isnt_tried_again() {
+        let mut agent = started(Agent::new(), taking(both()));
+        agent.feed(&error(2, -32003, "you've hit your limit"));
+        assert_eq!(carried(&agent, "session/new"), [true]);
+        assert!(matches!(agent.agent_state(), AgentState::Failed { .. }));
     }
 
     #[test]
     fn a_refused_new_conversation_opens_without_it_and_says_so() {
         let mut agent = started(Agent::new(), taking(both()));
         let out = refuse(&mut agent, "session/new");
-        assert_eq!((out.instructions, out.checkpoint), (None, Some(Moment::BeforeRequest)));
+        assert_eq!((out.instructions.as_deref(), out.checkpoint), (Some(REFUSED), Some(Moment::BeforeRequest)));
         assert_eq!(carried(&agent, "session/new"), [true, false]);
         assert!(matches!(agent.agent_state(), AgentState::Starting { .. }));
         let id = id_of(&agent, "session/new");
@@ -333,12 +381,28 @@ mod tests {
     /// (`agents-shared-process`, decision 10).
     #[test]
     fn a_shared_process_is_left_only_after_the_second_refusal() {
-        let mut agent = Agent::new();
-        agent.s.others = true;
-        let mut agent = started(agent, taking(both()));
-        assert_eq!(refuse(&mut agent, "session/new").release, None);
-        assert_eq!(refuse(&mut agent, "session/new").release, Some(Release::Restart(Restart::Alone)));
-        assert_eq!(carried(&agent, "session/new"), [true, false]);
+        let new = started(Agent::new(), taking(both()));
+        for (mut agent, method) in [(new, "session/new"), (continuing(taking(both())), "session/load")] {
+            agent.s.others = true;
+            assert_eq!(refuse(&mut agent, method).release, None, "{method}");
+            assert_eq!(refuse(&mut agent, method).release, Some(Release::Restart(Restart::Alone)), "{method}");
+            assert_eq!(carried(&agent, method), [true, false]);
+        }
+    }
+
+    /// What a choice refused half-way left in the log is no replay of the
+    /// next one.
+    #[test]
+    fn a_choice_after_a_half_replayed_one_is_tried_again() {
+        let mut agent = Agent::choosing_offering(taking(json!({"loadSession": true, "sessionCapabilities": {"list": {}}})));
+        agent.choose(Some("c1"));
+        let hello = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hello."}});
+        agent.feed(&json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "c1", "update": hello}}).to_string());
+        refuse(&mut agent, "session/load");
+        assert_eq!(carried(&agent, "session/load"), [true], "it had begun");
+        agent.choose(Some("c2"));
+        refuse(&mut agent, "session/load");
+        assert_eq!(carried(&agent, "session/load"), [true, true, false]);
     }
 
     /// `process R2`: a new core knows whether the start that is out carried

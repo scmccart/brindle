@@ -30,7 +30,7 @@ Run on 2026-12-24 with real agents, one run for each cell (Codex's runs without 
 | --- | --- | --- | --- |
 | Claude (`claude-agent-acp` 0.119.2) | asked with its question tool → guessed | no plan → no plan | no gain |
 | Codex (`codex-acp` 2.17.0) | guessed → asked with a form, and in prose too | wrote all four files → did nothing, saying it was read-only | a gain and a loss, no plan either way |
-| Antigravity (`agy` 1.6.1) | asked with its question tool → the same | **no plan → four `update_steps`, current to the end** | the one clear change |
+| Antigravity (`agy` 1.6.4) | asked with its question tool → the same | **no plan → four `update_steps`, current to the end** | the one clear change |
 
 No agent asked or planned too much. One run a cell shows a direction, not a rate.
 
