@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: A subagent's start is marked in its parent's log
-When the server keeps a new subagent's record from `subagent_spawned`, it SHALL add a subagent entry naming the subagent's number to its parent's log, after what the parent's log already holds, whether or not the subagent is linked to a call. A resume, an announcement the server doesn't keep, a muted replay's, and one whose parent's log is gone SHALL add no subagent entry.
+When the server keeps a new subagent's record from `subagent_spawned`, it SHALL add a subagent entry naming the subagent's number to its parent's log, after what the parent's log already holds, whether or not the subagent is linked to a call. A resume, an announcement the server doesn't keep, and a muted replay's SHALL add no subagent entry.
 
 #### Scenario: Claude's subagent
 - **WHEN** the agent sends an `agent_message_chunk` `I'll look.` on the conversation, then `subagent_spawned` for `child-1` named `Explore`, then a `tool_call` `echo done` on the conversation
@@ -68,7 +68,7 @@ When the agent resumes a held subagent, the server SHALL add a subagent message 
 - **THEN** the main log holds a message entry, the agent message `again`, then a second message entry, each naming subagent 1
 
 ### Requirement: A resume names the SendMessage call that sent it
-At a resume under a generation id on the conversation, the message entry SHALL name the oldest unnamed, unfailed `SendMessage` call (by `_meta.claudeCode.toolName`) of the conversation's turn whose input's `to`, else `recipient`, equals the subagent's first name and whose `message` equals the resume's task. It SHALL name none while such a call's input hasn't come, nor when two held subagents share that name.
+At a resume under a generation id on the conversation, the message entry SHALL name the oldest unnamed, unfailed `SendMessage` call (by `_meta.claudeCode.toolName`) of the conversation's turn whose input's `to`, else `recipient`, equals the subagent's first name and whose `message` equals the resume's task, both as the server keeps them. It SHALL name none while such a call's input hasn't come, when two held subagents share that name, nor when the resume has no task.
 
 #### Scenario: Claude's SendMessage
 - **WHEN** subagent `a1` named `lister` completed, the agent reports call `toolu_01` with tool name `SendMessage`, its input `to` `lister` and `message` `Now count them`, then resumes `a1` as `a1:generation:2` with the task `Now count them`

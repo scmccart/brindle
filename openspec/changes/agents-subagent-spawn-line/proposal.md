@@ -1,13 +1,13 @@
 # Proposal
 
-**Depends on:** `agents-air-background-work` (subagent threads, child records, the background-work dropdown and Next Subagent; its open question 7).
+**Depends on:** `agents-air-background-work` (subagent threads, child records, the background-work dropdown and Next Subagent; its open question 7), and `agents-breadcrumb-menus` (every held subagent's log, the conversation menu).
 **Next:** nothing depends on it.
 
 **Status: designed; decisions confirmed 2026-12-18.** Split from `agents-air-background-work` (2026-12-14) by the user's answer to its open question 7: unlinked subagents are reached from the dropdown and Next Subagent there, and a line Brindle makes at the spawn waits here. The user answered the design's four open decisions on 2026-12-18 (design.md, "Decided by the user"): build now; the line shows the name and the task as sent; a group holding a running subagent's line stays live; one live line at the first spawn, plus an inert "Messaged NAME" line at each resume.
 
 **Revised 2026-12-18 with the SendMessage capture** (task 0.1, done: commit `b4084282` on `capture/spawn-line-sendmessage`). Claude resumes a subagent under a new id, `BASE:generation:N`, which the shipped reducer takes for a new subagent: a bug in shipped behaviour, fixed here (design decision 3a). **Tier** (the user, 2026-12-18): task 2.1, the fix, goes to Tier 1 and lands first on its own; the rest stays in Tier 2. **Revised again 2026-12-18 by the user:** the Messaged line replaces the SendMessage tool row when one matches the resume (design decision 6a, "Decided by the user", 5, superseding the earlier answer that both show). Each resume is matched to its own SendMessage call by tool name, recipient and message text, first in first out among identical messages, so several messages to one subagent each become their own Messaged line.
 
-**To refresh before building (2026-12-23):** `agents-breadcrumb-menus` landed first. A held subagent always has a log now, so the "A gone log" scenario, task 3.3's `LOG_DROPPED`, and the design's rewind note have no case left. The background-work menu is the conversation menu. `LARGEST_CHECKPOINT` moved, so its sum here must be worked out again.
+**Refreshed 2026-12-24 against the code it is built on** (`main` at 02da5450 with `agents-prompt-paste-attachment` stacked on it). `agents-breadcrumb-menus` landed first: a held subagent always has a log, full or short, through its end, a rewind, and a restart, so a line's press always has a conversation to show, and the "gone log" scenario, its task parts, and the design's dropped logs went. The background-work menu is the conversation menu. `LARGEST_CHECKPOINT` is 86,480,053 bytes and this change adds nothing to it. An entry can now be cut to a bound (`Entry::cut_to`), so both new kinds say how. Task 2.1 landed on its own, as planned.
 
 ## Why
 
@@ -18,9 +18,9 @@ The user's 2026-12-06 decision is that a subagent's own tool line opens its conv
 - **B7 (Claude, `session/load`).** The replay re-announces each child under a made-up id `ROOT:replay-subagent:TOOLUSEID`, with its history, and its `subagent_state_update` at the replay's end; the Agent call isn't replayed either.
 - **B11 (Codex).** `subagent_spawned {subagentSessionId, name: "List files", task: "Delegated task for List files"}`: no `prompt`, a placeholder `task`, and nothing that links the child to a spawn call.
 
-The one Agent call ever reported (B8) was a first try that failed with `nonExecutionKind: "automode-unavailable"`, which Claude retried unreported. The one linked kind is a forked skill run through the Skill tool (B6). So a Claude or Codex subagent has no line in its parent's conversation, and the person finds it only in the dropdown or by Next Subagent.
+The one Agent call ever reported (B8) was a first try that failed with `nonExecutionKind: "automode-unavailable"`, which Claude retried unreported. The one linked kind is a forked skill run through the Skill tool (B6). So a Claude or Codex subagent has no line in its parent's conversation, and the person finds it only in the conversation menu or by Next Subagent.
 
-**It also fixes shipped behaviour.** The SendMessage capture (`claude-agent-acp` 0.117.1, 2026-12-18) shows a resume announced as `subagent_spawned` for `BASE:generation:2`, with another name and the SendMessage text as its task, its options on the generation id but its answer on the base id, and a `subagent_state_update` for each id. The reducer shipped by `agents-air-background-work` looks ids up exactly, so it keeps the generation as a second subagent that does nothing and ends, while the real subagent's answer lands in a log whose record stays completed: the subagent never runs again, and each resume spends one of the 64 subagent places.
+**It also fixes shipped behaviour** (task 2.1, landed on its own ahead of the rest). The SendMessage capture (`claude-agent-acp` 0.117.1, 2026-12-18) shows a resume announced as `subagent_spawned` for `BASE:generation:2`, with another name and the SendMessage text as its task, its options on the generation id but its answer on the base id, and a `subagent_state_update` for each id. The reducer shipped by `agents-air-background-work` looked ids up exactly, so it kept the generation as a second subagent that did nothing and ended, while the real subagent's answer landed in a log whose record stayed completed: the subagent never ran again, and each resume spent one of the 64 subagent places.
 
 ## What Changes
 
@@ -43,7 +43,7 @@ The one Agent call ever reported (B8) was a first try that failed with `nonExecu
 
 ## Impact
 
-- `brindle-transcript`: two new `Entry` kinds, their fixtures, fold, page and fuzz cases; every `match` on `Entry` in the three crates gains two arms.
-- `brindle-remote-agent`: `acp/reduce/children.rs` (the generation parse and `Children::thread`, the entries, the SendMessage match), `acp/air.rs` and `acp/v1/decode.rs` (SendMessage's tool name and input into `ToolDetail`), `acp/forms.rs`, `acp/limits.rs`, `acp/checkpoint/state.rs`, the capture tests, and the SendMessage capture as a new fixture.
-- `brindle`: `src/agent/tool.rs`, `src/agent/model/` (children, list, steps, dump), `src/agent/view.rs`, an e2e case, `docs/reference/debug-hooks.md`, `docs/code-map.md`, `docs/manual-checks/README.md`.
+- `brindle-transcript`: two new `Entry` kinds, their fixtures, cut, fold, page, and fuzz cases; every `match` on `Entry` in the three crates gains two arms.
+- `brindle-remote-agent`: `acp/reduce/children.rs` (the generation parse and `Children::thread`, the entries), a new `acp/reduce/messages.rs` (the SendMessage match), `acp/air.rs` and `acp/v1/decode.rs` (SendMessage's tool name and input into `ToolDetail`), `acp/forms.rs`, `acp/limits.rs`, `acp/checkpoint/state.rs`, the capture tests, and the SendMessage capture as a new fixture.
+- `brindle`: `src/agent/tool.rs`, `src/agent/model/` (children, list, steps, dump), `src/agent/view.rs`, an e2e case, `docs/reference/debug-hooks.md`, `docs/reference/e2e.md`, `docs/code-map.md`, `docs/manual-checks/README.md`, and `README.md`.
 - Client protocol 4 and the checkpoint, both unreleased, are amended in place.

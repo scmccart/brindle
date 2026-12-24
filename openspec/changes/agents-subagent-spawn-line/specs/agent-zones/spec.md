@@ -62,12 +62,16 @@ A call that a subagent message entry names SHALL be drawn, in its own row, as th
 - **WHEN** the main conversation holds the SendMessage call `call_5`, then a message entry for `lister` that names no call
 - **THEN** the conversation shows `call_5`'s tool line and, below it, the Messaged line
 
+#### Scenario: Its call in an older page
+- **WHEN** the zone holds a message entry naming `call_5` but not yet the older entries `call_5` is in, and the user then fetches them
+- **THEN** the Messaged line is drawn at the entry's place, and once they are fetched in `call_5`'s row alone
+
 #### Scenario: Pressed
 - **WHEN** the user presses `call_5`'s row drawn as a Messaged line for `lister`
 - **THEN** the zone shows `lister`'s conversation
 
 ### Requirement: A press on a subagent's start or Messaged line
-A press on a subagent's start line or on a line where it was messaged SHALL show the subagent's conversation. When the subagent's log is gone, the press SHALL leave the shown conversation as it is and the zone SHALL say the subagent's conversation was too long to keep. Neither line SHALL add a keyboard stop: Next Subagent and Previous Subagent reach the subagent from the keyboard.
+A press on a subagent's start line or on a line where it was messaged SHALL show the subagent's conversation, also after the subagent ended or the conversation was rewound. Neither line SHALL add a keyboard stop: Next Subagent and Previous Subagent reach the subagent from the keyboard.
 
 #### Scenario: Opened from its start line
 - **WHEN** the user presses subagent `Explore`'s start line in the main conversation
@@ -77,9 +81,9 @@ A press on a subagent's start line or on a line where it was messaged SHALL show
 - **WHEN** the user presses a line `Messaged Explore` that a resume of subagent `Explore` added in the main conversation
 - **THEN** the zone shows `Explore`'s conversation
 
-#### Scenario: A gone log
-- **WHEN** subagent `Explore`'s log is gone and the user presses its start line
-- **THEN** the main conversation stays shown, and the zone says `Explore`'s conversation was too long to keep
+#### Scenario: After a rewind
+- **WHEN** the conversation was rewound to a message after subagent `Explore`'s start line, and the user presses the line
+- **THEN** the zone shows `Explore`'s conversation as it was kept
 
 ### Requirement: A linked subagent has one line
 Once a call is linked to a subagent, the subagent's entry SHALL draw nothing and SHALL NOT be a step, so the linked call's line is the subagent's only start line in its parent's conversation.
