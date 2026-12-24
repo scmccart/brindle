@@ -3274,7 +3274,7 @@ impl Workspace {
     /// line height on every tab, whose grids re-fit, and the UI font on the
     /// chrome. A config reload replaces `Settings`, which ends it too.
     pub fn set_font_preview(&mut self, preview: Option<FontPreview>, cx: &mut Context<Self>) {
-        cx.update_global::<Settings, _>(|settings, _| settings.set_font_preview(preview));
+        cx.update_global::<Settings, _>(|settings, cx| settings.set_font_preview_on_platform(preview, cx));
         Settings::apply_ui_font(cx);
         cx.refresh_windows();
         cx.notify();

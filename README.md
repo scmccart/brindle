@@ -859,8 +859,13 @@ installed one is used), `size` (4 to 96) and `line_height` (0.8 to 3.0).
 `[ui_font]` is the chrome's (the tab strip, zone headers, dialogs, menus and
 tooltips) and takes only `family`, a list too; without one installed, Brindle
 uses the first installed of Inter, Cantarell, Ubuntu Sans, Ubuntu, Noto Sans,
-DejaVu Sans, Liberation Sans, Segoe UI Variable Text and Segoe UI, else the
-system's UI font:
+DejaVu Sans, Liberation Sans, Segoe UI Variable Text and Segoe UI, else a
+proportional family, then any family, that can draw text. The terminal, with
+none of its list installed, takes a common monospace family, else any
+monospace family, else a proportional one. Brindle needs one font: with none
+installed it prints a line naming the packages that have one
+(`fonts-dejavu-core`, `dejavu-sans-fonts`, `ttf-dejavu`) and exits with
+status 1.
 
 ```toml
 [ui_font]

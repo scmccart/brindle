@@ -16,14 +16,16 @@ pub(crate) type Confirmed = Rc<RefCell<Vec<String>>>;
 
 /// The family the gallery draws code in: the first installed of the
 /// monospace families Brindle falls back to (`resolve_family` in the app's
-/// `settings.rs`), else any installed family named "mono". The generic
-/// `monospace` is the last resort: fontconfig resolves it, but DirectWrite
-/// has no such family and GPUI panics on it.
+/// `settings.rs`), else any installed family named "mono", else the first
+/// installed one. The generic `monospace` is no last resort: GPUI's text
+/// systems have no such family, and it panics when its fallbacks have none
+/// either.
 pub(crate) fn code_family(installed: &[String]) -> String {
     ["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Cascadia Mono", "Consolas"]
         .into_iter()
         .find_map(|want| installed.iter().find(|have| have.eq_ignore_ascii_case(want)))
         .or_else(|| installed.iter().find(|name| name.to_lowercase().contains("mono")))
+        .or_else(|| installed.iter().find(|name| !name.starts_with(['.', '@'])))
         .cloned()
         .unwrap_or_else(|| "monospace".into())
 }
