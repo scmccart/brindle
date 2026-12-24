@@ -276,10 +276,10 @@ impl AgentSession {
         };
         match input {
             Input::Joined { greeted } => greeted.is_ok() && matches!(&self.phase, Phase::Spawning { start } if start.opens()),
-            // The end of the turn that a clear waits for, or a login's
-            // answer.
+            // The end of the turn that a clear waits for, a login's answer,
+            // or the refusal of a start that carried Brindle's instructions.
             Input::Stdout(_) | Input::TooLong { .. } | Input::OutputLost => {
-                self.pending_clear || matches!(&self.phase, Phase::LoggingIn { login, .. } if after_login(login))
+                self.pending_clear || self.instructions_out() || matches!(&self.phase, Phase::LoggingIn { login, .. } if after_login(login))
             }
             Input::Authenticated => matches!(&self.phase, Phase::LoginRequired(login) if after_login(login)),
             Input::Command(command) => command.may_start(),

@@ -208,6 +208,7 @@ impl Step<'_> {
         if let Some(notice) = clearing.notice {
             self.notice(NoticeLevel::Info, NoticeWeight::Normal, notice);
         }
+        self.say_instructions_left_out();
         self.s.process.run = None;
         self.s.dismissed.clear();
         if let Some((text, attachments)) = waiting {

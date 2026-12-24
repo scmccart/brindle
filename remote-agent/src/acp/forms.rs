@@ -251,6 +251,11 @@ pub struct Initialized {
     /// `agents-prompt-ghost-text-send-now`). Anything but `true` reads as
     /// not offered.
     pub steering: bool,
+    /// Whether the agent takes text added to its own instructions, in the
+    /// form Antigravity advertises (`agentCapabilities._meta.antigravity
+    /// .systemPrompt.append`; OpenSpec change `agents-brindle-instructions`).
+    /// Anything but `true` reads as not offered.
+    pub instructions: bool,
 }
 
 /// What a quota snapshot the agent sent came to (OpenSpec change
@@ -1310,17 +1315,20 @@ pub enum Request<'a> {
     /// agent that offers them (OpenSpec change `agents-prompt-context`,
     /// decision 6).
     /// With [`Suggestions::Off`], the agent is asked not to predict the
-    /// next prompt (`agents-air-extensions`, decision 8).
+    /// next prompt (`agents-air-extensions`, decision 8). `instructions`
+    /// are added to the agent's own, for one that takes them
+    /// ([`Initialized::instructions`]).
     NewSession {
         id: u64,
         cwd: &'a str,
         directories: &'a [String],
         suggestions: Suggestions,
         server: Option<&'a McpServer>,
+        instructions: Option<&'a str>,
     },
     /// Continues conversation `session` in `cwd` (its own directory), as
-    /// [`Continued`] says, and `directories`, `suggestions` and `server` as
-    /// [`Request::NewSession`] has them.
+    /// [`Continued`] says, and `directories`, `suggestions`, `server`, and
+    /// `instructions` as [`Request::NewSession`] has them.
     Continue {
         id: u64,
         how: Continued,
@@ -1329,6 +1337,7 @@ pub enum Request<'a> {
         directories: &'a [String],
         suggestions: Suggestions,
         server: Option<&'a McpServer>,
+        instructions: Option<&'a str>,
     },
     /// A prompt for conversation `session`: its parts in order, the user's
     /// text first (`agents-prompt-context`, decision 6).

@@ -335,13 +335,15 @@ impl Rpc {
     /// MCP server when `server` is it (`agents-mcp-server`, decision 3) and
     /// no other, and `directories` in its scope beside it; with
     /// `suggestions` off, the agent is asked not to predict the next prompt
-    /// (`agents-air-extensions`, decision 8).
+    /// (`agents-air-extensions`, decision 8); `instructions` are added to
+    /// its own (`agents-brindle-instructions`).
     pub fn new_session(
         &mut self,
         cwd: &str,
         directories: &[String],
         suggestions: Suggestions,
         server: Option<&McpServer>,
+        instructions: Option<&str>,
     ) -> Vec<u8> {
         let id = self.request(Purpose::NewSession);
         self.dialect.encode(Request::NewSession {
@@ -350,12 +352,13 @@ impl Rpc {
             directories,
             suggestions,
             server,
+            instructions,
         })
     }
 
     /// Continues conversation `session` in `cwd` (its own directory) with
-    /// no replay, and `directories`, `suggestions` and `server` as
-    /// [`new_session`](Self::new_session) has them.
+    /// no replay, and `directories`, `suggestions`, `server`, and
+    /// `instructions` as [`new_session`](Self::new_session) has them.
     pub fn resume(
         &mut self,
         session: &str,
@@ -363,10 +366,11 @@ impl Rpc {
         directories: &[String],
         suggestions: Suggestions,
         server: Option<&McpServer>,
+        instructions: Option<&str>,
     ) -> Vec<u8> {
         let id = self.request(Purpose::Resume);
         let how = Continued::Resume;
-        self.dialect.encode(Request::Continue { id, how, session, cwd, directories, suggestions, server })
+        self.dialect.encode(Request::Continue { id, how, session, cwd, directories, suggestions, server, instructions })
     }
 
     /// Continues conversation `session` in `cwd`, replayed first, as
@@ -378,10 +382,11 @@ impl Rpc {
         directories: &[String],
         suggestions: Suggestions,
         server: Option<&McpServer>,
+        instructions: Option<&str>,
     ) -> Vec<u8> {
         let id = self.request(Purpose::Load);
         let how = Continued::Load;
-        self.dialect.encode(Request::Continue { id, how, session, cwd, directories, suggestions, server })
+        self.dialect.encode(Request::Continue { id, how, session, cwd, directories, suggestions, server, instructions })
     }
 
     /// A page of the agent's conversations in `cwd` after `cursor`, for
@@ -1136,7 +1141,7 @@ mod tests {
     #[test]
     fn a_forgotten_id_matches_no_later_answer_and_keeps_the_others() {
         let mut rpc = Rpc::new();
-        rpc.new_session("/", &[], Suggestions::On, None);
+        rpc.new_session("/", &[], Suggestions::On, None, None);
         rpc.authenticate("chat-gpt");
         assert_eq!(rpc.forget_id(2), Some(Purpose::Authenticate));
         assert_eq!(rpc.forget_id(2), None);
@@ -1154,7 +1159,7 @@ mod tests {
         let mut rpc = Rpc::new();
         rpc.initialize("0.3.0");
         assert_eq!(
-            text(&rpc.new_session("/home/user/scratch", &[], Suggestions::On, None)),
+            text(&rpc.new_session("/home/user/scratch", &[], Suggestions::On, None, None)),
             captured(CLAUDE, r#"{"jsonrpc":"2.0","id":2,"method":"session/new""#)
         );
     }
@@ -1164,12 +1169,12 @@ mod tests {
         let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new(), Vec::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(
-            text(&rpc.resume("sess-1", "/home/u/src", &[], Suggestions::On, None)),
+            text(&rpc.resume("sess-1", "/home/u/src", &[], Suggestions::On, None, None)),
             "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/resume\",\"params\":\
              {\"sessionId\":\"sess-1\",\"cwd\":\"/home/u/src\",\"mcpServers\":[]}}\n"
         );
         assert_eq!(
-            text(&rpc.load("sess-1", "C:\\Users\\u \"x\"", &[], Suggestions::On, None)),
+            text(&rpc.load("sess-1", "C:\\Users\\u \"x\"", &[], Suggestions::On, None, None)),
             "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"session/load\",\"params\":\
              {\"sessionId\":\"sess-1\",\"cwd\":\"C:\\\\Users\\\\u \\\"x\\\"\",\"mcpServers\":[]}}\n"
         );
@@ -1273,10 +1278,10 @@ mod tests {
         let mut rpc = Rpc::new();
         for bytes in [
             rpc.initialize("0.3.0"),
-            rpc.new_session("/", &[], Suggestions::On, None),
-            rpc.new_session("/", &["/c\n".to_owned()], Suggestions::Off, None),
-            rpc.resume("s\n", "/", &[], Suggestions::Off, None),
-            rpc.load("s", "/\n", &["/c".to_owned()], Suggestions::On, None),
+            rpc.new_session("/", &[], Suggestions::On, None, None),
+            rpc.new_session("/", &["/c\n".to_owned()], Suggestions::Off, None, None),
+            rpc.resume("s\n", "/", &[], Suggestions::Off, None, None),
+            rpc.load("s", "/\n", &["/c".to_owned()], Suggestions::On, None, None),
             say(&mut rpc, "s", "hi"),
             rpc.prompt(
                 "s",
@@ -1306,7 +1311,7 @@ mod tests {
     #[test]
     fn requests_get_ids_from_1_up_each_with_its_purpose() {
         let mut rpc = Rpc::new();
-        rpc.new_session("/", &[], Suggestions::On, None);
+        rpc.new_session("/", &[], Suggestions::On, None, None);
         say(&mut rpc, "s", "hi");
         assert_eq!(rpc.next_id(), 3);
         assert_eq!(
@@ -1327,7 +1332,7 @@ mod tests {
         let slot = Slot::new(3).unwrap_or(Slot::CONNECTION);
         rpc.rebase(slot);
         assert_eq!(rpc.next_id(), (3 << 32) + 1);
-        rpc.new_session("/", &[], Suggestions::On, None);
+        rpc.new_session("/", &[], Suggestions::On, None, None);
         rpc.rebase(slot);
         assert_eq!(rpc.next_id(), (3 << 32) + 2, "the ids go on in the slot");
         assert_eq!(rpc.answered(&Id::number((3 << 32) + 1)), Some(Purpose::NewSession));
@@ -1366,7 +1371,7 @@ mod tests {
     #[test]
     fn a_response_takes_its_request_once() {
         let mut rpc = Rpc::new();
-        rpc.new_session("/", &[], Suggestions::On, None);
+        rpc.new_session("/", &[], Suggestions::On, None, None);
         assert_eq!(rpc.answered(&Id::number(1)), Some(Purpose::NewSession));
         assert_eq!(rpc.answered(&Id::number(1)), None);
         assert!(rpc.outgoing().is_empty());
@@ -1375,7 +1380,7 @@ mod tests {
     #[test]
     fn a_response_to_an_id_never_sent_or_a_string_id_matches_nothing() {
         let mut rpc = Rpc::new();
-        rpc.new_session("/", &[], Suggestions::On, None);
+        rpc.new_session("/", &[], Suggestions::On, None, None);
         let string = Id::parse(&json!("1")).unwrap_or_else(|| panic!("not an id"));
         assert_eq!(rpc.answered(&string), None);
         assert_eq!(rpc.answered(&Id::number(2)), None);
@@ -1385,7 +1390,7 @@ mod tests {
     #[test]
     fn forgetting_a_purpose_drops_only_its_requests() {
         let mut rpc = Rpc::new();
-        rpc.new_session("/", &[], Suggestions::On, None);
+        rpc.new_session("/", &[], Suggestions::On, None, None);
         say(&mut rpc, "s", "hi");
         assert!(rpc.forget(Purpose::Prompt));
         assert!(!rpc.forget(Purpose::Prompt));
@@ -1520,14 +1525,14 @@ mod tests {
         assert!(rpc.close().is_empty(), "nothing is closed twice");
         assert_eq!(rpc.answered(&Id::number(2)), None);
         assert_eq!(rpc.next_id(), 3);
-        rpc.new_session("/", &[], Suggestions::On, None);
+        rpc.new_session("/", &[], Suggestions::On, None, None);
         assert_eq!(rpc.outgoing().keys().copied().collect::<Vec<_>>(), [3]);
     }
 
     #[test]
     fn parts_round_trip_and_bad_parts_are_refused() {
         let mut rpc = Rpc::new();
-        rpc.new_session("/", &[], Suggestions::On, None);
+        rpc.new_session("/", &[], Suggestions::On, None, None);
         assert_eq!(rpc.hold(EntryId(1), Id::number(0), Ask::Permission), Ok(()));
         assert_eq!(rpc.hold(EntryId(2), Id::number(1), Ask::Question), Ok(()));
         assert_eq!(rpc.hold_child(ThreadId(1), EntryId(1), Id::number(2)), Ok(()));

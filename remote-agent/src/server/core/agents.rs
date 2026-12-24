@@ -1714,7 +1714,13 @@ impl<L: EventLoop> Core<L> {
             tool,
             // The files of replayed calls of it (decision 9).
             look,
+            instructions,
         } = output;
+        // So that a person can find out what the agent is told
+        // (`agents-brindle-instructions`, decision 5).
+        if let Some(text) = instructions {
+            log!("session {id}: its agent is given Brindle's instructions: {text:?}");
+        }
         // What the agent reported for the usage ledger (`agents-usage-ledger`).
         self.fold_usage(id, usage);
         // A finished tool call, in any thread, or a turn's end reads the

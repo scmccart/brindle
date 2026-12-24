@@ -92,6 +92,7 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             directories,
             suggestions,
             server,
+            instructions,
         } => call(
             id,
             "session/new",
@@ -100,7 +101,7 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
                 quote(cwd),
                 additional(directories),
                 server.map(stdio_server).unwrap_or_default(),
-                predictions(suggestions)
+                start_meta(suggestions, instructions)
             ),
         ),
         Request::Continue {
@@ -111,6 +112,7 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             directories,
             suggestions,
             server,
+            instructions,
         } => {
             let method = continue_method(how);
             let params = format!(
@@ -119,7 +121,7 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
                 quote(cwd),
                 additional(directories),
                 server.map(stdio_server).unwrap_or_default(),
-                predictions(suggestions)
+                start_meta(suggestions, instructions)
             );
             call(id, method, &params)
         }
@@ -424,15 +426,24 @@ fn additional(directories: &[String]) -> String {
     format!(r#","additionalDirectories":[{}]"#, quoted.join(","))
 }
 
-/// A session request's `_meta` asking claude-agent-acp not to predict the
-/// next prompt, with its comma, when the predictions are off; nothing when
-/// they are on, so the line is as before (`agents-air-extensions`,
-/// decision 8).
-fn predictions(suggestions: Suggestions) -> &'static str {
+/// A session request's `_meta`, with its comma, or nothing when it would be
+/// empty, so the line is as before. With the predictions off, it asks
+/// claude-agent-acp not to predict the next prompt (`agents-air-extensions`,
+/// decision 8). `instructions` go in Antigravity's own form, the one its
+/// 1.6.1 took in the live check (`agents-brindle-instructions`, decision 1).
+fn start_meta(suggestions: Suggestions, instructions: Option<&str>) -> String {
+    let mut members = Vec::new();
     match suggestions {
-        Suggestions::On => "",
-        Suggestions::Off => r#","_meta":{"claudeCode":{"options":{"promptSuggestions":false}}}"#,
+        Suggestions::On => {}
+        Suggestions::Off => members.push(r#""claudeCode":{"options":{"promptSuggestions":false}}"#.to_owned()),
     }
+    if let Some(text) = instructions {
+        members.push(format!(r#""antigravity":{{"systemPrompt":{{"append":{}}}}}"#, quote(text)));
+    }
+    if members.is_empty() {
+        return String::new();
+    }
+    format!(r#","_meta":{{{}}}"#, members.join(","))
 }
 
 /// A request of the core's, by its id.
@@ -704,6 +715,7 @@ mod tests {
                 directories: &dirs,
                 suggestions: Suggestions::On,
                 server: None,
+                instructions: None,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":\
              {\"cwd\":\"/w\",\"additionalDirectories\":[\"/home/u/.cache/brindle/attachments/s1\"],\"mcpServers\":[]}}\n"
@@ -715,6 +727,7 @@ mod tests {
                 directories: &[],
                 suggestions: Suggestions::On,
                 server: None,
+                instructions: None,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":\
              {\"cwd\":\"/w\",\"mcpServers\":[]}}\n"
@@ -728,6 +741,7 @@ mod tests {
                 directories: &dirs,
                 suggestions: Suggestions::On,
                 server: None,
+                instructions: None,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/resume\",\"params\":\
              {\"sessionId\":\"s1\",\"cwd\":\"/w\",\"additionalDirectories\":[\"/home/u/.cache/brindle/attachments/s1\"],\"mcpServers\":[]}}\n"
@@ -739,6 +753,7 @@ mod tests {
                 directories: &dirs,
                 suggestions: Suggestions::On,
                 server: None,
+                instructions: None,
             }),
             encode(Request::Continue {
                 id: 3,
@@ -748,6 +763,7 @@ mod tests {
                 directories: &dirs,
                 suggestions: Suggestions::On,
                 server: None,
+                instructions: None,
             }),
         ] {
             let value: serde_json::Value = serde_json::from_slice(&line).unwrap();
@@ -776,6 +792,7 @@ mod tests {
                 directories: &[],
                 suggestions: Suggestions::On,
                 server: Some(&server),
+                instructions: None,
             })),
             format!("{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{{\"cwd\":\"/w\",{servers}}}}}\n")
         );
@@ -789,6 +806,7 @@ mod tests {
                     directories: &[],
                     suggestions: Suggestions::On,
                     server: Some(&server),
+                    instructions: None,
                 })),
                 format!(
                     "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"{method}\",\"params\":\
@@ -810,6 +828,7 @@ mod tests {
                 directories: &[],
                 suggestions: Suggestions::Off,
                 server: None,
+                instructions: None,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":\
              {\"cwd\":\"/w\",\"mcpServers\":[],\"_meta\":{\"claudeCode\":{\"options\":{\"promptSuggestions\":false}}}}}\n"
@@ -823,10 +842,50 @@ mod tests {
                 directories: &[],
                 suggestions: Suggestions::Off,
                 server: None,
+                instructions: None,
             });
             let value: serde_json::Value = serde_json::from_slice(&line).unwrap();
             assert_eq!(value["params"]["_meta"]["claudeCode"]["options"]["promptSuggestions"], false);
             assert_eq!(value["params"]["sessionId"], "s1");
+        }
+    }
+
+    /// `agents-brindle-instructions`, decision 1: the text in Antigravity's
+    /// form, beside whatever else the request's `_meta` holds.
+    #[test]
+    fn session_requests_append_instructions_beside_the_rest_of_the_meta() {
+        let text = "One.\n- \"Two\"";
+        let appended = serde_json::json!({"systemPrompt": {"append": text}});
+        for (suggestions, meta) in [
+            (Suggestions::On, serde_json::json!({"antigravity": appended})),
+            (
+                Suggestions::Off,
+                serde_json::json!({"claudeCode": {"options": {"promptSuggestions": false}}, "antigravity": appended}),
+            ),
+        ] {
+            let new = Request::NewSession {
+                id: 2,
+                cwd: "/w",
+                directories: &[],
+                suggestions,
+                server: None,
+                instructions: Some(text),
+            };
+            let again = |how| Request::Continue {
+                id: 3,
+                how,
+                session: "s1",
+                cwd: "/w",
+                directories: &[],
+                suggestions,
+                server: None,
+                instructions: Some(text),
+            };
+            for request in [new, again(Continued::Resume), again(Continued::Load)] {
+                let value: serde_json::Value = serde_json::from_slice(&encode(request)).unwrap();
+                assert_eq!(value["params"]["_meta"], meta, "{request:?}");
+                assert_eq!(value["params"]["mcpServers"], serde_json::json!([]));
+            }
         }
     }
 

@@ -100,6 +100,7 @@ mod files;
 mod fork;
 mod goal;
 mod info;
+mod instructions;
 mod lifecycle;
 mod list;
 mod login;
@@ -135,6 +136,7 @@ pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as ancho
 pub(in crate::acp) use rewind::REWOUND;
 #[cfg(test)]
 pub(in crate::acp) use rewind::REWIND_LOST;
+pub(in crate::acp) use instructions::Instructions;
 pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
 pub use restore::{KeptValue, brought_refusal, kept_from_value, kept_to_value};
 pub use list::{ListAnswer, ListCursor};
@@ -536,6 +538,10 @@ pub struct AgentSession {
     /// ([`Self::may_start`]), none where the server can't be offered. Never
     /// checkpointed.
     pub tool_supply: Option<ToolSupply>,
+    /// Whether its starts carry Brindle's instructions (OpenSpec change
+    /// `agents-brindle-instructions`): from each agent's `initialize`
+    /// answer. Checkpointed, since a start may be out.
+    pub(super) instructions: Instructions,
 }
 
 /// Where a source keeps its files for an agent
@@ -629,6 +635,7 @@ impl AgentSession {
             tools: Tools::default(),
             own_calls: OwnCalls::default(),
             tool_supply: None,
+            instructions: Instructions::default(),
         }
     }
 
@@ -1668,6 +1675,10 @@ pub struct Output {
     /// later by itself. An adopted session gives what a core before it left
     /// ([`AgentSession::to_look_at`]).
     pub look: Vec<ToLookAt>,
+    /// Brindle's instructions, when a start in `stdin` carries them, for
+    /// the core's log (OpenSpec change `agents-brindle-instructions`,
+    /// decision 5).
+    pub instructions: Option<&'static str>,
 }
 
 /// The answer to a client's rewind, fork, archive or rename `req`: what it
@@ -1713,6 +1724,7 @@ impl Output {
             turn_ended,
             tool,
             look,
+            instructions,
         } = later;
         let mut both = self;
         both.events.extend(events);
@@ -1733,6 +1745,7 @@ impl Output {
             listed: listed.or(both.listed),
             read: read.or(both.read),
             tool: tool.or(both.tool),
+            instructions: instructions.or(both.instructions),
             ..both
         }
     }
@@ -1880,6 +1893,7 @@ impl Step<'_> {
             // Nor does its tool say files are shown that aren't.
             self.out.tool = self.out.tool.take().map(|_| ToolAnswer::Over);
             self.out.look.clear();
+            self.out.instructions = None;
             self.fail(&reason);
         }
         // Before the trims, which may take a request's call; settled after
@@ -4496,6 +4510,14 @@ mod tests {
                             if method == "initialize" {
                                 ours_line["params"]["clientCapabilities"] = Value::Null;
                                 sent["params"]["clientCapabilities"] = Value::Null;
+                            }
+                            // They were made before Brindle's instructions
+                            // (`agents-brindle-instructions`).
+                            let text = instructions::compose(Instructions::Carried);
+                            if ours_line["params"].get("_meta") == Some(&json!({"antigravity": {"systemPrompt": {"append": text}}}))
+                                && let Some(params) = ours_line["params"].as_object_mut()
+                            {
+                                params.remove("_meta");
                             }
                             assert_eq!(ours_line, sent, "the core's {method}");
                         }
@@ -7224,6 +7246,7 @@ mod tests {
             turn_ended: true,
             tool: Some(ToolAnswer::Over),
             look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(1), paths: Vec::new() }],
+            instructions: Some("the text"),
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -7250,8 +7273,10 @@ mod tests {
             turn_ended: false,
             tool: None,
             look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(2), paths: Vec::new() }],
+            instructions: None,
         };
         let both = earlier.clone().then(later);
+        assert_eq!(both.instructions, Some("the text"), "the earlier start's, the later having none");
         assert_eq!(both.look.iter().map(|look| look.entry.0).collect::<Vec<_>>(), [1, 2], "both outputs' files, in order");
         assert_eq!(both.tool, Some(ToolAnswer::Over), "the earlier answer, the later having none");
         assert_eq!((both.turn_began, both.turn_ended), (true, true), "either output's turn marks");

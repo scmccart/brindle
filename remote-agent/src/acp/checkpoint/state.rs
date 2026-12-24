@@ -36,7 +36,7 @@ use crate::acp::limits::ANCHORS_LIMIT;
 use crate::acp::reduce::{Anchors, REWOUND, UsageFacts, anchor_bound, anchor_weight};
 use crate::acp::reduce::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Starts, Told, ToolStart, Tools};
 use crate::acp::reduce::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
-use crate::acp::reduce::SentStore;
+use crate::acp::reduce::{Instructions, SentStore};
 use brindle_transcript::{MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, SentId, SentPath, StoreName, Thread};
 use crate::acp::air::{AgentAir, GoalControl};
 use brindle_transcript::GoalAction;
@@ -201,6 +201,10 @@ fn announced_value(announced: &Announced) -> Value {
 /// A short log's `size`.
 const SHORT: &str = "short";
 
+/// The state's `instructions`.
+const CARRIED: &str = "carried";
+const LEFT_OUT: &str = "left_out";
+
 /// A JSON object written a field at a time; the keys are this module's
 /// own names, which need no escaping.
 struct ObjectOut<'w, 'a> {
@@ -321,6 +325,14 @@ pub(super) fn write_state(
     }
     if session.forks {
         state.value("forks", &json!(true))?;
+    }
+    // Whether its starts carry Brindle's instructions, and whether the one
+    // that is out does (`agents-brindle-instructions`, decision 4): left out
+    // for an agent that doesn't take them.
+    match session.instructions {
+        Instructions::NotTaken => {}
+        Instructions::Carried => state.value("instructions", &CARRIED.into())?,
+        Instructions::LeftOut => state.value("instructions", &LEFT_OUT.into())?,
     }
     // The agent's message ids and the placed cursors, patched as the
     // outputs are: the base writes them all, a segment those that changed.
@@ -1287,6 +1299,14 @@ pub(super) fn restore(
     }
     let (lists, closes) = (flag("lists")?, flag("closes")?);
     let forks = flag("forks")?;
+    let instructions = match state.get("instructions") {
+        None => Instructions::NotTaken,
+        Some(kept) => match kept.as_str() {
+            Some(CARRIED) => Instructions::Carried,
+            Some(LEFT_OUT) => Instructions::LeftOut,
+            Some(_) | None => return Err(Unreadable::Field { name: "instructions" }),
+        },
+    };
     let air = match state.get("air") {
         None => AgentAir::default(),
         Some(air) => {
@@ -1645,6 +1665,7 @@ pub(super) fn restore(
         tools: tools_server,
         own_calls,
         tool_supply: None,
+        instructions,
     };
     // A copy the log names keeps its number, whatever `next` says: used
     // again, it would show another file under an old name.
@@ -4612,6 +4633,28 @@ mod tests {
         let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "session/set_mode");
+    }
+
+    /// `agents-brindle-instructions`, decision 4: whether starts carry
+    /// Brindle's instructions, left out for an agent that doesn't take them.
+    #[test]
+    fn whether_starts_carry_instructions_round_trips() {
+        let mut agent = Agent::ready();
+        for (instructions, written) in [
+            (Instructions::NotTaken, None),
+            (Instructions::Carried, Some(json!("carried"))),
+            (Instructions::LeftOut, Some(json!("left_out"))),
+        ] {
+            agent.s.instructions = instructions;
+            let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+            assert_eq!(state.get("instructions"), written.as_ref());
+            assert_eq!(agent.round_trip(), agent.s);
+        }
+        let (mut state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        for bad in [json!("shouted"), json!(true), json!(null)] {
+            state["instructions"] = bad;
+            assert_eq!(decode(&rebuild(&state, &partial), agent.now), Err(Unreadable::Field { name: "instructions" }));
+        }
     }
 
     // agents-clear-rename 2.6: a clear under way.
