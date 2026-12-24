@@ -34,7 +34,10 @@ See proposal.md for why. What the code does today, and what `agents-mcp-server` 
 | When a file is looked at and copied, and for how long | pure | `server/core/looks.rs` |
 | Copying, removing, and listing | shell, on threads | `server/core/sent_files.rs`, `sent_copies.rs`, new |
 | Reading | shell | `server/core/kept.rs` |
-| Image order, view state, read queue, each file's showing state | GPUI-free model | `src/agent/model/sent.rs` |
+| Image order, view state, which copy is read next, each file's showing state | GPUI-free model | `src/agent/model/sent.rs` |
+| The thumbnails wanted and kept, how a copy's pieces come, the open image | pure | `src/agent/model/pictures.rs` |
+| Decoding and scaling, within limits | slow, for the background executor | `src/agent/pictures.rs` |
+| Doing what the model asks, off the UI thread | shell | `src/agent/sent.rs` |
 | Original or download, safe names, where a download goes, what a sweep removes | pure | `src/agent/model/downloads.rs` |
 | Writing downloads, and sweeping them | seam (permissions, Windows' mark) | `src/downloads.rs`, new |
 | Tile and image view | components | `ui/src/components/` |
@@ -120,8 +123,8 @@ The description's second sentence becomes "Images appear as pictures; each other
 
 ### 7. The zone
 
-- **Thumbnails.** The model asks for images one at a time, only those near the visible rows, the open view's image first. A background task decodes with `image`'s limits (dimensions and 256 MiB of memory), scales to at most 264 px, and drops the original. The zone keeps at most 32 MiB of thumbnails, the least recently shown going first.
-- **The image view** is one state: `Closed`, or `Open { entry, file, picture: Loading { got, total } | Shown | Failed(why) }`. It holds only the open image.
+- **Thumbnails.** The model asks for images one at a time, only those near the visible rows, the open view's image first. A background task decodes with `image`'s limits (dimensions and 256 MiB of memory), scales to at most 264 px, and drops the original. `image`'s own limits don't count what every decoder holds, so Brindle works that out from the file's bytes first: a JPEG in several scans holds all of its coefficients, and a WebP's data may say it is larger than its canvas. One picture is decoded at a time in the whole app. The zone keeps at most 32 MiB of thumbnails, the least recently shown going first; those in view never make room for each other, so a view with more than fit settles. A photo that its camera marked as lying on its side is stood up, as attachments are, inside the place its header gave it.
+- **The image view** is one state: `Closed`, or `Open { entry, file, picture: Loading { got, total } | Decoding | Shown | Failed(why) }`. That it is open is a variant of `ZoneSheet`. It holds only the open image, at most 4,096 px on an edge, which every graphics card takes as one texture.
 - **Previous and next** go through every sent image in the shown conversation that the zone holds, oldest first, and stop at the ends. Going only through one send would leave most images without a neighbour, since agents mostly send one file at a time.
 - **Closing.** Escape, the close button, or a press outside the image. Focus returns to where it was. A press in the view from another zone gives it the keys, as for a sheet.
 - **The view and the zone's sheet exclude each other**, so one overlay is open at a time (`types R1`). A file that isn't an image opens neither. A clear, a rewind, or a trim that drops the open image's entry closes the view.
@@ -146,7 +149,7 @@ A press on a link, or Show in Folder in the image view, does one thing: it shows
 - `<sessions>` is on the machine Brindle's window runs on: `~/.brindle/sessions` (`%USERPROFILE%\.brindle\sessions` on Windows), the user's choice of 2026-12-22 over the cache directory, since people open it. `BRINDLE_SESSIONS_DIR` names another; the e2e harness sets it for every case, as it does `BRINDLE_CACHE_DIR`, so a run never touches the real one. The terminal server's stores stay where they are.
 - `<store name>` is the session's folder, the same name the host's store has.
 - `<send>` is the lowest file id in the send. Ids are never used again in a session, so names are the same after a restart, and two sends of `chart.png` don't meet.
-- `<file name>` is the sent name made safe by one rule on every platform: the last component by either separator; control characters, bidirectional overrides, and `<>:"/\|?*` replaced; a leading dot replaced, as a file manager would hide it; trailing dots and spaces removed; a Windows device name prefixed; at most 200 bytes, keeping the extension. Two names in one send that are then equal, ignoring case, get ` (2)`, worked out from the whole entry, so it is always the same.
+- `<file name>` is the sent name made safe by one rule on every platform: the last component by either separator; control characters, bidirectional overrides, and `<>:"/\|?*` replaced; a leading dot replaced, as a file manager would hide it; trailing dots and spaces removed; a leading dash replaced too, as an option of a program given the name; hidden characters replaced, the joiners of emoji included; a Windows device name prefixed; at most 160 bytes, keeping the extension, so that the path in a Windows home fits the 260 characters that Explorer takes. Two names in one send that are then equal, ignoring case, get ` (2)`, worked out from the whole entry, so it is always the same.
 
 **Writing.** The zone asks Brindle's `src/downloads.rs`, which makes the directories (readable by the user alone, and refused if one is a link), streams the pieces to a temporary name in the send's folder, and renames it. A complete file is the only thing that ever has the final name, so a second press, another window, or a second Brindle reuses what is there. It is never overwritten, even if the user has edited it. When two write at once, both have the same bytes, and a rename that fails because the file is now there counts as done.
 
@@ -156,8 +159,9 @@ A download is made without execute permission. On Windows, one from a remote get
 
 **Sweeping.** Brindle sweeps in the background when it starts and once a day, since the terminal server has no part on this machine for a remote's session:
 
-- A session's folder goes when nothing in it was written or shown for `[agent] attachments_keep_days`, and never sooner than a day, so 0 doesn't take a file away from under the user. Each show rewrites a small marker in the session's folder, outside the folder the user sees.
-- All downloads together keep to 1 GiB. The least recently written sends go first, and never the one being downloaded.
+- A session's folder goes when nothing in it was written or shown for `[agent] attachments_keep_days`, and never sooner than a day, so 0 doesn't take a file away from under the user. A small record in the session's folder, `brindle-downloads`, outside the folder the user sees, has a line for each download made there, and each show renews its time.
+- All downloads together keep to 1 GiB. The least recently written sends go first, and never one that was written within the hour, so that none is taken that this or another Brindle is downloading.
+- Only the files that the record names go, and the temporary ones, and then the folders that are empty. A file that the user put there stays, with its folder. No link is followed, and what was used since the sweep looked is left.
 
 The sweep doesn't ask whether a session still lives or another window shows it. Nothing depends on a download: the next press makes it again while the host keeps its copy. On Windows a file open in a program can't be removed, and stays for the next sweep.
 

@@ -20,18 +20,18 @@ This change starts once `agents-mcp-server` is merged and archived. Nothing here
 
 ## 3. The zone's model
 
-- [ ] 3.1 Extend `src/agent/model/sent.rs`: the images in order, the view's state, moving, and what a new image or a dropped entry does; verify with unit tests for each scenario of "Moving between sent images"
-- [ ] 3.2 Add the thumbnail queue and its bounded cache to the model; verify with unit tests for visible rows first, the open image ahead, one read at a time, and eviction
-- [ ] 3.3 Make the image view and `ZoneSheet` exclude each other; verify with `model/sheet.rs`'s tests
-- [ ] 3.4 Add `src/agent/model/downloads.rs`: original or download, safe names and ` (2)`, the path for a file, and what a sweep removes; verify with unit tests for a changed length or time with and without a copy, a remote, every name rule on every platform, two names equal but for case, a keep time of 0, and the 1 GiB bound sparing the running download, and add it to `fcis`'s table and `PURE_MODULES`
-- [ ] 3.5 Add each file's showing state (downloading, failed) to the model, one download at a time and ahead of thumbnails; verify with unit tests for a second press, a retry, and a lost connection
-- [ ] 3.6 Name `image` in `Cargo.toml` at the lockfile's version, and decode and scale off the UI thread within limits; verify with unit tests over a cut PNG, a GIF's first frame, and a header claiming huge dimensions, and that `Cargo.lock` gains no package
+- [x] 3.1 Extend `src/agent/model/sent.rs`: the images in order, the view's state, moving, and what a new image or a dropped entry does; verify with unit tests for each scenario of "Moving between sent images"
+- [x] 3.2 Add the thumbnail queue and its bounded cache to the model (`src/agent/model/pictures.rs`); verify with unit tests for visible rows first, the open image ahead, one read at a time, and eviction
+- [x] 3.3 Make the image view and `ZoneSheet` exclude each other; verify with `model/sheet.rs`'s tests
+- [x] 3.4 Add `src/agent/model/downloads.rs`: original or download, safe names and ` (2)`, the path for a file, and what a sweep removes; verify with unit tests for a changed length or time with and without a copy, a remote, every name rule on every platform, two names equal but for case, a keep time of 0, and the 1 GiB bound sparing the running download, and add it to `fcis`'s table and `PURE_MODULES`
+- [x] 3.5 Add each file's showing state (downloading, failed) to the model, one download at a time and ahead of thumbnails; verify with unit tests for a second press, a retry, and a lost connection
+- [x] 3.6 Name `image` in `Cargo.toml` at the lockfile's version, and decode and scale off the UI thread within limits (`src/agent/pictures.rs`); verify with unit tests over a cut PNG, a GIF's first frame, and a header claiming huge dimensions, and that `Cargo.lock` gains no package
 
 ## 4. Downloads
 
-- [ ] 4.1 Add the seam `src/downloads.rs`: private directories, a temporary name then a rename, no execute permission, and the `Zone.Identifier` stream on Windows; add it to the `ports R4` table, `SEAMS`, and `ports R15`'s Band 6; verify with tests on both platforms for the permissions, a link in place of a directory, a file already there left alone, two writers at once, and the mark
-- [ ] 4.2 Sweep downloads when Brindle starts and once a day, on the background executor; verify with tests over a temporary sessions directory for an old session, a marker rewritten by a show, the size bound, and a file that can't be removed
-- [ ] 4.3 Read `BRINDLE_SESSIONS_DIR` once in `main` into `Settings`, and set it for every e2e case; verify with the harness's own test that no case writes under the real home
+- [ ] 4.1 Add the seam `src/downloads.rs`: private directories, a temporary name then a rename, no execute permission, and the `Zone.Identifier` stream on Windows; add it to the `ports R4` table, `SEAMS`, and `ports R15`'s Band 6; verify with tests on both platforms for the permissions, a link in place of a directory, a file already there left alone, two writers at once, and the mark (2026-12-23: built, and its tests pass on Linux; on Windows it is type-checked only, so run `cargo test -p brindle downloads::` and `cargo test -p brindle agent::sent` there)
+- [x] 4.2 Sweep downloads when Brindle starts and once a day, on the background executor; verify with tests over a temporary sessions directory for an old session, a marker rewritten by a show, the size bound, and a file that can't be removed
+- [x] 4.3 Read `BRINDLE_SESSIONS_DIR` once in `main` into `Settings`, and set it for every e2e case; verify with the harness's own test that no case writes under the real home
 
 ## 5. The components and the view
 
