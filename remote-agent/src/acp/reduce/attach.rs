@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use brindle_transcript::{
-    Attachment, AttachmentId, ImageType, MAX_ATTACHMENT_NAME, MAX_PATH, PROMPT_IMAGES, clean,
+    Attachment, AttachmentId, BadPlace, ImageType, MAX_ATTACHMENT_NAME, MAX_PATH, PROMPT_IMAGES, clean, clean_placed,
 };
 
 use super::super::forms::{PromptPart, PromptSupport};
@@ -139,7 +139,8 @@ pub struct Read<'a> {
 /// (`agents-prompt-images`, decision 3), when the agent takes it and it is
 /// at most [`EMBED_LIMIT`], else a link to its file; a kept image given
 /// whole to an agent that takes images, else a link to its file
-/// (`agents-prompt-images`, decision 5).
+/// (`agents-prompt-images`, decision 5). One with a place in the text stands
+/// there, between the text before it and the text after ([`interleaved`]).
 pub fn parts(
     text: &str,
     attachments: &[Attachment],
@@ -148,54 +149,98 @@ pub fn parts(
     cwd: &str,
     support: PromptSupport,
 ) -> (Vec<Part>, Vec<String>) {
-    let mut parts = vec![Part::Text(text.to_owned())];
-    let mut missing = Vec::new();
+    let (mut placed, mut after, mut missing) = (Vec::new(), Vec::new(), Vec::new());
     for attachment in attachments {
-        match attachment {
-            Attachment::Link { path, name, .. } => {
-                let path = resolve(path, cwd, store.home.as_deref(), store.windows);
-                parts.push(Part::Link {
-                    uri: uri::file(&path, store.windows),
-                    name: name.clone(),
-                });
-            }
-            Attachment::Text { id, name, bytes, .. } => {
-                let (Some(file), Some(kept)) = (store.file(*id), read.texts.get(id)) else {
-                    missing.push(format!("the attached text {name:?}"));
-                    continue;
-                };
-                let uri = uri::file(&file, store.windows);
-                let part = if support.embedded && *bytes <= EMBED_LIMIT {
-                    Part::Embedded {
-                        uri,
-                        name: name.clone(),
-                        text: clean(kept),
-                    }
-                } else {
-                    Part::Link { uri, name: name.clone() }
-                };
-                parts.push(part);
-            }
-            Attachment::Image { id, name, kind, .. } => {
-                let (Some(file), Some(data)) = (store.file(*id), read.images.get(id)) else {
-                    missing.push(format!("the attached image {name:?}"));
-                    continue;
-                };
-                parts.push(if support.images {
-                    Part::Image {
-                        kind: *kind,
-                        data: data.clone(),
-                    }
-                } else {
-                    Part::Link {
-                        uri: uri::file(&file, store.windows),
-                        name: name.clone(),
-                    }
-                });
-            }
+        match (part(attachment, read, store, cwd, support), attachment.at()) {
+            (Ok(part), Some(at)) => placed.push((at, part)),
+            (Ok(part), None) => after.push(part),
+            (Err(what), _) => missing.push(what),
         }
     }
+    let mut parts = interleaved(text, placed);
+    parts.extend(after);
     (parts, missing)
+}
+
+/// `text` with each of `placed` at its place (OpenSpec change
+/// `agents-prompt-paste-attachment`, decision 6): by place, two at one place
+/// in the order given, and no empty piece of text between them. With none
+/// placed it is the text alone, also when it is empty. A place that isn't in
+/// the text, which neither a prompt taken nor a checkpoint read has, is the
+/// text's end.
+fn interleaved(text: &str, mut placed: Vec<(u64, Part)>) -> Vec<Part> {
+    if placed.is_empty() {
+        return vec![Part::Text(text.to_owned())];
+    }
+    placed.sort_by_key(|(at, _)| *at);
+    let mut parts = Vec::with_capacity(2 * placed.len() + 1);
+    let mut rest = text;
+    let mut from = 0;
+    for (at, part) in placed {
+        let split = usize::try_from(at).ok().and_then(|at| rest.split_at_checked(at.checked_sub(from)?));
+        let (before, after) = split.unwrap_or((rest, ""));
+        if !before.is_empty() {
+            parts.push(Part::Text(before.to_owned()));
+        }
+        parts.push(part);
+        from += before.len();
+        rest = after;
+    }
+    if !rest.is_empty() {
+        parts.push(Part::Text(rest.to_owned()));
+    }
+    parts
+}
+
+/// The part `attachment` is sent as, or what is no longer kept (`the
+/// attached text "NAME"`).
+fn part(
+    attachment: &Attachment,
+    read: Read<'_>,
+    store: &Store,
+    cwd: &str,
+    support: PromptSupport,
+) -> Result<Part, String> {
+    match attachment {
+        Attachment::Link { path, name, .. } => {
+            let path = resolve(path, cwd, store.home.as_deref(), store.windows);
+            Ok(Part::Link {
+                uri: uri::file(&path, store.windows),
+                name: name.clone(),
+            })
+        }
+        Attachment::Text { id, name, bytes, .. } => {
+            let (Some(file), Some(kept)) = (store.file(*id), read.texts.get(id)) else {
+                return Err(format!("the attached text {name:?}"));
+            };
+            let uri = uri::file(&file, store.windows);
+            Ok(if support.embedded && *bytes <= EMBED_LIMIT {
+                Part::Embedded {
+                    uri,
+                    name: name.clone(),
+                    text: clean(kept),
+                }
+            } else {
+                Part::Link { uri, name: name.clone() }
+            })
+        }
+        Attachment::Image { id, name, kind, .. } => {
+            let (Some(file), Some(data)) = (store.file(*id), read.images.get(id)) else {
+                return Err(format!("the attached image {name:?}"));
+            };
+            Ok(if support.images {
+                Part::Image {
+                    kind: *kind,
+                    data: data.clone(),
+                }
+            } else {
+                Part::Link {
+                    uri: uri::file(&file, store.windows),
+                    name: name.clone(),
+                }
+            })
+        }
+    }
 }
 
 /// The bytes of the images `attachments` name, together: at most
@@ -213,9 +258,28 @@ pub fn within_image_bound(attachments: &[Attachment]) -> Result<(), Refused> {
     Ok(())
 }
 
+/// A prompt's text cleaned ([`clean_placed`]), with each of `attachments`
+/// that has a place at the one it has in the cleaned text (OpenSpec change
+/// `agents-prompt-paste-attachment`, decision 6). A place that isn't in the
+/// text is refused.
+pub fn placed(text: &str, attachments: Vec<Attachment>) -> Result<(String, Vec<Attachment>), Refused> {
+    let places: Vec<u64> = attachments.iter().filter_map(Attachment::at).collect();
+    let (text, places) = clean_placed(text, &places).map_err(|BadPlace { at }| Refused::BadPlace { at })?;
+    let mut places = places.into_iter();
+    let attachments = attachments
+        .into_iter()
+        .map(|attachment| match attachment.at() {
+            Some(_) => attachment.placed(places.next()),
+            None => attachment,
+        })
+        .collect();
+    Ok((text, attachments))
+}
+
 /// A prompt's attachments cleaned as its text is (decision 2): each name
 /// cleaned and cut to [`MAX_ATTACHMENT_NAME`] bytes, a link's path cleaned
 /// and refused past [`MAX_PATH`], since a cut path would name another file.
+/// Their places stay as [`placed`] gave them.
 pub fn cleaned(attachments: Vec<Attachment>) -> Result<Vec<Attachment>, Refused> {
     attachments
         .into_iter()
@@ -517,13 +581,74 @@ mod tests {
         assert_eq!((parts.len(), missing.as_slice()), (2, &["the attached text \"gone\"".to_owned()][..]));
     }
 
+    /// OpenSpec change `agents-prompt-paste-attachment`, task 3.2: each
+    /// placed attachment stands at its place, by place and then in the
+    /// list's order, no empty text between them, and the unplaced follow.
+    #[test]
+    fn a_placed_attachment_splits_the_text_at_its_place() {
+        let texts = BTreeMap::from([(AttachmentId(1), "1\n".to_owned()), (AttachmentId(2), "2\n".to_owned())]);
+        let shape = |text: &str, attachments: &[Attachment]| {
+            let (parts, missing) = parts(text, attachments, read(&texts), &store(), "/w", EMBEDS);
+            assert!(missing.is_empty());
+            let word = |part: &Part| match part {
+                Part::Text(text) => format!("{text:?}"),
+                Part::Link { uri, .. } => uri.rsplit('/').next().unwrap_or_default().to_owned(),
+                Part::Embedded { name, .. } => name.clone(),
+                Part::Image { kind, .. } => kind.to_string(),
+            };
+            parts.iter().map(word).collect::<Vec<_>>()
+        };
+        let a = |at| text(1, "a", 2).placed(Some(at));
+        let b = |at| text(2, "b", 2).placed(Some(at));
+        let look = "look at  and fix it";
+        assert_eq!(shape(look, &[a(8)]), ["\"look at \"", "a", "\" and fix it\""]);
+        assert_eq!(shape(look, &[a(0)]), ["a", "\"look at  and fix it\""]);
+        assert_eq!(shape(look, &[a(19)]), ["\"look at  and fix it\"", "a"]);
+        // By place, whatever the list's order; at one place, the list's.
+        assert_eq!(shape(look, &[a(19), b(8)]), ["\"look at \"", "b", "\" and fix it\"", "a"]);
+        assert_eq!(shape(look, &[b(8), a(8)]), ["\"look at \"", "b", "a", "\" and fix it\""]);
+        // The unplaced after the text, in the list's order.
+        assert_eq!(
+            shape("see  here", &[link("x.rs"), a(4), link("y.rs")]),
+            ["\"see \"", "a", "\" here\"", "x.rs", "y.rs"]
+        );
+        // Nothing but the attachment, and text of more than one byte a
+        // character.
+        assert_eq!(shape("", &[a(0)]), ["a"]);
+        assert_eq!(shape("é🦀", &[a(2)]), ["\"é\"", "a", "\"🦀\""]);
+        // A place no prompt taken has is the text's end.
+        assert_eq!(shape("é b", &[a(1), b(2)]), ["\"é b\"", "a", "b"]);
+        assert_eq!(shape("hi", &[a(1), b(u64::MAX)]), ["\"h\"", "a", "\"i\"", "b"]);
+    }
+
+    /// The same task: a gone placed attachment leaves the text whole, and
+    /// the gone are named in the list's order.
+    #[test]
+    fn a_gone_placed_attachment_leaves_its_text_joined() {
+        let texts = BTreeMap::from([(AttachmentId(2), "2\n".to_owned())]);
+        let gone = |id, name, at| text(id, name, 2).placed(Some(at));
+        let look = "look at  and fix it";
+        let (only, missing) = parts(look, &[gone(1, "a", 8)], read(&texts), &store(), "/w", EMBEDS);
+        assert_eq!((only, missing), (vec![Part::Text(look.into())], vec!["the attached text \"a\"".to_owned()]));
+        let kept = text(2, "b", 2).placed(Some(8));
+        let attachments = [gone(3, "c", 19), kept, gone(1, "a", 4)];
+        let (some, missing) = parts(look, &attachments, read(&texts), &store(), "/w", PromptSupport::default());
+        assert_eq!(some.len(), 3);
+        assert_eq!((&some[0], &some[2]), (&Part::Text("look at ".into()), &Part::Text(" and fix it".into())));
+        assert!(matches!(&some[1], Part::Link { name, .. } if name == "b"));
+        assert_eq!(missing, ["the attached text \"c\"", "the attached text \"a\""]);
+        // With no text, a prompt still has a part.
+        let (none, _) = parts("", &[gone(1, "a", 0)], read(&texts), &store(), "/w", EMBEDS);
+        assert_eq!(none, [Part::Text(String::new())]);
+    }
+
     // --- through the reducer -------------------------------------------
 
     use brindle_remote_protocol::serde_json::{Value, json};
     use brindle_transcript::{Entry, EntryId, HoldReason, NoticeLevel, Slot, StopReason};
 
     use super::super::harness::{Agent, result};
-    use crate::acp::limits::MAX_PROMPT;
+    use crate::acp::limits::{LARGEST_PROMPT_LINE, MAX_PROMPT};
     use super::super::{Command, Refused};
 
     /// Ready in `s1` with `capabilities`, its store set at the spawn as the
@@ -737,6 +862,111 @@ mod tests {
         let prompt = &agent.last("session/prompt")["params"]["prompt"];
         assert_eq!(prompt.as_array().map(Vec::len), Some(9));
         assert_eq!(prompt[8]["type"], "resource");
+        // Each with a place in the text, which it splits into nine pieces
+        // (OpenSpec change `agents-prompt-paste-attachment`): still within
+        // the bound the holder's queue is measured by.
+        let Some(Entry::User { text, attachments, .. }) = agent.entries().pop() else {
+            panic!("no user entry");
+        };
+        let mut placed = sees();
+        placed.s.texts = agent.s.texts.clone();
+        placed.s.images = agent.s.images.clone();
+        let attachments = attachments.into_iter().zip(1..).map(|(at, n)| at.placed(Some(n * 1000))).collect();
+        let out = placed.cmd(Command::Prompt { text, attachments });
+        assert_eq!(out.reply, Some(Ok(())));
+        let prompt = &placed.last("session/prompt")["params"]["prompt"];
+        assert_eq!(prompt.as_array().map(Vec::len), Some(17));
+        assert!(out.stdin.len() > line && out.stdin.len() <= LARGEST_PROMPT_LINE, "{}", out.stdin.len());
+    }
+
+    /// OpenSpec change `agents-prompt-paste-attachment`, tasks 3.1 and 3.2:
+    /// a placed prompt reaches the agent as blocks in order, embedded or as
+    /// a link by what the agent takes and the text's size, and its entry
+    /// keeps the place, moved over a control character.
+    #[test]
+    fn a_placed_prompt_is_sent_in_order_and_logged_with_its_place() {
+        let file = "file:///home/u/.cache/brindle/attachments/20261128-ab12/1";
+        let (before, after) = (json!({"type": "text", "text": "look at "}), json!({"type": "text", "text": " and fix it"}));
+        let linked = json!({"type": "resource_link", "uri": file, "name": "t1"});
+        let embedded = |text: &str| {
+            json!({"type": "resource", "resource": {"uri": file, "mimeType": "text/plain", "text": text}})
+        };
+        let long = "x".repeat(EMBED_LIMIT as usize + 1);
+        for (mut agent, text, block) in [
+            (embeds(), "1\n2\n", embedded("1\n2\n")),
+            (ready_with(json!({})), "1\n2\n", linked.clone()),
+            (embeds(), long.as_str(), linked),
+        ] {
+            let pasted = kept(&mut agent, 1, text).placed(Some(8));
+            assert_eq!(say(&mut agent, "look at  and fix it", vec![pasted.clone()]), Some(Ok(())));
+            assert_eq!(agent.last("session/prompt")["params"]["prompt"], json!([before, block, after]));
+            let entries = agent.entries();
+            assert!(matches!(&entries[..], [Entry::User { text, attachments, .. }]
+                if text == "look at  and fix it" && *attachments == [pasted]));
+        }
+        // The spec's "A control character before the place".
+        let mut agent = embeds();
+        let pasted = kept(&mut agent, 1, "ok");
+        say(&mut agent, "a\u{1}b ", vec![link("x"), pasted.clone().placed(Some(4))]);
+        let Some(Entry::User { text, attachments, .. }) = agent.entries().pop() else {
+            panic!("no user entry");
+        };
+        assert_eq!((text.as_str(), attachments), ("a\u{fffd}b ", vec![link("x"), pasted.placed(Some(6))]));
+    }
+
+    /// Task 3.1: a place past the text, or inside a character, is refused
+    /// before anything is queued or sent; the text's own bound doesn't count
+    /// a place.
+    #[test]
+    fn a_place_outside_the_text_is_refused_with_the_log_and_slot_unchanged() {
+        let mut agent = embeds();
+        let pasted = kept(&mut agent, 1, "ok");
+        let sent = agent.sent.len();
+        for (text, at) in [("hi", 9), ("é", 1)] {
+            let refused = Refused::BadPlace { at };
+            assert_eq!(refused.to_string(), format!("an attachment's place {at} isn't in the prompt's text"));
+            assert_eq!(say(&mut agent, text, vec![pasted.clone().placed(Some(at))]), Some(Err(refused)));
+            assert!(agent.entries().is_empty() && *agent.slot() == Slot::Empty);
+        }
+        assert_eq!(agent.sent.len(), sent, "nothing is sent");
+        agent.turn("one");
+        let (sent, entries) = (agent.sent.len(), agent.entries());
+        assert_eq!(say(&mut agent, "hi", vec![pasted.clone().placed(Some(3))]), Some(Err(Refused::BadPlace { at: 3 })));
+        assert_eq!((agent.sent.len(), agent.entries(), agent.slot()), (sent, entries, &Slot::Empty));
+        let most = "x".repeat(MAX_PROMPT);
+        let end = Some(MAX_PROMPT as u64);
+        let over = say(&mut agent, &format!("{most}x"), vec![pasted.clone().placed(end)]);
+        assert_eq!(over, Some(Err(Refused::TooLong { len: MAX_PROMPT + 1 })));
+        assert_eq!(say(&mut agent, &most, vec![pasted.placed(end)]), Some(Ok(())));
+    }
+
+    /// Task 3.1: a placed prompt waits, is held and is sent again with its
+    /// place, and so is one an answered turn sends, and a retry.
+    #[test]
+    fn a_queued_prompt_keeps_its_places_until_it_is_sent() {
+        let mut agent = embeds();
+        let id = agent.turn("one");
+        let pasted = kept(&mut agent, 1, "ok").placed(Some(8));
+        let (text, attachments) = ("look at  and fix it", vec![pasted, link("b")]);
+        assert_eq!(say(&mut agent, text, attachments.clone()), Some(Ok(())));
+        assert_eq!(*agent.slot(), Slot::Waiting { text: text.into(), attachments: attachments.clone() });
+        agent.cmd(Command::Cancel);
+        agent.end(id, "cancelled");
+        let held = Slot::Held { text: text.into(), reason: HoldReason::Cancelled, attachments: attachments.clone() };
+        assert_eq!(*agent.slot(), held);
+        assert_eq!(agent.cmd(Command::Resend).reply, Some(Ok(())));
+        let blocks = agent.last("session/prompt")["params"]["prompt"].clone();
+        let shape = |prompt: &Value| -> Vec<Value> {
+            prompt.as_array().into_iter().flatten().map(|part| part["type"].clone()).collect()
+        };
+        assert_eq!(shape(&blocks), ["text", "resource", "text", "resource_link"]);
+        assert_eq!((&blocks[0]["text"], &blocks[2]["text"]), (&json!("look at "), &json!(" and fix it")));
+        let (entry, held) = agent.last_entry();
+        assert!(matches!(held, Entry::User { attachments: kept, .. } if kept == attachments));
+        let id = agent.last("session/prompt")["id"].as_u64().expect("an id");
+        agent.end(id, "end_turn");
+        assert_eq!(agent.cmd(Command::Retry { entry }).reply, Some(Ok(())));
+        assert_eq!(agent.last("session/prompt")["params"]["prompt"], blocks);
     }
 
     #[test]

@@ -439,6 +439,95 @@ fn a_waiting_prompt_keeps_its_attachment_across_a_core_restart() {
     assert_eq!(client.read_attachment(id, 1).unwrap(), "across the kill\n");
 }
 
+/// The connection's upload `upload`, placed at byte `at` of the prompt.
+fn text_at(upload: u64, at: u64) -> client::PromptAttachment {
+    client::PromptAttachment::Upload { upload, at: Some(at) }
+}
+
+/// OpenSpec change `agents-prompt-paste-attachment`, task 3.4: a placed text
+/// reaches the agent between the text before it and the text after,
+/// embedded or as a link to its file; the entry keeps the place, for a later
+/// client too; and a place outside the text is refused, with nothing sent
+/// and its upload removed.
+#[test]
+fn a_placed_text_reaches_the_agent_at_its_place() {
+    for (name, capabilities, kind) in [("placed", EMBEDS, "resource"), ("placed-link", "{}", "resource_link")] {
+        let (mut dir, mut client) = agent_core(&format!("attach-{name}"), &[]);
+        let (script, record) = attaching_agent(&dir, name, capabilities, &["fixed"]);
+        let (id, _) = spawned(&mut client, &mut dir, detached(&script));
+        client.transcript_until(id, "is ready", ready);
+        client.attach_text(id, 1, "pasted text", "1\n2\n").unwrap();
+        let store = the_store(&dir);
+        let refusal = client.prompt_with(id, "hi", vec![text_at(1, 9)]).unwrap_err();
+        assert_eq!(refusal.message, format!("session {id}: an attachment's place 9 isn't in the prompt's text"));
+        holds(&store, &[]);
+        client.attach_text(id, 2, "pasted text", "1\n2\n").unwrap();
+        client.prompt_with(id, "look at  and fix it", vec![text_at(2, 8)]).unwrap();
+        let log = client.transcript_until(id, "has the turn's end", ended(1));
+        let placed = [kept_text(2, "pasted text", "1\n2\n").placed(Some(8))];
+        assert_eq!(user_attachments(&log, 0), placed);
+
+        let prompts = prompt_parts(&record);
+        assert_eq!(prompts.len(), 1, "the refused prompt wasn't sent");
+        let [before, block, after] = &prompts[0][..] else {
+            panic!("not three blocks: {prompts:?}");
+        };
+        assert_eq!(*before, json!({"type": "text", "text": "look at "}));
+        assert_eq!(*after, json!({"type": "text", "text": " and fix it"}));
+        assert_eq!(block["type"], kind);
+        assert!(names_kept(block, &store, 2), "{block}");
+
+        client.detach(id);
+        let mut later = TestClient::hello(&dir.path, "later");
+        later.attach_agent(id).unwrap();
+        assert_eq!(user_attachments(&later.transcript(id), 0), placed);
+    }
+}
+
+/// The same task: the places of an entry and of the waiting prompt survive a
+/// core's kill, and the next core sends the prompt with its own.
+#[test]
+fn places_survive_a_core_restart() {
+    let token = "token-attach-placed-killed";
+    let (mut dir, mut client) = agent_core("attach-placed-killed", &[]);
+    let (mut script, record) = initialized(&dir.path, "attach-placed-killed", EMBEDS);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/prompt")
+        .step(ask("perm-1"))
+        .step(r#"expect-response "perm-1""#);
+    let gate = script.gate();
+    script.step(said("first turn")).step(stop("end_turn"));
+    let finished = script.reached();
+    script.step("expect session/prompt").step(said("next turn")).step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    client.attach_text(id, 1, "pasted text", "one\n").unwrap();
+    client.prompt_with(id, "see  first", vec![text_at(1, 4)]).unwrap();
+    let log = client.transcript_until(id, "waits on the permission", blocked);
+    client.attach_text(id, 2, "pasted text", "two\n").unwrap();
+    client.prompt_with(id, "then  please", vec![text_at(2, 5)]).unwrap();
+    // The answer's bytes follow the waiting prompt's checkpoint.
+    client.answer(id, permissions(&log)[0].0, Some("allow-once")).unwrap();
+    answered(&record, 1);
+
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {
+        gate.open();
+        reaches(&finished);
+    });
+    client.reconnect_replay();
+    let log = client.transcript_until(id, "has the second turn's end", |log| {
+        says(log).contains(&"agent: next turn".to_owned()) && *log.turn() == end(StopReason::EndTurn)
+    });
+    assert_eq!(user_attachments(&log, 0), [kept_text(1, "pasted text", "one\n").placed(Some(4))]);
+    assert_eq!(user_attachments(&log, 1), [kept_text(2, "pasted text", "two\n").placed(Some(5))]);
+    let parts = &prompt_parts(&record)[1];
+    assert_eq!(parts.len(), 3, "{parts:?}");
+    assert_eq!((&parts[0]["text"], &parts[2]["text"]), (&json!("then "), &json!(" please")));
+    assert_eq!(parts[1]["resource"]["text"], "two\n");
+}
+
 /// Task 3.2a: an agent's exit leaves its session's texts in place and
 /// readable, with 0 days too; a held prompt's text reaches the agent a
 /// continue starts; and closing the session then ends its store.

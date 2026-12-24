@@ -527,9 +527,18 @@ pub const AGENT_TURN_EVENT: usize = EVENT_FIELDS;
 /// `agents-prompt-context`): [`MAX_ATTACHMENTS`] links of a [`MAX_PATH`]
 /// path and a [`MAX_ATTACHMENT_NAME`] name, escaped, with their fields (a
 /// kept text's or image's reference is smaller: a name, an id, a type and
-/// a size).
+/// a size), each with a place in the text ([`PLACE_LEN`]).
 pub const ATTACHMENTS_LEN: usize =
-    MAX_ATTACHMENTS * (2 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 64);
+    MAX_ATTACHMENTS * (2 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 64 + PLACE_LEN);
+
+/// The most an attachment's place encodes to (OpenSpec change
+/// `agents-prompt-paste-attachment`): `,"at":` and a `u64`'s 20 digits.
+const PLACE_LEN: usize = 6 + 20;
+
+/// What one more piece of a prompt's text adds to its line: a placed
+/// attachment splits the text in two, and each piece is a part of its own,
+/// `{"type":"text","text":""},`.
+const TEXT_PART: usize = 32;
 
 /// The most one `session/prompt` line, or one `_session/steering` line,
 /// which holds the same parts and a fixed `_meta`
@@ -538,11 +547,12 @@ pub const ATTACHMENTS_LEN: usize =
 /// as base64, the rest of its attachments embedded texts of
 /// [`EMBED_LIMIT`] (each byte at most three once cleaned) and every
 /// attachment's URI and name, a store directory's path no longer than a
-/// link's. What the holder queues for a pipe session must hold it.
+/// link's, with the piece of text after it when it has a place
+/// ([`TEXT_PART`]). What the holder queues for a pipe session must hold it.
 pub const LARGEST_PROMPT_LINE: usize = 2 * MAX_PROMPT
     + PROMPT_IMAGES.div_ceil(3) * 4
     + (MAX_ATTACHMENTS - PROMPT_IMAGES.div_ceil(IMAGE_LIMIT)) * 3 * EMBED_LIMIT as usize
-    + MAX_ATTACHMENTS * (3 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 128)
+    + MAX_ATTACHMENTS * (3 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 128 + TEXT_PART)
     + 1024;
 
 /// The most a `Queue` event encodes to: the largest of all.
@@ -897,8 +907,9 @@ const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 // conversation's quota at `MAX_QUOTA` (`agents-quota-status`, decision 7),
 // and its login and total with the session's billing setting
 // (`agents-billing-plan`), and the message given to a turn
-// (`agents-prompt-ghost-text-send-now`: the `steer` purpose).
-const _: () = assert!(STATE_PARTS == 3_249_476);
+// (`agents-prompt-ghost-text-send-now`: the `steer` purpose), and the
+// slot's attachments' places (`agents-prompt-paste-attachment`: 208 more).
+const _: () = assert!(STATE_PARTS == 3_249_684);
 // A shared process's connection checkpoint (`agents-shared-process`,
 // decision 14) is far under what a holder stores.
 const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 3);
@@ -1453,12 +1464,29 @@ mod tests {
         // (`agents-breadcrumb-menus`), and Brindle's MCP server's starts
         // (`agents-mcp-server`), with its tool's calls that are held.
         // Its answers grew, and the store of sent files came, with
-        // `agents-sent-files`: 1,696 more.
+        // `agents-sent-files`: 1,696 more. The slot's attachments' places
+        // (`agents-prompt-paste-attachment`) are 208 more.
         assert_eq!(TOOLS_STATE, 7_040);
         assert_eq!(OWN_CALLS_STATE, 1_469_472);
         assert_eq!(SENT_STORE_STATE, 96);
-        assert_eq!(LARGEST_CHECKPOINT, 85_003_237 + 7_040 + 1_469_472 + 96);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_183_451);
+        assert_eq!(LARGEST_CHECKPOINT, 85_003_445 + 7_040 + 1_469_472 + 96);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_183_243);
+    }
+
+    /// OpenSpec change `agents-prompt-paste-attachment`, task 3.3: what a
+    /// place adds to a prompt's attachments, its queue event and its line,
+    /// and the queue event still the largest that fits.
+    #[test]
+    fn an_attachments_place_is_in_the_bounds() {
+        let place = |at| {
+            let link = Attachment::Link { path: String::new(), name: String::new(), at };
+            brindle_remote_protocol::serde_json::to_string(&link).expect("encodes").len()
+        };
+        assert_eq!(place(Some(u64::MAX)) - place(None), PLACE_LEN);
+        assert_eq!(ATTACHMENTS_LEN, 70_352);
+        assert_eq!(QUEUE_EVENT, 725_840);
+        assert_eq!(LARGEST_PROMPT_LINE, 12_993_452);
+        assert!(r#"{"type":"text","text":""},"#.len() <= TEXT_PART);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.

@@ -9,7 +9,7 @@ use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     Attachment, ChildState, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
     MAX_OPTIONS, MAX_PATH, Plan, ReplayRef, SendingHow, Slot as QueueSlot, TEXT_CHUNK, ThreadId, ToolItem, Transcript,
-    TurnState,
+    TurnState, is_place,
 };
 
 use crate::agent_files::Source;
@@ -1372,6 +1372,33 @@ pub(super) fn restore(
         .filter_map(Attachment::kept);
     if named.into_iter().any(|id| id.0 == 0 || id.0 >= store.next) {
         return Err(Unreadable::Field { name: "store" });
+    }
+    // Each attachment's place is in the text of its entry or slot (OpenSpec
+    // change `agents-prompt-paste-attachment`, decision 6).
+    let in_text = |text: &str, attachments: &[Attachment]| {
+        attachments.iter().filter_map(Attachment::at).all(|at| is_place(text, at))
+    };
+    let entries_in = transcript.entries().all(|(_, entry)| match entry {
+        Entry::User { text, attachments, .. } => in_text(text, attachments),
+        Entry::Agent { .. }
+        | Entry::Thought { .. }
+        | Entry::Relayed { .. }
+        | Entry::Tool { .. }
+        | Entry::Permission { .. }
+        | Entry::Question { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Sent { .. }
+        | Entry::Compaction { .. } => true,
+    });
+    let slot_in = match transcript.slot() {
+        QueueSlot::Empty => true,
+        QueueSlot::Waiting { text, attachments }
+        | QueueSlot::Held { text, attachments, .. }
+        | QueueSlot::Sending { text, attachments, .. } => in_text(text, attachments),
+    };
+    if !entries_in || !slot_in {
+        return Err(Unreadable::Field { name: "attachments" });
     }
     let starting: Vec<StartingOption> = match state.get("starting") {
         None => Vec::new(),
@@ -3303,6 +3330,34 @@ mod tests {
         state.as_object_mut().unwrap().remove("store");
         let decoded = decode(&rebuild(&state, &partial), plain.now).unwrap();
         assert_eq!((decoded.store(), decoded.prompts, decoded.directories), (&Store::default(), PromptSupport::default(), false));
+    }
+
+    /// OpenSpec change `agents-prompt-paste-attachment`, task 3.3: the
+    /// places of an entry's and a slot's attachments round-trip, and a
+    /// state with one that isn't in its text (past it, or inside a
+    /// character) doesn't read.
+    #[test]
+    fn attachments_places_round_trip_and_one_outside_its_text_is_unreadable() {
+        let link = |at| Attachment::Link { path: "/a.rs".into(), name: "a.rs".into(), at: Some(at) };
+        let mut agent = Agent::ready();
+        let mut say = |text: &str, attachments| {
+            agent.step(Input::Command(Command::Prompt { text: text.into(), attachments }));
+        };
+        say("é a", vec![link(3), link(4)]);
+        say("then é", vec![link(5)]);
+        assert!(matches!(agent.s.transcript().slot(), QueueSlot::Waiting { .. }));
+        assert_eq!(agent.round_trip(), agent.s);
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let moved = |from: &str, to: &str| {
+            let text = state.to_string();
+            assert!(text.contains(from), "{text}");
+            let state: Value = serde_json::from_str(&text.replace(from, to)).expect("JSON");
+            decode(&rebuild(&state, &partial), agent.now)
+        };
+        assert!(moved("\"at\":4", "\"at\":2").is_ok());
+        for (from, to) in [("\"at\":4", "\"at\":5"), ("\"at\":4", "\"at\":1"), ("\"at\":5", "\"at\":6"), ("\"at\":5", "\"at\":99")] {
+            assert_eq!(moved(from, to), Err(Unreadable::Field { name: "attachments" }), "{from} as {to}");
+        }
     }
 
     #[test]
