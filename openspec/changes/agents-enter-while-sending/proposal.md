@@ -3,7 +3,7 @@
 **Depends on:** nothing. It builds on the fix for issue #337, which keeps text typed while a prompt waits for its answer.
 **Next:** nothing depends on it.
 
-**Status: proposal stage (2026-12-23), waiting for the user's decision.** Found while fixing issue #337 and left out of that fix, since it changes what enter does. This change has no design, specs, or tasks yet.
+**Status: approved (2026-12-24).** The user took the recommendation below, with one correction to what goes (see "What Changes").
 
 ## Why
 
@@ -15,30 +15,28 @@ Before a session is set up, Brindle already does better: enter is remembered, an
 
 ## What Changes
 
-**Recommended: remember one enter, and send at the answer.**
-
-- Enter while a prompt waits for its answer is remembered, and the input shows that its text is on its way, as it does before a session is set up.
-- When the server accepts the first prompt, what the input then holds is sent as a second enter would send it: to the queue during a turn, or as the next prompt with none running. With the queue slot taken by then, the text stays with the usual reason.
-- One enter is remembered. More of them change nothing, and text typed after the enter goes with the rest, since the input is sent as it is at the answer.
+- Enter while a prompt waits for its answer, its uploads included, is remembered. The input shows its text as on its way, exactly as it does for a prompt held before a session is set up: the text stays, with no reason beside it.
+- When the server accepts the first prompt, the remembered one is sent as a second enter would send it: to the queue during a turn, or as the next prompt with none running. With the queue slot taken by then, the text stays with the usual reason. A Brindle command (`/clear`, `/exit`, `/model`) waits in the same way, and runs then.
+- What goes is the text and the attachments as they were at the enter. Anything typed, pasted, or attached after it stays for the next prompt. The proposal first recommended sending the input as it is at the answer. That was wrong: nothing the person hasn't pressed enter on is ever sent. A prompt held before a session treats text typed after its enter in the same way, so the rule and its code are reused.
+- One enter is remembered. More of them change nothing.
 - The enter is forgotten, and the text stays, when the first prompt is refused, when the link drops before the answer, when the person empties the input, or when they press escape.
-- Attachments uploading count as part of the same gap.
 
-**Alternatives:**
+**Alternatives not taken:**
 
 - **Say why.** Enter still sends nothing, and the reason line says the last prompt hasn't been accepted yet. Smaller, but the person still has to press enter again, for a gap they can't see.
 - **Leave it.** The text is kept since the fix for issue #337, so nothing is lost; the enter is.
-
-**To decide with the design:** whether text typed after the remembered enter goes with it (recommended, as above) or stays for the next prompt, as it does before a session is set up.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `agent-zones`: "The prompt input" gains what enter does while a prompt waits for its answer, with scenarios for a prompt accepted, a prompt refused, and a link that drops.
+- `agent-zones`: new requirements for what enter does while a prompt waits for its answer, when that enter is forgotten, and what escape does with one. Stopping a turn, sending attachments, and `/exit` say how they meet it.
+- `ui-components`: the prompt input passes enter on while its status is submitted, so its owner can remember it.
 
 ## Impact
 
-- **`brindle`**: `src/agent/model/prompt.rs` (`submit`, and the remembered enter beside `Early`), `src/agent/model/ledger.rs` (the answer that lets it go), `src/agent/mod.rs`, and `src/agent/view.rs`.
-- No change to the wire, the terminal server, or `brindle-ui`.
-- **Tests:** model tests for each way the enter ends, and view tests beside `src/agent/view/tests/in_flight.rs`.
-- **Docs:** `docs/code-map.md`, and `docs/reference/debug-hooks.md` if the dump shows the remembered enter.
+- **`brindle`**: `src/agent/model/behind.rs` (new: the remembered enter), `src/agent/model/prompt.rs`, `src/agent/model/attach.rs`, `src/agent/model/ledger.rs`, `src/agent/mod.rs`, and `src/agent/view.rs`.
+- **`brindle-ui`**: `enter_submits` while submitted, and a second text handed over behind the first in `EditState`, `TextArea`, and `PromptInput`. The proposal first said that this crate wouldn't change. It must: a submitted input kept enter to itself, and the input could mark only one text as on its way. Nothing looks different.
+- No change to the wire or the terminal server.
+- **Tests:** model tests for each way the enter ends, view tests beside `src/agent/view/tests/in_flight.rs`, and a test on a real core.
+- **Docs:** `docs/code-map.md`, `README.md`, and `ui/README.md`.
