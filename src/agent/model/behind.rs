@@ -89,11 +89,7 @@ impl ChatModel {
             return Submit::Nothing(Why::AlreadyQueued);
         }
         let ahead = if self.typed_ahead() { self.outbox.carried() } else { &[] };
-        let goes = |attached: &&Attached| {
-            !ahead.iter().any(|ahead| ahead.key == attached.key)
-                && attached.draft.marker().is_none_or(|marker| out.marks.iter().any(|mark| mark.marker == marker))
-        };
-        let attached: Vec<Attached> = self.attachments().iter().filter(goes).cloned().collect();
+        let attached = self.outbox.entered(&out.marks, ahead);
         out.marks.retain(|mark| attached.iter().any(|attached| attached.draft.marker() == Some(mark.marker)));
         if out.text.trim().is_empty() && out.marks.is_empty() {
             return Submit::Nothing(Why::Blank);
@@ -141,8 +137,10 @@ impl ChatModel {
     }
 
     /// Attachments went from the row: with one of the remembered enter's
-    /// gone, the enter is forgotten, as for an edit of its text.
+    /// gone, the enter is forgotten, as for an edit of its text. A held
+    /// prompt goes without them.
     pub(super) fn attachments_went(&mut self) {
+        self.drop_held_if_empty();
         let left = self.attachments();
         let whole = |behind: &Behind| behind.attached.iter().all(|entered| left.iter().any(|left| left.key == entered.key));
         if self.behind.as_ref().is_some_and(|behind| !whole(behind)) {

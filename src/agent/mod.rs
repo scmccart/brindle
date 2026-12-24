@@ -1949,8 +1949,8 @@ impl Agent {
                     }
                 }
             }
-            // A prompt typed before the session ran, with the input's
-            // attachments.
+            // A prompt typed before the session ran, with the attachments
+            // of its enter.
             Some(First::SendTyped(text)) => self.send_prompt(text, cx),
             Some(First::Draft(text)) => cx.emit(AgentUpdate::SetDraft(text)),
             Some(First::Unqueue(text)) => {
@@ -2313,7 +2313,7 @@ impl Agent {
         self.send(Sent::Tidy(tidy), |requests| requests.rename(id, title), cx);
     }
 
-    /// Sends prompt `text` with the draft's attachments (OpenSpec change
+    /// Sends prompt `text` with its enter's attachments (OpenSpec change
     /// `agents-prompt-images`, decision 6): each kept attachment uploaded
     /// in turn, the next once the last was kept ([`Replied::Send`]), then
     /// the `AGENT_PROMPT` naming them by their numbers. The pieces go on
