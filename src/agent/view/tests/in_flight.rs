@@ -406,6 +406,25 @@ fn a_second_enter_says_that_a_prompt_is_queued() {
     assert_eq!(f.reason(), None, "taken back");
 }
 
+/// A list item added above a list prompt on its way goes in at the cursor,
+/// not inside that prompt's text, which then isn't sent again (review N13).
+#[test]
+fn a_list_continued_above_the_prompt_ahead_leaves_its_text_whole() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.cx.simulate_input("- one");
+    f.cx.simulate_keystrokes("ctrl-enter");
+    assert_eq!(f.calls(), [Call::Prompt("- one".into())]);
+    f.cx.simulate_keystrokes("home");
+    f.cx.simulate_input("- x");
+    f.cx.simulate_keystrokes("shift-enter left enter");
+    f.cx.simulate_input("y");
+    assert_eq!(f.draft(), "- x\n- y\n- one");
+    f.cx.simulate_keystrokes("ctrl-enter");
+    taken(&mut f, 1);
+    assert_eq!((f.draft().as_str(), f.calls()), ("- x\n- y\n", vec![Call::Prompt("- x\n- y\n".into())]));
+}
+
 /// A submit while an input method composes changes nothing (review N1): the
 /// action alone can make one.
 #[test]
