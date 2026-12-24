@@ -23,7 +23,7 @@ enum Ahead { Waiting, Taken }
 ```
 
 - `Submit::Behind` is the new outcome of an enter. The view hands the text over in the input, as it does for `Submit::Held`.
-- The snapshot is the rule a prompt held before a session has, and the send goes through the same code (`Outbox::submit`, `start_send`). One thing differs, and the user decided it: every attachment is fixed at the enter, plain ones too. A prompt held before a session fixes only its pasted texts, and a file attached while it is held joins it. That stays as it is.
+- The send goes through the code a prompt held before a session uses (`Outbox::submit`, `start_send`). The user decided two differences: every attachment is fixed at the enter, plain ones too, and a change to what was entered takes the enter back (decision 5). A prompt held before a session fixes only its pasted texts, a file attached while it is held joins it, and an edit doesn't stop it. That stays as it is.
 - The first prompt's own places and drafts stay in the `Outbox` untouched, since a refusal for a login may hold it again and need them.
 
 An enter is remembered in every state where a prompt waits: submitted, uploading, and starting with a prompt on its way. Starting with a prompt still held (no session yet) keeps answering that one is already queued.
@@ -46,9 +46,11 @@ When no prompt waits any more and the one ahead was taken, `ChatModel::release` 
 - Uploads are never of two prompts at once: the second's start only here.
 - `Behind::ahead` starts as `Waiting` and only an acceptance sets `Taken`. Anything else that ends the wait leaves `Waiting`, and `release` then drops the snapshot. So a path nobody thought of forgets the enter; it never sends it.
 
-### 4. Brindle's commands wait too
+### 4. A command alone runs at once; one behind the first text waits
 
-`/clear`, `/exit`, `/model`, and the others are remembered like a prompt, and run when the first prompt is accepted. Run at once, `/clear` would overtake the prompt it was typed after, `/model` would change the model that prompt is answered with, and `/exit` would close the zone while its uploads still go, which loses it. When the first prompt is refused, the command stays in the input.
+A Brindle command that is all the input holds is carried out at once, as before this change, though a prompt waits (the user's decision after the review, 2026-12-24). The input holds nothing else when the prompt ahead isn't in it (a launch's, a predicted one, a Retry) or its text was replaced. This is so on every path: enter in the command's list, enter, ctrl-enter, and `agent_submit`. Before, enter and ctrl-enter reached the zone only while uploading or while the agent started, since a submitted input kept them; there they run now too. A rename that goes to the agent as its own command is a prompt, and is kept while another waits, as before.
+
+Behind the first prompt's text, `/exit` makes the input `one/exit`, which is no command. It is remembered like any other text (`submit_rest`), and runs as a command when its turn comes. When the first prompt is refused, it stays in the input.
 
 A command that runs from a remembered enter takes only its own text out of the input (`AgentUpdate::PromptTaken`), and not the whole draft as a command does at an enter (`ClearDraft`), since text may have been typed after it.
 
@@ -61,14 +63,19 @@ A command that runs from a remembered enter takes only its own text out of the i
 | the link drops | forgotten, whatever the replay then says of the first prompt |
 | the agent stops taking prompts (a login, an exit, a failure, a lost session, a choosing screen) | forgotten; the input shows that reason |
 | the zone continues in a new session | forgotten, with the old session's requests |
-| the input holds nothing beyond the first prompt | forgotten |
+| an edit inside the text that was entered: deleting, typing in it, or over it | forgotten |
+| an attachment or a marker that was entered with it is removed | forgotten |
 | escape, the stop button, or `agent_cancel` | forgotten (decision 6) |
 
 A second enter that is remembered after a reconnect, while the replay hasn't yet settled the first prompt, waits for that: `Taken::Yes` sends it, and the other answers forget it.
 
-A marker or an attachment removed after the enter goes with the prompt all the same, as it does for a prompt being sent. Its draft isn't brought back when the enter is forgotten.
+**The enter holds only while what was entered is still there** (the user's decision after the review, 2026-12-24). Nothing has left the machine yet, so a person who takes out a wrong file or a word expects it not to go. The text and what is left stay in the input, and the person presses enter again. Text typed or pasted before or after it, an attachment added since, and edits to the first prompt's text or attachments don't touch it. `EditState::last_handed_is_whole` says whether an edit went inside the text, and `attachments_went` compares the row with the snapshot by key; the model decides. A prompt held before a session keeps its own rule.
 
-A rewind, or a clear from the palette, while an enter is remembered changes nothing about it: it goes when the first prompt is accepted, as an enter pressed then would. A rewind puts its message back only into an empty input, which this isn't.
+So that the rule holds during uploads too, a send now keeps only its own attachments from being removed. Before, it kept the whole row.
+
+A second enter while one is remembered shows `a prompt is already queued`, as one behind a held prompt does. The line goes when the enter does.
+
+A rewind while an enter is remembered changes nothing about it: it goes when the first prompt is accepted, as an enter pressed then would. A rewind puts its message back only into an empty input, which this isn't.
 
 ### 6. Escape
 
@@ -85,7 +92,7 @@ A message sent after a stop is unchanged: it is remembered if the first prompt s
 
 ### 7. Layers
 
-The rules are in the model and are pure (`fcis R1`): `submit_marked`, `release`, `typed_ahead`, and the forgetting. `EditState` (pure, `brindle-ui`) keeps the ranges. `Agent` asks `release` after each answer and carries the outcome out; the view hands texts over. `Submit` and `Ahead` are closed enums, and an enter can't be remembered twice, since there is one `Option` (`types R1`). `brindle-ui` learns nothing of prompts on their way (`ports R2`): it passes enter on while submitted, and its owner decides.
+The rules are in the model and are pure (`fcis R1`): `submit_marked`, `submit_rest`, `release`, `typed_ahead`, and the forgetting. `EditState` (pure, `brindle-ui`) keeps the ranges. `Agent` asks `release` after each answer and carries the outcome out; the view hands texts over. `Submit` and `Ahead` are closed enums, and an enter can't be remembered twice, since there is one `Option` (`types R1`). `brindle-ui` learns nothing of prompts on their way (`ports R2`): it passes enter on while submitted, and its owner decides.
 
 No wire message, config key, or state file changes. A remembered enter lives in the zone's model alone, so a core restart doesn't touch it beyond the link dropping, and a Brindle that quits or crashes loses it with the input's text, as today.
 
@@ -98,6 +105,7 @@ No wire message, config key, or state file changes. A remembered enter lives in 
 
 ## Risks / Trade-offs
 
-- **Nothing says that the enter was remembered.** A held prompt's look is its text in the input with no reason beside it, so that is the look here too. The spinner on the button is the first prompt's.
-- **Text replaced after the enter.** Selecting the remembered text and typing over it doesn't take the enter back: the snapshot goes, and the new text stays. Emptying the input, or escape, takes it back. A prompt held before a session does the same.
-- **A command waits for a long upload.** `/exit` during a slow upload closes the zone once the prompt is accepted. Escape first stops the upload.
+- **Nothing says that the enter was remembered.** A held prompt's look is its text in the input with no reason beside it, so that is the look here too, until a second enter says that a prompt is queued. The spinner on the button is the first prompt's. While uploading, the reason line shows the progress, and the second enter's line only after it.
+- **An edit takes the enter back without a word.** The text is still there, and the person has to press enter again.
+- **A command alone can overtake the prompt ahead.** `/exit` closes the zone while that prompt uploads, as it always did.
+- **A list opened on a command typed before the first prompt's text** acts at once, as before this change: it takes the enter itself, and never sends.

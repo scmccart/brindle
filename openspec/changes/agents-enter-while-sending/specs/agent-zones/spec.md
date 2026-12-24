@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Enter while a prompt waits for its answer
-Enter while an earlier prompt waits for the server's answer, its uploads included, SHALL be remembered: the text stays in the input as on its way, with no reason shown. Once the earlier prompt is accepted, the text and attachments the input held besides it at that enter SHALL be sent, or run as a command, or kept with the reason, as an enter then would. Anything typed, pasted, or attached later SHALL stay for the next prompt. More enters SHALL change nothing.
+Enter while an earlier prompt waits for the server's answer, its uploads included, SHALL be remembered: the text stays in the input as on its way, with no reason shown. Once the earlier prompt is accepted, the text and attachments the input held besides it at that enter SHALL be sent, or kept with the reason, as an enter then would. Anything typed, pasted, or attached later SHALL stay for the next prompt. Another enter meanwhile SHALL only say that a prompt is already queued.
 
 #### Scenario: Queued behind the turn
 - **WHEN** the user sends `one`, its turn starts, and they type `two` and press enter before the server accepts `one`
@@ -13,7 +13,7 @@ Enter while an earlier prompt waits for the server's answer, its uploads include
 
 #### Scenario: Typed after the enter
 - **WHEN** `one` waits for its answer, and the user types `two`, presses enter, types ` three`, and presses enter again
-- **THEN** once `one` is accepted `two` is sent, and once `two` is accepted the input holds ` three`, which isn't sent
+- **THEN** the reason says a prompt is already queued, once `one` is accepted `two` is sent, and once `two` is accepted the input holds ` three`, which isn't sent
 
 #### Scenario: Attached after the enter
 - **WHEN** `one` waits for its answer, and the user attaches `a.rs`, types `two`, presses enter, and attaches `b.rs`
@@ -27,12 +27,19 @@ Enter while an earlier prompt waits for the server's answer, its uploads include
 - **WHEN** the image of `one` is uploading, and the user attaches a second image, types `two`, and presses enter
 - **THEN** the second image is uploaded only after `one` is accepted, and each prompt goes with its own image
 
-#### Scenario: A command
-- **WHEN** `one` waits for its answer, and the user types `/exit` and presses enter
+### Requirement: A command while a prompt waits for its answer
+A Brindle command that is all the prompt input holds SHALL be carried out at once while an earlier prompt waits for its answer, whichever way enter is pressed. One entered behind the earlier prompt's text SHALL be remembered as any text is, and SHALL be carried out as a command once the earlier prompt is accepted, taking only its own text out of the input.
+
+#### Scenario: Alone in the input
+- **WHEN** the first prompt of `brindle agent Agent -p hi` waits for its answer, and the user types `/exit` and presses enter, with the command list open or closed
+- **THEN** the zone closes as `/exit` closes it, without waiting
+
+#### Scenario: Behind the prompt's text
+- **WHEN** the user sends `one`, and types `/exit` behind it and presses enter before the server accepts `one`
 - **THEN** the zone stays open until `one` is accepted, then closes as `/exit` closes it
 
 ### Requirement: When a remembered enter is forgotten
-An enter remembered while an earlier prompt waits SHALL be forgotten, sending nothing and leaving the input as it is, when that prompt is refused or its send stops, when the link drops before its answer, when the agent stops taking prompts, and when the user empties the input of all but the earlier prompt. When the earlier prompt is held again for a login or an agent that isn't ready, the enter SHALL be forgotten too, and the reason SHALL say that a prompt is already queued.
+An enter remembered while an earlier prompt waits SHALL be forgotten, sending nothing and leaving the input as it is, when that prompt is refused or its send stops, when the link drops before its answer, and when the agent stops taking prompts. When the earlier prompt is held again for a login or an agent that isn't ready, the enter SHALL be forgotten too, and the reason SHALL say that a prompt is already queued.
 
 #### Scenario: Refused
 - **WHEN** the user sends `one`, types ` two`, and presses enter, and the server refuses `one`
@@ -42,13 +49,24 @@ An enter remembered while an earlier prompt waits SHALL be forgotten, sending no
 - **WHEN** `two` is remembered behind `one`, the link drops before the answer, and the reconnect shows that `one` was taken
 - **THEN** the input holds `two`, which isn't sent until the user presses enter
 
-#### Scenario: Emptied
-- **WHEN** `two` is remembered behind `one`, and the user deletes `two` before `one` is accepted
-- **THEN** once `one` is accepted the input is empty, and `two` is never sent
-
 #### Scenario: Held again for a login
 - **WHEN** `two` is remembered behind `one`, and the server refuses `one` because the agent asked for a login meanwhile
 - **THEN** `one` is sent once after the login, and `two` stays in the input
+
+### Requirement: Changing what a remembered enter covers
+A remembered enter SHALL hold only while what was entered is still in the prompt input. An edit inside its text (deleting, typing in it, or typing over it) SHALL take the enter back, and so SHALL removing one of its attachments or markers; what is left SHALL stay until the next enter. Text typed or pasted before or after it, an attachment added since, and a change to the earlier prompt's text or attachments SHALL NOT take it back.
+
+#### Scenario: Edited
+- **WHEN** `two` is remembered behind `one`, and the user presses backspace before `one` is accepted
+- **THEN** once `one` is accepted the input holds `tw`, which isn't sent until the user presses enter
+
+#### Scenario: Deleted
+- **WHEN** `two` is remembered behind `one`, the user corrects a letter of `one`, and then deletes `two`
+- **THEN** `two` is never sent
+
+#### Scenario: An attachment removed
+- **WHEN** `two` is remembered with `secret.rs` attached, and the user presses the remove mark of `secret.rs` before `one` is accepted, during its uploads too
+- **THEN** once `one` is accepted the input holds `two`, and the agent receives neither `two` nor `secret.rs`
 
 ### Requirement: Escape with a remembered enter
 Escape in the prompt input, the stop button, and `agent_cancel` SHALL forget a remembered enter, its text staying in the input, and in the same press SHALL do what they do without one: stop the earlier prompt's uploads, else stop the running turn. Escape with a command list or a file list open SHALL only close the list.
@@ -89,33 +107,21 @@ While a prompt's attachments are being sent to the server, the prompt input SHAL
 - **WHEN** the user presses escape while the image is half sent
 - **THEN** the send stops, the agent receives nothing, and the text and the image are still in the prompt input
 
-### Requirement: Closing an agent zone with /exit
-`/exit` SHALL close its agent zone as Close Zone does: at once when the agent is neither working nor waiting for permission, else after the close confirmation, and closing SHALL end the agent session in the terminal server. It SHALL be carried out whenever the prompt input takes text, during a turn too, and after an earlier prompt's answer while one waits. Closing the tab's last zone SHALL close the tab, and the window's last tab SHALL close the window.
+### Requirement: Removing attachments
+With the cursor at the very start of the prompt input's text and nothing selected, backspace SHALL remove the last attachment. The `agent_clear_attachments` action SHALL remove them all, and a pointer press on an item's remove mark SHALL remove that item. None SHALL remove an attachment while it is being sent. The command palette SHALL list Clear Attachments only while the active agent zone has attachments.
 
-#### Scenario: An idle agent
-- **WHEN** an agent zone's turn has ended and the user sends `/exit`
-- **THEN** the zone closes at once and no session is listed for it, and its agent process ends as "A shared process stays warm after its last session" says: within about a minute when no other zone uses it
+#### Scenario: Backspace at the start
+- **WHEN** the prompt input holds two attachments and the text `hi` with the cursor before the `h`, and the user presses backspace
+- **THEN** one attachment remains, and the text is still `hi`
 
-#### Scenario: A working agent asks first
-- **WHEN** an agent zone's turn is running and the user sends `/exit`
-- **THEN** the close confirmation names the working agent with Cancel focused, the prompt input is empty, and the turn goes on
+#### Scenario: Backspace in the text
+- **WHEN** the cursor is after the `h` and the user presses backspace
+- **THEN** the `h` is removed, and both attachments remain
 
-#### Scenario: Cancelled
-- **WHEN** that confirmation is open and the user presses escape
-- **THEN** the zone stays open with focus in its empty prompt input, and the turn goes on
+#### Scenario: Clear
+- **WHEN** the user runs Clear Attachments with two attachments
+- **THEN** the prompt input has none, and its text is unchanged
 
-#### Scenario: Confirmed
-- **WHEN** that confirmation is open and the user presses tab and then enter
-- **THEN** the zone closes, and its agent session ends
-
-#### Scenario: One of two zones
-- **WHEN** a tab has a terminal zone and an agent zone, and the user sends `/exit` in the idle agent zone
-- **THEN** the agent zone closes, the terminal zone fills the tab and has focus, and the tab stays
-
-#### Scenario: The tab's only zone
-- **WHEN** the window has two tabs, the first an idle agent zone alone, and the user sends `/exit` in it
-- **THEN** that tab closes, and the other tab is active
-
-#### Scenario: The window's only tab
-- **WHEN** an idle agent zone is the only zone of a window's only tab and the user sends `/exit`
-- **THEN** the window closes, and when it was Brindle's last window Brindle quits, its agent session ended rather than kept for the next launch
+#### Scenario: Clear while one is sent
+- **WHEN** a prompt's image is being sent, the user attached `late.rs` since, and they run Clear Attachments
+- **THEN** `late.rs` goes, and the image stays

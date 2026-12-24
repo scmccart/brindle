@@ -23,6 +23,13 @@ The user's decisions of 2026-12-24 are in proposal.md and design.md. Never run `
 - [x] 4.1 Update `docs/code-map.md`, `README.md`'s part on a prompt sent while the agent works, and `ui/README.md`. Verify: each says what the code does.
 - [x] 4.2 Run `cargo test --workspace`, the clippy command from AGENTS.md, the e2e cases on prompts and the queue under `scripts/with-xvfb`, and `openspec validate agents-enter-while-sending --strict`. Verify: all pass.
 
+## 5. Review fixes (2026-12-24)
+
+- [x] 5.1 Take a remembered enter back when what was entered changes: an edit inside its text, or one of its attachments or markers removed, during the first prompt's uploads too (design decision 5). Verify: model, view, and `EditState` tests that fail without it, with the first prompt's text edited and a text typed over.
+- [x] 5.2 Run a Brindle command that is all the input holds at once, on every path to an enter, and remember one behind the first prompt's text (design decision 4). Verify: view tests of each path against what `62568d54` does, for each prompt that can be ahead.
+- [x] 5.3 Keep a remembered enter through a submit while an input method composes, and say that a prompt is already queued at a second enter. Verify: view tests.
+- [x] 5.4 Run the checks of 4.2 again. Verify: all pass.
+
 ## Workflow follow-up
 
 - Archive on the implementation PR.

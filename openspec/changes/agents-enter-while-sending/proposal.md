@@ -16,10 +16,10 @@ Before a session is set up, Brindle already does better: enter is remembered, an
 ## What Changes
 
 - Enter while a prompt waits for its answer, its uploads included, is remembered. The input shows its text as on its way, exactly as it does for a prompt held before a session is set up: the text stays, with no reason beside it.
-- When the server accepts the first prompt, the remembered one is sent as a second enter would send it: to the queue during a turn, or as the next prompt with none running. With the queue slot taken by then, the text stays with the usual reason. A Brindle command (`/clear`, `/exit`, `/model`) waits in the same way, and runs then.
+- When the server accepts the first prompt, the remembered one is sent as a second enter would send it: to the queue during a turn, or as the next prompt with none running. With the queue slot taken by then, the text stays with the usual reason. A Brindle command (`/clear`, `/exit`, `/model`) behind the first prompt's text waits in the same way, and runs then; one alone in the input runs at once, as before.
 - What goes is the text and the attachments as they were at the enter. Anything typed, pasted, or attached after it stays for the next prompt. The proposal first recommended sending the input as it is at the answer. That was wrong: nothing the person hasn't pressed enter on is ever sent. A prompt held before a session treats text typed after its enter in the same way, so the rule and its code are reused.
-- One enter is remembered. More of them change nothing.
-- The enter is forgotten, and the text stays, when the first prompt is refused, when the link drops before the answer, when the person empties the input, or when they press escape.
+- One enter is remembered. More of them change nothing, and say that a prompt is already queued.
+- The enter is forgotten, and the text stays, when the first prompt is refused, when the link drops before the answer, when the person changes what they entered (an edit inside its text, or one of its attachments removed), or when they press escape.
 
 **Alternatives not taken:**
 
@@ -30,7 +30,7 @@ Before a session is set up, Brindle already does better: enter is remembered, an
 
 ### Modified Capabilities
 
-- `agent-zones`: new requirements for what enter does while a prompt waits for its answer, when that enter is forgotten, and what escape does with one. Stopping a turn, sending attachments, and `/exit` say how they meet it.
+- `agent-zones`: new requirements for what enter does while a prompt waits for its answer, when that enter is forgotten, and what escape does with one. Stopping a turn, sending attachments, and removing them say how they meet it.
 - `ui-components`: the prompt input passes enter on while its status is submitted, so its owner can remember it.
 
 ## Impact
