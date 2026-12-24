@@ -183,6 +183,37 @@ fn jpeg_held(bytes: &[u8]) -> Option<u64> {
     }
 }
 
+/// What the code tables of a lossless WebP take at most, for each byte of its
+/// data (`image-webp` 0.2.5, `lossless/decoder`). It builds every table of a
+/// picture before it draws a pixel, up to 65,536 groups of five, whatever the
+/// picture's size, so nothing in the header bounds them but the length. For
+/// each bit of data, a table takes at most:
+///
+/// - 93 bytes, when all its symbols have one length: 2,048 of 11 bits each are
+///   said in 66 bits, and take 2 KiB for the first 10 bits and 4 for the rest.
+/// - 43 bytes, when they don't: 2 KiB for the 51 bits that any such table
+///   starts with, then at most 4 bytes for each of the 32 entries of 6
+///   symbols, which 3 bits say.
+/// - 21 bytes for the table's own place in its group, of the 4 bits that the
+///   smallest is said in; with a larger one that is 2.
+///
+/// The first was measured: 672 KB of such data take 440 MB.
+const TABLES: u64 = 96 * 8;
+
+/// What a lossless WebP's decoder holds for `data` beside its pixels.
+fn tables(data: &[u8]) -> u64 {
+    data.len() as u64 * TABLES
+}
+
+/// What the transparency of a lossy WebP, `data`, takes as [`tables`]: it is
+/// lossless data after a byte that says so, or the plain values.
+fn alpha_tables(data: &[u8]) -> u64 {
+    match data.first() {
+        Some(says) if says & 3 == 1 => tables(data),
+        Some(_) | None => 0,
+    }
+}
+
 struct WebpHeld {
     bytes: u64,
     /// Whether each chunk ends inside the file.
@@ -192,10 +223,14 @@ struct WebpHeld {
 /// What a WebP's decoder holds beside its output, for an image of `width` by
 /// `height`: by the kind of data its chunks hold. A chunk of data whose own
 /// size is another than the image's or its frame's is refused: its decoder
-/// takes memory by it.
+/// takes memory by it. So a lossless one of more than about 340 KiB is over
+/// [`MEMORY`], whatever it shows.
 fn webp_held(bytes: &[u8], width: u32, height: u32) -> Result<WebpHeld, Undrawable> {
     let pixels = u64::from(width) * u64::from(height);
     let mut held = WebpHeld { bytes: 0, whole: true };
+    // The decoder's tables go once a picture is read, and only one of the
+    // chunks of a kind is read.
+    let mut most_tables = 0;
     let mut alpha = false;
     let mut animated = false;
     let mut at = 12;
@@ -211,26 +246,40 @@ fn webp_held(bytes: &[u8], width: u32, height: u32) -> Result<WebpHeld, Undrawab
                     if part.kind == b"VP8 " && part.lossy_size() != size {
                         return Err(Undrawable::Another);
                     }
+                    most_tables = most_tables.max(match part.kind {
+                        b"VP8L" => tables(part.data),
+                        b"ALPH" => alpha_tables(part.data),
+                        _ => 0,
+                    });
                     inner = part.next;
                 }
             }
             b"VP8 " if chunk.lossy_size() != Some((width, height)) => return Err(Undrawable::Another),
             // Planes of 1.5 bytes a pixel, in blocks of 16.
             b"VP8 " => held.bytes = held.bytes.max(u64::from(width).next_multiple_of(16) * u64::from(height).next_multiple_of(16) * 3 / 2),
-            b"VP8L" => held.bytes = held.bytes.max(pixels * 4),
-            b"ALPH" => alpha = true,
+            // Its own picture, and a byte a pixel for the small pictures that
+            // say how to turn it into the shown one.
+            b"VP8L" => {
+                held.bytes = held.bytes.max(pixels * 5);
+                most_tables = most_tables.max(tables(chunk.data));
+            }
+            b"ALPH" => {
+                alpha = true;
+                most_tables = most_tables.max(alpha_tables(chunk.data));
+            }
             _ => {}
         }
         at = chunk.next;
     }
     if alpha {
-        // Its own picture, and one byte a pixel of it.
-        held.bytes += pixels * 5;
+        // Its own picture, the small ones, and one byte a pixel of it.
+        held.bytes += pixels * 6;
     }
     if animated {
         // The canvas, and the frame: its planes, its alpha, and its colours.
-        held.bytes += pixels * 4 + pixels * 11;
+        held.bytes += pixels * 4 + pixels * 12;
     }
+    held.bytes = held.bytes.saturating_add(most_tables);
     Ok(held)
 }
 
@@ -480,15 +529,112 @@ mod tests {
         let held = |bytes: &[u8], side: u32| webp_held(bytes, side, side).map(|held| (held.bytes, held.whole));
         let megapixel = 1024 * 1024;
         assert_eq!(held(&riff(&[(b"VP8 ", &lossy(1024))]), 1024), Ok((megapixel * 3 / 2, true)));
-        assert_eq!(held(&riff(&[(b"VP8L", &[0x2f])]), 1024), Ok((megapixel * 4, true)));
+        assert_eq!(held(&riff(&[(b"VP8L", &[0x2f])]), 1024), Ok((megapixel * 5 + TABLES, true)));
         let alpha = riff(&[(b"VP8X", &canvas(1024, 16)), (b"ALPH", &[1]), (b"VP8 ", &lossy(1024))]);
-        assert_eq!(held(&alpha, 1024), Ok((megapixel * 13 / 2, true)));
+        assert_eq!(held(&alpha, 1024), Ok((megapixel * 15 / 2 + TABLES, true)));
         let mut claims = encoded(ImageFormat::WebP, 16, 16);
         claims.extend_from_slice(b"EXIF\xff\xff\xff\xff");
         assert!(matches!(held(&claims, 16), Ok((_, false))));
         assert!(drawn(&claims, picture(&claims), THUMBNAIL_EDGE).is_ok(), "the picture itself is whole");
         let large = riff(&[(b"VP8X", &canvas(7000, 2)), (b"ANIM", &[0; 6]), (b"ANMF", &[0; 32])]);
         assert_eq!(drawn(&large, picture(&large), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
+    }
+
+    /// Bits as lossless WebP data has them, the lowest first.
+    #[derive(Default)]
+    struct Bits {
+        bytes: Vec<u8>,
+        used: usize,
+    }
+
+    impl Bits {
+        fn put(&mut self, value: u64, count: usize) {
+            for bit in 0..count {
+                if self.used.is_multiple_of(8) {
+                    self.bytes.push(0);
+                }
+                if let Some(last) = self.bytes.last_mut() {
+                    *last |= (((value >> bit) & 1) as u8) << (self.used % 8);
+                }
+                self.used += 1;
+            }
+        }
+
+        /// A code of one symbol, which takes no table.
+        fn single(&mut self, symbol: u64) {
+            self.put(0b101, 3);
+            self.put(symbol, 8);
+        }
+
+        /// The code that takes the most for its bits: 2,048 symbols of 11
+        /// bits each, said in 66 bits.
+        fn flat(&mut self) {
+            self.put(0, 1);
+            self.put(11, 4);
+            self.put(0, 3 * 14);
+            self.put(1, 3);
+            self.put(1, 1);
+            self.put(5, 3);
+            self.put(2046, 12);
+        }
+    }
+
+    /// Lossless data of 16 by 16 pixels whose `groups` of code tables take
+    /// as much as they can.
+    fn full_of_tables(groups: u32) -> Vec<u8> {
+        let mut bits = Bits::default();
+        bits.put(0x2f, 8);
+        bits.put(15, 14);
+        bits.put(15, 14);
+        bits.put(0, 4);
+        // No transform; a cache of 2,048 colours; a picture of which group
+        // each 4 by 4 pixels take, all of it the last one.
+        bits.put(0, 1);
+        bits.put(1 | (11 << 1), 5);
+        bits.put(1, 1);
+        bits.put(0, 3);
+        bits.put(0, 1);
+        bits.single(u64::from(groups - 1) & 0xff);
+        bits.single(u64::from(groups - 1) >> 8);
+        for _ in 0..3 {
+            bits.put(1, 4);
+        }
+        for _ in 0..groups {
+            bits.flat();
+            for _ in 0..4 {
+                bits.put(1, 4);
+            }
+        }
+        for _ in 0..256 {
+            bits.put(0, 11);
+        }
+        bits.bytes
+    }
+
+    /// Lossless data that is small and takes a lot: at 672 KB these tables
+    /// were measured to take 440 MB. It is refused before a decoder sees it,
+    /// wherever in the file it is, and one whose tables fit is drawn.
+    #[test]
+    fn a_lossless_webp_is_counted_with_the_code_tables_it_may_hold() {
+        let full = full_of_tables(65_536);
+        assert!(full.len() < 700_000);
+        let still = riff(&[(b"VP8L", &full)]);
+        assert_eq!(drawn(&still, picture(&still), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
+        // The transparency of a lossy picture is lossless data of its own.
+        let mut alpha = vec![1];
+        alpha.extend_from_slice(&full);
+        let transparent = riff(&[(b"VP8X", &canvas(16, 16)), (b"ALPH", &alpha), (b"VP8 ", &lossy(16))]);
+        assert_eq!(drawn(&transparent, picture(&transparent), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
+        let mut frame = vec![0, 0, 0, 0, 0, 0, 15, 0, 0, 15, 0, 0, 0, 0, 0, 0];
+        frame.extend_from_slice(&riff(&[(b"VP8L", &full)])[12..]);
+        let moving = riff(&[(b"VP8X", &canvas(16, 2)), (b"ANIM", &[0; 6]), (b"ANMF", &frame)]);
+        assert_eq!(drawn(&moving, picture(&moving), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
+        // Its name says nothing: transparency as it is, is not lossless.
+        alpha[0] = 0;
+        assert!(webp_held(&riff(&[(b"ALPH", &alpha)]), 16, 16).is_ok_and(|held| held.bytes < 10_000));
+
+        let fits = riff(&[(b"VP8L", &full_of_tables(20_000))]);
+        assert_eq!(drawn(&fits, picture(&fits), THUMBNAIL_EDGE).map(|drawn| drawn.0), Ok((16, 16)));
     }
 
     /// A GIF's first frame may say it is larger than the screen: it is
