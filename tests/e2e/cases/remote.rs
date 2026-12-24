@@ -485,9 +485,11 @@ pub fn agent_ssh(ctx: &Ctx) -> Result<Outcome> {
 /// `agents-mcp-server`, task 6.2), as `agent-send-files` does on this
 /// machine: the fake agent in the container calls the MCP server its
 /// conversation was given there, the dump has the container's two files
-/// and the call's line says Brindle allowed it, and a press on a row runs
-/// no program here, since the files aren't on this machine. Skips like
-/// [`agent_ssh`].
+/// and the call's line says Brindle allowed it, the picture shows as a
+/// thumbnail, and a press on the other file's row downloads the copy the
+/// container's server kept and gives its path here to the folder opener
+/// (`agents-sent-files`). Skips like [`agent_ssh`]. Never run in a hidden
+/// directory with a snap's Docker: CI's remote job runs it.
 pub fn agent_send_files(ctx: &Ctx) -> Result<Outcome> {
     let needs = match Needs::check(ctx)? {
         Ok(needs) => needs,
@@ -500,7 +502,7 @@ pub fn agent_send_files(ctx: &Ctx) -> Result<Outcome> {
             crate::common::fake_agent::STATIC_LINUX_BUILD
         )));
     };
-    use super::agent_send_files::{ODD, check_dump, sender};
+    use super::agent_send_files::{ODD, sender};
     let ssh = Ssh::start(ctx, &needs.image, Net::Published)?;
     let agent = "/usr/local/bin/brindle-fake-acp-agent";
     let (script, received, told) = ("/root/agent.script", "/root/received.jsonl", "/root/told.jsonl");
@@ -509,7 +511,11 @@ pub fn agent_send_files(ctx: &Ctx) -> Result<Outcome> {
     // The files are in the container only: made here and copied in.
     let (a, b) = ("/root/out/a.png".to_string(), format!("/root/out/{ODD}"));
     ssh.container.exec(&["mkdir", "-p", "/root/out"])?;
-    for (name, bytes, at) in [("a.png", &b"123"[..], &a), (ODD, &b"1234"[..], &b)] {
+    // A picture, which shows as a thumbnail, and a file, which is a link
+    // that downloads the copy the container's server kept (OpenSpec change
+    // `agents-sent-files`, task 6.2).
+    let picture = super::agent_send_files::png(4, 3, 90);
+    for (name, bytes, at) in [("a.png", &picture[..], &a), (ODD, &b"1234"[..], &b)] {
         let made = ctx.dir.join(format!("made-{}", if name == ODD { "odd" } else { "a" }));
         std::fs::write(&made, bytes).map_err(|e| e.to_string())?;
         ssh.container.copy_to(&made, at)?;
@@ -517,7 +523,7 @@ pub fn agent_send_files(ctx: &Ctx) -> Result<Outcome> {
     let sender = sender(Path::new(received), Path::new(told), &[&a, &b]).write(ctx, "sender")?;
     ssh.container.copy_to(&sender, script)?;
     let opened = ctx.dir.join("opened.log");
-    let opener = super::links::script(ctx, "folder-opener", &format!("echo opened >> '{}'\n", opened.display()))?;
+    let opener = super::links::script(ctx, "folder-opener", &format!("printf '%s\\n' \"$@\" >> '{}'\n", opened.display()))?;
 
     let config = ssh.agent_profile(AGENT_PROFILE, agent, script);
     let out = needs
@@ -527,17 +533,31 @@ pub fn agent_send_files(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("send them")
         .keep_detached()
         .wait_for("agent \"Sent.\"")
-        .click_element("sent:4.0")
-        .dump_at(30.0)
+        .wait_for_dump("thumbnail=shown")
+        .click_element("sent:4.1")
+        .dump_at(40.0)
         .run()?;
     super::agent::waited(&out)?;
-    check_dump(&out, &a, &b)?;
+    let sent = out.dump.agent_sent(4);
+    ensure!(sent.len() == 2, "two files: {sent:?}");
+    ensure!(sent[0].contains("type=png width=4 height=3 thumbnail=shown"), "the container's picture shows: {:?}", sent[0]);
+    ensure!(sent[1].contains(&format!("name={ODD:?}")) && sent[1].ends_with("bytes=4"), "the file: {:?}", sent[1]);
     ensure!(
         out.dump.agent.iter().any(|line| line.starts_with("entry 2 tool ") && line.contains(" allowed-by=brindle ")),
         "the call's line says Brindle allowed it: {:?}",
         out.dump.agent
     );
-    ensure!(!opened.exists(), "a press on a file of the container ran a program here");
+    // The press downloaded the container's copy to this machine and showed
+    // that file, whose bytes and name are the ones that were sent.
+    let shown = std::fs::read_to_string(&opened).map_err(|e| format!("the folder opener never ran: {e}"))?;
+    let path = Path::new(shown.trim_end());
+    ensure!(shown.lines().count() == 1 && path.is_absolute(), "the opener's arguments: {shown:?}");
+    ensure!(path.file_name().is_some_and(|name| name == ODD.replace('"', "_").as_str()), "the download's name: {path:?}");
+    ensure!(std::fs::read(path).map_err(|e| e.to_string())? == b"1234", "the download's bytes: {path:?}");
+    ensure!(
+        !path.starts_with(Path::new("/root")),
+        "the download is on this machine, not the container's file: {path:?}"
+    );
     let told = ssh.container.exec(&["cat", told])?;
     ensure!(told.contains("Shown: a.png"), "what the agent was told: {told}");
     Ok(Outcome::Pass)

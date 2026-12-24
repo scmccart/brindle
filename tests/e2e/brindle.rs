@@ -1057,7 +1057,7 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 47] = [
+const AGENT_LINES: [&str; 48] = [
     "agent ",
     // The zone's git row (OpenSpec change `agents-git-status`).
     "git ",
@@ -1105,6 +1105,8 @@ const AGENT_LINES: [&str; 47] = [
     "raw ",
     // A sent-files entry's files (OpenSpec change `agents-mcp-server`).
     "sent ",
+    // The image view over the zone (OpenSpec change `agents-sent-files`).
+    "image-view ",
     // A question's card and its summary (OpenSpec change
     // `agents-form-elicitation`).
     "card ",
