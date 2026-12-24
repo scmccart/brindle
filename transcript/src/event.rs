@@ -1537,6 +1537,24 @@ pub enum PermissionOutcome {
     AllowedByBrindle { option: String },
 }
 
+impl PermissionOutcome {
+    /// Whether what was asked for, with `options` to choose from, may not
+    /// run: the request was cancelled, or a reject option was chosen.
+    pub fn refused(&self, options: &[PermissionOption]) -> bool {
+        match self {
+            Self::Cancelled => true,
+            Self::AllowedByBrindle { .. } => false,
+            Self::Selected { option } => options.iter().any(|own| {
+                own.id == *option
+                    && match own.kind {
+                        PermissionKind::RejectOnce | PermissionKind::RejectAlways => true,
+                        PermissionKind::AllowOnce | PermissionKind::AllowAlways => false,
+                    }
+            }),
+        }
+    }
+}
+
 /// A question's form (OpenSpec change `agents-form-elicitation`, decision
 /// 1): Brindle's own, never ACP's schema, its fields in the agent's order.
 /// The title and description are left out when unset.

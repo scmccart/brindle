@@ -85,7 +85,7 @@ The server SHALL keep each agent session's conversation as a log of entries, whe
 - **THEN** the log holds one question entry with the form and the values the client sent
 
 ### Requirement: A subagent's resume is marked in its parent's log
-When the agent resumes a held subagent, the server SHALL add a subagent message entry to its parent's log, after what that log already holds, with the subagent's number and the resume's task, cleaned and bounded, none when empty, unless a call that names the subagent, hasn't failed, and sent that same message is still without a resume. The record SHALL keep its name, take the new task (none, when none was sent) and run again. A muted replay's resume SHALL add none.
+When the agent resumes a held subagent, the server SHALL add a subagent message entry to its parent's log, last, with its number and the resume's task (bounded, none when empty), unless a call that sent it that message still has no resume. A call that failed, was refused or cancelled, or was unfinished when its turn ended SHALL count as having sent none. The record SHALL keep its name, take the new task or none, and run again. A muted replay's resume SHALL add none.
 
 #### Scenario: Resumed with a task
 - **WHEN** subagent `a1` named `lister` has ended, and the agent sends `subagent_spawned` for `a1:generation:2` named `List files in directory` with the task `Now count them`, and no call sent it
@@ -106,6 +106,14 @@ When the agent resumes a held subagent, the server SHALL add a subagent message 
 #### Scenario: Its call failed
 - **WHEN** a SendMessage call naming subagent 1 with the message `Again` fails, and the agent then resumes `a1` with the task `Again`
 - **THEN** the main log gains a message entry for subagent 1
+
+#### Scenario: Its call was refused
+- **WHEN** the user rejects the permission request of a SendMessage call naming subagent 1 with the message `Again`, and the agent then resumes `a1` with the task `Again`
+- **THEN** the main log gains a message entry for subagent 1
+
+#### Scenario: A restart between a call and its resume
+- **WHEN** a SendMessage call names subagent 1 with the message `Again`, the terminal server restarts before the call completes, and the agent then resumes `a1` with the task `Again`
+- **THEN** the main log gains no message entry
 
 ## REMOVED Requirements
 

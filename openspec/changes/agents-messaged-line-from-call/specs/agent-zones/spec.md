@@ -16,10 +16,10 @@ A subagent message entry SHALL be drawn, at its place, as a line with the `bot` 
 ## ADDED Requirements
 
 ### Requirement: A call that messaged a subagent is its Messaged line
-A tool call that names the subagent it messaged SHALL be drawn, in its own row, as the Messaged line of that subagent with the call's message as its task, instead of its tool line, showing none of the call's status, result or details. A call that failed, or that names no subagent, SHALL stay its tool line, with its failure.
+A completed tool call that names the subagent it messaged SHALL be drawn, in its own row, as that subagent's Messaged line with the call's message as its task, instead of its tool line, showing none of the call's status, result or details. A call that names none, hasn't completed (it runs, waits for approval, failed, or was left so by a stopped turn or an ended session), or whose newest answered permission request was refused or cancelled SHALL stay its tool line.
 
 #### Scenario: Claude's SendMessage
-- **WHEN** the main conversation holds the SendMessage call `call_5`, which names subagent `lister` with the message `Now count them`
+- **WHEN** the main conversation holds the completed SendMessage call `call_5`, which names subagent `lister` with the message `Now count them`
 - **THEN** `call_5`'s row reads `Messaged lister` with `Now count them` beneath it, and the conversation shows no SendMessage tool line
 
 #### Scenario: Two messages to one subagent
@@ -33,6 +33,18 @@ A tool call that names the subagent it messaged SHALL be drawn, in its own row, 
 #### Scenario: A call that fails
 - **WHEN** the call `call_5`, which names `lister`, fails
 - **THEN** `call_5`'s row is its tool line showing the failure
+
+#### Scenario: Waiting for approval
+- **WHEN** the agent asks permission for `call_5`, which names `lister`, and the user hasn't answered
+- **THEN** no `Messaged lister` line shows, and once the user allows it and the call completes, `call_5`'s row is that line
+
+#### Scenario: Refused or cancelled
+- **WHEN** the user rejects the permission request of `call_5`, which names `lister`, or stops the turn while it waits
+- **THEN** `call_5`'s row is its tool line with `Reject` or `Cancelled`, whatever status the agent gives it afterwards
+
+#### Scenario: Stopped before it finished
+- **WHEN** the turn is stopped, or the session ends, while `call_5`, which names `lister`, is still pending
+- **THEN** `call_5`'s row stays its tool line
 
 #### Scenario: Pressed
 - **WHEN** the user presses `call_5`'s row drawn as a Messaged line for `lister`

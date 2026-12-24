@@ -982,11 +982,19 @@ impl ChatList {
 
     /// The Messaged line tool entry `call` is drawn as (OpenSpec change
     /// `agents-messaged-line-from-call`, decision 4): when it says it
-    /// messaged a subagent that a record names. The call's own line is
-    /// drawn otherwise, and for one that failed, with its failure.
+    /// messaged a subagent that a record names, and it completed. The
+    /// call's own line is drawn otherwise, as nothing says that the message
+    /// was sent: while it is at work or waits for approval, when its turn
+    /// or the session ended first, when it failed, and when its newest
+    /// request was refused or cancelled.
     pub(in crate::agent::model) fn call_message(&self, call: EntryId, children: &[Child]) -> Option<MessageLine> {
-        let Entry::Tool { hint: Some(ToolHint::Message { thread, text }), status, .. } = self.held(call)? else { return None };
-        if *status == ToolStatus::Failed {
+        let Entry::Tool { hint: Some(ToolHint::Message { thread, text }), status: ToolStatus::Completed, .. } = self.held(call)? else {
+            return None;
+        };
+        let refused = |entry: &Entry| {
+            matches!(entry, Entry::Permission { options, outcome: Some(outcome), .. } if outcome.refused(options))
+        };
+        if self.facts.answer_of(call).and_then(|request| self.held(request)).is_some_and(refused) {
             return None;
         }
         tool::message_line(*thread, Some(text), children)
@@ -3542,6 +3550,104 @@ mod step_groups {
         assert!(matches!(line(&zone, 2), ToolLine::Own), "the failure shows");
         assert_eq!(shape(&zone.model), ["1 user", "2 steps:Took 2 steps, 1 failed:closed", "4 agent"]);
         assert_drawn_afresh(&zone.model);
+    }
+
+    /// Review S1: a call is its Messaged line once it completed. Before
+    /// that nothing says the message was sent: not while its request waits,
+    /// nor once it was allowed, nor when the turn was stopped or the session
+    /// went with the call unfinished.
+    #[test]
+    fn a_call_reads_messaged_only_once_it_completed() {
+        let ask = |call: &str| {
+            let Entry::Permission { title, description, asks, options, outcome, .. } = permission("SendMessage") else { unreachable!() };
+            Entry::Permission { call: Some(call.into()), title, description, asks, options, outcome }
+        };
+        for status in [ToolStatus::Pending, ToolStatus::InProgress] {
+            let mut zone = Zone::ready();
+            zone.feed(&[added(1, user("go")), turn(TurnState::Working), lister(1, None, ended())]);
+            zone.feed(&[added(2, sending_at("c1", 1, "Now count them", status))]);
+            assert!(matches!(line(&zone, 2), ToolLine::Own), "at work");
+            zone.feed(&[added(3, ask("c1")), turn(TurnState::Blocked)]);
+            assert!(matches!(line(&zone, 2), ToolLine::Own), "asked");
+            assert_drawn_afresh(&zone.model);
+            zone.feed(&[
+                Event::Answered { id: EntryId(3), outcome: PermissionOutcome::Selected { option: "allow-once".into() } },
+                turn(TurnState::Working),
+            ]);
+            assert!(matches!(line(&zone, 2), ToolLine::Own), "allowed");
+            let at = zone.model.list.entry_blocks(EntryId(2)).start;
+            let absorbed = zone.feed(&[tool_completed(2)]);
+            assert_eq!(sent(&zone, 2).as_deref(), Some("Now count them"));
+            assert!(absorbed.splices.iter().any(|splice| splice.range.contains(&at)), "{:?}", absorbed.splices);
+            assert_drawn_afresh(&zone.model);
+
+            zone.feed(&[added(4, sending_at("c2", 1, "Now sort them", status))]);
+            zone.feed(&[turn(TurnState::Ended { stop: StopReason::Cancelled })]);
+            assert!(matches!(line(&zone, 4), ToolLine::Own), "stopped");
+            zone.model.lost("gone");
+            assert!(matches!(line(&zone, 4), ToolLine::Own), "the session went");
+            assert!(sent(&zone, 2).is_some(), "one that was sent stays so");
+            assert_drawn_afresh(&zone.model);
+        }
+    }
+
+    /// Review S1: a call whose request was refused or cancelled shows its
+    /// own row with that answer, whatever status the agent then gives it; a
+    /// later request that was allowed makes it the line again.
+    #[test]
+    fn a_refused_call_shows_its_own_row_with_the_answer() {
+        let refused = [
+            (PermissionOutcome::Cancelled, "Cancelled"),
+            (PermissionOutcome::Selected { option: "reject-once".into() }, "Reject"),
+        ];
+        for (outcome, words) in refused {
+            for status in [ToolStatus::Pending, ToolStatus::Completed] {
+                let mut zone = Zone::ready();
+                let asked = |outcome: PermissionOutcome| {
+                    let Entry::Permission { title, description, asks, options, .. } = permission("SendMessage") else { unreachable!() };
+                    Entry::Permission { call: Some("c1".into()), title, description, asks, options, outcome: Some(outcome) }
+                };
+                zone.feed(&[
+                    added(1, user("go")),
+                    lister(1, None, ended()),
+                    added(2, sending_at("c1", 1, "Now count them", status)),
+                    added(3, asked(outcome.clone())),
+                    end_turn(),
+                ]);
+                assert!(matches!(line(&zone, 2), ToolLine::Own), "{outcome:?} {status:?}");
+                let BlockBody::Tool { answer, .. } = own(&zone.model, 2) else { panic!("{:?}", zone.model.blocks()) };
+                assert_eq!(answer.as_deref(), Some(words));
+                assert_drawn_afresh(&zone.model);
+                zone.feed(&[added(4, asked(PermissionOutcome::Selected { option: "allow-once".into() })), tool_completed(2)]);
+                assert!(sent(&zone, 2).is_some(), "asked again and allowed");
+                assert_drawn_afresh(&zone.model);
+            }
+        }
+    }
+
+    /// Previous and Next Tool Call pass a call drawn as a Messaged line
+    /// over (review N7).
+    #[test]
+    fn stepping_passes_a_messaged_line_over() {
+        use crate::agent::transcript::ToolItem;
+        let detailed = |mut entry: Entry| {
+            if let Entry::Tool { content, .. } = &mut entry {
+                content.push(ToolItem::Text { text: "x".into(), cut: false });
+            }
+            entry
+        };
+        let mut zone = Zone::ready();
+        zone.feed(&[
+            added(1, user("go")),
+            lister(1, None, ended()),
+            added(2, detailed(read("a"))),
+            added(3, detailed(sending("c1", 1, "Now count them"))),
+            added(4, detailed(read("b"))),
+        ]);
+        assert!(zone.model.step_tool_sheet(Direction::Previous));
+        assert_eq!(zone.model.sheet(), ZoneSheet::Tool { entry: EntryId(4) });
+        assert!(zone.model.step_tool_sheet(Direction::Previous));
+        assert_eq!(zone.model.sheet(), ZoneSheet::Tool { entry: EntryId(2) });
     }
 
     /// When the call's input says whom it messages, its row is spliced for

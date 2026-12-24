@@ -162,9 +162,10 @@ pub fn subagent_open(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// A `send` step of the root SendMessage call `call` as Claude opens it,
-/// then of its input naming subagent `to` and the message `text` (a resume
-/// it causes comes on its own, in `subagent_spawned`).
-fn send_message(call: &str, to: &str, text: &str) -> [String; 2] {
+/// then of its input naming subagent `to` and the message `text`, and then
+/// of its end (a resume it causes comes on its own, in `subagent_spawned`,
+/// before that).
+fn send_message(call: &str, to: &str, text: &str) -> [String; 3] {
     [
         update_on(
             "s1",
@@ -177,6 +178,7 @@ fn send_message(call: &str, to: &str, text: &str) -> [String; 2] {
                    "rawInput": {"to": to, "message": text, "summary": "s", "type": "message", "recipient": to,
                                 "recipient_kind": "name", "content": text}}),
         ),
+        update_on("s1", json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"})),
     ]
 }
 
@@ -196,8 +198,8 @@ fn send_message(call: &str, to: &str, text: &str) -> [String; 2] {
 pub fn subagent_spawn_line(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     std::fs::remove_file(&received).ok();
-    let [call_opened, call_input] = send_message("toolu_1", "lister", "Count them");
-    let [queued_opened, queued_input] = send_message("toolu_2", "lister", "Sort them");
+    let [call_opened, call_input, call_done] = send_message("toolu_1", "lister", "Count them");
+    let [queued_opened, queued_input, queued_done] = send_message("toolu_2", "lister", "Sort them");
     let profile = declaring(&received)
         .step("expect session/prompt")
         .step(subagent("c1", "lister", "List files in directory"))
@@ -205,8 +207,10 @@ pub fn subagent_spawn_line(ctx: &Ctx) -> Result<Outcome> {
         .step(call_opened)
         .step(call_input)
         .step(subagent("c1:generation:2", "Counter", "Count them"))
+        .step(call_done)
         .step(queued_opened)
         .step(queued_input)
+        .step(queued_done)
         .step(subagent("c1:generation:3", "Again", "Count them again"))
         .step(format!("wait-file {}", gate(ctx, "never").display()))
         .profile(ctx, "spawn-line")?;

@@ -48,24 +48,27 @@ A call and its input come apart, and only the opening names the tool, so `messag
 
 - **A call that fails** leaves the queue; its hint, if it had one, stays, and the client draws the plain row with the error, as it reads the call's status.
 - **Trims, a rewind, a clear, another conversation:** the hint is part of the call's entry and goes or stays with it. The queue forgets what left the log.
-- **A core restart** keeps the hints with the log. The queue is memory only: a call open across it with no input yet stays a plain row, and a resume whose call came before it adds its own line beside the call's. An upgrade is the same; a Brindle crash changes nothing (`process R1`, `R2`).
+- **A request that was refused or cancelled** takes its call from the queue, and so does the end of a turn that left the call unfinished: nothing says that either was sent. A request that opens the call, before its `tool_call`, queues it as that would.
+- **A core restart** keeps the hints with the log. The queue is memory only, and is read back from the logs: a call that names a subagent and is still at work in a running turn waits for its resume again. A completed one doesn't, as no log says whether its resume came, so a queued message whose resume comes after a restart has two lines. A call open across it with no input yet stays a plain row. An upgrade is the same; a Brindle crash changes nothing (`process R1`, `R2`).
 - **A muted replay** adds no call, and the kept log's calls have their hints. **A shown one** is as live: by name it works, by id the id isn't held and the row stays plain.
 
 ### 3. A resume
 
 `subagent_spawned` for a held subagent takes the oldest queued call to that subagent whose text is the resume's task, both as kept, whichever log it is in. With one, the message is already shown where it was sent, and the resume adds nothing. Without one, `Entry::SubagentMessage { thread, task }` goes in the parent's log as before. The entry's `name` goes, since the line shows the subagent's own; its `call` goes, since the call says it itself.
 
-The queue is no longer emptied at a turn's start and end, or by a replayed prompt: the call names the subagent, not a name to be matched, and a message queued by Claude can be delivered by a resume after the turn. A call that never gets its resume is taken by a later one with the same text to the same subagent, whose own line then isn't added; a row with that text is there. A call whose input comes only after its resume shows its line as well as the resume's: an entry can't be taken back, and no trace does this.
+The queue is no longer emptied at a turn's start and end, or by a replayed prompt: the call names the subagent, not a name to be matched, and a message queued by Claude can be delivered by a resume after the turn. A call that never gets its resume is taken by a later one with the same text to the same subagent, whose own line then isn't added; a row with that text is there. A call whose input comes only after its resume shows its line as well as the resume's: an entry can't be taken back, and no trace does this. A call that fails, or is left unfinished, **after** its resume leaves no Messaged line at all: the resume added none, and the call's row is its tool line. That undoes review N2 of `agents-subagent-spawn-line`, which drew the line at the message entry's place then; the start line still shows the new task, and no trace has it.
 
 *Rejected:* telling a resume by the subagent alone, which would swallow one another agent's message caused.
 
 ### 4. The client
 
-`ChatList::call_message` reads the held call's hint, its status, and the subagent's record: a `Message` hint on a call that hasn't failed, for a subagent with a record, is `ToolLine::Messaged` with the record's name and the text's first line. `Facts::messaged` and the message entry's yielding to its call go. The line needs no parent to match: a call may message any subagent, and its press opens it. A step group, the sheet's stepping, the press, and the splice of a row that becomes or stops being a line work as they did.
+`ChatList::call_message` reads the held call's hint, its status, its newest answered permission request, and the subagent's record: a `Message` hint on a call that **completed** and wasn't refused, for a subagent with a record, is `ToolLine::Messaged` with the record's name and the text's first line.
+
+`Messaged` says that something was sent, and only the call's completion does. Until then the row is the plain tool line: while the call runs or waits for approval, when the turn was stopped or the session ended first, and when it failed (review S1). A refused call is a plain row whatever status the agent gives it, with the answer's word (`PermissionOutcome::refused`, shared with the server's queue). The cost is that a call reads `SendMessage` for the moment that it runs. *Rejected:* drawing the line at once and taking it back when the turn stops, which says a thing before it is known. `Facts::messaged` and the message entry's yielding to its call go. The line needs no parent to match: a call may message any subagent, and its press opens it. A step group, the sheet's stepping, the press, and the splice of a row that becomes or stops being a line work as they did.
 
 ### 5. Two messages in a row
 
-A run of chunks ends when a chunk of its kind comes with another `messageId` (`agents-air-session-management` reads it already). `Run` gains the id's digest, a `u64` as the diffs' are, so it stays small and `Copy`, and a checkpoint that holds an open run holds it (`"message"`, left out when there is none).
+A run of chunks ends when a chunk of its kind comes with another `messageId` (`agents-air-session-management` reads it already). `Run` gains the id's digest, a `u64` by `build_id::fnv1a`, the same in every build whatever its toolchain, so it stays small and `Copy`, and a checkpoint that holds an open run holds it (`"message"`, left out when there is none).
 
 | Open message | Chunk | |
 | --- | --- | --- |
@@ -79,7 +82,9 @@ The mixed cases go on as today: an id that is missing says nothing. In every rea
 
 ### 6. Wire and state (`process R4`–`R6`)
 
-Protocol 4 and the checkpoint are unreleased, and the user treats them as amendable in place. A client of an older dev build can't read a call with the new hint, the risk its other amendments took. New fixtures: `tool-changed-hint-message.json` and `added-tool-hint-message.json`. `added-subagent-message.json` and `-bare.json` are written again in the new form, and `-call.json` goes; every other fixture stays byte for byte. The checkpoint's decoder refuses a hint naming a subagent never announced, or a text past `MAX_CHILD_TASK`, as it does an entry's. `LARGEST_CHECKPOINT` grows by the 31 bytes of the open message's digest, to 86,480,084; the hint is in the log's measure and within `HINT_LEN`.
+Protocol 4 and the checkpoint are unreleased, and the user treats them as amendable in place. A client of an older dev build can't read a call with the new hint, the risk its other amendments took.
+
+Checkpoints of the merged build before this one (#357, 36ac1aa7) still load, and a test holds that: the `name` and `call` of their message entries are ignored. A message sent under that build then has two rows, its plain call and its message entry, as the entry can't be dropped (ids follow on) and no longer names its call. The other way, that build can't read a checkpoint with the new hint or a new message entry, and gives the conversation up as not restored: once this is installed, don't go back past it with such conversations open. New fixtures: `tool-changed-hint-message.json` and `added-tool-hint-message.json`. `added-subagent-message.json` and `-bare.json` are written again in the new form, and `-call.json` goes; every other fixture stays byte for byte. The checkpoint's decoder refuses a hint naming a subagent never announced, or a text past `MAX_CHILD_TASK`, as it does an entry's. `LARGEST_CHECKPOINT` grows by the 31 bytes of the open message's digest, to 86,480,084; the hint is in the log's measure and within `HINT_LEN`.
 
 ## Design system
 

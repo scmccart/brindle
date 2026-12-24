@@ -597,7 +597,12 @@ pub(super) fn compaction(
 
 /// A SendMessage call that sent subagent `thread` the message `text`.
 pub(super) fn sending(call: &str, thread: u32, text: &str) -> Entry {
-    let mut entry = Entry::tool(call.into(), "SendMessage".into(), ToolKind::Other, ToolStatus::Completed);
+    sending_at(call, thread, text, ToolStatus::Completed)
+}
+
+/// A SendMessage call to subagent `thread`, at `status`.
+pub(super) fn sending_at(call: &str, thread: u32, text: &str, status: ToolStatus) -> Entry {
+    let mut entry = Entry::tool(call.into(), "SendMessage".into(), ToolKind::Other, status);
     if let Entry::Tool { hint, .. } = &mut entry {
         *hint = Some(ToolHint::Message { thread: ThreadId(thread), text: text.into() });
     }

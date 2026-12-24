@@ -237,7 +237,7 @@ impl Step<'_> {
         // A message to a subagent, which a failed call didn't send
         // (`agents-messaged-line-from-call`, decision 2).
         if call.status == ToolStatus::Failed {
-            self.s.children.messages.failed(thread, entry);
+            self.s.children.messages.unsent(thread, entry);
         } else if opened && call.detail.sends_message {
             self.s.children.messages.opened(thread, entry);
         }
@@ -281,7 +281,7 @@ impl Step<'_> {
             keep_plan_file(&mut self.s.plan_files, &id, path);
         }
         if status == Some(ToolStatus::Failed) {
-            self.s.children.messages.failed(thread, entry);
+            self.s.children.messages.unsent(thread, entry);
         }
         self.tool_detail(thread, entry, change.detail);
         self.own_call(thread, &id, false, said);

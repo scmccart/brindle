@@ -25,4 +25,12 @@ The repository isn't rustfmt-formatted: never run `cargo fmt`. Failing tests fir
 ## 5. Integration
 
 - [x] 5.1 Run `cargo test --workspace` with `BRINDLE_TEST_REQUIRE=built-helpers,git`, clippy, and `openspec validate agents-messaged-line-from-call --strict`; verify all pass.
-- [ ] 5.2 Hand the brindle-windows session the check with real Claude: two messages in a turn, one by id, two namesakes, and the load of each.
+- [ ] 5.2 (open at the archive: kept in `docs/manual-checks/README.md`) Hand the brindle-windows session the check with real Claude: two messages in a turn, one by id, two namesakes, and the load of each.
+
+## 6. The review (2026-12-24)
+
+- [x] 6.1 Draw the line only for a completed call whose newest answered request wasn't refused or cancelled (S1, decision 4), and take a refused call, and one its turn left unfinished, from the queue (decision 2); verify with list tests of each state and answer, reducer tests of a resume after each, and the e2e case with its calls completed.
+- [x] 6.2 Read the calls still at work back into the queue on a restore (N4), and queue one that its permission request opens (N9); verify with reducer tests.
+- [x] 6.3 Hold the open message's digest by a hash that no toolchain changes (N8); verify with FNV-1a's own test values.
+- [x] 6.4 Keep the merged build's checkpoints readable (N3); verify with its message entries' bytes and a checkpoint rewritten into its form, whole and with a segment.
+- [x] 6.5 Cover the three mutations no test caught (N7): a call trimmed from a subagent's log, one that opens as failed, and the sheet's stepping past a Messaged row; verify that each test fails with its mutation.

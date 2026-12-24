@@ -18,8 +18,8 @@ The line also carries the name the resume gave itself (`List project folder file
 
 ## What Changes
 
-- A SendMessage call whose input names exactly one held subagent, by its first name or its id as `recipient_kind` says, is drawn as `Messaged NAME` with the message under it, as soon as the input is read. No resume is needed. `NAME` is the subagent's own name, as the menu shows it.
-- An ambiguous or unknown recipient keeps the plain row, and so does a call that fails, with its error.
+- A SendMessage call whose input names exactly one held subagent, by its first name or its id as `recipient_kind` says, is drawn as `Messaged NAME` with the message under it once the call completes. No resume is needed. `NAME` is the subagent's own name, as the menu shows it.
+- An ambiguous or unknown recipient keeps the plain row, and so does a call that isn't known to have sent its message: one that failed, with its error, was refused or cancelled, waits for approval, or was still running when its turn or the session ended.
 - A resume that such a call sent adds nothing. Any other resume adds its standalone Messaged line as before, now also with the subagent's own name.
 - A chunk whose message id differs from the open message's starts a new message, live and in a replay, in the main conversation and a subagent's, for messages, thoughts, and replayed prompts alike. A chunk with no id goes on as today.
 - Protocol 4, the transcript, and the checkpoint are unreleased and amended in place: a tool call's hint gains a message form, and a subagent message entry loses its name and its call.

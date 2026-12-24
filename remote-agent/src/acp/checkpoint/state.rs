@@ -27,7 +27,7 @@ use crate::acp::limits::{
 use crate::acp::reduce::{Announced, Children, LogSize, ThreadLog, ended_turn, keep_plan_file};
 use crate::acp::reduce::{
     AfterLogin, AgentSession, Applied, BadRun, Clearing, ContinueOrigin, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
-    MessageMark, ReplayEnd, Restart, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
+    MessageCalls, MessageMark, ReplayEnd, Restart, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
     kept_from_value, kept_to_value, tool_index,
 };
 use crate::acp::rpc::{Ask, Cancelled, ChildWaiting, Purpose, Rpc, Waiting};
@@ -2430,7 +2430,7 @@ fn restore_children(
         None => false,
         Some(said) => said.as_bool().ok_or_else(bad)?,
     };
-    let children = Children {
+    let mut children = Children {
         sessions,
         past,
         next,
@@ -2438,6 +2438,7 @@ fn restore_children(
         full_said,
         ..Children::default()
     };
+    children.messages = MessageCalls::read(transcript, &children);
     if children.held() > MAX_CHILDREN || children.full_logs() > MAX_FULL_LOGS {
         return Err(bad());
     }

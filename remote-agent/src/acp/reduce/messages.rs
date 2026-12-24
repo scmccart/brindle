@@ -14,31 +14,34 @@
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
-use brindle_transcript::{Child, Entry, EntryId, Thread, ThreadId, ToolHint};
+use brindle_transcript::{AgentTurn, Child, Entry, EntryId, Event, Thread, ThreadId, ToolHint, ToolStatus, Transcript};
 
 use crate::acp::forms::{MessageForm, Recipient, Said, ToolDetail};
 use crate::acp::limits::{MAX_CHILD_TASK, MAX_MESSAGE_CALLS};
 
 use super::children::{Children, child_field};
-use super::Step;
+use super::{Step, running};
 
 /// A SendMessage call, in whichever log it is, and what its input said,
-/// which comes after the call does: its message, the text as a subagent's
-/// task is kept, and the subagent it named then.
+/// which comes after the call does: the recipient, the subagent it named
+/// then, and the message, as a subagent's task is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MessageCall {
     log: Thread,
     call: EntryId,
-    said: Option<MessageForm>,
+    /// None before the input, and for a call read back from a log, which
+    /// says only whom that was.
+    asked: Option<Recipient>,
     to: Option<ThreadId>,
+    text: Option<String>,
 }
 
 /// The calls whose input or resume may still come, oldest first, at most
 /// [`MAX_MESSAGE_CALLS`]. Memory only: what a call named is in its entry,
-/// and after a core restart one with no input yet names nothing, and a
-/// resume adds its own entry. Always equal, as `DiffMemo` is, so a restored
+/// and a core restart reads the calls still at work back from the logs
+/// ([`MessageCalls::read`]). Always equal, as `DiffMemo` is, so a restored
 /// session equals the live one it came from.
 #[derive(Debug, Clone, Default)]
 pub(in crate::acp) struct MessageCalls(VecDeque<MessageCall>);
@@ -50,16 +53,57 @@ impl PartialEq for MessageCalls {
 }
 
 impl MessageCalls {
-    /// A SendMessage call opened as entry `call` of `log`.
-    pub(super) fn opened(&mut self, log: Thread, call: EntryId) {
+    /// The calls in the logs restored that named a subagent and are still at
+    /// work, in a turn that is: their resume may still come. A completed
+    /// one's may have come already, which no log says, so it waits for none.
+    pub(in crate::acp) fn read(main: &Transcript, children: &Children) -> Self {
+        let mut calls = Self::default();
+        calls.read_log(Thread::Main, main);
+        for announced in children.sessions.values() {
+            calls.read_log(Thread::Child(announced.thread), &announced.log.transcript);
+        }
+        calls
+    }
+
+    fn read_log(&mut self, log: Thread, transcript: &Transcript) {
+        if !running(transcript.turn()) && transcript.agent_turn() == AgentTurn::Idle {
+            return;
+        }
+        let mut open: BTreeMap<&str, MessageCall> = BTreeMap::new();
+        for (id, entry) in transcript.entries() {
+            if let Entry::Tool { call, hint, status, .. } = entry {
+                open.remove(call.as_str());
+                if let Some(ToolHint::Message { thread, text }) = hint
+                    && unfinished(*status)
+                {
+                    let held = MessageCall { log, call: id, asked: None, to: Some(*thread), text: Some(text.clone()) };
+                    open.insert(call, held);
+                }
+            } else if let Some(call) = refused_call(entry) {
+                open.remove(call);
+            }
+        }
+        let mut open: Vec<MessageCall> = open.into_values().collect();
+        open.sort_by_key(|held| held.call);
+        for held in open {
+            self.hold(held);
+        }
+    }
+
+    fn hold(&mut self, held: MessageCall) {
         if self.0.len() >= MAX_MESSAGE_CALLS {
             self.0.pop_front();
         }
-        self.0.push_back(MessageCall { log, call, said: None, to: None });
+        self.0.push_back(held);
     }
 
-    /// The call failed: it sent nothing.
-    pub(super) fn failed(&mut self, log: Thread, call: EntryId) {
+    /// A SendMessage call opened as entry `call` of `log`.
+    pub(super) fn opened(&mut self, log: Thread, call: EntryId) {
+        self.hold(MessageCall { log, call, asked: None, to: None, text: None });
+    }
+
+    /// The call sent nothing: it failed, or was refused.
+    pub(super) fn unsent(&mut self, log: Thread, call: EntryId) {
         self.0.retain(|held| (held.log, held.call) != (log, call));
     }
 
@@ -78,18 +122,22 @@ impl MessageCalls {
     /// another is. The hint the call gets, when it names one.
     fn said(&mut self, log: Thread, call: EntryId, form: MessageForm, now: Option<ThreadId>) -> Option<ToolHint> {
         let held = self.0.iter_mut().find(|held| (held.log, held.call) == (log, call))?;
-        if held.said.as_ref().is_none_or(|said| said.to != form.to) {
+        let decided = match &held.asked {
+            Some(asked) => *asked == form.to,
+            None => held.to.is_some(),
+        };
+        if !decided {
             held.to = now;
         }
-        let hint = held.to.map(|thread| ToolHint::Message { thread, text: form.text.clone() });
-        held.said = Some(form);
-        hint
+        held.asked = Some(form.to);
+        held.text = Some(form.text.clone());
+        held.to.map(|thread| ToolHint::Message { thread, text: form.text })
     }
 
     /// Whether a call sent subagent `thread` the message `text` that now
     /// resumes it: the oldest such call, which waits no longer.
     pub(super) fn take(&mut self, thread: ThreadId, text: &str) -> bool {
-        let sent = |held: &MessageCall| held.to == Some(thread) && held.said.as_ref().is_some_and(|said| said.text == text);
+        let sent = |held: &MessageCall| held.to == Some(thread) && held.text.as_deref() == Some(text);
         match self.0.iter().position(sent) {
             Some(at) => self.0.remove(at).is_some(),
             None => false,
@@ -110,7 +158,47 @@ fn recipient(records: &[Child], children: &Children, to: &Recipient) -> Option<T
     }
 }
 
+fn unfinished(status: ToolStatus) -> bool {
+    match status {
+        ToolStatus::Pending | ToolStatus::InProgress => true,
+        ToolStatus::Completed | ToolStatus::Failed => false,
+    }
+}
+
+/// The call that permission request `entry` was refused for, or cancelled.
+fn refused_call(entry: &Entry) -> Option<&str> {
+    let Entry::Permission { call: Some(call), options, outcome: Some(outcome), .. } = entry else { return None };
+    outcome.refused(options).then_some(call)
+}
+
 impl Step<'_> {
+    /// Forgets the calls that `event`, just applied to `thread`'s log, says
+    /// sent nothing (decision 3): the one whose request was refused or
+    /// cancelled, and, once the turn is over, those it left unfinished.
+    pub(super) fn messages_unsent(&mut self, thread: Thread, event: &Event) {
+        if self.s.children.messages.0.is_empty() {
+            return;
+        }
+        if let Event::Answered { id, .. } = event {
+            let refused = self.entry_in(thread, *id).and_then(refused_call).and_then(|call| self.tool(thread, call));
+            if let Some(call) = refused {
+                self.s.children.messages.unsent(thread, call);
+            }
+            return;
+        }
+        let over = matches!(event, Event::Turn { state } if !running(state))
+            || matches!(event, Event::AgentTurn { state: AgentTurn::Idle });
+        if !over {
+            return;
+        }
+        let mut calls = std::mem::take(&mut self.s.children.messages);
+        calls.0.retain(|held| {
+            let left = |entry: &Entry| matches!(entry, Entry::Tool { status, .. } if unfinished(*status));
+            held.log != thread || !self.entry_in(thread, held.call).is_some_and(left)
+        });
+        self.s.children.messages = calls;
+    }
+
     /// Gives entry `entry` of `thread`'s log the subagent it messaged as
     /// its hint, once `detail` brings its input. Nothing the agent says a
     /// call is takes the place of that.
@@ -133,7 +221,6 @@ impl Step<'_> {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{Value, json};
-    use brindle_transcript::Event;
 
     use super::super::harness::*;
     use super::super::*;
@@ -183,7 +270,7 @@ mod tests {
         assert!(!calls.take(ThreadId(1), "Other") && !calls.take(ThreadId(3), "Count"));
         assert!(calls.take(ThreadId(1), "Count") && !calls.take(ThreadId(1), "Count"));
         assert_eq!(left(&calls), [6, 8, 9]);
-        calls.failed(MAIN, EntryId(6));
+        calls.unsent(MAIN, EntryId(6));
         assert!(!calls.take(ThreadId(1), "Sort"));
     }
 
@@ -528,16 +615,142 @@ mod tests {
         assert_eq!(main_lines(&agent), ["message to 1: Count them"]);
     }
 
-    /// A core restart keeps what a call named. One with no input yet stays
-    /// a plain call, and a resume whose call came before adds its entry.
+    /// So does one that takes a subagent's own call, from its log.
     #[test]
-    fn a_core_restart_keeps_the_named_and_forgets_the_open() {
+    fn a_call_trimmed_from_a_subagents_log_stands_for_no_resume() {
+        let mut agent = listing();
+        agent.feed(&spawned("a2", "helper", "Help"));
+        agent.feed(&opens("a2", "t1"));
+        agent.feed(&input("a2", "t1", raw("name", "lister", "Count them")));
+        let holds = |agent: &Agent| {
+            let log = &agent.s.children.log(ThreadId(2)).expect("its log").transcript;
+            log.entries().any(|(_, entry)| matches!(entry, Entry::Tool { .. }))
+        };
+        assert!(holds(&agent));
+        while holds(&agent) {
+            agent.feed(&on("a2", json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "y".repeat(1024 * 1024)}})));
+        }
+        agent.feed(&spawned("a1:generation:2", "Again", "Count them"));
+        assert_eq!(main_lines(&agent), ["message to 1: Count them"]);
+    }
+
+    /// A call that opens as failed sent nothing, its input already in it.
+    #[test]
+    fn a_call_that_opens_as_failed_stands_for_no_resume() {
+        let mut agent = listing();
+        agent.feed(&on("s1", json!({"_meta": {"claudeCode": {"toolName": "SendMessage"}}, "toolCallId": "t1",
+            "sessionUpdate": "tool_call", "status": "failed", "title": "SendMessage", "kind": "other",
+            "rawInput": raw("name", "lister", "Count them")})));
+        agent.feed(&spawned("a1:generation:2", "Again", "Count them"));
+        assert_eq!(main_lines(&agent), ["t1", "message to 1: Count them"]);
+    }
+
+    /// The request `id` to allow call `call`, its input in it.
+    fn asks(session: &str, id: u64, call: &str, meta: Value) -> String {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {"sessionId": session,
+            "toolCall": {"_meta": meta, "toolCallId": call, "title": "SendMessage",
+                "rawInput": raw("name", "lister", "Count them")},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+        .to_string()
+    }
+
+    /// Review S1: a call whose request was refused or cancelled sent
+    /// nothing, so a resume with its text is another's; one that was
+    /// allowed did.
+    #[test]
+    fn a_refused_call_stands_for_no_resume() {
+        for (option, lines) in [
+            (Some("yes"), &["t1 to 1: Count them"][..]),
+            (Some("no"), &["t1 to 1: Count them", "message to 1: Count them"]),
+            (None, &["t1 to 1: Count them", "message to 1: Count them"]),
+        ] {
+            let mut agent = listing();
+            agent.feed(&opens("s1", "t1"));
+            agent.feed(&asks("s1", 9, "t1", json!({})));
+            let entry = agent.last_entry().0;
+            assert_eq!(agent.cmd(Command::Answer { entry, option: option.map(Into::into) }).reply, Some(Ok(())));
+            agent.feed(&spawned("a1:generation:2", "Again", "Count them"));
+            assert_eq!(main_lines(&agent), lines, "{option:?}");
+        }
+        // A subagent's own call, whose request its end cancels.
+        let mut agent = listing();
+        agent.feed(&spawned("a2", "helper", "Help"));
+        agent.feed(&opens("a2", "t1"));
+        agent.feed(&asks("a2", 9, "t1", json!({})));
+        agent.feed(&ended("a2"));
+        agent.feed(&spawned("a1:generation:2", "Again", "Count them"));
+        assert_eq!(main_lines(&agent), ["message to 1: Count them"]);
+    }
+
+    /// Review S1: a call still unfinished when its turn ended was never
+    /// known to be sent; one that completed was, and its resume may come
+    /// after the turn.
+    #[test]
+    fn a_call_its_turn_left_unfinished_stands_for_no_resume() {
         let mut agent = listing();
         sends(&mut agent, "t1", "lister", "Count them");
-        agent.feed(&opens("s1", "t2"));
-        agent.s = agent.round_trip();
-        agent.feed(&input("s1", "t2", raw("name", "lister", "Sort them")));
+        sends(&mut agent, "t2", "lister", "Sort them");
+        agent.feed(&answered("t2"));
+        let id = agent.prompt_id();
+        agent.end(id, "cancelled");
+        agent.feed(&spawned("a1:generation:2", "Again", "Sort them"));
+        agent.feed(&spawned("a1:generation:3", "Again", "Count them"));
+        assert_eq!(main_lines(&agent), ["t1 to 1: Count them", "t2 to 1: Sort them", "message to 1: Count them"]);
+    }
+
+    /// Review N9: the request to allow a call may come before the call, and
+    /// says its tool as the call does.
+    #[test]
+    fn a_call_its_request_opens_names_the_recipient() {
+        let mut agent = listing();
+        agent.feed(&asks("s1", 9, "t1", json!({"claudeCode": {"toolName": "SendMessage"}})));
+        agent.feed(&opens("s1", "t1"));
+        assert_eq!(main_lines(&agent), ["t1 to 1: Count them"]);
         agent.feed(&spawned("a1:generation:2", "Again", "Count them"));
-        assert_eq!(main_lines(&agent), ["t1 to 1: Count them", "t2", "message to 1: Count them"]);
+        assert_eq!(main_lines(&agent), ["t1 to 1: Count them"]);
+    }
+
+    /// A core restart keeps what a call named, and a call still at work
+    /// waits for its resume as before (review N4), a subagent's too. One
+    /// with no input yet stays a plain call, and a completed one's resume
+    /// adds its entry, as nothing says whether it came already.
+    #[test]
+    fn a_core_restart_keeps_the_calls_still_at_work() {
+        let mut agent = listing();
+        agent.feed(&spawned("a2", "helper", "Help"));
+        sends(&mut agent, "t1", "lister", "Count them");
+        agent.feed(&opens("a2", "t1"));
+        agent.feed(&input("a2", "t1", raw("name", "lister", "List them")));
+        agent.feed(&opens("s1", "t2"));
+        sends(&mut agent, "t3", "lister", "Sort them");
+        agent.feed(&answered("t3"));
+        agent.s = agent.round_trip();
+        agent.feed(&input("s1", "t2", raw("name", "lister", "Go")));
+        // Its input again, with a namesake there now, keeps the recipient.
+        agent.feed(&spawned("a3", "lister", "Another"));
+        agent.feed(&input("s1", "t1", raw("name", "lister", "Count them")));
+        for (n, task) in ["Count them", "List them", "Sort them"].into_iter().enumerate() {
+            agent.feed(&spawned(&format!("a1:generation:{}", n + 2), "Again", task));
+        }
+        assert_eq!(main_lines(&agent), ["t1 to 1: Count them", "t2", "t3 to 1: Sort them", "message to 1: Sort them"]);
+    }
+
+    /// Nothing waits after a restart in a conversation at rest, nor a call
+    /// that was refused.
+    #[test]
+    fn a_core_restart_keeps_no_call_that_sent_nothing() {
+        let mut agent = listing();
+        agent.feed(&opens("s1", "t1"));
+        agent.feed(&asks("s1", 9, "t1", json!({})));
+        let entry = agent.last_entry().0;
+        assert_eq!(agent.cmd(Command::Answer { entry, option: Some("no".into()) }).reply, Some(Ok(())));
+        assert!(agent.round_trip().children.messages.0.is_empty());
+        sends(&mut agent, "t2", "lister", "Sort them");
+        assert_eq!(agent.round_trip().children.messages.0.len(), 1);
+        let id = agent.prompt_id();
+        agent.end(id, "cancelled");
+        assert!(agent.round_trip().children.messages.0.is_empty());
     }
 }

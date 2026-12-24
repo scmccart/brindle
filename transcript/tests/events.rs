@@ -2737,6 +2737,20 @@ fn a_subagents_record_with_the_log_field_it_had_decodes_the_same() {
     }
 }
 
+/// `agents-messaged-line-from-call`, review N3: a message entry as the build
+/// before it wrote one (#357's fixtures, byte for byte), with a `name` and
+/// the `call` that sent it, is the same entry without them. Checkpoints hold
+/// such entries, so these must go on reading.
+#[test]
+fn a_message_entry_with_the_name_and_call_it_had_decodes_the_same() {
+    let call = r#"{"entry":{"call":7,"name":"List files in directory","task":"Now count them","thread":1,"type":"subagent_message"},"event":"added","id":9}"#;
+    let bare = r#"{"entry":{"name":"List files in directory","thread":1,"type":"subagent_message"},"event":"added","id":9}"#;
+    for (old, task) in [(call, Some("Now count them")), (bare, None)] {
+        let value: Value = serde_json::from_str(old).expect("JSON");
+        assert_eq!(Event::from_value(&value), Ok(added(9, messaged(task))), "{old}");
+    }
+}
+
 /// A subagent `thread` started by the main conversation, unlinked.
 fn child_of(thread: u32, state: ChildState) -> Child {
     Child {

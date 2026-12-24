@@ -1448,6 +1448,63 @@ mod tests {
             Err(Unreadable::Entry { name: "child_permissions", .. })));
     }
 
+    /// `agents-messaged-line-from-call`, review N3: a checkpoint of the
+    /// build before it (36ac1aa7, as #357 merged it) still reads, whole and
+    /// with a segment: its message entries have a `name` and the `call` that
+    /// sent them, its calls no message hint, and its open run no mark.
+    #[test]
+    fn a_checkpoint_with_the_older_message_entries_reads() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        with_children(&mut stored, &mut agent);
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "m1", "title": "SendMessage",
+            "kind": "other", "status": "completed", "rawInput": {"to": "Worker c2", "message": "again"}}))));
+        let sent_by = agent.s.process.book.tools["m1"];
+        let resume = |generation: u32, task: &str| {
+            on("s1", json!({"sessionUpdate": "subagent_spawned", "name": "Worker", "task": task,
+                "subagentSessionId": format!("c2:generation:{generation}")}))
+        };
+        stored.saw(agent.feed(&resume(2, "again")));
+        // The base holds one message and the segment another, so both forms
+        // of a record are read.
+        let mut stored = Stored::whole(&agent.s);
+        stored.saw(agent.feed(&resume(3, "")));
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "agent_message_chunk", "messageId": "a1",
+            "content": {"type": "text", "text": "Asked"}}))));
+        stored.append(&agent.s);
+
+        let mut rewritten = 0;
+        let records: Vec<_> = records(&stored.bytes)
+            .into_iter()
+            .map(|(kind, mut state, partial)| {
+                let key = if state.get("events").is_some() { "events" } else { "log" };
+                for event in state[key].as_array_mut().expect("the log's events") {
+                    assert!(event["entry"].get("hint").is_none(), "{event}");
+                    if event["entry"]["type"] == "subagent_message" {
+                        event["entry"]["name"] = json!("Worker");
+                        if event["entry"].get("task").is_some() {
+                            event["entry"]["call"] = json!(sent_by.0);
+                        }
+                        rewritten += 1;
+                    }
+                }
+                if let Some(run) = state["run"].as_object_mut() {
+                    run.remove("message");
+                }
+                (kind, state, partial)
+            })
+            .collect();
+        assert_eq!((records.len(), rewritten), (2, 2));
+        let adopted = adopt(&chain(&records), false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        assert_eq!(adopted.session.transcript, agent.s.transcript);
+        let mut restored = Agent::with(adopted.session, agent.now);
+        restored.feed(&update(json!({"sessionUpdate": "agent_message_chunk", "messageId": "a1",
+            "content": {"type": "text", "text": " it."}})));
+        assert_eq!(entries(&restored.s).last(), Some(&Entry::agent("Asked it.".to_owned())));
+        assert_eq!(restored.round_trip(), restored.s, "written again in the new form");
+    }
+
     /// `agents-subagent-spawn-line` task 1.3, in the form
     /// `agents-messaged-line-from-call` gives it: where a subagent was
     /// started and messaged, by a call or none, reads back; an entry or a

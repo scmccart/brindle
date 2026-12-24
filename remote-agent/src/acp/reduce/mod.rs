@@ -128,6 +128,7 @@ mod usage;
 mod harness;
 
 pub(in crate::acp) use children::{Announced, Children, LogSize, ThreadLog, ended_turn};
+pub(in crate::acp) use messages::MessageCalls;
 pub(in crate::acp) use plans::keep_plan_file;
 pub use clear::{Clearing, Via};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
@@ -243,12 +244,10 @@ pub struct Run {
 pub struct MessageMark(pub(in crate::acp) u64);
 
 impl MessageMark {
-    /// `DefaultHasher::new()` has fixed keys, as `DiffMemo::digest` says.
+    /// FNV-1a, not the standard library's hasher: a checkpoint holds it, and
+    /// the build that reads one may come from another toolchain.
     fn of(id: &str) -> Self {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hasher = DefaultHasher::new();
-        id.hash(&mut hasher);
-        Self(hasher.finish())
+        Self(brindle_remote_protocol::build_id::fnv1a(id.as_bytes()))
     }
 }
 
@@ -1920,10 +1919,13 @@ impl Step<'_> {
             return;
         };
         match log.transcript.apply(&event) {
-            Ok(()) => match thread {
-                Thread::Main => self.out.events.push(event),
-                Thread::Child(child) => self.out.threads.push((child, event)),
-            },
+            Ok(()) => {
+                self.messages_unsent(thread, &event);
+                match thread {
+                    Thread::Main => self.out.events.push(event),
+                    Thread::Child(child) => self.out.threads.push((child, event)),
+                }
+            }
             Err(error) => self.fault = Some(error.to_string()),
         }
     }
@@ -3312,6 +3314,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The mark is in checkpoints, which another toolchain's build may read:
+    /// its digest never changes (FNV-1a's own test values).
+    #[test]
+    fn a_message_mark_is_the_same_in_every_build() {
+        assert_eq!(MessageMark::of("a"), MessageMark(0xaf63_dc4c_8601_ec8c));
+        assert_eq!(MessageMark::of("foobar"), MessageMark(0x8594_4171_f739_67e8));
     }
 
     #[test]
