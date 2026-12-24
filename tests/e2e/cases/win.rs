@@ -66,6 +66,10 @@ pub fn all() -> Vec<Case> {
         // A drive-letter link and a PowerShell command's output, kept
         // (`agents-prompt-context`).
         display("windows-agent-attach", agent_attach).needs_fake_agent(),
+        // A PowerShell command's long output copied and pasted into an
+        // agent's prompt is attached with a marker at its place
+        // (`agents-prompt-paste-attachment`).
+        display("windows-agent-paste-attach", agent_paste_attach).needs_fake_agent(),
         // A prompt typed while an agent run through `cmd /c` is held before
         // `initialize` is queued, then sent once it is ready
         // (`agents-fast-start`).
@@ -1068,6 +1072,25 @@ fn agent_prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
     let said = refused_without_stdin(ctx, "absent", &config)?;
     ensure!(said == "brindle: -p - needs a file or pipe on standard input", "no standard input: {said:?}");
     Ok(Outcome::Pass)
+}
+
+/// `agent-paste-attach` (`attach.rs`) with PowerShell: `1..300` and a line
+/// after it, copied from the shell tab as the output of its last command
+/// (the line ends are the console's, so the attachment's size isn't
+/// checked), pasted after `look at ` into the agent's prompt, and sent.
+fn agent_paste_attach(ctx: &Ctx) -> Result<Outcome> {
+    let bin = ctx.bin.display().to_string().replace('\\', "/");
+    let load = format!("& '{bin}' --shell-integration pwsh | Out-String | Invoke-Expression\r");
+    super::attach::paste_attach_in(
+        ctx,
+        super::attach::PasteIn {
+            load: &load,
+            tab_ready: Some(crate::brindle::PROMPT),
+            command: "1..300; 'done-' + (2+3)\r",
+            shown: "done-5",
+            bytes: None,
+        },
+    )
 }
 
 /// A prompt's attachments on Windows (OpenSpec change
