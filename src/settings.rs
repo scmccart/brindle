@@ -1105,11 +1105,13 @@ mod tests {
     /// families: a name is matched only against them, with no generic names
     /// and no `.SystemUIFont`, and a family that `cant_be_primary` lists
     /// (an emoji font, which has no `m`) is installed but fails to load.
+    #[cfg(not(windows))]
     struct FewFonts {
         installed: Vec<&'static str>,
         cant_be_primary: Vec<&'static str>,
     }
 
+    #[cfg(not(windows))]
     impl gpui::PlatformTextSystem for FewFonts {
         fn add_fonts(&self, _: Vec<std::borrow::Cow<'static, [u8]>>) -> anyhow::Result<()> {
             Ok(())
