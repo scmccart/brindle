@@ -1561,6 +1561,7 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/model/ledger.rs",
     "src/agent/model/queue.rs",
     "src/agent/model/prompt.rs",
+    "src/agent/model/behind.rs",
     "src/agent/model/prompt_list.rs",
     "src/agent/model/startup.rs",
     "src/agent/model/login.rs",

@@ -414,7 +414,10 @@ rule, not a convenience.
   edit the person makes (`set_text` sends none). An owner that sends the text
   while the person types on calls `hand_over()`, then `take_handed` once it is
   accepted: that text goes, what was typed around it stays with the cursor,
-  selection, and composition on it, and an edit inside it keeps it all;
+  selection, and composition on it, and an edit inside it keeps it all.
+  `hand_over_rest()` hands over what is outside that text (`rest()`) behind
+  it, for the next `take_handed`, and `last_handed_is_whole()` says whether
+  the text handed over last is still unedited;
   `put_before` puts text in front the same way. `copy_passes_when_empty()`
   passes a copy key with nothing selected on to the contexts around it
   (the prompt input sets it, so an agent zone's `Copy` copies the
@@ -557,7 +560,8 @@ rule, not a convenience.
     holds, with its timer) and the round
     submit button, which reads the owner's `PromptStatus`: `Ready` an
     `arrow-up` (disabled while the text is blank), `Submitted` a turning
-    `loader-circle` (disabled), `Streaming` a `square` that asks to stop,
+    `loader-circle` (disabled, though enter still asks to submit, so the
+    owner can keep a prompt behind the one on its way), `Streaming` a `square` that asks to stop,
     `Disabled` the arrow disabled and the text read-only. It emits
     `PromptInputEvent::{Submit(text), Stop, RemoveQueued, ResendQueued, Action, Add, Footer, FooterChoice}`,
     and `Selected` as its text area's selection becomes non-empty (an
@@ -571,7 +575,8 @@ rule, not a convenience.
     empty state, hides the reason line with `set_actions_shown(false)` and
     draws the actions with `action_handle`, keeping their stops)
     and never changes its own text: the owner says a prompt is sent
-    (`hand_over`) and taken (`take_handed`), and gives one that wasn't sent
+    (`hand_over`, or `hand_over_rest` for one behind it) and taken
+    (`take_handed`), and gives one that wasn't sent
     back (`put_back`, on a line before the draft). The pure rules are
     `button_request`, `enter_submits`, `escape_stops` and `is_blank`. The
     queue row (`set_queued(Some(Queued::..))`) shows the text's first line

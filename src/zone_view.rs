@@ -2979,6 +2979,48 @@ mod tests {
         assert_eq!(zone.take_calls(), vec![Call::Close]);
     }
 
+    /// A prompt on its way asks as a running turn does (OpenSpec change
+    /// `agents-enter-while-sending`): `/exit`, Close Zone, closing the tab,
+    /// and `/clear`, whose confirmation is the window's too.
+    #[test]
+    fn closing_or_clearing_asks_while_a_prompt_waits_for_its_answer() {
+        use crate::agent::test_support::{Call, Zone, app, ready, settle};
+        let mut app = app();
+        let mut zone = Zone::new(None, &mut app);
+        zone.clears.set(true);
+        let agent = zone.agent.clone();
+        let tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent));
+        let asks = Rc::<RefCell<Vec<String>>>::default();
+        let _asked = tab.cx.update(|_, cx| {
+            let (closes, clears) = (asks.clone(), asks.clone());
+            [
+                cx.subscribe(&tab.view, move |_, ask: &CloseZoneAsk, _| closes.borrow_mut().push(format!("close {}", describe_busy(&ask.busy)))),
+                cx.subscribe(&tab.view, move |_, ask: &ConversationAsk, _| {
+                    if let ConversationAsk::ConfirmClear { busy, .. } = ask {
+                        clears.borrow_mut().push(format!("clear {}", describe_busy(busy)));
+                    }
+                }),
+            ]
+        });
+        zone.feed(&[ready()]);
+        settle(tab.cx);
+        for text in ["one", "/exit", "/clear"] {
+            zone.agent.update(tab.cx, |agent, cx| agent.prompt(text, false, cx));
+            settle(tab.cx);
+        }
+        tab.view.update_in(tab.cx, |view, window, cx| view.close_active_zone(&CloseZone, window, cx));
+        assert_eq!(*asks.borrow(), ["close 1:working", "clear 1:working", "close 1:working"]);
+        let closing = tab.view.read_with(tab.cx, |view, cx| view.closing(cx));
+        assert!(matches!(close_plan(&closing), ClosePlan::Ask(busy) if describe_busy(&busy) == "1:working"));
+        assert_eq!(zone.take_calls(), [Call::Prompt("one".into())], "nothing cleared or closed");
+
+        zone.sink.reply(1, Ok(()));
+        settle(tab.cx);
+        zone.agent.update(tab.cx, |agent, cx| agent.prompt("/exit", false, cx));
+        settle(tab.cx);
+        assert!(tab.exited.get(), "answered, with no turn: closed at once");
+    }
+
     /// A zone waiting on a permission request is busy too, and a terminal
     /// zone never is: what a tab's close names.
     #[test]

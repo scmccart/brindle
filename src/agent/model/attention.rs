@@ -347,11 +347,16 @@ impl ChatModel {
         self.question_holds_prompts().then_some(QUEUED_UNTIL_ANSWERED)
     }
 
-    /// Whether closing the zone asks first ([`crate::agent::close`]): a
-    /// busy agent does, but a login running doesn't count, since choosing
-    /// again redoes all it holds (decision 7).
+    /// Whether closing or clearing the zone asks first
+    /// ([`crate::agent::close`]): a busy agent does, but a login running
+    /// doesn't count, since choosing again redoes all it holds (decision
+    /// 7). So does a prompt on its way, before its turn shows (OpenSpec
+    /// change `agents-enter-while-sending`).
     pub fn close_busy(&self) -> Option<AgentBusy> {
-        if self.logging_in() { None } else { AgentBusy::of(self.shown_status()) }
+        if self.logging_in() {
+            return None;
+        }
+        AgentBusy::of(self.shown_status()).or_else(|| self.prompt_on_its_way().then_some(AgentBusy::Working))
     }
 
     /// Whether choosing `option` answers permission request `entry`: it

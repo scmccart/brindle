@@ -20,7 +20,7 @@ const EMBEDS: &str = r#"{"promptCapabilities":{"embeddedContext":true}}"#;
 
 /// An agent that records what it is sent, takes embedded context and is
 /// ready at once.
-fn embedding(files: &Files) -> Vec<String> {
+pub(super) fn embedding(files: &Files) -> Vec<String> {
     vec![
         format!("record {}", files.received().display()),
         "expect initialize".into(),
@@ -36,7 +36,7 @@ fn answer() -> [String; 3] {
 }
 
 /// The parts of each `session/prompt` `path`'s agent was sent, in order.
-fn prompt_parts(path: &Path) -> Vec<Vec<Value>> {
+pub(super) fn prompt_parts(path: &Path) -> Vec<Vec<Value>> {
     let prompts = record(path).into_iter().filter(|message| message["method"] == "session/prompt");
     prompts.map(|message| message["params"]["prompt"].as_array().cloned().unwrap_or_default()).collect()
 }
@@ -47,7 +47,7 @@ fn parts_of<'a>(parts: &'a [Value], kind: &str) -> Vec<&'a Value> {
 }
 
 /// The texts of the embedded resources among `parts`.
-fn embedded(parts: &[Value]) -> Vec<&str> {
+pub(super) fn embedded(parts: &[Value]) -> Vec<&str> {
     parts_of(parts, "resource").iter().filter_map(|part| part["resource"]["text"].as_str()).collect()
 }
 
@@ -103,7 +103,7 @@ impl Real {
     }
 
     /// Attaches the text `text` as a command's output named `command`.
-    fn attach_output(&mut self, command: &str, text: &str) {
+    pub(super) fn attach_output(&mut self, command: &str, text: &str) {
         let output = Draft::text(command, text);
         self.agent.update(self.cx, |agent, cx| assert!(agent.attach_draft(output, command, cx)));
         settle(self.cx);

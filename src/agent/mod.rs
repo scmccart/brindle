@@ -480,8 +480,9 @@ pub enum AgentUpdate {
     SubagentSplices { epoch: u64, splices: Vec<Splice> },
     /// A command of Brindle's own ran: the input empties.
     ClearDraft,
-    /// The server took the prompt sent from the input ([`Agent::prompt`]):
-    /// it leaves the input, which keeps what was typed since.
+    /// The server took the prompt sent from the input ([`Agent::prompt`]),
+    /// or a command remembered behind one ran: the first text the input
+    /// handed over leaves it, and it keeps what was typed since.
     PromptTaken,
     /// Text the user didn't type goes into the input, before what they
     /// typed meanwhile: a first prompt that wasn't sent (design.md decision
@@ -2037,6 +2038,21 @@ impl Agent {
         // A prompt taken takes its attachments, and the tokens of those the
         // input still holds are taken out after the text it handed over.
         self.release_tokens(cx);
+        self.release_enter(cx);
+    }
+
+    /// An enter remembered behind a prompt (OpenSpec change
+    /// `agents-enter-while-sending`) does what it does now, once that one
+    /// was taken. Its text is by then the first the input handed over, so a
+    /// command takes that out and not what was typed since.
+    fn release_enter(&mut self, cx: &mut Context<Self>) {
+        if !self.model.enter_behind() {
+            return;
+        }
+        self.follow_clears();
+        if let Some(submit) = self.model.release() {
+            self.carry_out(submit, AgentUpdate::PromptTaken, cx);
+        }
     }
 
     /// Tells the input which tokens' drafts went since it was last told.
@@ -2117,9 +2133,9 @@ impl Agent {
     /// Enter in the prompt input (or `agent_submit`) with `draft`,
     /// `composing` while an input method composes: sent when the model
     /// says so (during a turn the server queues it), else kept with the
-    /// reason shown. Whether the draft is on its way, now or once the
-    /// session runs: the input keeps it, and hands it over, until
-    /// [`AgentUpdate::PromptTaken`].
+    /// reason shown. Whether the draft is on its way, now, once the session
+    /// runs or once the prompt ahead is taken: the input keeps it, and
+    /// hands it over, until [`AgentUpdate::PromptTaken`].
     pub fn prompt(&mut self, draft: &str, composing: bool, cx: &mut Context<Self>) -> bool {
         self.prompt_marked(draft, &[], composing, cx)
     }
@@ -2129,22 +2145,40 @@ impl Agent {
     /// (`agents-prompt-paste-attachment`).
     pub fn prompt_marked(&mut self, draft: &str, tokens: &[u64], composing: bool, cx: &mut Context<Self>) -> bool {
         self.follow_clears();
-        match self.model.submit_marked(draft, tokens, composing) {
+        let submit = self.model.submit_marked(draft, tokens, composing);
+        self.carry_out(submit, AgentUpdate::ClearDraft, cx)
+    }
+
+    /// Enter with the text of a prompt that waits for its answer still in
+    /// the input, `rest` being the others' ([`ChatModel::submit_rest`]).
+    pub fn prompt_rest(&mut self, rest: &str, tokens: &[u64], composing: bool, cx: &mut Context<Self>) -> bool {
+        let submit = self.model.submit_rest(rest, tokens, composing);
+        self.carry_out(submit, AgentUpdate::ClearDraft, cx)
+    }
+
+    /// Does what an enter came to, `emptied` telling the input that a
+    /// command of Brindle's own ran. Whether its text is on its way.
+    fn carry_out(&mut self, submit: Submit, emptied: AgentUpdate, cx: &mut Context<Self>) -> bool {
+        match submit {
             Submit::Send(text) => {
                 self.send_prompt(text, cx);
                 return true;
             }
             Submit::Set { option, name, value } => {
-                cx.emit(AgentUpdate::ClearDraft);
+                cx.emit(emptied);
                 self.set_option(&option, name, value, cx);
             }
             Submit::Choose { option } => {
-                cx.emit(AgentUpdate::ClearDraft);
+                cx.emit(emptied);
                 self.ask_options(Some(option), cx);
             }
-            Submit::Zone(command) => self.run_zone_command(command, cx),
-            // Kept by the model until the session runs; the input holds it.
-            Submit::Held => {
+            Submit::Zone(command) => {
+                cx.emit(emptied);
+                self.run_zone_command(command, cx);
+            }
+            // Kept by the model until the session runs, or the prompt ahead
+            // is taken; the input holds it.
+            Submit::Held | Submit::Behind => {
                 cx.notify();
                 return true;
             }
@@ -2153,13 +2187,13 @@ impl Agent {
         false
     }
 
-    /// A zone command of Brindle's own: the draft emptied, then what it
-    /// asks of the window; nothing reaches the agent.
+    /// A zone command of Brindle's own, its text taken out of the input:
+    /// what it asks of the window; nothing reaches the agent.
     fn run_zone_command(&mut self, run: ZoneRun, cx: &mut Context<Self>) {
-        cx.emit(AgentUpdate::ClearDraft);
         match run {
             ZoneRun::Exit => cx.emit(AgentAsk::Close),
-            // A busy agent's work would stop: the window asks first.
+            // A busy agent's work would stop, or a prompt on its way: the
+            // window asks first.
             ZoneRun::Clear => match self.model.close_busy() {
                 None => self.clear(cx),
                 Some(_) => cx.emit(AgentAsk::ConfirmClear),
@@ -2173,8 +2207,11 @@ impl Agent {
     /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
     /// OpenSpec change `agents-clear-rename`), carrying the restart a new
     /// zone of the profile would run, should the agent refuse a second
-    /// conversation; a refusal goes to the window's notice line.
+    /// conversation; a refusal goes to the window's notice line. A prompt
+    /// still uploading is stopped first, as escape stops it, or it would go
+    /// to the new conversation; one the server has is the server's.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.stop_send(cx);
         let send = |this: &mut Self, restart: Option<AgentRestartRequest>, cx: &mut Context<Self>| {
             // Its steps show once the agent starts the new conversation; a
             // clear not sent or refused drops them.
@@ -2596,6 +2633,14 @@ impl Agent {
         self.search_due();
     }
 
+    /// The input changed, the text of the remembered enter `whole` in it or
+    /// edited, which takes the enter back.
+    pub fn entered_text(&mut self, whole: bool, cx: &mut Context<Self>) {
+        if self.model.entered_text(whole) {
+            cx.notify();
+        }
+    }
+
     /// Sends the file search the model asks for, if any (OpenSpec change
     /// `agents-file-mentions`, decision 7): its answer comes as
     /// [`AgentEvent::Files`], and one that couldn't go shows nothing.
@@ -2623,7 +2668,10 @@ impl Agent {
                 self.set_option(&option, name, value, cx);
             }
             Some(KeyOutcome::Refused(text)) => cx.emit(AttachNotice(text)),
-            Some(KeyOutcome::Zone(command)) => self.run_zone_command(command, cx),
+            Some(KeyOutcome::Zone(command)) => {
+                cx.emit(AgentUpdate::ClearDraft);
+                self.run_zone_command(command, cx);
+            }
         }
         self.search_due();
         cx.notify();
@@ -2679,7 +2727,12 @@ impl Agent {
 
     /// Stops the running turn (escape, the stop button, `agent_cancel`), or
     /// first a send on its way (OpenSpec change `agents-prompt-images`).
+    /// An enter remembered behind a prompt is forgotten with either, or
+    /// with neither: nothing goes to the agent after a stop by itself.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.model.forget_enter() {
+            cx.notify();
+        }
         if self.stop_send(cx) {
             return;
         }

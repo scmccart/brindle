@@ -1458,6 +1458,11 @@ input method composes or a `/` or `@` list shows, the keys do what they do
 without a list. To send a prompt that ends in a list item, press ctrl-enter
 (or enter twice: the first ends the list, the second sends).
 
+You don't have to wait for a prompt to be accepted before you send the next:
+enter meanwhile is remembered, and the text goes by itself once the first one is
+accepted. Escape takes that back, and so does editing the text or removing one
+of its attachments; press enter again to send what is left.
+
 A prompt sent while the agent works waits in a row above the input, and is
 sent when the turn ends normally; another one stays in the input. A turn that
 is stopped, fails or ends for a limit holds the waiting prompt instead (the
@@ -1499,7 +1504,7 @@ zone opens another agent zone, with a session of its own, on the same
 profile, and from a terminal zone opens one beside it in the terminal's
 directory; ctrl-shift-e and ctrl-shift-o open a terminal beside the agent
 (see [Splitting zones](#splitting-zones)). Closing a zone or tab whose agent is working or waiting
-on a permission asks first, naming the agents, with Cancel focused (enter and
+on a permission, or whose prompt is still on its way, asks first, naming the agents, with Cancel focused (enter and
 escape cancel; tab then enter closes); closing an idle one, and quitting,
 don't ask. Detached agent sessions are listed in the sessions palette ("Attach
 Session…") as `agent · <activity>`, followed by the conversation's title when
@@ -1756,8 +1761,8 @@ that lists its conversations keeps it under Agent Conversations…, and the
 notice line says so. The agent's process goes on; an agent that can't hold
 a second conversation is started again for it, and if that fails the old
 conversation stays, to be continued. While the agent is working or waiting
-for a permission, `/clear` asks first, with Cancel focused; confirming stops
-the turn, then clears. A cleared zone drops its tab's manual title when it
+for a permission, or a prompt is still on its way, `/clear` asks first, with
+Cancel focused; confirming stops the turn, or the prompt's uploads, then clears. A cleared zone drops its tab's manual title when it
 is the tab's active zone. `/clear` is listed only when the terminal server
 can clear (a server from before it can't).
 

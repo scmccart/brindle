@@ -37,8 +37,9 @@
 //! Keys: around the text area, the `PromptInput` context binds enter to
 //! [`PromptSubmit`] (which a text area passes on unless an input method is
 //! composing) and escape to [`PromptStop`]. Enter asks the owner to submit
-//! while ready or streaming (the owner queues a prompt sent during a turn)
-//! with text that isn't blank, and is kept from the owner otherwise.
+//! while ready, submitted or streaming (the owner queues a prompt sent
+//! during a turn, and may remember one behind a prompt on its way) with
+//! text that isn't blank, and is kept from the owner otherwise.
 //! Escape asks the owner to stop while streaming and goes on to the owner's
 //! own escape otherwise. Ctrl-enter asks the same as enter, past any owner's
 //! edit of enter ([`PromptInput::set_line_edit`], G33): it is bound to the
@@ -502,12 +503,13 @@ pub fn button_request(status: PromptStatus, blank: bool) -> Option<PromptRequest
     }
 }
 
-/// Whether enter in the text area asks the owner to submit: while ready or
-/// streaming, with text that isn't blank, and no input method composing.
+/// Whether enter in the text area asks the owner to submit: while ready,
+/// submitted or streaming, with text that isn't blank, and no input method
+/// composing.
 pub fn enter_submits(status: PromptStatus, blank: bool, composing: bool) -> bool {
     match status {
-        PromptStatus::Ready | PromptStatus::Streaming => !blank && !composing,
-        PromptStatus::Submitted | PromptStatus::Disabled => false,
+        PromptStatus::Ready | PromptStatus::Submitted | PromptStatus::Streaming => !blank && !composing,
+        PromptStatus::Disabled => false,
     }
 }
 
@@ -897,7 +899,13 @@ impl PromptInput {
         self.area.update(cx, |area, _| area.hand_over());
     }
 
-    /// Takes the draft last handed over out, and leaves what was typed
+    /// The owner will send what is outside the first draft it sent once that
+    /// one is accepted: [`PromptInput::take_handed`] takes it out after it.
+    pub fn hand_over_rest(&mut self, cx: &mut Context<Self>) {
+        self.area.update(cx, |area, _| area.hand_over_rest());
+    }
+
+    /// Takes the first draft handed over out, and leaves what was typed
     /// since as the person has it ([`TextArea::take_handed`]).
     pub fn take_handed(&mut self, cx: &mut Context<Self>) {
         self.area.update(cx, |area, cx| area.take_handed(cx));
@@ -1799,7 +1807,8 @@ mod tests {
         assert!(enter_submits(Streaming, false, false));
         assert!(!enter_submits(Ready, true, false));
         assert!(!enter_submits(Ready, false, true));
-        assert!(!enter_submits(Submitted, false, false));
+        assert!(enter_submits(Submitted, false, false));
+        assert!(!enter_submits(Submitted, true, false) && !enter_submits(Submitted, false, true));
         assert!(!enter_submits(Disabled, false, false));
         assert!(escape_stops(Streaming));
         assert!(!escape_stops(Ready) && !escape_stops(Submitted) && !escape_stops(Disabled));
@@ -1938,10 +1947,12 @@ mod tests {
         cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("enter");
         assert_eq!(take(&events), [PromptInputEvent::Submit("  go".into())]);
-        // Submitted and disabled ask nothing either.
-        for status in [PromptStatus::Submitted, PromptStatus::Disabled] {
+        // Submitted, enter asks and the button doesn't; disabled, neither.
+        let submit = || PromptInputEvent::Submit("  go".into());
+        for (status, asked) in [(PromptStatus::Submitted, vec![submit(), submit()]), (PromptStatus::Disabled, vec![])] {
             update(&input, cx, |input, cx| input.set_status(status, cx));
-            cx.simulate_keystrokes("enter");
+            cx.simulate_keystrokes("enter ctrl-enter");
+            assert_eq!(take(&events), asked, "{status:?}");
             click("prompt-submit", cx);
             assert!(take(&events).is_empty(), "{status:?}");
         }

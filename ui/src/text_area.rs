@@ -387,7 +387,25 @@ impl TextArea {
         self.state.hand_over();
     }
 
-    /// Takes the text last handed over out, as the person goes on typing:
+    /// Remembers what is outside the first text handed on as handed on
+    /// behind it ([`EditState::hand_over_rest`]).
+    pub fn hand_over_rest(&mut self) {
+        self.state.hand_over_rest();
+    }
+
+    /// The text outside the first one handed on, and its tokens' ids in
+    /// order ([`EditState::rest`]).
+    pub fn rest(&self) -> (String, Vec<u64>) {
+        self.state.rest()
+    }
+
+    /// Whether no edit went inside the text handed on last
+    /// ([`EditState::last_handed_is_whole`]).
+    pub fn last_handed_is_whole(&self) -> bool {
+        self.state.last_handed_is_whole()
+    }
+
+    /// Takes the first text handed over out, as the person goes on typing:
     /// what they typed around it stays, with the cursor, the selection and a
     /// composition on it. All of it stays when they edited that text since.
     /// This emits no `Changed`.

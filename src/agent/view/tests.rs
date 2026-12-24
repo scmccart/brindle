@@ -65,6 +65,10 @@ mod list;
 /// What is typed or attached before a prompt is answered (issue #337).
 mod in_flight;
 
+/// A Brindle command entered while a prompt waits for its answer (OpenSpec
+/// change `agents-enter-while-sending`).
+mod command_ahead;
+
 /// A large paste attached with a marker in the prompt input's text
 /// (OpenSpec change `agents-prompt-paste-attachment`).
 mod paste;
@@ -643,12 +647,12 @@ fn enter_during_a_turn_queues_and_with_the_slot_taken_keeps_the_text() {
 
 /// Issue #337: the core sends a prompt's `turn=working` before its answer,
 /// so a person who saw the turn start may type the next prompt, and press
-/// enter, before the last one is answered. That enter sends nothing, since
-/// one prompt goes at a time, but what was typed since, and a file attached
-/// since, stay in the input when the answer takes the sent prompt out of
-/// it, and the next enter queues them.
+/// enter, before the last one is answered. One prompt goes at a time, so
+/// what was typed and attached since stays in the input when the answer
+/// takes the sent prompt out of it, and goes then by itself (OpenSpec
+/// change `agents-enter-while-sending`).
 #[test]
-fn what_is_typed_and_attached_before_a_prompts_answer_stays_when_the_answer_comes() {
+fn what_is_entered_before_a_prompts_answer_goes_when_the_answer_comes() {
     use crate::agent::model::Draft;
     let mut f = Fixture::new();
     f.feed(&[ready()]);
@@ -673,8 +677,8 @@ fn what_is_typed_and_attached_before_a_prompts_answer_stays_when_the_answer_come
         view.prompt.read(cx).attachments().iter().map(|item| item.name.to_string()).collect()
     });
     assert_eq!(attached, ["next.rs"]);
-    f.cx.simulate_keystrokes("enter");
-    assert_eq!(f.calls().len(), 1, "queued");
+    let calls = f.calls();
+    assert!(matches!(calls.as_slice(), [Call::PromptWith(text, parts)] if text == "three" && parts.len() == 1), "{calls:?}");
     f.zone.sink.reply(2, Ok(()));
     f.settle();
     assert_eq!(f.draft(), "");

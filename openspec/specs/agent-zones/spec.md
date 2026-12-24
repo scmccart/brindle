@@ -287,7 +287,7 @@ The held row's send-again button and the `agent_resend` action SHALL send the he
 - **THEN** the row's send-again button is available, `next` has not been sent, and pressing the button sends it
 
 ### Requirement: Stopping a turn
-While a turn or the agent's own turn runs, the prompt input's send button SHALL become a stop button. The stop button, escape in the prompt input and the `agent_cancel` action SHALL cancel the turn, or stop the agent's own turn. With neither running they SHALL do nothing.
+While a turn or the agent's own turn runs, the prompt input's send button SHALL become a stop button. The stop button, escape in the prompt input and the `agent_cancel` action SHALL cancel the turn, or stop the agent's own turn. With neither running they SHALL do nothing but stop a send's uploads and forget a remembered enter (see "Escape with a remembered enter").
 
 #### Scenario: Stop
 - **WHEN** a turn is running and the user presses escape in the prompt input
@@ -537,11 +537,15 @@ When Brindle fails to follow an agent session's conversation, the zone SHALL say
 - **THEN** the zone says it can't show the session any more, and the session is listed as detached
 
 ### Requirement: Closing an agent mid-turn asks first
-Closing an agent zone, or a tab holding agent zones, whose agent's status is `working` or `blocked` SHALL first ask for confirmation in a dialog naming each such agent and what it is doing, with Cancel and Close buttons, Cancel focused. An agent that is logging in SHALL NOT count as working for this. Close SHALL close it; Cancel, escape and a press on the backdrop SHALL leave everything as it was. Otherwise closing SHALL end the agent at once, without asking. Quitting Brindle SHALL NOT ask.
+Closing an agent zone, or a tab holding one, whose agent's status is `working` or `blocked`, or whose prompt waits for the server's answer, its uploads included, SHALL first ask in a dialog naming each such agent and what it is doing, with Close and Cancel buttons, Cancel focused. An agent logging in SHALL NOT count. Close SHALL close it; Cancel, escape and a press on the backdrop SHALL leave everything as it was. Otherwise closing SHALL end the agent at once. Quitting Brindle SHALL NOT ask.
 
 #### Scenario: Close a working agent
 - **WHEN** an agent zone's turn is running and the user presses ctrl-shift-x
 - **THEN** a dialog asks whether to close the working agent, with Cancel focused, and the turn goes on
+
+#### Scenario: Close while a prompt uploads
+- **WHEN** a prompt's image is uploading and the user presses ctrl-shift-x
+- **THEN** the same dialog asks, and the upload goes on
 
 #### Scenario: Confirmed from the keyboard
 - **WHEN** the dialog is open and the user presses tab and then enter
@@ -1556,7 +1560,7 @@ An agent zone SHALL show the attachments waiting to go with the next prompt as a
 - **THEN** the text and the attachment both stay, with the reason beside the input
 
 ### Requirement: Removing attachments
-With the cursor at the very start of the prompt input's text and nothing selected, backspace SHALL remove the last attachment. The `agent_clear_attachments` action SHALL remove them all, and a pointer press on an item's remove mark SHALL remove that item. The command palette SHALL list Clear Attachments only while the active agent zone has attachments.
+With the cursor at the very start of the prompt input's text and nothing selected, backspace SHALL remove the last attachment. The `agent_clear_attachments` action SHALL remove them all, and a pointer press on an item's remove mark SHALL remove that item. None SHALL remove an attachment while it is being sent. The command palette SHALL list Clear Attachments only while the active agent zone has attachments.
 
 #### Scenario: Backspace at the start
 - **WHEN** the prompt input holds two attachments and the text `hi` with the cursor before the `h`, and the user presses backspace
@@ -1569,6 +1573,10 @@ With the cursor at the very start of the prompt input's text and nothing selecte
 #### Scenario: Clear
 - **WHEN** the user runs Clear Attachments with two attachments
 - **THEN** the prompt input has none, and its text is unchanged
+
+#### Scenario: Clear while one is sent
+- **WHEN** a prompt's image is being sent, the user attached `late.rs` since, and they run Clear Attachments
+- **THEN** `late.rs` goes, and the image stays
 
 ### Requirement: Attachment limits are said when attaching
 Adding a ninth attachment SHALL be refused: the window's notice line SHALL say a prompt takes at most 8, and the attachments already there SHALL stay. A text or an image longer than 5 MiB, and an image that would bring a prompt's images over 8 MiB, SHALL be refused outright, never shortened or shrunk: the notice line SHALL say how long it is and what the limit is, and nothing SHALL be attached.
@@ -1785,7 +1793,7 @@ Opening a text attachment longer than 256 KiB SHALL fetch and show its first 256
 - **THEN** its sheet shows the first 256 KiB, with a line saying the attachment is 3 MiB
 
 ### Requirement: Sending attachments shows progress and can be stopped
-While a prompt's attachments are being sent to the server, the prompt input SHALL show that it is sending and how much has been sent, and SHALL accept no second send. Escape, or the prompt input's stop button, SHALL stop the send: nothing reaches the agent, the server keeps nothing of it, and the text and the attachments stay in the prompt input.
+While a prompt's attachments are being sent to the server, the prompt input SHALL show that it is sending and how much has been sent, and SHALL start no second send before the prompt is accepted. Escape, or the prompt input's stop button, SHALL stop the send: nothing reaches the agent, the server keeps nothing of it, and the text and the attachments stay in the prompt input.
 
 #### Scenario: Progress
 - **WHEN** the user sends a prompt with a 5 MiB image over a slow connection
@@ -2355,7 +2363,7 @@ A prompt that is a zone command alone on its line, after any whitespace, SHALL b
 - **THEN** the agent receives the prompt `/exit` once it is ready, and the zone stays open
 
 ### Requirement: Closing an agent zone with /exit
-`/exit` SHALL close its agent zone as Close Zone does: at once when the agent is neither working nor waiting for permission, else after the close confirmation, and closing SHALL end the agent session in the terminal server. It SHALL be carried out whenever the prompt input takes text, during a turn too. Closing the tab's last zone SHALL close the tab, and the window's last tab SHALL close the window.
+`/exit` SHALL close its agent zone as Close Zone does: at once, or after the close confirmation where Close Zone asks (see "Closing an agent mid-turn asks first"), and closing SHALL end the agent session in the terminal server. It SHALL be carried out whenever the prompt input takes text, during a turn too. Closing the tab's last zone SHALL close the tab, and the window's last tab SHALL close the window.
 
 #### Scenario: An idle agent
 - **WHEN** an agent zone's turn has ended and the user sends `/exit`
@@ -3015,7 +3023,7 @@ When the dock's line changes height, a conversation following its end SHALL stay
 - **THEN** the notice line says the earlier conversation is under Agent Conversations…
 
 ### Requirement: /clear asks first while the agent works
-While the agent is working or waiting for permission, `/clear` SHALL ask for confirmation, naming the working agent, with Cancel focused, before anything is sent. Confirming SHALL stop the turn and then clear; cancelling SHALL leave the turn going and focus in the empty prompt input.
+While the agent is working or waiting for permission, or a prompt waits for the server's answer, its uploads included, `/clear` SHALL ask for confirmation, naming the agent, with Cancel focused, before anything is sent. Confirming SHALL stop the turn, or the uploads of a prompt the server doesn't have yet, whose attachments stay in the input, and then clear; cancelling SHALL leave the turn or the prompt going and focus in the empty prompt input.
 
 #### Scenario: A working agent
 - **WHEN** an agent zone's turn is running and the user sends `/clear`
@@ -3028,6 +3036,10 @@ While the agent is working or waiting for permission, `/clear` SHALL ask for con
 #### Scenario: Confirmed
 - **WHEN** that confirmation is open and the user presses tab and then enter
 - **THEN** the turn ends cancelled, and the zone then shows the new conversation
+
+#### Scenario: Confirmed during uploads
+- **WHEN** the user replaces the text of a prompt whose image is uploading with `/clear`, and confirms
+- **THEN** the upload stops, the image stays in the input's row, and that prompt never reaches the new conversation
 
 ### Requirement: /clear clears the tab's manual title
 When the new conversation is ready after `/clear`, the manual title of the zone's tab SHALL be cleared when the zone is the tab's active zone, so the tab reads the new conversation's title.
@@ -6000,3 +6012,86 @@ The zone's dump SHALL print each subagent entry it holds as one entry line namin
 #### Scenario: A message naming its call
 - **WHEN** the main conversation holds a message entry for subagent 1 with the name `lister`, no task and call entry 5, and the dump is taken
 - **THEN** the dump's entries hold a line `subagent-message thread=1 name="lister" call=5`
+
+### Requirement: Enter while a prompt waits for its answer
+Enter while an earlier prompt waits for the server's answer, its uploads included, SHALL be remembered: the text stays in the input as on its way, with no reason shown. Once the earlier prompt is accepted, the text and attachments the input held besides it at that enter SHALL be sent, or kept with the reason, as an enter then would. Anything added later SHALL stay for the next prompt. Another enter SHALL only say, once the earlier uploads are done, that a prompt is already queued.
+
+#### Scenario: Queued behind the turn
+- **WHEN** the user sends `one`, its turn starts, and they type `two` and press enter before the server accepts `one`
+- **THEN** `two` stays in the input with no reason shown, and once `one` is accepted the input is empty and `two` is shown as queued
+
+#### Scenario: Enter twice
+- **WHEN** the user types `one` and presses enter twice before the server accepts it
+- **THEN** the agent receives `one` once, and nothing is queued
+
+#### Scenario: Typed after the enter
+- **WHEN** `one` waits for its answer, and the user types `two`, presses enter, types ` three`, and presses enter again
+- **THEN** the reason says a prompt is already queued, once `one` is accepted `two` is sent, and once `two` is accepted the input holds ` three`, which isn't sent
+
+#### Scenario: Attached after the enter
+- **WHEN** `one` waits for its answer, and the user attaches `a.rs`, types `two`, presses enter, and attaches `b.rs`
+- **THEN** `two` goes with `a.rs` alone, and `b.rs` stays in the input's row
+
+#### Scenario: The slot is taken
+- **WHEN** a turn runs, `one` is sent to the queue, and the user types `two` and presses enter before `one` is accepted
+- **THEN** once `one` is queued, `two` stays in the input, and the reason says a prompt is already queued
+
+#### Scenario: Two prompts with uploads
+- **WHEN** the image of `one` is uploading, and the user attaches a second image, types `two`, and presses enter
+- **THEN** the second image is uploaded only after `one` is accepted, and each prompt goes with its own image
+
+### Requirement: A command while a prompt waits for its answer
+A Brindle command that is all the prompt input holds SHALL be carried out at once while an earlier prompt waits for its answer, whichever way enter is pressed. One entered behind the earlier prompt's text SHALL be remembered as any text is, and SHALL be carried out as a command once the earlier prompt is accepted, taking only its own text out of the input.
+
+#### Scenario: Alone in the input
+- **WHEN** the first prompt of `brindle agent Agent -p hi` waits for its answer, and the user types `/exit` and presses enter, with the command list open or closed
+- **THEN** the close confirmation opens without waiting for the answer
+
+#### Scenario: Behind the prompt's text
+- **WHEN** the user sends `one`, and types `/exit` behind it and presses enter before the server accepts `one`
+- **THEN** nothing happens until `one` is accepted, then `/exit` closes the zone, after the confirmation while the turn runs
+
+### Requirement: When a remembered enter is forgotten
+An enter remembered while an earlier prompt waits SHALL be forgotten, sending nothing and leaving the input as it is, when that prompt is refused or its send stops, when the link drops before its answer, and when the agent stops taking prompts. When the earlier prompt is held again for a login or an agent that isn't ready, the enter SHALL be forgotten too, and the reason SHALL say that a prompt is already queued.
+
+#### Scenario: Refused
+- **WHEN** the user sends `one`, types ` two`, and presses enter, and the server refuses `one`
+- **THEN** the input holds `one two` with the refusal's reason, and the agent receives neither
+
+#### Scenario: The link drops
+- **WHEN** `two` is remembered behind `one`, the link drops before the answer, and the reconnect shows that `one` was taken
+- **THEN** the input holds `two`, which isn't sent until the user presses enter
+
+#### Scenario: Held again for a login
+- **WHEN** `two` is remembered behind `one`, and the server refuses `one` because the agent asked for a login meanwhile
+- **THEN** `one` is sent once after the login, and `two` stays in the input
+
+### Requirement: Changing what a remembered enter covers
+A remembered enter SHALL hold only while what was entered is still in the prompt input. An edit inside its text (deleting, typing in it, or typing over it) SHALL take the enter back, and so SHALL removing one of its attachments or markers; what is left SHALL stay until the next enter. Text typed or pasted before or after it, an attachment added since, and a change to the earlier prompt's text or attachments SHALL NOT take it back.
+
+#### Scenario: Edited
+- **WHEN** `two` is remembered behind `one`, and the user presses backspace before `one` is accepted
+- **THEN** once `one` is accepted the input holds `tw`, which isn't sent until the user presses enter
+
+#### Scenario: Deleted
+- **WHEN** `two` is remembered behind `one`, the user corrects a letter of `one`, and then deletes `two`
+- **THEN** `two` is never sent
+
+#### Scenario: An attachment removed
+- **WHEN** `two` is remembered with `secret.rs` attached, and the user presses the remove mark of `secret.rs` before `one` is accepted, during its uploads too
+- **THEN** once `one` is accepted the input holds `two`, and the agent receives neither `two` nor `secret.rs`
+
+### Requirement: Escape with a remembered enter
+Escape in the prompt input, the stop button, and `agent_cancel` SHALL forget a remembered enter, its text staying in the input, and in the same press SHALL do what they do without one: stop the earlier prompt's uploads, else stop the running turn. Escape with a command list or a file list open SHALL only close the list.
+
+#### Scenario: Nothing to stop
+- **WHEN** `one` waits for its answer with no turn running, `two` is remembered, and the user presses escape
+- **THEN** once `one` is accepted the input holds `two`, which isn't sent
+
+#### Scenario: During uploads
+- **WHEN** the image of `one` is uploading, `two` is remembered, and the user presses escape
+- **THEN** the agent receives neither, and both texts and the image are in the input
+
+#### Scenario: During the turn
+- **WHEN** the turn of `one` runs before `one` is accepted, `two` is remembered, and the user presses escape
+- **THEN** the turn is stopped, and `two` stays in the input, unsent

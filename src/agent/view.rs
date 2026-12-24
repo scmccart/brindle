@@ -1299,6 +1299,10 @@ impl AgentView {
                 let (text, cursor, composing) = (area.text().to_string(), area.cursor(), area.composing());
                 let tokens: Vec<u64> = area.tokens().map(|(_, token)| token.id).collect();
                 this.agent.update(cx, |agent, cx| agent.typed_marked(&text, &tokens, cursor, composing, cx));
+                if this.agent.read(cx).model().enter_behind() {
+                    let whole = this.prompt.read(cx).area().read(cx).last_handed_is_whole();
+                    this.agent.update(cx, |agent, cx| agent.entered_text(whole, cx));
+                }
             }),
             // Before any action or text input takes it: a key meant for the
             // picture that a request just closed does nothing.
@@ -2147,10 +2151,7 @@ impl AgentView {
 
     fn on_prompt(&mut self, event: &PromptInputEvent, cx: &mut Context<Self>) {
         match event {
-            PromptInputEvent::Submit(text) => {
-                let composing = self.prompt.read(cx).area().read(cx).composing();
-                self.send(text, composing, cx);
-            }
+            PromptInputEvent::Submit(_) => self.send(cx),
             PromptInputEvent::Stop => self.agent.update(cx, |agent, cx| agent.cancel(cx)),
             PromptInputEvent::RemoveQueued => self.agent.update(cx, |agent, cx| agent.unqueue(cx)),
             PromptInputEvent::ResendQueued => self.agent.update(cx, |agent, cx| agent.resend(cx)),
@@ -2825,17 +2826,26 @@ impl AgentView {
     }
 
     fn submit(&mut self, _: &AgentSubmit, _: &mut Window, cx: &mut Context<Self>) {
-        let area = self.prompt.read(cx).area().read(cx);
-        let (text, composing) = (area.text().to_string(), area.composing());
-        self.send(&text, composing, cx);
+        self.send(cx);
     }
 
-    /// Enter with the input's `text`: one that goes is taken out of the
-    /// input once the server took it, whatever was typed around it by then.
-    fn send(&mut self, text: &str, composing: bool, cx: &mut Context<Self>) {
-        let tokens = self.tokens(cx);
-        if self.agent.update(cx, |agent, cx| agent.prompt_marked(text, &tokens, composing, cx)) {
-            self.prompt.update(cx, |prompt, cx| prompt.hand_over(cx));
+    /// Enter with what the input holds: what goes is taken out of it once
+    /// the server took it, whatever was typed around it by then. Behind a
+    /// typed prompt that waits for its answer the enter is for the rest.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let composing = self.prompt.read(cx).area().read(cx).composing();
+        let behind = self.agent.read(cx).model().typed_ahead();
+        let area = self.prompt.read(cx).area().read(cx);
+        let whole = area.text().to_string();
+        let (rest, rest_tokens) = area.rest();
+        let on_its_way = if behind && rest != whole {
+            self.agent.update(cx, |agent, cx| agent.prompt_rest(&rest, &rest_tokens, composing, cx))
+        } else {
+            let tokens = self.tokens(cx);
+            self.agent.update(cx, |agent, cx| agent.prompt_marked(&whole, &tokens, composing, cx))
+        };
+        if on_its_way {
+            self.prompt.update(cx, |prompt, cx| if behind { prompt.hand_over_rest(cx) } else { prompt.hand_over(cx) });
         }
     }
 

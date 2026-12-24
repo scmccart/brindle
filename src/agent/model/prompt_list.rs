@@ -200,7 +200,7 @@ pub fn on_enter(text: &str, selection: Range<usize>) -> Option<ListEdit> {
     let before = lines[cursor_row].clone();
     renumber(&mut lines, &seeds);
     let cursor_col = follow(&before, cursor_col, &lines[cursor_row]);
-    Some(replacement(text, &lines.join("\n"), offset_of(&lines, cursor_row, cursor_col)))
+    Some(replacement_at(text, &lines.join("\n"), start, offset_of(&lines, cursor_row, cursor_col)))
 }
 
 /// Tab on a list item (decision 2): each item the selection touches nests
@@ -528,7 +528,20 @@ fn offset_of(lines: &[String], row: usize, col: usize) -> usize {
 /// The one replacement that turns `old` into `new`: what lies between their
 /// common start and common end.
 fn replacement(old: &str, new: &str, cursor: usize) -> ListEdit {
-    let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    replacement_from(old, new, old.len(), cursor)
+}
+
+/// [`replacement`], starting at `at`, where the key was pressed, when that
+/// says the same as shortly: a new item above one that starts alike could
+/// as well start inside that one, whose text the edit would then touch.
+fn replacement_at(old: &str, new: &str, at: usize, cursor: usize) -> ListEdit {
+    let (near, shortest) = (replacement_from(old, new, at, cursor), replacement(old, new, cursor));
+    if near.range.len() <= shortest.range.len() { near } else { shortest }
+}
+
+/// The replacement whose start is at most `limit`, a character boundary.
+fn replacement_from(old: &str, new: &str, limit: usize, cursor: usize) -> ListEdit {
+    let mut start = old.bytes().zip(new.bytes()).take(limit).take_while(|(a, b)| a == b).count();
     while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
         start -= 1;
     }
@@ -575,6 +588,22 @@ mod tests {
     }
     fn outdent(text: &str) -> Option<String> {
         run(on_outdent, text)
+    }
+
+    /// Among edits that say the same, a new item goes in at the cursor, not
+    /// inside the next item that starts alike; a list numbered on past the
+    /// cursor is still the shortest edit.
+    #[test]
+    fn a_new_item_goes_in_at_the_cursor() {
+        let at = |text: &str| {
+            let (plain, selection) = marked(text);
+            let edit = on_enter(&plain, selection).expect("an item");
+            (edit.range, edit.text)
+        };
+        assert_eq!(at("- x|\n- one"), (3..3, "\n- ".into()));
+        assert_eq!(at("- é|\n- one"), (4..4, "\n- ".into()));
+        assert_eq!(at("- a|b\n- one"), (3..3, "\n- ".into()));
+        assert_eq!(at("1. a|\n2. b"), (8..8, "\n3. ".into()), "the next item changes");
     }
 
     #[test]

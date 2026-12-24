@@ -53,7 +53,7 @@ fn pressed<'a>(ctx: &'a Ctx, label: &'static str, profile: &str, how: &str) -> R
         .agent("Fake")
         .no_git_row()
         .first_prompt("one")
-        // Streaming only once `one` is answered: enter sends nothing before.
+        // Streaming only once `one` is answered: enter before is remembered.
         .wait_for("--- prompt status=streaming")
         .send("two")
         .key("enter")

@@ -162,8 +162,9 @@ impl ChatModel {
         }
         if let Some(slot) = slot {
             // "A prompt is already queued" is true only while one is: it
-            // goes when the queued prompt is sent or taken away.
-            if matches!(slot, Slot::Empty) && self.refusal.as_deref() == Some(super::prompt::ALREADY_QUEUED) {
+            // goes when the queued prompt is sent or taken away. Said of a
+            // remembered enter, it goes with that.
+            if matches!(slot, Slot::Empty) && !self.enter_behind() && self.refusal.as_deref() == Some(super::prompt::ALREADY_QUEUED) {
                 self.refusal = None;
             }
             self.session.set_slot(slot);

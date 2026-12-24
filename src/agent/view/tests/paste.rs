@@ -14,11 +14,11 @@ use crate::server::agent::ReplyError;
 use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
 /// `count` lines, each ending in a line break.
-fn lines_of(count: usize) -> String {
+pub(super) fn lines_of(count: usize) -> String {
     (1..=count).map(|n| format!("{n}\n")).collect()
 }
 
-fn paste(f: &mut Fixture, text: &str) {
+pub(super) fn paste(f: &mut Fixture, text: &str) {
     // A person's next press, not a held key's repeat.
     f.cx.executor().advance_clock(std::time::Duration::from_millis(500));
     f.cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
