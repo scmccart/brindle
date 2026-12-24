@@ -5276,6 +5276,27 @@ fn a_key_meant_for_the_picture_does_nothing_once_a_request_closed_it() {
     assert_eq!(f.calls(0), [Call::Cancel], "half a second on, a key is meant for what is there");
 }
 
+/// A picture opened with a request's button focused, while it waits: the
+/// person's Escape gives the button focus back, and a request that closes the
+/// view gives it to the prompt, so no later key answers what they didn't
+/// come back to.
+#[test]
+fn a_request_that_closes_the_picture_gives_no_button_focus() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![kept_picture("/p/a.png", 1, 640, 480)])), added(3, allow_request("Run a command"))]);
+    f.w.keys("tab");
+    let button = f.w.focus();
+    assert!(button.contains("permission:3"), "{button}");
+    f.w.press("1/sent:2.0");
+    assert!(f.w.focus().contains("image-view"), "{}", f.w.dump());
+    f.w.keys("escape");
+    assert_eq!(f.w.focus(), button);
+    f.w.press("1/sent:2.0");
+    f.feed(0, &[added(4, allow_request("Run another"))]);
+    assert_eq!(f.w.focus(), "agent stop=prompt", "{}", f.w.dump());
+}
+
 /// A view that the person closed holds no key back: a second Escape is the
 /// conversation's.
 #[test]
