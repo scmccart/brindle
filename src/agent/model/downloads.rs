@@ -490,7 +490,7 @@ mod tests {
     fn no_name_written_is_one_that_explorer_reads_by_showing_it() {
         let endings = SHELL_EXTENSIONS
             .iter()
-            .flat_map(|extension| [extension.to_string(), extension.to_uppercase(), format!("{}{}", &extension[..2].to_uppercase(), &extension[2..])])
+            .flat_map(|extension| [extension.to_string(), extension.to_uppercase(), format!("{}{}", extension[..2].to_uppercase(), &extension[2..])])
             .chain(["searchConnector-ms", "Library-MS"].map(|extension| format!(".{extension}")))
             .chain(["desktop.ini", "Desktop.INI", "DESKTOP.ini"].map(String::from))
             .collect::<Vec<_>>();

@@ -35,16 +35,16 @@ This change starts once `agents-mcp-server` is merged and archived. Nothing here
 
 ## 5. The components and the view
 
-- [ ] 5.1 Build the thumbnail tile in `ui/` on shadcn's Attachment (approved gap), with loading, shown, and failed states and its semantics (`design R9`); verify with component tests, its gallery page, and `ui/README.md`
-- [ ] 5.2 Build the image view in `ui/` on shadcn's Dialog and Carousel buttons (approved gap), with its keys, disabled ends, focus return, and semantics; verify with component tests and its gallery page in both themes
-- [ ] 5.3 Draw thumbnails in the sent entry and wire the view; verify with view tests in a GPUI test window for opening, the arrow keys, `<`, `>`, Escape during a turn, a press outside, a press from another zone, and a narrow zone
-- [ ] 5.4 Make a sent file's row on shadcn's Attachment a link for remotes too, with its progress, its failure, and a tooltip naming the path shown; verify with view tests, using a recording `BRINDLE_FOLDER_OPENER` program from `Settings`, for an unchanged original, a changed one, a remote's file, a failed read, a retry, and a closed zone leaving no finished file
-- [ ] 5.5 Add Show in Folder to the image view on shadcn's Button; verify with view tests that it takes the same path as a link, and still works when the copy is gone and the original isn't
-- [ ] 5.6 Add pictures, showing states, and the image view to the zone's dump, and the view's buttons to the pointer steps' names, and update `docs/reference/debug-hooks.md`; verify with the dump's unit tests
+- [x] 5.1 Build the thumbnail tile in `ui/` on shadcn's Attachment (approved gap), with loading, shown, and failed states and its semantics (`design R9`); verify with component tests, its gallery page, and `ui/README.md`
+- [x] 5.2 Build the image view in `ui/` on shadcn's Dialog and Carousel buttons (approved gap), with its keys, disabled ends, focus return, and semantics; verify with component tests and its gallery page in both themes
+- [x] 5.3 Draw thumbnails in the sent entry and wire the view; verify with view tests in a GPUI test window for opening, the arrow keys, `<`, `>`, Escape during a turn, a press outside, a press from another zone, and a narrow zone
+- [x] 5.4 Make a sent file's row on shadcn's Attachment a link for remotes too, with its progress, its failure, and a tooltip naming the path shown; verify with view tests, using a recording `BRINDLE_FOLDER_OPENER` program from `Settings`, for an unchanged original, a changed one, a remote's file, a failed read, a retry, and a closed zone leaving no finished file
+- [x] 5.5 Add Show in Folder to the image view on shadcn's Button; verify with view tests that it takes the same path as a link, and still works when the copy is gone and the original isn't
+- [x] 5.6 Add pictures, showing states, and the image view to the zone's dump, and the view's buttons to the pointer steps' names, and update `docs/reference/debug-hooks.md`; verify with the dump's unit tests
 
 ## 6. End to end and docs
 
-- [ ] 6.1 Add the e2e case `agent-sent-files`: the fake agent sends two images and a file, the view opens on a click, moves, and closes with Escape; verify it passes under `scripts/with-xvfb`
-- [ ] 6.2 Extend the remote e2e case: an image sent on a remote shows, and a file is downloaded whose bytes and name are checked at the recorded path; verify it passes in CI's remote job
-- [ ] 6.3 Document pictures, limits, where copies and downloads are kept and for how long, `~/.brindle/sessions` and `BRINDLE_SESSIONS_DIR`, snap programs and that hidden directory, and the two security risks of design.md in the README, and `src/downloads.rs` in `docs/code-map.md`; verify the keep-days key it names exists
-- [ ] 6.4 Add manual checks that Windows warns on opening a remote's download, and that a picture sent by a real Claude and a real Codex shows; verify they are in `docs/manual-checks/README.md`
+- [x] 6.1 Add the e2e case `agent-sent-files`: the fake agent sends two images and a file, the view opens on a click, moves, and closes with Escape; verify it passes under `scripts/with-xvfb`
+- [x] 6.2 Extend the remote e2e case: an image sent on a remote shows, and a file is downloaded whose bytes and name are checked at the recorded path; verify it passes in CI's remote job
+- [x] 6.3 Document pictures, limits, where copies and downloads are kept and for how long, `~/.brindle/sessions` and `BRINDLE_SESSIONS_DIR`, snap programs and that hidden directory, and the two security risks of design.md in the README, and `src/downloads.rs` in `docs/code-map.md`; verify the keep-days key it names exists
+- [x] 6.4 Add manual checks that Windows warns on opening a remote's download, and that a picture sent by a real Claude and a real Codex shows; verify they are in `docs/manual-checks/README.md`

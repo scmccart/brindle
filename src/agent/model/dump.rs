@@ -177,9 +177,9 @@ pub(super) fn image_view_line(model: &ChatModel) -> String {
         super::pictures::ImageState::Shown => "shown",
         super::pictures::ImageState::Failed(_) => "failed",
     };
-    let name = model.shown_held(entry).and_then(|held| match held {
-        Entry::Sent { files: SentFiles::Looked { files }, .. } => files.get(index).map(|file| file.name.clone()),
-        _ => None,
+    let name = model.shown_held(entry).and_then(|held| {
+        let Entry::Sent { files: SentFiles::Looked { files }, .. } = held else { return None };
+        files.get(index).map(|file| file.name.clone())
     });
     format!("--- image-view entry={entry} index={index} at={} of={} state={state} name={:?}\n", image.at, image.of, name.unwrap_or_default())
 }

@@ -437,7 +437,7 @@ mod tests {
         }
     }
 
-    fn view<'a>(app: &'a mut TestAppContext, state: ImageViewState, ends: (bool, bool)) -> (&'a mut VisualTestContext, Asked) {
+    fn view(app: &mut TestAppContext, state: ImageViewState, ends: (bool, bool)) -> (&mut VisualTestContext, Asked) {
         let asked = Asked::default();
         let shared = asked.clone();
         let (host, cx) = app.add_window_view(move |_, cx| Host {

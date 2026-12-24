@@ -497,6 +497,27 @@ mod tests {
         }
     }
 
+    /// The spec's "Pressed again" after a failure: the reason shows on the
+    /// row, and a new press starts the read over from its first byte.
+    #[test]
+    fn a_press_after_a_failed_download_tries_again() {
+        let mut cx = app();
+        let dir = TempDir::new("sent-retry");
+        let gone = dir.join("gone.txt");
+        let mut zone = zone_with(&dir, vec![kept(&gone, 1, None)], &mut cx);
+        press(&zone, &gone, 0, &mut cx);
+        assert_eq!(zone.take_calls(), [Call::ReadSent(1, 0)]);
+        answer(&mut zone, 0, 4, b"se", &cx);
+        assert_eq!(zone.take_calls(), [Call::ReadSent(1, 2)]);
+        let request = zone.last_request();
+        zone.sink.reply(request, Err(ReplyError::Unanswered("the connection was lost".into())));
+        settle(&cx);
+        assert_eq!(under(&zone, 0, &cx).as_deref(), Some("the connection was lost"));
+        assert_eq!(names(&send_folder(&dir)), [""; 0], "nothing is left of the first try");
+        press(&zone, &gone, 0, &mut cx);
+        assert_eq!(zone.take_calls(), [Call::ReadSent(1, 0)], "from the first byte");
+    }
+
     /// With no home directory, or one that can't be used, the row says so and
     /// nothing is fetched.
     #[test]
