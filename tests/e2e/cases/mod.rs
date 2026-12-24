@@ -212,6 +212,7 @@ fn unix() -> Vec<Case> {
         display("agent-send-files", agent_send_files::local).needs_fake_agent(),
         display("agent-send-pictures", agent_send_files::pictures).needs_fake_agent(),
         display("agent-subagent-open", agent_background::subagent_open).needs_fake_agent(),
+        display("agent-subagent-spawn-line", agent_background::subagent_spawn_line).needs_fake_agent(),
         display("agent-subagent-attention", agent_background::subagent_attention).needs_fake_agent(),
         display("agent-subagent-ask-main", agent_background::subagent_ask_main).needs_fake_agent(),
         display("agent-background-task-stop", agent_background::background_task_stop).needs_fake_agent(),

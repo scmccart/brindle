@@ -246,6 +246,8 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
             BlockBody::Tool { title, .. } | BlockBody::Permission { title, .. } | BlockBody::Steps { title, .. } => {
                 title.to_string()
             }
+            BlockBody::Subagent { name, .. } => name.to_string(),
+            BlockBody::SubagentMessage { name, .. } => crate::agent::tool::messaged_title(name).to_string(),
         })
         .collect()
 }
@@ -470,7 +472,7 @@ pub(super) fn in_step(model: &ChatModel) {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => {}
         }
     }

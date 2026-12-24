@@ -120,7 +120,7 @@ impl Step<'_> {
             *end = ReplayEnd::Seen;
             // The replay's subagents are done with
             // (`agents-air-background-work`, decision 14).
-            self.s.children.muted.clear();
+            self.s.children.replay_over();
         }
     }
 

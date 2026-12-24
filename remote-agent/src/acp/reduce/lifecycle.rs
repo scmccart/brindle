@@ -1149,7 +1149,7 @@ impl Step<'_> {
         };
         // A load's replay is over once it is answered: its muted
         // subagents' ids name nothing any more (`agents-air-background-work`).
-        self.s.children.muted.clear();
+        self.s.children.replay_over();
         if other_conversation {
             self.drop_plans();
             // So are its subagents (`agents-air-background-work`).

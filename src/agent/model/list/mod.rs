@@ -62,6 +62,13 @@ pub(super) struct ChatList {
     /// The newest grouped run is live: its summary stands for the working
     /// row (decision 3).
     steps_live: bool,
+    /// Some drawn group's summary spins, held live by the turn or by a
+    /// running subagent.
+    steps_moving: bool,
+    /// The tool calls drawn as a Messaged line now, so a call that becomes
+    /// or stops being one is spliced for its item's new height
+    /// (`agents-subagent-spawn-line` review N2 and N5).
+    messaged_drawn: BTreeSet<EntryId>,
     /// The commentary messages drawn as steps (OpenSpec change
     /// `agents-air-codex`, decision 4), as their blocks are now.
     commentary_steps: BTreeSet<EntryId>,
@@ -152,11 +159,20 @@ impl<'a> Context<'a> {
     /// Whether tool entry `id` of this list started a subagent that still
     /// runs: it keeps its step group live (decision 6).
     pub fn child_runs(&self, id: EntryId) -> bool {
-        self.children.iter().any(|child| child.parent == self.thread && child.call == Some(id) && child.state.is_live())
+        self.reports() && self.children.iter().any(|child| child.parent == self.thread && child.call == Some(id) && child.state.is_live())
     }
 }
 
 impl Context<'_> {
+    /// Whether the session can still report on a subagent: its agent's
+    /// phase is live and it is open. Once it is lost, broken, or ended, no
+    /// event will end a record that still reads running, so nothing holds a
+    /// group live or works for it; a respawn that finds it running brings
+    /// it back (`agents-subagent-spawn-line` review S5).
+    pub fn reports(&self) -> bool {
+        self.session.reports()
+    }
+
     /// Whether `entry` is a notice the zone doesn't draw.
     pub fn hides(&self, entry: &Entry) -> bool {
         notice_hidden(entry, self.transcript, self.details)
@@ -174,7 +190,7 @@ impl Context<'_> {
             None => working_row(self.session, self.profile, asks + self.asked.len(), self.tasks),
             Some(thread) => {
                 let child = self.children.iter().find(|child| child.thread == thread)?;
-                (child.state == ChildState::Running && asks == 0).then_some(WorkingRow::Working)
+                (self.reports() && child.state == ChildState::Running && asks == 0).then_some(WorkingRow::Working)
             }
         }
     }
@@ -256,7 +272,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         }
     }

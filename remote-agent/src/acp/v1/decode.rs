@@ -105,7 +105,7 @@ use brindle_transcript::Continuation;
 use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
 use brindle_transcript::{Choice, FieldKind, TextFormat};
 use crate::acp::forms::PlanChange;
-use crate::acp::forms::{BackgroundKind, ProgressForm, SpawnForm, Steered, StopAnswer, TaskForm};
+use crate::acp::forms::{BackgroundKind, ProgressForm, Said, SpawnForm, Steered, StopAnswer, TaskForm};
 use brindle_transcript::{ChildEnd, TaskKind, TaskState};
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
 use crate::acp::forms::{CommandForm, InputCommand, RequestedCall};
@@ -1960,6 +1960,10 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
     }
     let input = taken.remove("rawInput");
     detail.plan_file = input.as_ref().and_then(air::plan_file);
+    // `agents-subagent-spawn-line`, decision 6a: an update doesn't say which
+    // tool it is of, so every input is read, and the reducer takes a held
+    // call's alone.
+    detail.message = input.as_ref().map_or(Said::Nothing, air::message);
     detail.command = input.as_ref().map_or(InputCommand::Absent, command);
     detail.directory = input.as_ref().map_or(Patch::Keep, directory);
     detail.steps = update_steps(taken.remove("name").as_ref(), input.as_ref());
@@ -1973,6 +1977,7 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
         // `agents-air-background-work`, decisions 4 and 7.
         detail.backgrounded = air::backgrounded(meta).read().unwrap_or(false);
         detail.parent = air::parent_tool_use(meta);
+        detail.sends_message = air::sends_message(meta);
     }
     detail
 }
@@ -6378,6 +6383,8 @@ pub(crate) mod tests {
                 hint: None,
                 backgrounded: false,
                 parent: None,
+                sends_message: false,
+                message: Said::Unreadable,
                 plan_file: None,
                 steps: None,
                 // Its raw input is no send of Brindle's tool in any

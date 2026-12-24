@@ -7,7 +7,7 @@ use crate::actions::{AgentBackToMain, AgentClearGoal, AgentNextSubagent, AgentPa
 use crate::agent::model::Shown;
 use crate::agent::test_support::agent;
 use crate::agent::transcript::{
-    BackgroundTask, Child, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId, ToolKind,
+    BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId, ToolKind,
     ToolStatus,
 };
 
@@ -162,11 +162,248 @@ fn a_subagents_line_follows_the_subagent() {
         })
     };
     let ToolLine::Subagent(running) = line(&mut f) else { panic!("not a subagent's line") };
-    assert_eq!((running.thread, running.status, running.description), (ThreadId(1), TraceStatus::Running, None));
+    assert_eq!(
+        (running.thread, running.status, running.description.as_deref()),
+        (ThreadId(1), TraceStatus::Running, Some("running"))
+    );
     f.hit_starting("tool:2");
     f.feed(&[child(1, Some(2), ChildState::Blocked)]);
     let ToolLine::Subagent(waits) = line(&mut f) else { panic!("not a subagent's line") };
     assert_eq!(waits.description.as_deref(), Some("waiting for approval"));
+}
+
+/// A subagent's record naming `name`, sent `task`, started by no call.
+fn lister(thread: u32, task: &str, state: ChildState) -> Event {
+    Event::Child {
+        child: Child { thread: ThreadId(thread), parent: None, name: "lister".into(), task: task.into(), call: None, state },
+    }
+}
+
+fn messaged(thread: u32, task: Option<&str>, call: Option<u64>) -> Entry {
+    Entry::SubagentMessage { thread: ThreadId(thread), name: "helper".into(), task: task.map(Into::into), call: call.map(EntryId) }
+}
+
+/// `agents-subagent-spawn-line` 4.1 (decisions 5 and 7): an unlinked
+/// subagent's start is a line with its task, and a press on the line, or on
+/// its task, shows the subagent's conversation with focus on it, also once
+/// the subagent ended.
+#[test]
+fn a_subagents_start_line_shows_its_task_and_opens_its_conversation() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        lister(1, "List files in directory", ChildState::Running),
+        added(2, Entry::Subagent { thread: ThreadId(1) }),
+    ]);
+    f.calls();
+    assert!(f.hit_names().iter().any(|name| name == "subagent:2"), "{:?}", f.hit_names());
+    assert!(f.cx.debug_bounds("agent-subagent-task").is_some(), "the task is the line's second line");
+    // One button, the task its description (no second control).
+    f.outline();
+    let tree = crate::test_support::a11y::A11yTree::read(f.cx);
+    let line = tree.find(brindle_ui::a11y::Role::Button, "lister");
+    // The state's word first (review N12, decision 5), then the task.
+    assert_eq!(line.description.as_deref(), Some("running. List files in directory"));
+    assert!(tree.try_find(brindle_ui::a11y::Role::Button, "List files in directory").is_none(), "no second button");
+    f.press("subagent:2");
+    f.cx.run_until_parked();
+    assert_eq!(f.calls(), [Call::Watch(Some(1))]);
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+    let conversation = f.conversation_handle();
+    assert_eq!(f.focused(), Some(conversation), "focus on the conversation");
+
+    // Back, and a press on the task's own text opens it as the line does.
+    f.cx.dispatch_action(AgentBackToMain);
+    f.settle();
+    f.calls();
+    // Its text starts at the row's left; the row itself runs on past it.
+    let row = f.cx.debug_bounds("agent-subagent-task").expect("the task is drawn");
+    let task = gpui::point(row.origin.x + gpui::px(12.), row.center().y);
+    f.cx.simulate_mouse_move(task, None, Modifiers::none());
+    f.cx.simulate_mouse_down(task, gpui::MouseButton::Left, Modifiers::none());
+    f.cx.simulate_mouse_up(task, gpui::MouseButton::Left, Modifiers::none());
+    f.settle();
+    f.cx.run_until_parked();
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)), "a press on the task's text shows the subagent");
+    // Back, and the subagent ended: the line still opens it.
+    f.cx.dispatch_action(AgentBackToMain);
+    f.settle();
+    f.calls();
+    f.feed(&[lister(1, "List files in directory", ChildState::Ended { end: ChildEnd::Completed })]);
+    f.press("subagent:2");
+    f.cx.run_until_parked();
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+}
+
+/// Review S2 (`agents-subagent-spawn-line`, "Motion only while an agent
+/// works"): a group a running subagent holds live keeps the clock after the
+/// turn ended, a subagent that waits for approval too (its group's spinner
+/// is drawn), and it stops when the subagent ends; in a shown subagent's
+/// conversation the main list's group wants none.
+#[test]
+fn a_running_subagents_group_keeps_the_motion_clock_after_the_turn() {
+    let mut f = Fixture::new();
+    let running = |f: &mut Fixture| f.cx.update(|_, cx| Motion::running(cx));
+    f.feed(&[ready(), added(1, user("go")), working()]);
+    f.feed(&[lister(1, "List files", ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+    f.feed(&[added(3, agent("Started it.")), Event::Turn { state: TurnState::Ended { stop: crate::agent::transcript::StopReason::EndTurn } }]);
+    assert!(running(&mut f), "the subagent runs: the group's spinner and the line's shimmer move");
+    f.feed(&[lister(1, "List files", ChildState::Blocked)]);
+    assert!(running(&mut f), "waiting for approval: the group still spins");
+    f.feed(&[lister(1, "List files", ChildState::Ended { end: ChildEnd::Completed })]);
+    assert!(!running(&mut f), "ended: nothing moves");
+}
+
+/// Review S5: a subagent holds its group live, and the clock running, only
+/// while the session can still report on it. Lost, broken, or exited, the
+/// group reads as ended and nothing moves; the shown subagent's own
+/// conversation stops working the same way.
+#[test]
+fn a_subagents_group_is_over_and_the_clock_stops_once_the_session_is_gone() {
+    type End = fn(&mut Fixture);
+    let ends: [(&str, End); 3] = [
+        ("lost", |f| f.zone.sink.lost("gone")),
+        ("broken", |f| f.zone.sink.broken("why")),
+        ("exited", |f| f.zone.sink.exited(Some(3))),
+    ];
+    for (name, end) in ends {
+        let mut f = Fixture::new();
+        let running = |f: &mut Fixture| f.cx.update(|_, cx| Motion::running(cx));
+        f.feed(&[ready(), added(1, user("go")), working()]);
+        f.feed(&[lister(1, "List files", ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+        f.feed(&[added(3, agent("Started it.")), Event::Turn { state: TurnState::Ended { stop: crate::agent::transcript::StopReason::EndTurn } }]);
+        assert!(running(&mut f), "{name}: the subagent runs");
+        end(&mut f);
+        f.settle();
+        let titles = f.view.read_with(f.cx, |view, cx| {
+            view.agent.read(cx).model().step_groups().map(|(_, _, title)| title.to_string()).collect::<Vec<_>>()
+        });
+        assert!(titles.is_empty(), "{name}: a finished run of one is bare, so no group is live: {titles:?}");
+        assert!(!running(&mut f), "{name}: nothing moves");
+    }
+}
+
+/// Review S5: a respawned session that finds the subagent still running
+/// holds its group live again, and the clock runs.
+#[test]
+fn a_subagents_group_goes_live_again_when_the_session_comes_back() {
+    let mut f = Fixture::new();
+    let running = |f: &mut Fixture| f.cx.update(|_, cx| Motion::running(cx));
+    let titles = |f: &mut Fixture| {
+        f.view.read_with(f.cx, |view, cx| {
+            view.agent.read(cx).model().step_groups().map(|(_, _, title)| title.to_string()).collect::<Vec<_>>()
+        })
+    };
+    f.feed(&[ready(), added(1, user("go")), working()]);
+    f.feed(&[lister(1, "List files", ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+    f.feed(&[added(3, agent("Started it.")), Event::Turn { state: TurnState::Ended { stop: crate::agent::transcript::StopReason::EndTurn } }]);
+    f.zone.sink.lost("gone");
+    f.settle();
+    assert!(!running(&mut f), "nothing moves while lost");
+    f.zone.agent.update(f.cx, |agent, cx| {
+        let absorbed = agent.model.respawning();
+        agent.apply_absorbed(absorbed, cx);
+    });
+    f.feed(&[ready(), lister(1, "List files", ChildState::Running)]);
+    f.settle();
+    assert_eq!(titles(&mut f), ["Working…"], "the group is live again");
+    assert!(running(&mut f), "and moves");
+}
+
+/// Review S5: a shown subagent's own conversation stops working once the
+/// session is gone.
+#[test]
+fn a_shown_subagents_working_row_ends_when_the_session_is_lost() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), lister(1, "List files", ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+    f.zone.agent.update(f.cx, |agent, cx| agent.show(Shown::Child(ThreadId(1)), cx));
+    f.settle();
+    let working = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().working_row_of(Which::Subagent));
+    assert!(working(&mut f).is_some(), "the subagent works");
+    f.zone.sink.lost("gone");
+    f.settle();
+    assert!(working(&mut f).is_none(), "no row once lost");
+}
+
+/// A subagent sent no task has no second line; one that waits says so.
+#[test]
+fn a_start_line_with_no_task_has_no_second_line_and_says_when_it_waits() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), lister(1, "", ChildState::Blocked), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+    assert!(f.hit_names().iter().any(|name| name == "subagent:2"));
+    assert!(f.cx.debug_bounds("agent-subagent-task").is_none(), "no task, no second line");
+    f.outline();
+    let tree = crate::test_support::a11y::A11yTree::read(f.cx);
+    let line = tree.find(brindle_ui::a11y::Role::Button, "lister");
+    assert_eq!(line.description.as_deref(), Some("waiting for approval"));
+}
+
+/// A subagent a call started shows the call's line alone.
+#[test]
+fn a_linked_subagent_shows_the_calls_line_and_no_start_line() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, call("call_a", "Agent: explore", ToolStatus::Completed)),
+        child(1, Some(2), ChildState::Running),
+        added(3, Entry::Subagent { thread: ThreadId(1) }),
+    ]);
+    let names = f.hit_names();
+    assert!(names.iter().any(|name| name == "tool:2"), "{names:?}");
+    assert!(!names.iter().any(|name| name.starts_with("subagent:")), "{names:?}");
+}
+
+/// A resume draws a Messaged line at its place with its own task, which a
+/// press follows to the subagent.
+#[test]
+fn a_resume_draws_a_messaged_line_that_opens_the_subagent() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        lister(1, "List files", ChildState::Ended { end: ChildEnd::Completed }),
+        added(2, messaged(1, Some("Now count them"), None)),
+        added(3, agent("Resumed it.")),
+    ]);
+    f.calls();
+    assert!(f.hit_names().iter().any(|name| name == "subagent-message:2"), "{:?}", f.hit_names());
+    assert!(f.cx.debug_bounds("agent-subagent-task").is_some());
+    f.outline();
+    let tree = crate::test_support::a11y::A11yTree::read(f.cx);
+    let line = tree.find(brindle_ui::a11y::Role::Button, "Messaged helper");
+    assert_eq!(line.description.as_deref(), Some("Now count them"));
+    f.press("subagent-message:2");
+    f.cx.run_until_parked();
+    assert_eq!(f.calls(), [Call::Watch(Some(1))]);
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+}
+
+/// A resume that names its SendMessage call draws the line in the call's
+/// row, with no tool line, and a press on the row shows the subagent.
+#[test]
+fn a_send_message_row_is_the_messaged_line() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        lister(1, "List files", ChildState::Ended { end: ChildEnd::Completed }),
+        added(2, call("c1", "SendMessage", ToolStatus::Completed)),
+        added(3, messaged(1, Some("Now count them"), Some(2))),
+        added(4, agent("Resumed it.")),
+    ]);
+    f.calls();
+    let names = f.hit_names();
+    assert!(names.iter().any(|name| name == "tool:2"), "the call's row keeps its name: {names:?}");
+    assert!(!names.iter().any(|name| name.starts_with("subagent-message:")), "no second line: {names:?}");
+    let outline = f.outline();
+    assert!(outline.contains("Messaged helper") && !outline.contains("SendMessage"), "{outline}");
+    f.press("tool:2");
+    f.cx.run_until_parked();
+    assert_eq!(f.calls(), [Call::Watch(Some(1))]);
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
+    assert_eq!(f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().sheet()), ZoneSheet::Closed, "no sheet opened");
 }
 
 /// 6.2 (decision 7): a backgrounded call reads `in background` while its

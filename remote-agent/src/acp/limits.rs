@@ -49,6 +49,8 @@
 //! | `PlanAppended` | a [`MAX_PLAN_ID`] id and one `chunks` piece of appended text (`agents-air-codex`) | [`PLAN_APPENDED_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
 //! | `Child` (`agents-air-background-work`, decision 4) | a [`MAX_CHILD_NAME`] name, a [`MAX_CHILD_TASK`] task, a [`MAX_OTHER_NAME`] end, three numbers | [`CHILD_EVENT`] |
+//! | `Added` of a subagent's start (`agents-subagent-spawn-line`, decision 10) | one number | F |
+//! | `Added` of a message to one | a [`MAX_CHILD_NAME`] name, a [`MAX_CHILD_TASK`] task, two numbers | [`SUBAGENT_MESSAGE_EVENT`] |
 //! | `Asked` (`agents-breadcrumb-menus`, decision 4) | a permission request as above, and its tool call cut to [`ASKED_CALL`] | `MAX_EVENT` |
 //! | `AskSettled` | two integers | F |
 //! | `Cut` (its decision 5) | an entry within its log's trim mark | [`CUT_EVENT`] |
@@ -703,6 +705,12 @@ pub const MAX_CHILD_NAME: usize = 256;
 /// The longest subagent task kept, cut at a character boundary.
 pub const MAX_CHILD_TASK: usize = 1024;
 
+/// The most calls of a turn that sent a message to a subagent held until
+/// its resume comes (OpenSpec change `agents-subagent-spawn-line`, decision
+/// 6a), oldest out first, each a [`MAX_CHILD_NAME`] name and a
+/// [`MAX_CHILD_TASK`] text. Not checkpointed.
+pub const MAX_MESSAGE_CALLS: usize = 64;
+
 /// The longest name of a subagent's end or a task's kind Brindle doesn't
 /// know (`ChildEnd::Other`, `TaskKind::Other`).
 pub const MAX_OTHER_NAME: usize = 64;
@@ -714,6 +722,13 @@ pub const CHILD_RECORD: usize = 2 * (MAX_CHILD_NAME + MAX_CHILD_TASK + MAX_OTHER
 
 /// The most a `Child` event encodes to.
 pub const CHILD_EVENT: usize = CHILD_RECORD + EVENT_FIELDS;
+
+/// The most a message to a subagent's `Added` encodes to (OpenSpec change
+/// `agents-subagent-spawn-line`, decision 10): the name and the task its
+/// resume sent, escaped, its two numbers, and the field names. A
+/// subagent's start is its number alone, within `EVENT_FIELDS`. The log's
+/// own measure holds both, so a checkpoint has no part for them.
+pub const SUBAGENT_MESSAGE_EVENT: usize = 2 * (MAX_CHILD_NAME + MAX_CHILD_TASK) + 128 + EVENT_FIELDS;
 
 /// What one subagent takes in a checkpoint beside its log: its record,
 /// its ACP session id (at most [`MAX_SESSION_ID`], escaped) and the
@@ -871,6 +886,10 @@ const _: () = assert!(
     MAX_SEND_FILES == MAX_SENT_FILES && MAX_SEND_PATH == MAX_PATH && MAX_SEND_CAPTION == MAX_SENT_CAPTION
 );
 const _: () = assert!(CHILD_EVENT <= MAX_EVENT);
+// A message to a subagent is no larger than a text entry, and no log's cut
+// ever reaches one.
+const _: () = assert!(SUBAGENT_MESSAGE_EVENT <= MAX_EVENT && SUBAGENT_MESSAGE_EVENT <= ENTRY_LIMIT);
+const _: () = assert!(SUBAGENT_MESSAGE_EVENT + ENTRY_FRAMING <= LEAST_CUT);
 const _: () = assert!(TASK_EVENT <= MAX_EVENT);
 const _: () = assert!(TASK_REMOVED_EVENT <= MAX_EVENT);
 const _: () = assert!(GOAL_EVENT <= MAX_EVENT);
@@ -1042,6 +1061,21 @@ mod tests {
         let event = Event::Child { child };
         assert_fits("child", &event);
         assert!(event.encoded_len() <= CHILD_EVENT, "{}", event.encoded_len());
+
+        // Where it was started and messaged (`agents-subagent-spawn-line`).
+        let start = Entry::Subagent { thread: ThreadId(u32::MAX) };
+        let event = Event::Added { id: EntryId(u64::MAX), entry: start };
+        assert!(event.encoded_len() <= EVENT_FIELDS, "{}", event.encoded_len());
+        let messaged = Entry::SubagentMessage {
+            thread: ThreadId(u32::MAX),
+            name: quotes(MAX_CHILD_NAME),
+            task: Some(quotes(MAX_CHILD_TASK)),
+            call: Some(EntryId(u64::MAX)),
+        };
+        assert_eq!(messaged.cut_to(LEAST_CUT), messaged, "never cut");
+        let event = Event::Added { id: EntryId(u64::MAX), entry: messaged };
+        assert_fits("subagent message", &event);
+        assert!(event.encoded_len() <= SUBAGENT_MESSAGE_EVENT, "{}", event.encoded_len());
 
         let task = BackgroundTask {
             id: quotes(MAX_TASK_ID),
@@ -2147,6 +2181,8 @@ mod tests {
                     files: vec![brindle_transcript::SentPath { name: String::new(), path: String::new() }],
                 },
             },
+            Entry::Subagent { thread: brindle_transcript::ThreadId(1) },
+            Entry::SubagentMessage { thread: brindle_transcript::ThreadId(1), name: String::new(), task: None, call: None },
         ];
         for entry in smallest {
             let mut log = Transcript::new();
@@ -2170,7 +2206,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_) | Entry::Sent { .. }
+                        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                         | Entry::Compaction { .. } => 0,
                     })
                     .sum::<usize>();
@@ -2339,6 +2375,9 @@ mod tests {
         }
         if moves == Moves::Lists && rng.below(3) == 0 {
             return list_move(rng);
+        }
+        if moves == Moves::Subagents && rng.below(6) != 0 {
+            return subagent_move(rng, asked);
         }
         if moves == Moves::Steers && rng.below(2) == 0 {
             return Move::Steer(match rng.below(4) {
@@ -2846,6 +2885,23 @@ mod tests {
         }
     }
 
+    /// How many steps [`every_subagent_event_fits_a_frame_over_adversarial_agent_output`]
+    /// takes.
+    const SUBAGENT_STEPS: usize = 300;
+
+    /// The same property with subagents started, nested, messaged and
+    /// resumed among the moves, by calls whose input comes late, reads or
+    /// doesn't, with names and texts of any size (OpenSpec change
+    /// `agents-subagent-spawn-line`, task 2.6): each message's `Added`
+    /// within [`SUBAGENT_MESSAGE_EVENT`], and what is stored read back.
+    #[test]
+    fn every_subagent_event_fits_a_frame_over_adversarial_agent_output() {
+        let kinds = adversarial_run(0x5ab_a6e7_0001, SUBAGENT_STEPS, Moves::Subagents);
+        for kind in ["child", "subagent", "subagent message", "subagent message named", "thread subagent"] {
+            assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
+        }
+    }
+
     /// Which moves beside the plain ones a run makes.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Moves {
@@ -2854,6 +2910,59 @@ mod tests {
         Forms,
         Lists,
         Steers,
+        Subagents,
+    }
+
+    /// One of four subagents started, some of them nested, resumed as a
+    /// generation, or ended, or a SendMessage call of the conversation's
+    /// opened, given its input, or settled; what they say mostly one of two
+    /// short texts, so that resumes meet their calls.
+    fn subagent_move(rng: &mut XorShift, asked: &mut u64) -> Move {
+        const NAMES: [&str; 4] = ["lister", "sorter", "inner", "lister\u{1}"];
+        let which = rng.below(4);
+        let (child, parent) = (format!("a{which}"), if which == 2 { "a0" } else { "s1" });
+        let said = |rng: &mut XorShift| match rng.below(6) {
+            0 => rng.sized(512 * 1024),
+            n => format!("t{}", n % 2),
+        };
+        let call = |rng: &mut XorShift, asked: u64| format!("m{}", asked.saturating_sub(rng.below(2) as u64));
+        let (session, sent) = match rng.below(9) {
+            0 => {
+                let name = if rng.below(4) == 0 { rng.sized(64 * 1024) } else { NAMES[which].to_owned() };
+                let (task, prompt) = (said(rng), said(rng));
+                (parent, json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": child, "name": name,
+                    "task": task, "prompt": prompt, "capabilities": {}}))
+            }
+            1..=3 => {
+                let id = format!("{child}:generation:{}", 1 + rng.below(1 << 20));
+                let (name, task) = (rng.sized(64 * 1024), said(rng));
+                (parent, json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": id, "name": name,
+                    "task": task, "capabilities": {}}))
+            }
+            4 | 5 => {
+                *asked += 1;
+                let input = match rng.below(3) {
+                    0 => json!({}),
+                    _ => json!({"to": NAMES[which], "message": said(rng)}),
+                };
+                ("s1", json!({"sessionUpdate": "tool_call", "toolCallId": format!("m{asked}"), "title": "SendMessage",
+                    "kind": "other", "status": "pending", "rawInput": input,
+                    "_meta": {"claudeCode": {"toolName": "SendMessage"}}}))
+            }
+            6 => {
+                let recipient = if rng.below(4) == 0 { rng.sized(1024) } else { NAMES[which].to_owned() };
+                let message = said(rng);
+                ("s1", json!({"sessionUpdate": "tool_call_update", "toolCallId": call(rng, *asked),
+                    "rawInput": {"to": NAMES[which], "recipient": recipient, "message": message}}))
+            }
+            7 => {
+                let status = ["completed", "failed"][rng.below(2)];
+                ("s1", json!({"sessionUpdate": "tool_call_update", "toolCallId": call(rng, *asked), "status": status}))
+            }
+            _ => ("s1", json!({"sessionUpdate": "subagent_state_update", "subagentSessionId": child, "state": "completed"})),
+        };
+        Move::Line(line(json!({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": session, "update": sent}})))
     }
 
     /// A list past the budget: commands of any size, with option ids past
@@ -2921,7 +3030,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_) | Entry::Sent { .. }
+                        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                         | Entry::Compaction { .. } => None,
                     });
                     let waiting = s.transcript().entries().find_map(|(id, entry)| match entry {
@@ -2935,7 +3044,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_) | Entry::Sent { .. }
+                        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                         | Entry::Compaction { .. } => None,
                     });
                     let command = match (waiting, s.transcript().slot()) {
@@ -2988,6 +3097,12 @@ mod tests {
                 }
             }
             all_fit(&format!("step {at}"), &out.events);
+            for (_, event) in &out.threads {
+                all_fit(&format!("step {at}"), std::slice::from_ref(event));
+                if let Event::Added { entry: Entry::Subagent { .. }, .. } = event {
+                    *kinds.entry("thread subagent").or_default() += 1;
+                }
+            }
             // A step leaves no list pending (`agents-bounds-no-silent-loss`,
             // decision 5).
             assert!(!s.transcript().has_pending_list(), "step {at}");
@@ -3007,6 +3122,18 @@ mod tests {
                     assert!(event.encoded_len() <= QUESTION_EVENT, "step {at}");
                     let measured = brindle_remote_protocol::serde_json::to_vec(entry).map_or(usize::MAX, |e| e.len());
                     assert!(measured <= FORM_LIMIT, "step {at}: {measured}");
+                }
+                if let Event::Added { entry: Entry::Subagent { .. }, .. } = event {
+                    assert!(event.encoded_len() <= EVENT_FIELDS, "step {at}");
+                    *kinds.entry("subagent").or_default() += 1;
+                }
+                if let Event::Added { entry: Entry::SubagentMessage { call, .. }, .. } = event {
+                    assert!(event.encoded_len() <= SUBAGENT_MESSAGE_EVENT, "step {at}");
+                    *kinds.entry("subagent message").or_default() += 1;
+                    if let Some(call) = call {
+                        assert!(matches!(s.transcript().entry(*call), Some(Entry::Tool { .. })), "step {at}: {call}");
+                        *kinds.entry("subagent message named").or_default() += 1;
+                    }
                 }
                 if let Event::Replied { outcome, .. } = event {
                     assert!(event.encoded_len() <= REPLIED_EVENT, "step {at}");
@@ -3061,7 +3188,13 @@ mod tests {
                 all_fit("fetch", &log.fetch(log.next_id(), PAGE_BYTES).events);
             }
             if at % 100 == 99 {
-                assert!(checkpoint::encode(&s).is_ok(), "step {at}");
+                let stored = checkpoint::encode(&s);
+                assert!(stored.is_ok(), "step {at}");
+                // What is written of subagents reads back.
+                if let (Moves::Subagents, Ok(stored)) = (moves, stored) {
+                    let read = checkpoint::decode(&stored.bytes, now).map(|read| read.children == s.children);
+                    assert_eq!(read, Ok(true), "step {at}");
+                }
             }
         }
         kinds
@@ -3174,7 +3307,7 @@ mod tests {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_) | Entry::Sent { .. }
+                    | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                     | Entry::Compaction { .. } => None,
                 });
                 let command = match (waiting, s.transcript().slot()) {

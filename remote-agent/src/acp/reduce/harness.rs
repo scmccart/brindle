@@ -360,7 +360,7 @@ impl Agent {
                 | Entry::Tool { .. }
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
-                | Entry::Failure(_) | Entry::Sent { .. }
+                | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                 | Entry::Compaction { .. } => None,
             })
             .collect()
@@ -536,6 +536,8 @@ pub(super) fn entry_kind(entry: &Entry) -> &'static str {
         Entry::Failure(_) => "failure",
         Entry::Compaction { .. } => "compaction",
         Entry::Sent { .. } => "sent",
+        Entry::Subagent { .. } => "subagent",
+        Entry::SubagentMessage { .. } => "subagent message",
     }
 }
 

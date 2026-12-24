@@ -1296,6 +1296,32 @@ mod tests {
         assert_eq!(entries, [(EntryId(1), &Entry::Relayed { text: "[Request interrupted]".into() })]);
     }
 
+    /// `agents-subagent-spawn-line` decision 2: a subagent's start and a
+    /// message to one are entries like any, which nothing grows; a trim
+    /// drops the call a message names and the message stays as it is.
+    #[test]
+    fn a_subagents_start_and_a_message_to_it_are_entries_that_never_change() {
+        let start = Entry::Subagent { thread: ThreadId(1) };
+        let messaged = Entry::SubagentMessage {
+            thread: ThreadId(1),
+            name: "lister".into(),
+            task: Some("Now count them".into()),
+            call: Some(EntryId(2)),
+        };
+        let mut transcript = fold(&[added(1, start.clone()), added(2, tool("c1")), added(3, messaged.clone())]).unwrap();
+        assert_eq!(transcript.entry(EntryId(1)), Some(&start));
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        for id in [1, 3] {
+            let grown = Event::Appended { id: EntryId(id), text: "x".into() };
+            assert_eq!(transcript.apply(&grown), Err(FoldError::NotAppendable { id: EntryId(id) }));
+        }
+        transcript.apply(&Event::Trimmed { through: EntryId(2), dropped: 2 }).unwrap();
+        assert_eq!(transcript.entries().collect::<Vec<_>>(), [(EntryId(3), &messaged)]);
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        transcript.apply(&Event::Rewound { from: EntryId(3) }).unwrap();
+        assert_eq!(transcript.entries().count(), 0);
+    }
+
     fn cite(id: u64, at: u64) -> Event {
         Event::Cited {
             id: EntryId(id),

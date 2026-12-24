@@ -1120,6 +1120,31 @@ mod tests {
             })
             .collect();
         assert_eq!(said, ["Looking around", " more"]);
+        // Where each started, and a message to one with the call that sent
+        // it, whole and in a segment (`agents-subagent-spawn-line`, 2.5).
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "m1", "title": "SendMessage",
+            "kind": "other", "status": "pending", "rawInput": {"to": "Worker c2", "message": "again"},
+            "_meta": {"claudeCode": {"toolName": "SendMessage"}}}))));
+        stored.saw(agent.feed(&on("s1", json!({"sessionUpdate": "subagent_spawned",
+            "subagentSessionId": "c2:generation:2", "name": "Worker", "task": "again"}))));
+        stored.append(&agent.s);
+        let decoded = stored.decode(agent.now);
+        assert_eq!(decoded, agent.s);
+        assert_eq!(agent.round_trip(), agent.s);
+        let marks: Vec<Entry> = entries(&decoded)
+            .into_iter()
+            .filter(|entry| matches!(entry, Entry::Subagent { .. } | Entry::SubagentMessage { .. }))
+            .collect();
+        let sent_by = decoded.process.book.tools.get("m1").copied();
+        assert!(sent_by.is_some());
+        assert_eq!(
+            marks,
+            [
+                Entry::Subagent { thread: ThreadId(1) },
+                Entry::Subagent { thread: ThreadId(2) },
+                Entry::SubagentMessage { thread: ThreadId(2), name: "Worker".into(), task: Some("again".into()), call: sent_by },
+            ]
+        );
         // A core restart adopts it with the child's log, and the adopted
         // session goes on: the child's request is answered.
         let adopted = adopt(&stored.bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
@@ -1415,6 +1440,76 @@ mod tests {
             Err(Unreadable::Entry { name: "child_permissions", .. })));
     }
 
+    /// `agents-subagent-spawn-line` task 1.3: where a subagent was started
+    /// and messaged reads back, a call a trim took included; an entry
+    /// naming a subagent never announced, a text past its bound, or a call
+    /// that isn't an earlier tool call doesn't, in the main log or a
+    /// subagent's.
+    #[test]
+    fn a_subagent_entry_this_core_wouldnt_write_doesnt_read() {
+        use crate::acp::limits::{MAX_CHILD_NAME, MAX_CHILD_TASK};
+        use brindle_transcript::{EntryId, Event, ToolKind, ToolStatus};
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        with_children(&mut stored, &mut agent);
+        let call = Entry::tool("m1".into(), "SendMessage".into(), ToolKind::Other, ToolStatus::Completed);
+        let messaged = |thread: u32, name: usize, task: usize, call: Option<u64>| Entry::SubagentMessage {
+            thread: ThreadId(thread),
+            name: "n".repeat(name),
+            task: Some("t".repeat(task)),
+            call: call.map(EntryId),
+        };
+        // `entries` after what the log holds, in the main log or c1's.
+        let read = |thread: Option<ThreadId>, entries: &[Entry]| {
+            let mut session = agent.s.clone();
+            let log = match thread {
+                None => &mut session.transcript,
+                Some(thread) => &mut session.children.log_mut(thread).expect("a log").transcript,
+            };
+            for entry in entries {
+                log.apply(&Event::Added { id: log.next_id(), entry: entry.clone() }).expect("an entry");
+            }
+            decode(&encode(&session).expect("it fits").bytes, agent.now).map(|_| ())
+        };
+        for thread in [None, Some(ThreadId(1))] {
+            let log = match thread {
+                None => &agent.s.transcript,
+                Some(thread) => &agent.s.children.log(thread).expect("a log").transcript,
+            };
+            // The call `m1`'s entry, and the message's after it.
+            let (at, own) = (log.next_id().0, EntryId(log.next_id().0 + 1));
+            let good = messaged(2, MAX_CHILD_NAME, MAX_CHILD_TASK, Some(at));
+            assert_eq!(read(thread, &[call.clone(), good]), Ok(()));
+            assert_eq!(read(thread, &[Entry::Subagent { thread: ThreadId(2) }]), Ok(()));
+            for bad in [
+                Entry::Subagent { thread: ThreadId(3) },
+                messaged(3, 1, 1, None),
+                messaged(1, MAX_CHILD_NAME + 1, 1, None),
+                messaged(1, 1, MAX_CHILD_TASK + 1, None),
+                messaged(1, 1, 1, Some(own.0)),
+                messaged(1, 1, 1, Some(own.0 + 4)),
+            ] {
+                let refused = Err(Unreadable::Entry { name: "subagents", entry: own });
+                assert_eq!(read(thread, &[call.clone(), bad.clone()]), refused, "{bad:?}");
+            }
+            // An earlier entry that is no call.
+            let said = Entry::agent("hi".to_owned());
+            let refused = Err(Unreadable::Entry { name: "subagents", entry: own });
+            assert_eq!(read(thread, &[said, messaged(1, 1, 1, Some(at))]), refused);
+        }
+        // The call trimmed away, the message kept.
+        let mut session = agent.s.clone();
+        let at = session.transcript.next_id();
+        for entry in [call, messaged(1, 1, 1, Some(at.0))] {
+            session.transcript.apply(&Event::Added { id: session.transcript.next_id(), entry }).expect("an entry");
+        }
+        session.transcript.apply(&Event::Trimmed { through: at, dropped: at.0 }).expect("a trim");
+        session.process.run = None;
+        session.process.book = reduce::ToolBook::starting_at(session.transcript.next_id());
+        let restored = decode(&encode(&session).expect("it fits").bytes, agent.now).expect("it reads");
+        assert_eq!(restored.transcript, session.transcript);
+    }
+
     /// OpenSpec change `agents-prompt-context`, task 2.5: a held prompt's
     /// attachments and the store's next id round-trip as a base and as a
     /// base with segments, the last record's store winning.
@@ -1494,7 +1589,7 @@ mod tests {
                     | Entry::Tool { .. }
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
-                    | Entry::Failure(_) | Entry::Sent { .. }
+                    | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                     | Entry::Compaction { .. } => None,
                 })
                 .collect()

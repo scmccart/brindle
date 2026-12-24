@@ -124,6 +124,8 @@ impl AgentSession {
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
+                | Entry::Subagent { .. }
+                | Entry::SubagentMessage { .. }
                 | Entry::Compaction { .. } => None,
             })
             .flatten()
@@ -157,6 +159,8 @@ impl AgentSession {
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
+                | Entry::Subagent { .. }
+                | Entry::SubagentMessage { .. }
                 | Entry::Compaction { .. } => None,
             })
         })

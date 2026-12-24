@@ -1508,6 +1508,15 @@ how full its context is, the row under the prompt input ends with it
 (`Context 7% · 29.8k/400k`), in the warning colour from 80%. Renaming an agent
 tab (Rename Tab) renames its conversation too, when the agent takes a title.
 
+An agent that works through subagents shows each as a line in the conversation,
+where it started and where it was messaged again: the subagent's name, what
+state it is in (`running` while it works, `waiting for approval` while it
+asks, and nothing once it completed), and under it the
+task it was given. A press on the line shows the subagent's own conversation,
+and so does a press on its row in the conversation menu (the conversation
+button in the line under the prompt) or Next Subagent and Previous Subagent;
+Back to Main Conversation shows the main one again.
+
 An agent that needs a login says so, with its own message: log in through the
 agent's own command line, then open a new tab. An agent that exits, or speaks
 another ACP version, leaves its conversation readable.

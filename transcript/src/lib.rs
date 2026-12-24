@@ -64,7 +64,9 @@
 //!   [`Entry::Sent`] with [`Event::SentLooked`], and
 //!   [`PermissionOutcome::AllowedByBrindle`];
 //!   `agents-prompt-paste-attachment`, its design decision 6, by the same
-//!   rule: the optional `at` on an [`Attachment`]).
+//!   rule: the optional `at` on an [`Attachment`];
+//!   `agents-subagent-spawn-line`, its design decision 11, by the same
+//!   rule: [`Entry::Subagent`] and [`Entry::SubagentMessage`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown

@@ -10,6 +10,10 @@
 //! the title, pending dims it, an error draws it in the destructive colour.
 //! There is no border and no badge.
 //!
+//! Brindle addition (G46): `Tool::also_described`, words only assistive
+//! technology reads after the description (a subagent's task, which the
+//! line shows beneath it).
+//!
 //! The call's input and output open in a sheet (the pattern's "Output in a
 //! Sheet", OpenSpec change `agents-ui-reference-gaps`, decision 5): a line
 //! the owner says opens ([`Tool::opens_sheet`]) ends in `chevron-right`, and
@@ -32,6 +36,7 @@ pub struct Tool {
     title: SharedString,
     status: TraceStatus,
     summary: Option<SharedString>,
+    also_described: Option<SharedString>,
     shimmer: Option<f32>,
     on_open: Option<OnOpen>,
     hit_target: Option<SharedString>,
@@ -39,7 +44,12 @@ pub struct Tool {
 
 impl Tool {
     pub fn new(icon: TraceIcon, title: impl Into<SharedString>, status: TraceStatus) -> Self {
-        Self { id: None, icon, title: title.into(), status, summary: None, shimmer: None, on_open: None, hit_target: None }
+        Self { id: None, icon, title: title.into(), status, summary: None,
+            also_described: None,
+            shimmer: None,
+            on_open: None,
+            hit_target: None,
+        }
     }
 
     /// The line's id, unique among the lines of one list: a line that opens
@@ -52,6 +62,13 @@ impl Tool {
     /// The muted words after the title, kept whole.
     pub fn summary(mut self, summary: impl Into<SharedString>) -> Self {
         self.summary = Some(summary.into());
+        self
+    }
+
+    /// Words assistive technology reads after the summary and nothing shows
+    /// ([`TraceLine::also_described`]).
+    pub fn also_described(mut self, words: impl Into<SharedString>) -> Self {
+        self.also_described = Some(words.into());
         self
     }
 
@@ -84,6 +101,9 @@ impl RenderOnce for Tool {
         }
         if let Some(summary) = self.summary {
             line = line.description(summary);
+        }
+        if let Some(words) = self.also_described {
+            line = line.also_described(words);
         }
         if let Some(position) = self.shimmer {
             line = line.shimmer(position);

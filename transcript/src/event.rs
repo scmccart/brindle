@@ -520,6 +520,23 @@ pub enum Entry {
         caption: Option<String>,
         files: SentFiles,
     },
+    /// Where the agent started subagent `thread` (OpenSpec change
+    /// `agents-subagent-spawn-line`, decision 2), in its parent's log. What
+    /// is shown of it is its record's ([`Child`]), so this never changes.
+    Subagent { thread: ThreadId },
+    /// Where the agent resumed subagent `thread`, in its parent's log (the
+    /// same decision): the name and the task that resume sent, which the
+    /// record doesn't keep past the next one, and the tool call of the same
+    /// log that sent it, when one is known (decision 6a). The task and the
+    /// call are left out when there is none; the call may have left the log.
+    SubagentMessage {
+        thread: ThreadId,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<EntryId>,
+    },
 }
 
 /// A failure the agent reported (OpenSpec change `agents-air-extensions`,
@@ -728,7 +745,9 @@ impl Entry {
             | Self::Notice { .. }
             | Self::Failure(_)
             | Self::Compaction { .. }
-            | Self::Sent { .. } => false,
+            | Self::Sent { .. }
+            | Self::Subagent { .. }
+            | Self::SubagentMessage { .. } => false,
         }
     }
 
@@ -745,7 +764,9 @@ impl Entry {
             | Self::Notice { .. }
             | Self::Failure(_)
             | Self::Compaction { .. }
-            | Self::Sent { .. } => None,
+            | Self::Sent { .. }
+            | Self::Subagent { .. }
+            | Self::SubagentMessage { .. } => None,
         }
     }
 
@@ -762,7 +783,9 @@ impl Entry {
             | Self::Notice { .. }
             | Self::Failure(_)
             | Self::Compaction { .. }
-            | Self::Sent { .. } => &[],
+            | Self::Sent { .. }
+            | Self::Subagent { .. }
+            | Self::SubagentMessage { .. } => &[],
         }
     }
 
@@ -797,7 +820,9 @@ impl Entry {
             | Self::Notice { .. }
             | Self::Failure(_)
             | Self::Compaction { .. }
-            | Self::Sent { .. } => None,
+            | Self::Sent { .. }
+            | Self::Subagent { .. }
+            | Self::SubagentMessage { .. } => None,
         }
     }
 
@@ -814,7 +839,9 @@ impl Entry {
             | Self::Notice { .. }
             | Self::Failure(_)
             | Self::Compaction { .. }
-            | Self::Sent { .. } => &[],
+            | Self::Sent { .. }
+            | Self::Subagent { .. }
+            | Self::SubagentMessage { .. } => &[],
         }
     }
 
@@ -848,7 +875,9 @@ impl Entry {
             | Self::Question { .. }
             | Self::Notice { .. }
             | Self::Failure(_)
-            | Self::Sent { .. } => None,
+            | Self::Sent { .. }
+            | Self::Subagent { .. }
+            | Self::SubagentMessage { .. } => None,
         }
     }
 
@@ -872,6 +901,8 @@ impl Entry {
             Self::Failure(_) => "failure",
             Self::Compaction { .. } => "compaction",
             Self::Sent { .. } => "sent",
+            Self::Subagent { .. } => "subagent",
+            Self::SubagentMessage { .. } => "subagent_message",
         }
     }
 

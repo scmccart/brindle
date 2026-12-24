@@ -379,6 +379,14 @@ pub enum AgentHit {
     Thought(u64),
     /// `tool:N`: tool call N's line, which opens the zone's sheet.
     Tool(u64),
+    /// `subagent:N`: subagent start entry N's line, which shows the
+    /// subagent's conversation (OpenSpec change
+    /// `agents-subagent-spawn-line`).
+    Subagent(u64),
+    /// `subagent-message:N`: message entry N's line, which shows the
+    /// subagent's conversation. A SendMessage call drawn as that line is
+    /// `tool:CALL`.
+    SubagentMessage(u64),
     /// `steps:N`: the summary of the step group keyed N.
     Steps(u64),
     /// `commentary:N`: commentary N's step line, which opens the zone's
@@ -434,6 +442,8 @@ impl fmt::Display for AgentHit {
             AgentHit::Fork(n) => write!(f, "fork:{}", n),
             AgentHit::Thought(n) => write!(f, "thought:{}", n),
             AgentHit::Tool(n) => write!(f, "tool:{}", n),
+            AgentHit::Subagent(n) => write!(f, "subagent:{}", n),
+            AgentHit::SubagentMessage(n) => write!(f, "subagent-message:{}", n),
             AgentHit::Steps(n) => write!(f, "steps:{}", n),
             AgentHit::Commentary(n) => write!(f, "commentary:{}", n),
             AgentHit::Sent(entry, index) => write!(f, "sent:{entry}.{index}"),
@@ -699,6 +709,8 @@ impl FromStr for HitName {
             "fork" => Ok(agent(AgentHit::Fork(entry("n")?))),
             "thought" => Ok(agent(AgentHit::Thought(entry("n")?))),
             "tool" => Ok(agent(AgentHit::Tool(entry("n")?))),
+            "subagent" => Ok(agent(AgentHit::Subagent(entry("n")?))),
+            "subagent-message" => Ok(agent(AgentHit::SubagentMessage(entry("n")?))),
             "steps" => Ok(agent(AgentHit::Steps(entry("n")?))),
             "commentary" => Ok(agent(AgentHit::Commentary(entry("n")?))),
             "sent" => {
@@ -1172,6 +1184,8 @@ mod tests {
             (agent(AgentHit::Fork(3)), "fork:3"),
             (agent(AgentHit::Thought(5)), "thought:5"),
             (agent(AgentHit::Tool(7)), "tool:7"),
+            (agent(AgentHit::Subagent(6)), "subagent:6"),
+            (agent(AgentHit::SubagentMessage(6)), "subagent-message:6"),
             (agent(AgentHit::Steps(8)), "steps:8"),
             (agent(AgentHit::Commentary(9)), "commentary:9"),
             (agent(AgentHit::Sent(4, 0)), "sent:4.0"),

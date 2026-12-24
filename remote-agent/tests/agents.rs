@@ -279,7 +279,7 @@ fn says(log: &Transcript) -> Vec<String> {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect()
@@ -368,6 +368,8 @@ fn shape(event: &Event) -> String {
             Entry::Failure(failure) => format!("failure {}", failure.title),
             Entry::Compaction { compaction, .. } => format!("compaction {compaction}"),
             Entry::Sent { files, .. } => format!("sent {}", files.len()),
+            Entry::Subagent { thread } => format!("subagent {}", thread.0),
+            Entry::SubagentMessage { thread, name, .. } => format!("subagent message {} {name}", thread.0),
         },
         Event::Appended { text, .. } => format!("appended {text}"),
         Event::Cited { citation, .. } => format!("cited {}", citation.uri),

@@ -161,6 +161,80 @@ pub fn subagent_open(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// A `send` step of the root SendMessage call `call` as Claude opens it,
+/// then of its input naming subagent `to` and the message `text` (the
+/// resume the call sends comes on its own, in `subagent_spawned`).
+fn send_message(call: &str, to: &str, text: &str) -> [String; 2] {
+    [
+        update_on(
+            "s1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "SendMessage", "kind": "other",
+                   "status": "pending", "content": [], "_meta": {"claudeCode": {"toolName": "SendMessage"}}}),
+        ),
+        update_on(
+            "s1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+                   "rawInput": {"to": to, "message": text, "summary": "s", "type": "message"}}),
+        ),
+    ]
+}
+
+/// `agent-subagent-spawn-line` (OpenSpec change of that name): a subagent
+/// no call started has a line of its own in the main conversation, and a
+/// message to it a line where it was sent, a SendMessage call's row when the
+/// call is known. Each line, pressed, shows the subagent's conversation.
+/// The fake agent announces `lister` with a task and says a line (it keeps
+/// running), has a SendMessage call and a resume of it under
+/// `c1:generation:2` with another name and task, then resumes it under
+/// `c1:generation:3` with no call; the dump holds the three entries
+/// (start 2, call 3, resume 4 naming it, resume 5 naming none), and
+/// the pointer, on each of the start line, the call's row and the second
+/// message's line, shows the subagent, Back to Main Conversation coming
+/// back each time.
+pub fn subagent_spawn_line(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("received.jsonl");
+    std::fs::remove_file(&received).ok();
+    let [call_opened, call_input] = send_message("toolu_1", "lister", "Count them");
+    let profile = declaring(&received)
+        .step("expect session/prompt")
+        .step(subagent("c1", "lister", "List files in directory"))
+        .step(said_on("c1", "Found three files."))
+        .step(call_opened)
+        .step(call_input)
+        .step(subagent("c1:generation:2", "Counter", "Count them"))
+        .step(subagent("c1:generation:3", "Again", "Count them again"))
+        .step(format!("wait-file {}", gate(ctx, "never").display()))
+        .profile(ctx, "spawn-line")?;
+    let mut run = Run::new(ctx, "spawn-line")
+        .config(&profile)
+        .agent("Fake")
+        .no_git_row()
+        .first_prompt("go")
+        .wait_for("subagent thread=1 name=\"lister\" state=running task=\"Count them again\"")
+        .wait_for("subagent-message thread=1 name=\"Counter\" task=\"Count them\" call=3")
+        .wait_for("subagent-message thread=1 name=\"Again\" task=\"Count them again\"")
+        .wait_for_dump("hit 1/subagent:2 ")
+        .wait_for_dump("hit 1/tool:3 ")
+        .wait_for_dump("hit 1/subagent-message:5 ");
+    for element in ["subagent:2", "tool:3", "subagent-message:5"] {
+        run = run
+            .click_element(element)
+            .wait_for_dump("--- shown thread=1 name=\"lister\"")
+            .action("agent_back_to_main")
+            .wait_for_dump("--- shown main");
+    }
+    let out = run.dump_when("--- shown main").dump_at(30.0).run()?;
+    waited(&out)?;
+    let entries = lines(&out, "entry ");
+    ensure!(
+        entries.iter().filter(|line| line.contains("subagent-message thread=1")).count() == 2
+            && entries.iter().any(|line| line.starts_with("2 subagent thread=1 ")),
+        "the entries: {entries:?}"
+    );
+    ensure!(lines(&out, "shown ") == ["main"], "back in the main conversation: {:?}", out.dump.agent);
+    Ok(Outcome::Pass)
+}
+
 /// An agent whose subagent `Runner` asks for permission to run a command
 /// (request `p1`, answered with `allow-once`), then says `Ran it.`; the
 /// turn is held so the subagent runs all through.

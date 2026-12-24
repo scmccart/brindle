@@ -22,7 +22,7 @@ use crate::acp::envelope::MAX_ID_LEN;
 use crate::acp::scan::{At, Field, MAX_KEY, MAX_METHOD, MAX_VERSION, Scan, ScanParts, Text};
 use crate::acp::plain::{self, Mode};
 use crate::acp::limits::{
-    MAX_CHILD_OPEN_OUTPUTS, MAX_CHILDREN, MAX_FULL_LOGS, MAX_PLAN_FILES, MAX_SESSION_ID, MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
+    MAX_CHILD_NAME, MAX_CHILD_OPEN_OUTPUTS, MAX_CHILD_TASK, MAX_CHILDREN, MAX_FULL_LOGS, MAX_PLAN_FILES, MAX_SESSION_ID, MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
 };
 use crate::acp::reduce::{Announced, Children, LogSize, ThreadLog, ended_turn, keep_plan_file};
 use crate::acp::reduce::{
@@ -942,9 +942,42 @@ fn waiting_shown(entry: &Entry) -> Option<Ask> {
         | Entry::Relayed { .. }
         | Entry::Tool { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_) | Entry::Sent { .. }
+        | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => None,
     }
+}
+
+/// The first entry of `log` that says of a subagent what this core
+/// wouldn't write (OpenSpec change `agents-subagent-spawn-line`, decision
+/// 11): a thread at or past `next`, the next one's, a name or a task past
+/// its bound, or a call that isn't an earlier tool call. A call the log
+/// doesn't hold is one a trim took.
+fn stray_subagent(log: &Transcript, next: ThreadId) -> Option<EntryId> {
+    log.entries().find_map(|(id, entry)| {
+        let reads = match entry {
+            Entry::Subagent { thread } => *thread < next,
+            Entry::SubagentMessage { thread, name, task, call } => {
+                *thread < next
+                    && name.len() <= MAX_CHILD_NAME
+                    && task.as_ref().is_none_or(|task| task.len() <= MAX_CHILD_TASK)
+                    && call.is_none_or(|call| {
+                        call < id && log.entry(call).is_none_or(|held| matches!(held, Entry::Tool { .. }))
+                    })
+            }
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Question { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Sent { .. }
+            | Entry::Compaction { .. } => true,
+        };
+        (!reads).then_some(id)
+    })
 }
 
 /// Whether the request awaited at `entry` is one a clear or a rewind took
@@ -1389,6 +1422,8 @@ pub(super) fn restore(
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Sent { .. }
+        | Entry::Subagent { .. }
+        | Entry::SubagentMessage { .. }
         | Entry::Compaction { .. } => true,
     });
     let slot_in = match transcript.slot() {
@@ -1515,6 +1550,11 @@ pub(super) fn restore(
     // The same both ways for each subagent's kept log and its waiting
     // permission requests (`agents-air-background-work`, decision 3).
     let (children, task_ends) = restore_children(state, &transcript, child_logs)?;
+    for log in std::iter::once(&transcript).chain(children.all().map(|held| &held.log.transcript)) {
+        if let Some(entry) = stray_subagent(log, children.next) {
+            return Err(Unreadable::Entry { name: "subagents", entry });
+        }
+    }
     for held in rpc.children_waiting() {
         let shown = children.log(held.thread).and_then(|log| log.transcript.entry(held.entry)).and_then(waiting_shown);
         if shown != Some(Ask::Permission) {

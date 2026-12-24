@@ -15,7 +15,7 @@ use gpui::SharedString;
 
 use crate::agent::markdown::PartPlace;
 use crate::agent::shared::Changes;
-use crate::agent::tool::{self, BackgroundLine, SubagentLine};
+use crate::agent::tool::{self, BackgroundLine, MessageLine, SubagentLine};
 use crate::agent::transcript::{
     Ask, BackgroundTask, Child, ChildState, Entry, EntryId, Goal, GoalAction, PAGE_BYTES, ThreadId, ToolStatus, Transcript,
     Window,
@@ -215,6 +215,11 @@ pub enum ToolLine {
     Own,
     Subagent(SubagentLine),
     Background(BackgroundLine),
+    /// A SendMessage call a message entry names (OpenSpec change
+    /// `agents-subagent-spawn-line`, decision 6a): drawn as that entry's
+    /// Messaged line, inert, with the resume's own name and task, showing
+    /// none of the call's status, result or details.
+    Messaged { thread: ThreadId, name: SharedString, task: Option<SharedString> },
 }
 
 /// What a press on a tool call's line opens.
@@ -240,6 +245,7 @@ impl ToolLine {
     pub fn press(&self, row: tool::RowState) -> LinePress {
         match self {
             Self::Subagent(line) => LinePress::Conversation(line.thread),
+            Self::Messaged { thread, .. } => LinePress::Conversation(*thread),
             Self::Own | Self::Background(_) if row.opens() => LinePress::CallSheet,
             Self::Background(BackgroundLine { task: Some(task), .. }) => LinePress::TaskSheet(task.clone()),
             Self::Own | Self::Background(BackgroundLine { task: None, .. }) => LinePress::Nothing,
@@ -617,6 +623,13 @@ impl ChatModel {
         self.list_of(self.shown_which())
     }
 
+    /// Whether the shown conversation has a step group whose summary spins,
+    /// as a running subagent keeps one after the turn ended: the view wants
+    /// the motion clock while it does.
+    pub fn steps_moving(&self) -> bool {
+        self.shown_list().steps_moving()
+    }
+
     /// Which list the zone shows.
     pub fn shown_which(&self) -> Which {
         match self.threads.shown() {
@@ -730,8 +743,11 @@ impl ChatModel {
             Which::Subagent => self.threads.shown().thread(),
         };
         let facts = (status, exit_failed, works);
-        if let Some(line) = tool::subagent_line(log, id, facts, self.threads.children()) {
+        if let Some(line) = tool::subagent_line(log, id, facts, self.threads.children(), self.session.reports()) {
             return ToolLine::Subagent(line);
+        }
+        if let Some(MessageLine::Shown { thread, name, task }) = self.list_of(which).call_message(id, log, self.threads.children()) {
+            return ToolLine::Messaged { thread, name, task };
         }
         let backgrounded = matches!(self.list_of(which).held(id), Some(Entry::Tool { backgrounded: true, .. }));
         match tool::background_line(log, (id, backgrounded), facts, self.threads.tasks()) {
@@ -779,9 +795,9 @@ impl ChatModel {
     /// The background moved (a subagent's or task's state): the shown
     /// subagent's running rows and working row are checked at its next
     /// draw, as the main list's are.
-    pub(super) fn subagent_turn_moved(&mut self) {
+    pub(super) fn subagent_background_moved(&mut self) {
         if let Some((_, list)) = &mut self.threads.copy {
-            list.turn_moved();
+            list.background_moved();
         }
     }
 
@@ -1394,12 +1410,16 @@ mod tests {
             })
         };
         let subagent = ToolLine::Subagent(SubagentLine { thread: ThreadId(4), status: TraceStatus::Running, description: None });
+        let messaged = ToolLine::Messaged { thread: ThreadId(4), name: "lister".into(), task: None };
         let rows = [
             (ToolLine::Own, RowState::Closed, CallSheet),
             (ToolLine::Own, RowState::WithPermission, Nothing),
             (ToolLine::Own, RowState::Nothing, Nothing),
             (subagent.clone(), RowState::Closed, Conversation(ThreadId(4))),
             (subagent, RowState::Nothing, Conversation(ThreadId(4))),
+            (messaged.clone(), RowState::Closed, Conversation(ThreadId(4))),
+            (messaged.clone(), RowState::Nothing, Conversation(ThreadId(4))),
+            (messaged, RowState::WithPermission, Conversation(ThreadId(4))),
             (background(Some("t1")), RowState::Closed, CallSheet),
             (background(Some("t1")), RowState::Nothing, TaskSheet("t1".into())),
             (background(Some("t1")), RowState::WithPermission, TaskSheet("t1".into())),
@@ -1409,5 +1429,40 @@ mod tests {
         for (line, row, want) in rows {
             assert_eq!(line.press(row), want, "{line:?} {row:?}");
         }
+    }
+    /// `agents-subagent-spawn-line` decision 7 through the zone's model: a
+    /// press on either line, and on a SendMessage row drawn as a Messaged
+    /// line, shows the subagent, also one that ended and one a rewind left
+    /// behind (its start entry cut, its record held).
+    #[test]
+    fn a_press_on_a_subagent_line_shows_the_subagent_even_when_it_ended_or_a_rewind_cut_its_start() {
+        use super::super::harness::{Zone, added, agent, user};
+        use super::super::BlockBody;
+        use crate::agent::tool::RowState;
+        use crate::agent::transcript::{Entry, Event, ToolKind, ToolStatus};
+        let mut zone = Zone::ready();
+        let mut ended = child(1, None, "lister");
+        ended.state = ChildState::Ended { end: ChildEnd::Completed };
+        let call = Entry::tool("c1".into(), "SendMessage".into(), ToolKind::Other, ToolStatus::Completed);
+        let message = |call| Entry::SubagentMessage { thread: ThreadId(1), name: "lister".into(), task: None, call };
+        zone.feed(&[
+            added(1, user("go")),
+            Event::Child { child: ended },
+            added(2, call),
+            added(3, message(Some(EntryId(2)))),
+            added(4, message(None)),
+            added(5, Entry::Subagent { thread: ThreadId(1) }),
+            added(6, agent("ok")),
+        ]);
+        zone.feed(&[Event::Rewound { from: EntryId(5) }]);
+        let status = (ToolStatus::Completed, false, false);
+        let row = zone.model.tool_line(Which::Main, EntryId(2), status);
+        assert_eq!(row.press(RowState::Closed), LinePress::Conversation(ThreadId(1)), "the call's row, drawn as the line");
+        zone.model.toggle_step_group(EntryId(2));
+        let standalone = zone.model.blocks().iter().find(|block| block.entry == EntryId(4)).expect("the standalone line");
+        assert!(matches!(&standalone.body, BlockBody::SubagentMessage { thread, .. } if *thread == ThreadId(1)));
+        assert!(zone.model.blocks().iter().all(|block| block.entry != EntryId(5)), "the rewind cut the start");
+        assert_eq!(zone.model.show(Shown::Child(ThreadId(1))), ShowStep::Watch(Some(ThreadId(1))), "an ended subagent shows");
+        assert_eq!(zone.model.show(Shown::Child(ThreadId(9))), ShowStep::Stay, "a thread with no record doesn't");
     }
 }

@@ -318,7 +318,7 @@ impl ChatList {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_) | Entry::Sent { .. }
+                    | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                     | Entry::Compaction { .. } => Vec::new(),
                 })
                 .collect();
@@ -350,6 +350,15 @@ impl ChatList {
         self.undrawn.rows.extend(self.facts.unfinished.iter().copied());
     }
 
+    /// The background moved (a subagent's record changed): the turn's rows
+    /// are checked at the next draw, and so is each subagent line the list
+    /// holds, which a record's arrival, link, state or task can change
+    /// (OpenSpec change `agents-subagent-spawn-line`, decision 4).
+    pub(in crate::agent::model) fn background_moved(&mut self) {
+        self.turn_moved();
+        self.undrawn.rows.extend(self.facts.lines.iter().copied());
+    }
+
     /// Drops the entries through `through` and everything kept for them;
     /// gives the blocks' splice.
     fn trim(&mut self, through: EntryId) -> Option<Splice> {
@@ -359,6 +368,7 @@ impl ChatList {
         self.toggled.retain(|id, _| *id > through);
         self.steps_toggled.retain(|id, _| *id > through);
         self.steps.retain(|id, _| *id > through);
+        self.messaged_drawn.retain(|id| *id > through);
         self.rows.retain(|(id, _), _| *id > through);
         self.fetched.retain(|(id, _), _| *id > through);
         self.undrawn.trim(through);
@@ -392,6 +402,10 @@ impl ChatList {
                 // A waiting question hides the call it stands in for.
                 if let Some(tool) = self.facts.questions.get(&id).copied().flatten() {
                     self.undrawn.rows.add(tool);
+                }
+                // A message names its call: that row becomes its line.
+                if let Entry::SubagentMessage { call: Some(call), .. } = &entry {
+                    self.undrawn.rows.add(*call);
                 }
                 self.entries.insert(at, (id, entry));
                 self.undrawn.outputs.remove(&id);
@@ -474,6 +488,10 @@ impl ChatList {
         };
         self.undrawn.mark(id, mark);
         self.undrawn.rows.add(id);
+        // A call's change (its failing) moves the line its message draws.
+        if let Some(message) = self.facts.messaged.get(&id) {
+            self.undrawn.rows.add(*message);
+        }
     }
 
     /// Draws what the update marked (decision 4): each marked message or
@@ -522,6 +540,13 @@ impl ChatList {
             let old = self.blocks.len();
             // Every entry is drawn again, so the groups as they are now.
             self.take_steps(context);
+            self.messaged_drawn = self
+                .facts
+                .messaged
+                .keys()
+                .copied()
+                .filter(|call| self.call_message(*call, context.thread, context.children).is_some())
+                .collect();
             self.blocks = self.entries.iter().flat_map(|(id, entry)| self.draw_entry(*id, entry, false, context)).collect();
             splices.push(Splice { range: 0..old, count: self.blocks.len() });
         } else {
@@ -672,7 +697,7 @@ impl ChatList {
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_) | Entry::Sent { .. }
+                | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                 | Entry::Compaction { .. },
             )
             | None => None,
@@ -744,7 +769,7 @@ impl ChatList {
             | Entry::Relayed { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => {
                 // A step group's summary before it is kept when unchanged
                 // (`agents-tool-steps`).
@@ -843,7 +868,7 @@ mod tests {
     use super::*;
     use crate::agent::shared::Changes;
     use crate::agent::tool::RowState;
-    use crate::agent::transcript::{Event, ITEM_LIMIT, Output, PermissionOutcome, StopReason, ToolStatus};
+    use crate::agent::transcript::{Child, ChildEnd, ChildState, Event, ITEM_LIMIT, Output, PermissionOutcome, StopReason, ThreadId, ToolStatus};
 
     fn appended(id: u64, text: &str) -> Event {
         Event::Appended { id: EntryId(id), text: text.into() }
@@ -1262,7 +1287,7 @@ mod tests {
         let mut pending: Vec<u64> = Vec::new();
         for _ in 0..steps {
             let first = zone.shared.transcript().entries().next().map_or(id, |(first, _)| first.0);
-            let event = match next(11) {
+            let event = match next(16) {
                 0 => Some(added(id, user("go"))),
                 1 => Some(added(id, agent("ok"))),
                 2 => {
@@ -1300,6 +1325,48 @@ mod tests {
                     check(&zone);
                     None
                 }
+                // A subagent's record, as its state and link move
+                // (`agents-subagent-spawn-line`).
+                10 => Some(Event::Child {
+                    child: Child {
+                        thread: ThreadId(1 + next(3) as u32),
+                        parent: None,
+                        name: "lister".into(),
+                        task: ["", "List files", "Count them\nthen sort"][next(3) as usize].into(),
+                        call: tools.iter().filter(|tool| **tool >= first).nth(next(5) as usize).map(|tool| EntryId(*tool)).filter(|_| next(2) == 0),
+                        state: match next(4) {
+                            0 => ChildState::Running,
+                            1 => ChildState::Blocked,
+                            2 => ChildState::Ended { end: ChildEnd::Completed },
+                            _ => ChildState::Ended { end: ChildEnd::Failed },
+                        },
+                    },
+                }),
+                11 => Some(added(id, Entry::Subagent { thread: ThreadId(1 + next(3) as u32) })),
+                12 => {
+                    let call = tools.iter().filter(|tool| **tool >= first).nth(next(5) as usize).map(|tool| EntryId(*tool)).filter(|_| next(3) > 0);
+                    Some(added(
+                        id,
+                        Entry::SubagentMessage {
+                            thread: ThreadId(1 + next(3) as u32),
+                            name: "helper".into(),
+                            task: (next(2) == 0).then(|| "Again".to_string()),
+                            call,
+                        },
+                    ))
+                }
+                13 => tools.iter().filter(|tool| **tool >= first).nth(next(4) as usize).map(|tool| Event::ToolChanged {
+                    id: EntryId(*tool),
+                    title: None,
+                    kind: None,
+                    status: Some(ToolStatus::Failed),
+                    locations: None,
+                    input: None,
+                    result: None,
+                    more: None,
+                    hint: None,
+                    backgrounded: false,
+                }),
                 _ => Some(added(id, thought("hmm"))),
             };
             let Some(event) = event else { continue };

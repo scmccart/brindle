@@ -14,6 +14,10 @@
 //! Brindle addition (G4): `Marker::on_press`, the text as a link-style
 //! button that asks the owner when pressed and takes no focus (the failed
 //! Earlier row's retry).
+//! Brindle addition (G46): `Marker::repeats_a_press`,
+//! a pressed marker that is no button of its own for assistive technology,
+//! since its press repeats another control's (a subagent's task under its
+//! line).
 //! Brindle addition (G18): `Marker::truncate`, the text on one line ending
 //! in an ellipsis (a relayed text's line, OpenSpec change
 //! `agents-ui-reference-gaps`).
@@ -54,6 +58,7 @@ pub struct Marker {
     shimmer: Option<f32>,
     destructive: bool,
     on_press: Option<OnPress>,
+    repeats: bool,
     truncate: bool,
     selector: &'static str,
 }
@@ -68,6 +73,7 @@ impl Marker {
             shimmer: None,
             destructive: false,
             on_press: None,
+            repeats: false,
             truncate: false,
             selector: "marker",
         }
@@ -106,6 +112,13 @@ impl Marker {
     /// (G4).
     pub fn on_press(mut self, on_press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_press = Some(Rc::new(on_press));
+        self
+    }
+
+    /// The press repeats another control's, so for assistive technology
+    /// the text is no button of its own; a pointer press still asks.
+    pub fn repeats_a_press(mut self) -> Self {
+        self.repeats = true;
         self
     }
 
@@ -155,7 +168,7 @@ impl RenderOnce for Marker {
             // A link-style button: underlined under the pointer, no focus.
             Some(on_press) => content
                 .id("marker-press")
-                .semantics(&press_semantics)
+                .when(!self.repeats, |d| d.semantics(&press_semantics))
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

@@ -129,7 +129,8 @@ forms!(file_op_form, FILE_OP_FORMS, FileOp, "FileOp::": Add, Delete, Modify, Mov
 forms!(diff_line_form, DIFF_LINE_FORMS, DiffLine, "DiffLine::": Context, Added, Removed);
 forms!(exit_form, EXIT_FORMS, Exit, "Exit::": Code, Signal);
 forms!(entry_form, ENTRY_FORMS, Entry, "Entry::":
-    User, Agent, Thought, Relayed, Tool, Permission, Question, Notice, Failure, Compaction, Sent);
+    User, Agent, Thought, Relayed, Tool, Permission, Question, Notice, Failure, Compaction, Sent, Subagent,
+    SubagentMessage);
 forms!(tool_kind_form, TOOL_KIND_FORMS, ToolKind, "ToolKind::":
     Read, Edit, Delete, Move, Search, Execute, Think, Fetch, SwitchMode, Other);
 forms!(tool_status_form, TOOL_STATUS_FORMS, ToolStatus, "ToolStatus::":
@@ -350,7 +351,7 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
                 sent_file_forms(files, forms);
             }
         }
-        Entry::Thought { .. } | Entry::Relayed { .. } => {}
+        Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. } => {}
     }
 }
 
@@ -543,6 +544,16 @@ fn tool_items(from: u32, items: Vec<ToolItem>) -> Event {
 fn held(reason: HoldReason) -> Event {
     Event::Queue {
         slot: Slot::held("and then the tests", reason),
+    }
+}
+
+/// A message to subagent 1, as Claude names one.
+fn messaged(task: Option<&str>, call: Option<u64>) -> Entry {
+    Entry::SubagentMessage {
+        thread: ThreadId(1),
+        name: "List files in directory".into(),
+        task: task.map(Into::into),
+        call: call.map(EntryId),
     }
 }
 
@@ -2123,6 +2134,13 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 outcome: PermissionOutcome::AllowedByBrindle { option: "allow_once".into() },
             },
         ),
+        // `agents-subagent-spawn-line`, its design decision 11: where a
+        // subagent was started, and resumed with a task, without one, and
+        // by a call the log held.
+        ("added-subagent", added(4, Entry::Subagent { thread: ThreadId(1) })),
+        ("added-subagent-message", added(9, messaged(Some("Now count them"), None))),
+        ("added-subagent-message-bare", added(9, messaged(None, None))),
+        ("added-subagent-message-call", added(9, messaged(Some("Now count them"), Some(7)))),
         (
             "task",
             Event::Task {

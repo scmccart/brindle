@@ -164,6 +164,8 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
         | BlockBody::Commentary { .. }
         | BlockBody::Compaction { .. }
         | BlockBody::Sent { .. }
+        | BlockBody::Subagent { .. }
+        | BlockBody::SubagentMessage { .. }
         | BlockBody::Question { .. } => (true, true),
         // An open group's first step's inset sets it apart from its summary.
         BlockBody::Steps { open, .. } => (true, !open),
@@ -726,6 +728,8 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::Compaction { .. }
         | BlockBody::Sent { .. }
         | BlockBody::Question { .. }
+        | BlockBody::Subagent { .. }
+        | BlockBody::SubagentMessage { .. }
         | BlockBody::Steps { .. } => PartGap::Block,
     }
 }
@@ -1408,8 +1412,9 @@ impl AgentView {
         this
     }
 
-    /// Wants the motion clock while the working row shows or the Earlier
-    /// row loads.
+    /// Wants the motion clock while the working row shows, the Earlier row
+    /// loads, or the shown conversation has a step group that spins (a
+    /// running subagent holds one live after its turn).
     fn refresh_motion(&self, cx: &mut Context<Self>) {
         let loads = |earlier: &Earlier| match earlier {
             Earlier::Loading { .. } => true,
@@ -1417,7 +1422,7 @@ impl AgentView {
         };
         let loading = loads(&self.earlier) || loads(&self.subagent_earlier);
         let model = self.agent.read(cx).model();
-        let working = model.working_row().is_some() || model.working_row_of(Which::Subagent).is_some();
+        let working = model.working_row().is_some() || model.working_row_of(Which::Subagent).is_some() || model.steps_moving();
         // The startup block's running step spins and shimmers.
         let starting = self.agent.read(cx).model().tail_now().iter().any(|item| matches!(item, TailItem::Step(..)));
         Motion::want(cx.entity_id(), working || loading || starting, cx);
@@ -2802,6 +2807,8 @@ impl AgentView {
                 | BlockBody::Relayed { .. }
                 | BlockBody::Commentary { .. }
                 | BlockBody::Sent { .. }
+                | BlockBody::Subagent { .. }
+                | BlockBody::SubagentMessage { .. }
                 | BlockBody::Steps { .. } => Vec::new(),
             })
             .collect();
@@ -4516,6 +4523,18 @@ fn block_element(
                 ToolLine::Own => (tool::line_icon(*kind, *review, *hint), own, None),
                 ToolLine::Subagent(line) => (Icon::Bot, line.status, line.description),
                 ToolLine::Background(line) => (tool::line_icon(*kind, *review, *hint), line.status, line.description),
+                // A SendMessage call a message entry names (decision 6a):
+                // its row is that entry's line, whose press shows the
+                // subagent, and the call's own status, result and details
+                // aren't shown.
+                ToolLine::Messaged { thread, name, task } => {
+                    return conversation_line(
+                        view,
+                        (id("tool"), hit_name(AgentHit::Tool(entry.0))),
+                        (thread, tool::messaged_title(&name), task),
+                        (TraceStatus::Plain, None, motion),
+                    );
+                }
             };
             let summary = match (crate::agent::model::line_summary(answer.as_ref(), summary.as_ref()), words) {
                 (Some(summary), Some(words)) => Some(SharedString::from(format!("{summary} \u{b7} {words}"))),
@@ -4714,7 +4733,57 @@ fn block_element(
         BlockBody::Question { summary: None, .. } => div().into_any_element(),
         // Drawn by `render_block` from where the agent runs (`sent.rs`).
         BlockBody::Sent { .. } => div().into_any_element(),
+        // A subagent's start line and a line where it was messaged
+        // (OpenSpec change `agents-subagent-spawn-line`, decisions 5 and 6).
+        BlockBody::Subagent { thread, name, task, status, description } => conversation_line(
+            view,
+            (id("subagent"), hit_name(AgentHit::Subagent(entry.0))),
+            (*thread, name.clone(), task.clone()),
+            (*status, description.clone(), motion),
+        ),
+        BlockBody::SubagentMessage { thread, name, task } => conversation_line(
+            view,
+            (id("subagent-message"), hit_name(AgentHit::SubagentMessage(entry.0))),
+            (*thread, tool::messaged_title(name), task.clone()),
+            (TraceStatus::Plain, None, motion),
+        ),
     }
+}
+
+/// A line that shows a subagent's conversation when pressed (OpenSpec change
+/// `agents-subagent-spawn-line`, decisions 5 to 7): the Subagent pattern's
+/// trace line with lucide `bot`, the `title`, the subagent's state in words
+/// as its description and its `status`; the `task` as one muted line beneath
+/// it, cut with an ellipsis, in the content a trace line opens (the pattern's
+/// details variant). Neither takes focus: Next and Previous Subagent reach
+/// the subagent from the keyboard.
+fn conversation_line(
+    view: WeakEntity<AgentView>,
+    (id, hit): (ElementId, SharedString),
+    (thread, title, task): (ThreadId, SharedString, Option<SharedString>),
+    (status, description, motion): (TraceStatus, Option<SharedString>, LineMotion),
+) -> gpui::AnyElement {
+    let open = {
+        let view = view.clone();
+        move |window: &mut Window, cx: &mut App| {
+            view.update(cx, |view, cx| view.show_conversation(Shown::Child(thread), window, cx)).ok();
+        }
+    };
+    let line = Tool::new(TraceIcon::Icon(Icon::Bot), title.clone(), status)
+        .id(id.clone())
+        .when_some(description, |tool, words| tool.summary(words))
+        .shimmer(motion.running(&title).1)
+        .opens_sheet(open.clone())
+        .hit_target(hit);
+    let Some(task) = task else { return line.into_any_element() };
+    // The task is the line's description for assistive technology, and the
+    // text under it a press like the line's, no second button.
+    let line = line.also_described(task.clone());
+    let task = Marker::new(task).truncate().debug_selector("agent-subagent-task").repeats_a_press().on_press(open);
+    div()
+        .child(line)
+        .child(div().id((id, "task")).child(TraceContent::new().child(task)))
+        .into_any_element()
 }
 
 /// A citation in the conversation: its block's entry and part, and its key

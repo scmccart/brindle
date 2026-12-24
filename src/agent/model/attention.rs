@@ -180,6 +180,8 @@ fn ask_body(row: &AskRow, more: usize) -> String {
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
         | BlockBody::Sent { .. }
+        | BlockBody::Subagent { .. }
+        | BlockBody::SubagentMessage { .. }
         | BlockBody::Steps { .. } => format!("{} asks permission", row.name),
     }
 }
@@ -441,7 +443,7 @@ impl ChatModel {
                 | Entry::Relayed { .. }
                 | Entry::Tool { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_) | Entry::Sent { .. }
+                | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                 | Entry::Compaction { .. },
             )
             | None => None,
@@ -490,7 +492,7 @@ impl ChatModel {
                 | Entry::Thought { .. } | Entry::Relayed { .. }
                 | Entry::Tool { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_) | Entry::Sent { .. }
+                | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
                 | Entry::Compaction { .. },
             )
             | None => None,
@@ -511,7 +513,7 @@ impl ChatModel {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) | Entry::Sent { .. }
+            | Entry::Failure(_) | Entry::Sent { .. } | Entry::Subagent { .. } | Entry::SubagentMessage { .. }
             | Entry::Compaction { .. } => None,
         })
     }

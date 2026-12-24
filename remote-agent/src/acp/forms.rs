@@ -915,6 +915,13 @@ pub struct ToolDetail {
     /// Claude's `_meta.claudeCode.parentToolUseId` (decision 4): the call
     /// that launched the child session this call is in.
     pub parent: Option<String>,
+    /// The call is of Claude's own tool that messages a subagent, by its
+    /// `_meta.claudeCode.toolName` (OpenSpec change
+    /// `agents-subagent-spawn-line`, decision 6a). An unread name is false.
+    pub sends_message: bool,
+    /// What its raw input would send with that tool: `Nothing` while it has
+    /// no input, and `Unreadable` for the input of any other.
+    pub message: Said<MessageForm>,
     /// ExitPlanMode's `rawInput.planFilePath` (decision 11).
     pub plan_file: Option<String>,
     /// What its raw input says it runs.
@@ -950,6 +957,15 @@ pub struct McpCall {
 pub struct SendForm {
     pub files: Vec<String>,
     pub caption: Option<String>,
+}
+
+/// A message to a subagent as a call's input holds it (OpenSpec change
+/// `agents-subagent-spawn-line`, decision 6a): the name it is to, and its
+/// text, a little past the reducer's bound and not yet cleaned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageForm {
+    pub to: String,
+    pub text: String,
 }
 
 /// One thing a message may say. `Unreadable` is there and isn't it: of
@@ -1018,6 +1034,8 @@ impl Default for ToolDetail {
             hint: None,
             backgrounded: false,
             parent: None,
+            sends_message: false,
+            message: Said::Nothing,
             plan_file: None,
             command: InputCommand::Absent,
             directory: Patch::Keep,
