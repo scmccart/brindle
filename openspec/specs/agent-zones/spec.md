@@ -5897,42 +5897,15 @@ A subagent's start line SHALL show beneath its title the subagent's task exactly
 - **THEN** its start line reads `lister`, in the running state, with `Now count them` beneath it
 
 ### Requirement: A line where a subagent was messaged
-A subagent message entry SHALL be drawn as a line with the `bot` icon reading `Messaged NAME`, `NAME` the name that resume sent, with the task it sent beneath it under the start line's rule, and no task line when it sent none. The line SHALL show no state of the subagent, SHALL be drawn whether or not a call is linked to the subagent, and SHALL count as one step. It SHALL be drawn at the entry's place unless the entry names a call the conversation holds that has not failed.
+A subagent message entry SHALL be drawn, at its place, as a line with the `bot` icon reading `Messaged NAME`, `NAME` the subagent's name as the conversation menu shows it, with the task it holds beneath it under the start line's rule, and no task line when it holds none. The line SHALL show no state of the subagent, SHALL be drawn whether or not a call is linked to the subagent, and SHALL count as one step.
 
 #### Scenario: A resume
-- **WHEN** the main conversation holds subagent `lister`'s start line, the agent's message `Asking it more.`, then a message entry for `lister` with the name `List files in directory` and the task `Now count them`
-- **THEN** below `Asking it more.` the conversation shows a line `Messaged List files in directory` with `Now count them` beneath it, and no spinner on it, while the start line still reads `lister`
+- **WHEN** the main conversation holds subagent `lister`'s start line, the agent's message `Asking it more.`, then a message entry for `lister` with the task `Now count them`
+- **THEN** below `Asking it more.` the conversation shows a line `Messaged lister` with `Now count them` beneath it, and no spinner on it
 
 #### Scenario: A resume without a task
-- **WHEN** the main conversation holds a message entry for `lister` with the name `lister` and no task
+- **WHEN** the main conversation holds a message entry for `lister` with no task
 - **THEN** it shows a one-line `Messaged lister`
-
-### Requirement: A SendMessage call drawn as its Messaged line
-A call that a subagent message entry names SHALL be drawn, in its own row, as that entry's Messaged line instead of its tool line, showing none of the call's status, result or details, unless the call failed, and the entry SHALL then draw nothing and not be a step. A call that failed SHALL stay its tool line, with its failure, and the entry SHALL be drawn at its own place. Each such call SHALL be its own Messaged line. A call no entry names SHALL stay its tool line.
-
-#### Scenario: Claude's SendMessage
-- **WHEN** the main conversation holds the SendMessage call `call_5`, then a message entry for `lister` with the name `List files in directory`, the task `Now count them` and the call `call_5`
-- **THEN** `call_5`'s row reads `Messaged List files in directory` with `Now count them` beneath it, and the conversation shows no SendMessage tool line and no other Messaged line
-
-#### Scenario: Two messages to one subagent
-- **WHEN** the main conversation holds SendMessage calls `call_5` and `call_6`, each named by a message entry for `lister`
-- **THEN** each call's row is its own Messaged line, and `lister`'s start line still reads `lister`
-
-#### Scenario: No matching call
-- **WHEN** the main conversation holds the SendMessage call `call_5`, then a message entry for `lister` that names no call
-- **THEN** the conversation shows `call_5`'s tool line and, below it, the Messaged line
-
-#### Scenario: A call that fails
-- **WHEN** the main conversation holds the SendMessage call `call_5` named by a message entry for `lister`, and `call_5` fails
-- **THEN** `call_5`'s row is its tool line showing the failure, and the Messaged line is drawn at the entry's place
-
-#### Scenario: Its call in an older page
-- **WHEN** the zone holds a message entry naming `call_5` but not yet the older entries `call_5` is in, and the user then fetches them
-- **THEN** the Messaged line is drawn at the entry's place, and once they are fetched in `call_5`'s row alone
-
-#### Scenario: Pressed
-- **WHEN** the user presses `call_5`'s row drawn as a Messaged line for `lister`
-- **THEN** the zone shows `lister`'s conversation
 
 ### Requirement: A press on a subagent's start or Messaged line
 A press on a subagent's start line or on a line where it was messaged SHALL show the subagent's conversation, also after the subagent ended or the conversation was rewound. Neither line SHALL add a keyboard stop: Next Subagent and Previous Subagent reach the subagent from the keyboard.
@@ -5993,25 +5966,6 @@ A step group held live by a running subagent SHALL stand for the conversation's 
 #### Scenario: Not the agent's own turn
 - **WHEN** subagent `Explore` still runs, the turn ended, the agent wrote text after its start line, and the agent's own turn begins
 - **THEN** the earlier group's summary line still reads `Working…`, not the profile's name, and the working row for the agent's own turn ends the conversation
-
-### Requirement: A subagent entry in the dump
-The zone's dump SHALL print each subagent entry it holds as one entry line naming the subagent's number, its name, its state as the dump's child lines do and its task when it has one, marked `linked` when a call is linked to its subagent; and each subagent message entry as one line naming the subagent's number, the name its resume sent, the message's task when it has one, and the call it names when it names one.
-
-#### Scenario: An unlinked subagent
-- **WHEN** the main conversation holds a subagent entry for subagent 1, `Explore`, running with the task `List files`, and the dump is taken
-- **THEN** the dump's entries hold a line `subagent thread=1 name="Explore" state=running task="List files"`
-
-#### Scenario: A linked subagent
-- **WHEN** subagent 1, `tally`, with no task, completed and is linked to a call, and the dump is taken
-- **THEN** the dump's entries hold a line `subagent thread=1 name="tally" state=completed linked`
-
-#### Scenario: A message
-- **WHEN** the main conversation holds a message entry for subagent 1, `lister`, with the name `List files in directory` and the task `Now count them`, and the dump is taken
-- **THEN** the dump's entries hold a line `subagent-message thread=1 name="List files in directory" task="Now count them"`
-
-#### Scenario: A message naming its call
-- **WHEN** the main conversation holds a message entry for subagent 1 with the name `lister`, no task and call entry 5, and the dump is taken
-- **THEN** the dump's entries hold a line `subagent-message thread=1 name="lister" call=5`
 
 ### Requirement: Enter while a prompt waits for its answer
 Enter while an earlier prompt waits for the server's answer, its uploads included, SHALL be remembered: the text stays in the input as on its way, with no reason shown. Once the earlier prompt is accepted, the text and attachments the input held besides it at that enter SHALL be sent, or kept with the reason, as an enter then would. Anything added later SHALL stay for the next prompt. Another enter SHALL only say, once the earlier uploads are done, that a prompt is already queued.
@@ -6118,3 +6072,57 @@ A prompt held until its session is set up, or held again because the agent wasn'
 #### Scenario: A launch's prompt
 - **WHEN** the user runs `brindle agent Agent -p hi` and attaches `a.rs` before the session is set up
 - **THEN** `hi` goes without it, and `a.rs` stays in the row
+
+### Requirement: A call that messaged a subagent is its Messaged line
+A completed tool call that names the subagent it messaged SHALL be drawn, in its own row, as that subagent's Messaged line with the call's message as its task, instead of its tool line, showing none of the call's status, result or details. A call that names none, hasn't completed (it runs, waits for approval, failed, or was left so by a stopped turn or an ended session), or whose newest answered permission request was refused or cancelled SHALL stay its tool line.
+
+#### Scenario: Claude's SendMessage
+- **WHEN** the main conversation holds the completed SendMessage call `call_5`, which names subagent `lister` with the message `Now count them`
+- **THEN** `call_5`'s row reads `Messaged lister` with `Now count them` beneath it, and the conversation shows no SendMessage tool line
+
+#### Scenario: Two messages to one subagent
+- **WHEN** the agent messages `lister` in calls `call_5` and `call_6`, and resumes it once
+- **THEN** each call's row is its own Messaged line, and no other Messaged line shows
+
+#### Scenario: Two subagents of one name
+- **WHEN** two subagents are named `twin`, the agent messages `twin` in call `call_5`, and resumes one of them with that message
+- **THEN** the conversation shows `call_5`'s tool line and, below it, a line `Messaged twin`
+
+#### Scenario: A call that fails
+- **WHEN** the call `call_5`, which names `lister`, fails
+- **THEN** `call_5`'s row is its tool line showing the failure
+
+#### Scenario: Waiting for approval
+- **WHEN** the agent asks permission for `call_5`, which names `lister`, and the user hasn't answered
+- **THEN** no `Messaged lister` line shows, and once the user allows it and the call completes, `call_5`'s row is that line
+
+#### Scenario: Refused or cancelled
+- **WHEN** the user rejects the permission request of `call_5`, which names `lister`, or stops the turn while it waits
+- **THEN** `call_5`'s row is its tool line with `Reject` or `Cancelled`, whatever status the agent gives it afterwards
+
+#### Scenario: Stopped before it finished
+- **WHEN** the turn is stopped, or the session ends, while `call_5`, which names `lister`, is still pending
+- **THEN** `call_5`'s row stays its tool line
+
+#### Scenario: Pressed
+- **WHEN** the user presses `call_5`'s row drawn as a Messaged line for `lister`
+- **THEN** the zone shows `lister`'s conversation
+
+### Requirement: Subagents' entries and messages in the dump
+The zone's dump SHALL print each subagent entry it holds as one entry line naming the subagent's number, its name, its state as the dump's child lines do and its task when it has one, marked `linked` when a call is linked to its subagent; each subagent message entry as one line naming the subagent's number, its name and the message's task when it has one; and, on the line of a tool call that names the subagent it messaged, that subagent's number and the message.
+
+#### Scenario: An unlinked subagent
+- **WHEN** the main conversation holds a subagent entry for subagent 1, `Explore`, running with the task `List files`, and the dump is taken
+- **THEN** the dump's entries hold a line `subagent thread=1 name="Explore" state=running task="List files"`
+
+#### Scenario: A linked subagent
+- **WHEN** subagent 1, `tally`, with no task, completed and is linked to a call, and the dump is taken
+- **THEN** the dump's entries hold a line `subagent thread=1 name="tally" state=completed linked`
+
+#### Scenario: A message
+- **WHEN** the main conversation holds a message entry for subagent 1, `lister`, with the task `Now count them`, and the dump is taken
+- **THEN** the dump's entries hold a line `subagent-message thread=1 name="lister" task="Now count them"`
+
+#### Scenario: A call that messaged a subagent
+- **WHEN** the main conversation holds a SendMessage call naming subagent 1 with the message `Now count them`, and the dump is taken
+- **THEN** the call's line holds `hint=message thread=1 message="Now count them"`
