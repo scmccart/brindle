@@ -96,6 +96,8 @@ pub use background::{
     stop_task_rows,
 };
 pub use asks::AskRow;
+#[cfg(test)]
+pub use request_places::HOLD;
 pub use request_places::{Placed, RequestButton, RequestKey, RequestPlaces, Viewed};
 pub use goal::{goal_actions, goal_line, goal_on};
 pub use list::blocks::{

@@ -1270,6 +1270,18 @@ impl AgentView {
                 let (text, cursor, composing) = (area.text().to_string(), area.cursor(), area.composing());
                 this.agent.update(cx, |agent, cx| agent.typed(&text, cursor, composing, cx));
             }),
+            // Before any action or text input takes it: a key meant for the
+            // picture that a request just closed does nothing.
+            {
+                let (view, zone_window) = (cx.weak_entity(), window.window_handle().window_id());
+                cx.intercept_keystrokes(move |event, window, cx| {
+                    let held = window.window_handle().window_id() == zone_window
+                        && view.upgrade().is_some_and(|view| view.read(cx).holds_back_key(&event.keystroke, window, cx));
+                    if held {
+                        cx.stop_propagation();
+                    }
+                })
+            },
             // A closed zone can't keep the clock running.
             cx.on_release({
                 let id = cx.entity_id();

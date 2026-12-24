@@ -22,7 +22,7 @@ use std::ops::Range;
 
 use brindle_term_core::shell_integration::PathStyle;
 
-use crate::agent::transcript::{Entry, EntryId, Original, SentFile, SentFiles, SentId, SentState};
+use crate::agent::transcript::{Entry, EntryId, Original, SentFile, SentFiles, SentId, SentState, ThreadId};
 use crate::directory_palette;
 
 use super::downloads::{self, OriginalNow, Source, Target};
@@ -370,6 +370,9 @@ pub(super) struct SentModel {
     /// The pictures' [`mark`](super::list::facts::Pictures::mark) that the
     /// open image's place was counted at.
     counted: (usize, Option<EntryId>, Option<EntryId>),
+    /// The requests that waited when the open image was last looked at:
+    /// another one closes it ([`ChatModel::asking`]).
+    seen_waiting: BTreeSet<(Option<ThreadId>, EntryId)>,
     thumbnails: Thumbnails,
     /// The one read on its way; its request once it went.
     reading: Option<(Reader, Option<RequestId>)>,
@@ -865,16 +868,15 @@ impl ChatModel {
 
     /// Opens the picture `index` of sent-files entry `entry` of the
     /// conversation shown, in place of any sheet; `false` for a file that is
-    /// no picture.
+    /// no picture. A request that waits doesn't keep it closed: the person
+    /// chose to look, perhaps at what the request is about.
     pub fn open_image(&mut self, entry: EntryId, index: usize) -> bool {
-        if self.awaits_answer() {
-            return false;
-        }
         let Some(shot) = self.shot(entry, index) else { return false };
         self.close_sheet();
         self.set_sheet(ZoneSheet::Image { entry, index });
         let place = self.image_place(entry, index);
         self.sent.counted = self.shown_list().facts().pictures.mark();
+        self.sent.seen_waiting = self.asking();
         self.sent.image = Some(OpenImage::new(shot, place));
         true
     }
@@ -933,11 +935,14 @@ impl ChatModel {
     pub(super) fn image_follows(&mut self) {
         let (ZoneSheet::Image { entry, index }, true) = (self.sheet(), self.shown_entries().is_some()) else { return };
         let held = self.shot(entry, index);
-        // A request that waits for the person is drawn in the conversation,
-        // which the view covers.
-        if held.is_none() || held.as_ref() != self.sent.image.as_ref().map(|image| &image.shot) || self.awaits_answer() {
+        // A request is drawn in the conversation, which the view covers: one
+        // that the person can't have seen when they opened it closes it.
+        let waiting = self.asking();
+        let asked = !waiting.is_subset(&self.sent.seen_waiting);
+        if held.is_none() || held.as_ref() != self.sent.image.as_ref().map(|image| &image.shot) || asked {
             return self.close_sheet();
         }
+        self.sent.seen_waiting = waiting;
         let mark = self.shown_list().facts().pictures.mark();
         if mark != self.sent.counted {
             let (at, of) = self.image_place(entry, index);
@@ -1673,30 +1678,36 @@ mod tests {
         assert!(facts.show.is_some(), "Show in Folder stays");
     }
 
-    /// The design's "A permission request or a question that arrives while
-    /// the view is open": the view closes, and no thumbnail opens it while
-    /// one waits.
+    /// "Opened while a request waits": a press opens the view then too, what
+    /// already waited doesn't close it, whatever else arrives, and a request
+    /// that comes after does.
     #[test]
-    fn a_permission_request_closes_the_image_view_and_keeps_it_closed() {
-        use super::super::harness::{added, permission};
-        let mut zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW)]]);
-        assert!(zone.model.open_image(EntryId(2), 0));
-        zone.feed(&[added(3, permission("Run a command"))]);
-        assert!(zone.model.awaits_answer());
-        assert_eq!(view(&zone), None, "the view closed");
-        assert!(!zone.model.open_image(EntryId(2), 0), "and stays closed while it waits");
+    fn a_picture_opens_while_a_request_waits_and_the_next_request_closes_it() {
+        use super::super::harness::{permission, question};
+        use crate::agent::test_support::agent;
+        let sends = || [added(1, user("go")), sent(2, vec![kept("/p/a.png", 1, NOW), kept("/p/b.png", 2, NOW)]), added(3, permission("Run a command"))];
+        let mut zone = Zone::ready();
+        zone.feed(&sends());
+        assert!(!zone.model.asking().is_empty());
+        assert!(zone.model.open_image(EntryId(2), 0), "the person chose to look");
+        zone.feed(&[added(4, agent("meanwhile"))]);
+        assert_eq!(view(&zone), Some((1, (1, 2))), "the same request still waits");
+        assert!(zone.model.step_image(Direction::Next));
+        zone.replay(&sends());
+        assert_eq!(view(&zone), Some((2, (2, 2))), "a reconnect brings the same one");
+        zone.feed(&[added(4, question(None, "Which one?"))]);
+        assert_eq!(view(&zone), None, "this one is new");
     }
 
     /// Whatever the shown conversation would show that waits for the
     /// person closes the open view when it arrives, the subagent's request
-    /// that the main conversation shows included, and no picture opens the
-    /// view while it waits; the request is shown once it settles.
+    /// that the main conversation shows included.
     #[test]
     fn every_kind_of_request_that_arrives_closes_the_image_view() {
         use super::super::harness::{added, permission, question, turn};
         use crate::agent::transcript::{Ask, Child, ChildState, PermissionKind, PermissionOption, ThreadId, TurnState};
         let open = |zone: &mut Zone| {
-            assert!(zone.model.open_image(EntryId(2), 0), "it opens while nothing waits");
+            assert!(zone.model.open_image(EntryId(2), 0));
             assert!(view(zone).is_some());
         };
         let subagent = Event::Child {
@@ -1721,10 +1732,9 @@ mod tests {
         open(&mut zone);
         zone.feed(&[asked]);
         assert_eq!(view(&zone), None, "a subagent's request is not hidden");
-        assert!(zone.model.awaits_answer());
-        assert!(!zone.model.open_image(EntryId(2), 0));
+        assert!(!zone.model.asking().is_empty());
         zone.feed(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(3) }]);
-        assert!(!zone.model.awaits_answer());
+        assert!(zone.model.asking().is_empty());
         open(&mut zone);
         // One of the main conversation's own.
         zone.feed(&[turn(TurnState::Blocked), added(3, permission("Run a command"))]);
@@ -1734,7 +1744,7 @@ mod tests {
         open(&mut zone);
         zone.feed(&[added(3, question(None, "Which one?"))]);
         assert_eq!(view(&zone), None, "a question");
-        assert!(zone.model.awaits_answer());
+        assert!(!zone.model.asking().is_empty());
     }
 
     /// The dump's `--- sent` line adds a picture's type, size and

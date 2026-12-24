@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, ElementId, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _,
+    App, Context, ElementId, FocusHandle, InteractiveElement as _, IntoElement as _, Keystroke, ParentElement as _, SharedString, Styled as _,
     WeakEntity, Window, div,
 };
 
@@ -99,6 +99,7 @@ impl AgentView {
         if self.agent.read(cx).model().image().is_some() {
             self.image.back = back;
             window.focus(&self.image.panel, cx);
+            self.request_guard.view_is(ViewGone::Known);
         }
         cx.notify();
     }
@@ -128,18 +129,31 @@ impl AgentView {
             agent.close_sheet(cx);
             agent.drive_sent(cx);
         });
-        self.picture_closed(window, cx);
+        self.leave_picture(ViewGone::Known, window, cx);
         cx.notify();
     }
 
-    /// The view is closed, by the person or by the zone (its image left, or a
-    /// request came): focus goes back to what had it, else to the prompt.
+    /// The zone may have closed the view by itself: its image left, or a
+    /// request came. The keys go back to the conversation, which takes none
+    /// that was meant for the picture ([`Self::holds_back_key`]).
     pub(super) fn picture_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A sheet in its place is something the person opened.
+        let gone = if self.sheet_open(cx) { ViewGone::Known } else { ViewGone::Undrawn };
+        self.leave_picture(gone, window, cx);
+    }
+
+    /// The view is closed, as `gone` says, and had the keys: focus goes back
+    /// to what had it, else to the prompt, and never to a request's button
+    /// that the person didn't just leave.
+    fn leave_picture(&mut self, gone: ViewGone, window: &mut Window, cx: &mut Context<Self>) {
         if self.agent.read(cx).model().image().is_some() || !self.image.handles().into_iter().any(|handle| handle.contains_focused(window, cx)) {
             return;
         }
+        self.request_guard.view_is(gone);
         let stops = self.stops(cx);
-        let back = self.image.back.take().filter(|back| stops.contains(back)).unwrap_or_else(|| self.home_focus(cx));
+        let back = self.image.back.take();
+        let takes = |back: &FocusHandle| stops.contains(back) && (gone == ViewGone::Known || self.request_item(back, cx).is_none());
+        let back = back.filter(takes).unwrap_or_else(|| self.home_focus(cx));
         window.focus(&back, cx);
     }
 

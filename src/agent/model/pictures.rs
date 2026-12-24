@@ -9,8 +9,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::time::Instant;
+
+use gpui::Keystroke;
 
 use crate::agent::transcript::{MAX_SENT_BYTES, Picture, SentCopy, SentFile, SentFiles, SentId, SentState, StoreName};
+
+use super::request_places::HOLD;
 
 /// The longest edge of a thumbnail: its tile's 132 px, twice for a dense
 /// screen.
@@ -312,6 +317,56 @@ impl Thumbnails {
     }
 }
 
+/// Whether the person has seen that the image view is gone, for the keys
+/// they press. Brindle closes it by itself when a request comes, and a key
+/// that was meant for the picture would then reach the conversation: Escape,
+/// which closes the view, stops the turn there. So the view's keys do nothing
+/// until it has been gone from the screen for [`HOLD`], as a click on a
+/// request does nothing until its button has been there as long
+/// ([`super::RequestPlaces`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewGone {
+    /// It is open, or the person closed it: a key is meant for what shows.
+    #[default]
+    Known,
+    /// Brindle closed it, and no frame without it was drawn yet.
+    Undrawn,
+    /// The first frame without it was drawn then.
+    Since(Instant),
+}
+
+impl ViewGone {
+    /// A frame without the view was drawn at `now`.
+    pub fn drawn(&mut self, now: Instant) {
+        if *self == Self::Undrawn {
+            *self = Self::Since(now);
+        }
+    }
+
+    /// Whether `key`, pressed at `now`, was meant for the picture.
+    pub fn holds_back(self, key: &Keystroke, now: Instant) -> bool {
+        let unseen = match self {
+            Self::Known => false,
+            Self::Undrawn => true,
+            Self::Since(from) => now.saturating_duration_since(from) < HOLD,
+        };
+        unseen && is_the_views(key)
+    }
+}
+
+/// Whether the image view answers `key`: its own keys (`default_bindings` of
+/// `brindle-ui`), those that press its buttons, and Tab, which goes round
+/// them and would go on to a request's button.
+fn is_the_views(key: &Keystroke) -> bool {
+    let held = key.modifiers;
+    if held.control || held.alt || held.platform || held.function {
+        return false;
+    }
+    // `<` and `>` by what is typed, whatever keys make them.
+    let typed = key.key_char.as_deref().unwrap_or(&key.key);
+    matches!(typed, "<" | ">") || matches!(key.key.as_str(), "escape" | "left" | "right" | "enter" | "space" | "tab" | "<" | ">")
+}
+
 /// What the image view shows of its picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImageState {
@@ -411,6 +466,30 @@ pub(super) mod tests {
         assert_eq!(scaled(1, 1, 264), (1, 1));
         assert_eq!(scaled(50_000_000, 1, 264), (264, 1));
         assert_eq!(scaled(u32::MAX, u32::MAX, 4096), (4096, 4096));
+    }
+
+    /// The bound, on both sides, counted from the frame that showed the view
+    /// gone and not from its closing; and the keys it is about.
+    #[test]
+    fn a_key_of_the_views_is_held_back_until_it_was_seen_to_go() {
+        let key = |said: &'static str| Keystroke::parse(said).expect("a key");
+        let start = Instant::now();
+        let after = |ms| start + std::time::Duration::from_millis(ms);
+        let mut gone = ViewGone::Known;
+        gone.drawn(start);
+        assert_eq!(gone, ViewGone::Known, "the person closed it");
+        assert!(!gone.holds_back(&key("escape"), start));
+        gone = ViewGone::Undrawn;
+        assert!(gone.holds_back(&key("escape"), after(10_000)), "it is still on the screen");
+        gone.drawn(after(1000));
+        gone.drawn(after(1400));
+        for said in ["escape", "enter", "space", "left", "right", "tab", "shift-tab", "<", ">"] {
+            assert!(gone.holds_back(&key(said), after(1000)) && gone.holds_back(&key(said), after(1499)), "{said}");
+            assert!(!gone.holds_back(&key(said), after(1500)), "{said}");
+        }
+        for said in ["a", "ctrl-c", "up", "backspace", "ctrl-enter", "alt-left", "f1", ","] {
+            assert!(!gone.holds_back(&key(said), after(1000)), "{said} was never the picture's");
+        }
     }
 
     /// The server's answers are taken one after another, whatever they say.

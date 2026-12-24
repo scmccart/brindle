@@ -5188,30 +5188,69 @@ fn a_sent_picture_opens_its_view_which_steps_and_closes() {
     assert!(view(&mut f).is_some_and(|said| said.contains("at=3 of=3")));
     f.w.press("1/image-view:close");
     assert_eq!(view(&mut f), None);
-    // A request that waits closes it, and no thumbnail opens it then.
-    f.w.press("1/sent:2.0");
-    assert!(view(&mut f).is_some());
+}
+
+/// A permission request with one button, `Allow`.
+fn allow_request(title: &str) -> Entry {
     let allow = PermissionOption { id: "allow-once".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce, cut: false };
-    let request = Entry::Permission {
-        call: None,
-        title: "Run a command".into(),
-        description: None,
-        asks: None,
-        options: vec![allow],
-        outcome: None,
-    };
+    Entry::Permission { call: None, title: title.into(), description: None, asks: None, options: vec![allow], outcome: None }
+}
+
+/// "A key meant for the picture": a request closes the view as the person
+/// presses a key. For half a second no key of the view's does anything:
+/// Escape doesn't stop the turn, Enter sends no draft, and nothing is typed.
+/// After that each one is the conversation's again. What isn't a key of the
+/// view's is typed at once.
+#[test]
+fn a_key_meant_for_the_picture_does_nothing_once_a_request_closed_it() {
+    use crate::agent::model::HOLD;
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![kept_picture("/p/a.png", 1, 640, 480)])), Event::Turn { state: TurnState::Working }]);
+    f.w.keys("h i");
+    f.w.press("1/sent:2.0");
+    assert!(f.w.dump().contains("--- image-view"), "{}", f.w.dump());
     f.calls(0);
-    f.feed(0, &[added(4, request)]);
-    assert_eq!(view(&mut f), None, "the request is not hidden: {}", f.w.dump());
-    // Focus went back to where it was, not to the request's buttons, so
-    // the keys that were meant for the picture answer nothing.
-    let focus = f.w.line("focus").unwrap_or_default();
-    assert!(!focus.contains("permission"), "focus: {focus}");
-    for keys in ["enter", "right", "left", "escape", "space"] {
-        f.w.keys(keys);
+    f.feed(0, &[added(3, allow_request("Run a command"))]);
+    assert!(!f.w.dump().contains("--- image-view"), "the request is not hidden: {}", f.w.dump());
+    let prompt = |f: &mut FakeAgents| {
+        f.w.ws.read_with(f.w.cx, |ws, cx| {
+            let view = ws.active_tab()?.zones()?.read(cx).active_content()?.agent_view().cloned()?;
+            let area = view.read(cx).prompt().read(cx).area().read(cx);
+            Some((area.text().to_string(), area.cursor()))
+        })
+    };
+    let before = prompt(&mut f);
+    assert_eq!(before, Some(("hi".to_string(), 2)));
+    for key in ["escape", "enter", "space", "left", "right", "<", ">", "tab", "shift-tab"] {
+        f.w.keys(key);
+        assert_eq!(f.calls(0), [], "{key}");
+        assert_eq!(f.w.focus(), "agent stop=prompt", "{key}");
     }
-    let answered = f.calls(0).into_iter().filter(|call| matches!(call, Call::Answer(..))).count();
-    assert_eq!(answered, 0, "no key answered the request: {}", f.w.dump());
+    assert_eq!(prompt(&mut f), before, "nothing was typed, and the caret stays");
+    f.w.cx.executor().advance_clock(HOLD * 4 / 5);
+    f.w.keys("escape");
+    assert_eq!(f.calls(0), [], "within the half second");
+    f.w.keys("!");
+    assert_ne!(prompt(&mut f), before, "a key that was never the picture's is typed");
+    f.w.cx.executor().advance_clock(HOLD / 5);
+    f.w.keys("escape");
+    assert_eq!(f.calls(0), [Call::Cancel], "half a second on, a key is meant for what is there");
+}
+
+/// A view that the person closed holds no key back: a second Escape is the
+/// conversation's.
+#[test]
+fn a_key_after_the_person_closed_the_picture_is_the_conversations() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(vec![kept_picture("/p/a.png", 1, 640, 480)])), Event::Turn { state: TurnState::Working }]);
+    f.w.press("1/sent:2.0");
+    f.calls(0);
+    f.w.keys("escape");
+    assert_eq!(f.calls(0), []);
+    f.w.keys("escape");
+    assert_eq!(f.calls(0), [Call::Cancel]);
 }
 
 /// "Another zone": the view open in one zone of a split tab leaves the other
