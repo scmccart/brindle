@@ -121,9 +121,11 @@ const SHELL_TAIL: &str = ".txt";
 /// shell objects that Microsoft's documentation lists with them: `.pif` is
 /// a shortcut as `.lnk` is (MS10-046), `.shb` and `.shs` are shell scraps,
 /// `.xnk` an Exchange shortcut, `.settingcontent-ms` and `.appref-ms` open
-/// a setting and a ClickOnce application, and `.desklink`, `.mydocs` and
-/// `.zfsendtotarget` are the shell's own folders as files. Lower case.
-const SHELL_EXTENSIONS: [&str; 18] = [
+/// a setting and a ClickOnce application, `.desklink`, `.mydocs`,
+/// `.zfsendtotarget` and `.mapimail` are the shell's own targets as files,
+/// `.deskthemepack` is `.themepack` with its pictures inside, and
+/// `.appcontent-ms` is on the list that Outlook on the web blocks. Lower case.
+const SHELL_EXTENSIONS: [&str; 21] = [
     ".lnk",
     ".url",
     ".scf",
@@ -142,6 +144,9 @@ const SHELL_EXTENSIONS: [&str; 18] = [
     ".desklink",
     ".mydocs",
     ".zfsendtotarget",
+    ".mapimail",
+    ".deskthemepack",
+    ".appcontent-ms",
 ];
 
 /// Whether `name`, trailing dots and spaces already gone, is of a kind that
@@ -407,6 +412,9 @@ mod tests {
             ("a.Website", "a.Website.txt"),
             ("a.theme", "a.theme.txt"),
             ("a.themepack", "a.themepack.txt"),
+            ("a.deskthemepack", "a.deskthemepack.txt"),
+            ("a.MAPIMail", "a.MAPIMail.txt"),
+            ("a.appcontent-ms", "a.appcontent-ms.txt"),
             ("desktop.ini", "desktop.ini.txt"),
             ("Desktop.INI", "Desktop.INI.txt"),
             // What Windows drops from the end is gone first.
