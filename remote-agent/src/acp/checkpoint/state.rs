@@ -27,7 +27,7 @@ use crate::acp::limits::{
 use crate::acp::reduce::{Announced, Children, LogSize, ThreadLog, ended_turn, keep_plan_file};
 use crate::acp::reduce::{
     AfterLogin, AgentSession, Applied, BadRun, Clearing, ContinueOrigin, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
-    ReplayEnd, Restart, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
+    MessageMark, ReplayEnd, Restart, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
     kept_from_value, kept_to_value, tool_index,
 };
 use crate::acp::rpc::{Ask, Cancelled, ChildWaiting, Purpose, Rpc, Waiting};
@@ -180,7 +180,7 @@ fn announced_value(announced: &Announced) -> Value {
         LogSize::Short => kept["size"] = json!(SHORT),
     }
     if let Some(run) = log.run {
-        kept["run"] = json!({ "kind": run_kind_name(run.kind), "entry": run.entry.0 });
+        kept["run"] = run_value(run);
     }
     if !log.book.outputs.is_empty() {
         let outputs: Map<String, Value> = log
@@ -260,9 +260,7 @@ pub(super) fn write_state(
     state.value("rpc", &rpc_value(&session.rpc))?;
     state.value(
         "run",
-        &session.process.run.map_or(Value::Null, |run| {
-            json!({ "kind": run_kind_name(run.kind), "entry": run.entry.0 })
-        }),
+        &session.process.run.map_or(Value::Null, run_value),
     )?;
     // The tool calls are the log's from here on (decision 2).
     state.value("tool_epoch", &session.process.book.tool_epoch.0.into())?;
@@ -2547,6 +2545,16 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
     Rpc::from_parts(next_id, outgoing, waiting, children).map_err(|parts| Unreadable::Rpc { parts })
 }
 
+/// An open chunk run, its message's mark left out when no chunk said one
+/// (OpenSpec change `agents-messaged-line-from-call`, decision 5).
+fn run_value(run: Run) -> Value {
+    let mut value = json!({ "kind": run_kind_name(run.kind), "entry": run.entry.0 });
+    if let Some(MessageMark(message)) = run.message {
+        value["message"] = message.into();
+    }
+    value
+}
+
 fn restore_run(run: &Map<String, Value>) -> Result<Run, Unreadable> {
     let name = "run";
     let kind = match text(run, "kind").map_err(|_| Unreadable::Field { name })? {
@@ -2557,7 +2565,11 @@ fn restore_run(run: &Map<String, Value>) -> Result<Run, Unreadable> {
         _ => return Err(Unreadable::Field { name }),
     };
     let entry = EntryId(number(run, "entry").map_err(|_| Unreadable::Field { name })?);
-    Ok(Run { kind, entry })
+    let message = match run.get("message") {
+        None => None,
+        Some(message) => Some(MessageMark(message.as_u64().ok_or(Unreadable::Field { name })?)),
+    };
+    Ok(Run { kind, entry, message })
 }
 
 /// The `lines` state of `lines`: which partial it is, with an over-long

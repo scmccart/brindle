@@ -672,9 +672,13 @@ impl Step<'_> {
         match update {
             // The person never writes to a subagent: its user-side text is
             // what its parent sent it, live or replayed (B7).
-            Update::UserChunk { content, .. } => self.chunk(child, RunKind::Relayed, None, content),
-            Update::AgentChunk { content, phase, .. } => self.chunk(child, RunKind::Agent, phase, content),
-            Update::ThoughtChunk { content, .. } => self.chunk(child, RunKind::Thought, None, content),
+            Update::UserChunk { content, message } => self.chunk(child, RunKind::Relayed, None, message.as_deref(), content),
+            Update::AgentChunk { content, phase, message } => {
+                self.chunk(child, RunKind::Agent, phase, message.as_deref(), content);
+            }
+            Update::ThoughtChunk { content, message } => {
+                self.chunk(child, RunKind::Thought, None, message.as_deref(), content);
+            }
             Update::ToolCall(call) => {
                 self.link(thread, &call.detail);
                 self.tool_call(child, call);

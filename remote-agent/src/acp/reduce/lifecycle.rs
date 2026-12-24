@@ -1799,6 +1799,7 @@ mod tests {
         agent.s.process.run = Some(Run {
             kind: RunKind::Agent,
             entry: EntryId(2),
+            message: None,
         });
         let out = agent.feed(&said("x"));
         assert_eq!(shape(&out.events), ["turn failed", "agent failed"]);
@@ -2948,6 +2949,7 @@ mod tests {
         agent.s.process.run = Some(Run {
             kind: RunKind::Agent,
             entry: EntryId(1),
+            message: None,
         });
         agent.s.process.bad = Some(BadRun {
             lines: 3,

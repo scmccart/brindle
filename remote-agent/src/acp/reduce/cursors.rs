@@ -5,8 +5,8 @@
 //! user message, as that entry's [`Point`].
 //!
 //! - **The anchors.** [`Anchors::messages`] maps each `messageId` a chunk
-//!   carried to the entry its run went to; a run keeps its first chunk's
-//!   id, and a later id in the same run maps to the same entry. A tool
+//!   carried to the first entry its run went to; another id is another
+//!   run, and so another entry (`agents-messaged-line-from-call`). A tool
 //!   call's and a compaction's ids are in the log itself (the entry's
 //!   `call` and `compaction`), so they aren't kept twice.
 //! - **Placement** ([`place`]) is tried once, on a cursor's first update:
@@ -32,7 +32,7 @@ use brindle_transcript::{Entry, EntryId, Event, Point, PointUse, Transcript};
 use crate::acp::forms::{Anchor, AnchorKind, Cursor, CursorUses, Patch, Position};
 use crate::acp::limits::{ANCHOR_OVERHEAD, ANCHORS_LIMIT};
 
-use super::{RunKind, Step, compaction};
+use super::{MessageMark, RunKind, Step, compaction};
 
 /// How many ids each map may hold beyond one per log entry
 /// (`agents-air-session-management`, decision 13).
@@ -201,12 +201,14 @@ fn point(cursor: &str, uses: CursorUses) -> Option<Point> {
 
 impl Step<'_> {
     /// A chunk's `messageId` names the run's entry, if the chunk left one
-    /// of `kind` open; an id already held keeps its entry.
+    /// of `kind` and of that message open; an id already held keeps its
+    /// entry.
     pub(super) fn identify(&mut self, kind: RunKind, message: Option<String>) {
         let Some(message) = message else {
             return;
         };
-        let Some(run) = self.s.process.run.filter(|run| run.kind == kind) else {
+        let mark = Some(MessageMark::of(&message));
+        let Some(run) = self.s.process.run.filter(|run| run.kind == kind && run.message == mark) else {
             return;
         };
         let anchors = &self.s.anchors;
@@ -501,32 +503,38 @@ mod tests {
     }
 
     #[test]
-    fn a_runs_later_message_id_maps_to_its_entry_and_an_id_keeps_its_first() {
+    fn each_message_id_maps_to_its_own_entry_and_an_id_keeps_its_first() {
         let mut agent = Agent::ready();
         let id = agent.turn("one");
         agent.feed(&said_as("O", "m1"));
-        agent.feed(&said_as("ne", "m1b"));
+        agent.feed(&said_as("ne", "m1"));
+        // Another id is another message (`agents-messaged-line-from-call`,
+        // decision 5), also with nothing between them.
+        agent.feed(&said_as("Two", "m2"));
+        agent.feed(&tool_call("t1", "Read", "completed"));
+        agent.feed(&said_as(" and on", "m2"));
+        // One that says nothing names no entry, least of all another's.
+        agent.feed(&said_as("", "m3"));
         agent.end(id, "end_turn");
-        let entry = agent.s.anchors.messages["m1"];
-        assert_eq!(agent.s.anchors.messages["m1b"], entry);
-        assert_eq!(agent.entries()[entry.0 as usize - 1], Entry::agent("One"));
+        let entry = |id: &str| agent.entries()[agent.s.anchors.messages[id].0 as usize - 1].clone();
+        assert_eq!((entry("m1"), entry("m2")), (Entry::agent("One"), Entry::agent("Two")));
+        assert!(!agent.s.anchors.messages.contains_key("m3"));
         agent.turn("two");
-        agent.feed(&cursor_line("c2", fork_rewind(), after_message("m1b")));
-        assert_eq!(points(&agent)[1], pointed("two", "c2", PointUse::ForkAndRewind));
+        agent.feed(&cursor_line("c2", fork_rewind(), after_message("m2")));
+        assert_eq!(points(&agent)[1], bare("two"), "a tool call and more text follow it");
     }
 
     #[test]
-    fn the_maps_hold_one_id_per_entry_and_their_spare() {
+    fn the_maps_hold_one_id_per_entry() {
         let mut agent = Agent::ready();
         let id = agent.turn("one");
-        // Every chunk of one run with another id: the run's one entry,
-        // so the map stops at the bound.
         for n in 0..(SPARE_ANCHORS * 2) {
             agent.feed(&said_as("x", &format!("m{n}")));
+            agent.feed(&said_as("", &format!("empty{n}")));
         }
         agent.end(id, "end_turn");
-        assert_eq!(agent.s.anchors.messages.len(), super::bound(agent.s.transcript()));
-        assert!(agent.s.anchors.messages.len() < SPARE_ANCHORS * 2);
+        assert_eq!(agent.s.anchors.messages.len(), SPARE_ANCHORS * 2);
+        assert!(agent.s.anchors.messages.len() < super::bound(agent.s.transcript()));
     }
 
     #[test]

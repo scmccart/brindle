@@ -79,7 +79,7 @@ The mixed cases go on as today: an id that is missing says nothing. In every rea
 
 ### 6. Wire and state (`process R4`–`R6`)
 
-Protocol 4 and the checkpoint are unreleased, and the user treats them as amendable in place. A client of an older dev build can't read a call with the new hint, the risk its other amendments took. New fixtures: `tool-changed-hint-message.json` and `added-tool-hint-message.json`. `added-subagent-message.json` and `-bare.json` are written again in the new form, and `-call.json` goes; every other fixture stays byte for byte. The checkpoint's decoder refuses a hint naming a subagent never announced, or a text past `MAX_CHILD_TASK`, as it does an entry's. `LARGEST_CHECKPOINT` doesn't move: the hint is in the log's measure and within `HINT_LEN`, and a run's digest is within the state's small fields.
+Protocol 4 and the checkpoint are unreleased, and the user treats them as amendable in place. A client of an older dev build can't read a call with the new hint, the risk its other amendments took. New fixtures: `tool-changed-hint-message.json` and `added-tool-hint-message.json`. `added-subagent-message.json` and `-bare.json` are written again in the new form, and `-call.json` goes; every other fixture stays byte for byte. The checkpoint's decoder refuses a hint naming a subagent never announced, or a text past `MAX_CHILD_TASK`, as it does an entry's. `LARGEST_CHECKPOINT` grows by the 31 bytes of the open message's digest, to 86,480,084; the hint is in the log's measure and within `HINT_LEN`.
 
 ## Design system
 

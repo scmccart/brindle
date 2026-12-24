@@ -380,8 +380,14 @@ pub const STATE_PARTS: usize = QUEUE_EVENT
     + (2 * 3 * 2 * MAX_PATH + 224)
     + (2 * MAX_SESSION_ID + 2 * 2 * USAGE_TEXT + MAX_TASKS * 10 + 40)
     + 2_250
+    + MESSAGE_MARK
     + (2 * (MAX_ID_LEN + MAX_METHOD) + 64)
     + MEMBER_STATE;
+
+/// The mark of the message the open run is of (OpenSpec change
+/// `agents-messaged-line-from-call`, decision 5): `,"message":` and a
+/// `u64`'s 20 digits. A subagent's is within [`CHILD_LOG_STATE`].
+const MESSAGE_MARK: usize = 11 + 20;
 
 /// The most a shared agent process's connection checkpoint (`BACN`,
 /// OpenSpec change `agents-shared-process`, decision 14) encodes to: the
@@ -927,8 +933,9 @@ const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 // and its login and total with the session's billing setting
 // (`agents-billing-plan`), and the message given to a turn
 // (`agents-prompt-ghost-text-send-now`: the `steer` purpose), and the
-// slot's attachments' places (`agents-prompt-paste-attachment`: 208 more).
-const _: () = assert!(STATE_PARTS == 3_249_684);
+// slot's attachments' places (`agents-prompt-paste-attachment`: 208 more),
+// and the open message's mark (`agents-messaged-line-from-call`: 31 more).
+const _: () = assert!(STATE_PARTS == 3_249_715);
 // A shared process's connection checkpoint (`agents-shared-process`,
 // decision 14) is far under what a holder stores.
 const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 3);
@@ -1189,7 +1196,7 @@ mod tests {
             BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind,
             TaskState, ThreadId,
         };
-        use crate::acp::reduce::{Announced, LogSize, Run, RunKind, ThreadLog, ToolBook};
+        use crate::acp::reduce::{Announced, LogSize, MessageMark, Run, RunKind, ThreadLog, ToolBook};
         let thread = |n: usize| ThreadId(u32::MAX - 1 - n as u32);
         for n in 0..MAX_CHILDREN {
             let child = Child {
@@ -1238,7 +1245,7 @@ mod tests {
                 ThreadLog {
                     size,
                     transcript,
-                    run: Some(Run { kind: RunKind::Relayed, entry: EntryId(u64::MAX) }),
+                    run: Some(Run { kind: RunKind::Relayed, entry: EntryId(u64::MAX), message: Some(MessageMark(u64::MAX)) }),
                     book,
                 }
             };
@@ -1499,12 +1506,13 @@ mod tests {
         // (`agents-mcp-server`), with its tool's calls that are held.
         // Its answers grew, and the store of sent files came, with
         // `agents-sent-files`: 1,696 more. The slot's attachments' places
-        // (`agents-prompt-paste-attachment`) are 208 more.
+        // (`agents-prompt-paste-attachment`) are 208 more, and the open
+        // message's mark (`agents-messaged-line-from-call`) 31.
         assert_eq!(TOOLS_STATE, 7_040);
         assert_eq!(OWN_CALLS_STATE, 1_469_472);
         assert_eq!(SENT_STORE_STATE, 96);
-        assert_eq!(LARGEST_CHECKPOINT, 85_003_445 + 7_040 + 1_469_472 + 96);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_183_243);
+        assert_eq!(LARGEST_CHECKPOINT, 85_003_476 + 7_040 + 1_469_472 + 96);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_183_212);
     }
 
     /// OpenSpec change `agents-prompt-paste-attachment`, task 3.3: what a

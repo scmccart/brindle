@@ -4,12 +4,12 @@ The repository isn't rustfmt-formatted: never run `cargo fmt`. Failing tests fir
 
 ## 1. Two messages in a row
 
-- [ ] 1.1 Give `Run` the open message's id digest and end the run at a chunk with another id (decision 5), in `acp/reduce/mod.rs`, for the main log and a subagent's, a cited link included; keep it in the checkpoint's `run` and a subagent's; verify with unit tests of the table's five rows for messages, thoughts, and replayed prompts, live, in a shown replay, and in a subagent's log, of a message past an entry's size, and of a checkpoint taken with a message open, and with a test that in every capture fixture no message id comes back after another took its place.
+- [x] 1.1 Give `Run` the open message's id digest and end the run at a chunk with another id (decision 5), in `acp/reduce/mod.rs`, for the main log and a subagent's, a cited link included; keep it in the checkpoint's `run` and a subagent's; verify with unit tests of the table's five rows for messages, thoughts, and replayed prompts, live, in a shown replay, and in a subagent's log, of a message past an entry's size, and of a checkpoint taken with a message open, and with a test that in every capture fixture no message id comes back after another took its place.
 
 ## 2. The shared contract
 
 - [ ] 2.1 Add `ToolHint::Message { thread, text }`, and take `name` and `call` out of `Entry::SubagentMessage`, in `brindle-transcript`, with their fixtures (decision 6), cut, fold, page, and fuzz cases; verify `cargo test -p brindle-transcript` passes and `git diff --stat` shows only the replaced form's fixtures changed.
-- [ ] 2.2 Bound and check both: `acp/limits.rs`'s rows and `acp/checkpoint/state.rs`'s refusals; verify with their tests and that `LARGEST_CHECKPOINT`'s figure is unchanged.
+- [ ] 2.2 Bound and check both: `acp/limits.rs`'s rows and `acp/checkpoint/state.rs`'s refusals; verify with their tests and that `LARGEST_CHECKPOINT` moves by no more than task 1.1's digest.
 
 ## 3. The reducer
 

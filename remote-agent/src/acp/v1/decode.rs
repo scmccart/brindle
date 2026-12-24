@@ -7196,6 +7196,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// `agents-messaged-line-from-call`, decision 5, against the captures of
+    /// Claude, Codex, and Copilot (Antigravity sends no ids): every chunk of
+    /// a message has its one id, so another id is another message, and one
+    /// never comes back after another took its place.
+    #[test]
+    fn the_captured_agents_give_each_message_one_id() {
+        let logs = CAPTURES
+            .iter()
+            .chain(LIST_CAPTURES.iter())
+            .chain(ATTACH_CAPTURES.iter())
+            .chain(ELICITATION_CAPTURES.iter())
+            .chain(SESSION_CAPTURES.iter())
+            .chain(INDEX_CAPTURES.iter())
+            .chain(STEERING_CAPTURES.iter());
+        let mut totals: std::collections::BTreeMap<&str, (usize, usize)> = Default::default();
+        for (name, log) in logs {
+            // Per session and kind, the ids in the order they came.
+            let mut seen: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
+            for line in log.split(|b| *b == b'\n').filter_map(|line| line.strip_prefix(b"a>c\t")) {
+                let Ok(message) = serde_json::from_slice::<Value>(line) else { continue };
+                let update = &message["params"]["update"];
+                let (Some(kind), Some(id)) = (update["sessionUpdate"].as_str(), update["messageId"].as_str()) else {
+                    continue;
+                };
+                let session = message["params"]["sessionId"].as_str().unwrap_or_default();
+                let seen = seen.entry((session.to_owned(), kind.to_owned())).or_default();
+                let total = totals.entry(name.split('-').next().unwrap_or(name)).or_default();
+                total.0 += 1;
+                if seen.last().is_none_or(|last| last != id) {
+                    assert!(!seen.iter().any(|own| own == id), "{name}: {id} came back");
+                    seen.push(id.to_owned());
+                    total.1 += 1;
+                }
+            }
+        }
+        for agent in ["claude", "codex", "copilot"] {
+            let (chunks, ids) = totals.get(agent).copied().unwrap_or_default();
+            assert!(ids > 1 && ids * 2 < chunks, "{agent}: {ids} ids over {chunks} chunks");
+        }
+        assert!(!totals.contains_key("antigravity") && !totals.contains_key("agy"), "{totals:?}");
+    }
+
     /// Task 2.2 against the captures: every `cursor_update` reads, with its
     /// capabilities an object; each anchor is one of the three the
     /// captures send, and names an entity the same log sent before it (a

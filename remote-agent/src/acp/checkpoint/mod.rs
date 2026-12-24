@@ -756,6 +756,10 @@ mod tests {
         let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
         let mut bad_run = state.clone();
         bad_run["run"] = json!({"kind": "agent", "entry": 99});
+        // Its message's mark is a number, when it is there.
+        let mut bad_mark = state.clone();
+        bad_mark["run"]["message"] = json!("m1");
+        assert_eq!(decode(&rebuild(&bad_mark, &partial), agent.now), Err(Unreadable::Field { name: "run" }));
         let mut bad_permission = state.clone();
         bad_permission["rpc"]["permissions"] = json!([[1, 0]]);
         // The tool calls aren't stored: they are the log's (decision 2).
