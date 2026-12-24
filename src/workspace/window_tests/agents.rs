@@ -4012,6 +4012,7 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
                 AgentStop::Git => "git",
                 AgentStop::Sheet => "sheet",
                 AgentStop::SheetClose => "sheet:close",
+                AgentStop::ImageView(_) => "image-view",
                 AgentStop::SheetStop => "sheet:stop",
                 AgentStop::SheetCopy => "sheet:copy",
                 AgentStop::Conversation => "conversation",
@@ -5135,6 +5136,72 @@ fn a_sent_file_is_shown_in_its_folder_from_the_palette() {
     });
     assert!(said.contains("gone.png in its folder"), "{said}");
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "no program ran for it");
+}
+
+/// A picture the server kept a copy of, as a sent-files entry holds it.
+fn kept_picture(path: &str, id: u64, width: u32, height: u32) -> crate::agent::transcript::SentFile {
+    use crate::agent::transcript::{ImageType, Original, Picture, SentCopy, SentFile, SentId, SentPath, SentState, StoreName};
+    let store = StoreName::new("20261223-0000000000000001").expect("a store's name");
+    let picture = Picture::new(ImageType::Png, width, height);
+    let original = Original { path: Some(path.into()), bytes: 4, modified: None };
+    SentFile::new(SentPath::new(path), SentState::There { original, copy: SentCopy::Kept { store, id: SentId(id), picture } })
+}
+
+fn sent_entry(files: Vec<crate::agent::transcript::SentFile>) -> Entry {
+    Entry::Sent { caption: None, files: crate::agent::transcript::SentFiles::Looked { files } }
+}
+
+/// OpenSpec change `agents-sent-files`, "The image view": a press on a
+/// thumbnail opens its image with its place, the arrow keys, `<` and `>`
+/// step through the images of every send and stop at the ends, Escape closes
+/// it during a turn and the turn goes on, and a permission request that
+/// arrives while it is open closes it, so the request isn't hidden.
+#[test]
+fn a_sent_picture_opens_its_view_which_steps_and_closes() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    let pictures = vec![kept_picture("/p/a.png", 1, 640, 480), kept_picture("/p/b.png", 2, 480, 640)];
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent_entry(pictures)), added(3, sent_entry(vec![kept_picture("/p/c.png", 3, 100, 100)]))]);
+    let dump = f.w.dump();
+    assert!(dump.contains("--- sent entry=2 index=0 name=\"a.png\" path=\"/p/a.png\" bytes=4 type=png width=640 height=480 thumbnail="), "{dump}");
+    assert!(!dump.contains("--- image-view"), "closed: {dump}");
+
+    f.w.press("1/sent:2.1");
+    let view = |f: &mut FakeAgents| f.w.dump().lines().find(|line| line.starts_with("--- image-view")).map(str::to_string);
+    assert_eq!(view(&mut f).as_deref(), Some("--- image-view entry=2 index=1 at=2 of=3 state=loading name=\"b.png\""));
+    assert_eq!(f.w.line("focus").as_deref().map(|line| line.contains("image-view")), Some(true), "focus went in: {}", f.w.dump());
+    for (keys, at) in [("right", 3), ("right", 3), ("left", 2), ("left", 1), ("left", 1), (">", 2), ("<", 1)] {
+        f.w.keys(keys);
+        let said = view(&mut f).unwrap_or_default();
+        assert!(said.contains(&format!("at={at} of=3")), "{keys}: {said}");
+    }
+    // A press on the next button steps too.
+    f.w.press("1/image-view:next");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=2 of=3")));
+    // Escape closes it during a turn, which goes on.
+    f.feed(0, &[Event::Turn { state: TurnState::Working }]);
+    f.w.keys("escape");
+    assert_eq!(view(&mut f), None, "{}", f.w.dump());
+    assert!(f.w.dump().contains("turn=working"), "the turn goes on: {}", f.w.dump());
+    // Show in Folder and close are named stops.
+    f.w.press("1/sent:3.0");
+    assert!(view(&mut f).is_some_and(|said| said.contains("at=3 of=3")));
+    f.w.press("1/image-view:close");
+    assert_eq!(view(&mut f), None);
+    // A request that waits closes it, and no thumbnail opens it then.
+    f.w.press("1/sent:2.0");
+    assert!(view(&mut f).is_some());
+    let allow = PermissionOption { id: "allow-once".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce };
+    let request = Entry::Permission {
+        call: None,
+        title: "Run a command".into(),
+        description: None,
+        asks: None,
+        options: vec![allow],
+        outcome: None,
+    };
+    f.feed(0, &[added(4, request)]);
+    assert_eq!(view(&mut f), None, "the request is not hidden: {}", f.w.dump());
 }
 
 // ---- remembered options (OpenSpec change `agents-option-memory`) ----

@@ -141,7 +141,11 @@ use super::recovery::Offer;
 /// of a file that is there, `why=missing|not-a-file|unreadable|network|
 /// too-slow|hidden` of one that isn't shown, or `looking` while its look
 /// isn't done. The name and path are the entry's own, already made safe.
-fn sent_lines(id: EntryId, entry: &Entry) -> String {
+///
+/// A picture adds ` type=png|jpeg|gif|webp width=W height=H thumbnail=
+/// waiting|loading|shown|failed` (OpenSpec change `agents-sent-files`), and
+/// a file whose press is downloading or failed ` showing=downloading|failed`.
+fn sent_lines(model: &ChatModel, id: EntryId, entry: &Entry) -> String {
     let Entry::Sent { files, .. } = entry else { return String::new() };
     let line = |index: usize, name: &str, path: &str, what: String| {
         format!("--- sent entry={id} index={index} name={name:?} path={path:?} {what}\n")
@@ -155,13 +159,29 @@ fn sent_lines(id: EntryId, entry: &Entry) -> String {
             .enumerate()
             .map(|(index, file)| {
                 let what = match &file.state {
-                    SentState::There { original, .. } => format!("bytes={}", original.bytes),
+                    SentState::There { original, .. } => format!("bytes={}{}", original.bytes, model.sent_picture_words(id, index, file)),
                     SentState::NotShown { why } => format!("why={}", not_shown_word(*why)),
                 };
                 line(index, &file.name, &file.path, what)
             })
             .collect(),
     }
+}
+
+/// The image view's line: `--- image-view entry=N index=I at=A of=O
+/// state=loading|shown|failed name="NAME"`, while it is open.
+pub(super) fn image_view_line(model: &ChatModel) -> String {
+    let (ZoneSheet::Image { entry, index }, Some(image)) = (model.sheet(), model.image()) else { return String::new() };
+    let state = match &image.state {
+        super::pictures::ImageState::Loading { .. } | super::pictures::ImageState::Decoding => "loading",
+        super::pictures::ImageState::Shown => "shown",
+        super::pictures::ImageState::Failed(_) => "failed",
+    };
+    let name = model.shown_held(entry).and_then(|held| match held {
+        Entry::Sent { files: SentFiles::Looked { files }, .. } => files.get(index).map(|file| file.name.clone()),
+        _ => None,
+    });
+    format!("--- image-view entry={entry} index={index} at={} of={} state={state} name={:?}\n", image.at, image.of, name.unwrap_or_default())
 }
 
 fn not_shown_word(why: NotShown) -> &'static str {
@@ -712,11 +732,12 @@ impl ChatModel {
                 out.push_str(&self.attached_lines(*id, entry));
             }
             out.push_str(&tool_lines(*id, entry));
-            out.push_str(&sent_lines(*id, entry));
+            out.push_str(&sent_lines(self, *id, entry));
             if main {
                 out.push_str(&self.question_lines(*id, entry));
             }
         }
+        out.push_str(&image_view_line(self));
         // The shown conversation's selection (OpenSpec change
         // `agents-chat-selection`, decision 12).
         out.push_str(&list.and_then(selection_line).unwrap_or_default());

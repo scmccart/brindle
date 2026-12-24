@@ -145,6 +145,27 @@ impl FailureWord {
     }
 }
 
+/// A part of the image view, as the focus line and the pointer steps word it
+/// (OpenSpec change `agents-sent-files`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ImagePart {
+    Previous,
+    Next,
+    Show,
+    Close,
+}
+
+impl ImagePart {
+    pub fn word(self) -> &'static str {
+        match self {
+            ImagePart::Previous => "previous",
+            ImagePart::Next => "next",
+            ImagePart::Show => "show",
+            ImagePart::Close => "close",
+        }
+    }
+}
+
 /// An agent zone's focus stop, worded as the dump's `--- focus agent stop=`
 /// prints it. [`AgentView::focused_stop`](crate::agent::view) builds its
 /// words from these, so the focus line and the names share one vocabulary.
@@ -198,6 +219,9 @@ pub enum AgentStop {
     Sheet,
     /// `sheet:close`: the sheet's close button.
     SheetClose,
+    /// `image-view` (the panel), `image-view:previous`, `image-view:next`,
+    /// `image-view:show`, `image-view:close`: the image view's parts.
+    ImageView(Option<ImagePart>),
     /// `sheet:stop`: a background task's Stop in the sheet's footer
     /// (OpenSpec change `agents-air-background-work`).
     SheetStop,
@@ -323,6 +347,8 @@ impl fmt::Display for AgentStop {
             AgentStop::Git => f.write_str("git"),
             AgentStop::Sheet => f.write_str("sheet"),
             AgentStop::SheetClose => f.write_str("sheet:close"),
+            AgentStop::ImageView(None) => f.write_str("image-view"),
+            AgentStop::ImageView(Some(part)) => write!(f, "image-view:{}", part.word()),
             AgentStop::SheetStop => f.write_str("sheet:stop"),
             AgentStop::SheetCopy => f.write_str("sheet:copy"),
             AgentStop::Conversation => f.write_str("conversation"),
@@ -648,6 +674,14 @@ impl FromStr for HitName {
                 Some("stop") => Ok(stop(AgentStop::SheetStop)),
                 Some("copy") => Ok(stop(AgentStop::SheetCopy)),
                 Some(other) => Err(format!("sheet:{other} isn't sheet:close, sheet:stop or sheet:copy")),
+            },
+            "image-view" => match args {
+                None => Ok(stop(AgentStop::ImageView(None))),
+                Some("previous") => Ok(stop(AgentStop::ImageView(Some(ImagePart::Previous)))),
+                Some("next") => Ok(stop(AgentStop::ImageView(Some(ImagePart::Next)))),
+                Some("show") => Ok(stop(AgentStop::ImageView(Some(ImagePart::Show)))),
+                Some("close") => Ok(stop(AgentStop::ImageView(Some(ImagePart::Close)))),
+                Some(other) => Err(format!("image-view:{other} isn't image-view:previous, :next, :show or :close")),
             },
             "attachment" => {
                 let (entry, index) = entry_and("n:i")?;
@@ -1110,6 +1144,11 @@ mod tests {
             (stop(AgentStop::Git), "git"),
             (stop(AgentStop::Sheet), "sheet"),
             (stop(AgentStop::SheetClose), "sheet:close"),
+            (stop(AgentStop::ImageView(None)), "image-view"),
+            (stop(AgentStop::ImageView(Some(ImagePart::Previous))), "image-view:previous"),
+            (stop(AgentStop::ImageView(Some(ImagePart::Next))), "image-view:next"),
+            (stop(AgentStop::ImageView(Some(ImagePart::Show))), "image-view:show"),
+            (stop(AgentStop::ImageView(Some(ImagePart::Close))), "image-view:close"),
             (stop(AgentStop::Attachment(6, 1)), "attachment:6:1"),
             (stop(AgentStop::ShowMessage(6)), "show-message:6"),
             (stop(AgentStop::Question(3, QuestionPart::Cancel)), "question:3:cancel"),

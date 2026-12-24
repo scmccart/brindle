@@ -80,10 +80,53 @@ pub enum RowShowing {
     Failed,
 }
 
-/// The line over the rows: how many files were sent.
+/// One item of a send as the zone draws it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SentItem {
+    File(SentRow),
+    Picture(Tile),
+}
+
+/// A picture of a send, as a thumbnail's tile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub index: usize,
+    pub name: String,
+    /// Its own width and height, from its header, so the tile has its size
+    /// before the picture is here.
+    pub size: (u32, u32),
+    pub copy: CopyName,
+    pub thumbnail: Thumbnail,
+}
+
+/// What the image view shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageFacts {
+    pub name: String,
+    pub at: usize,
+    pub of: usize,
+    pub state: ImageFactState,
+    /// What Show in Folder presses, when it leads anywhere.
+    pub show: Option<SentAt>,
+    /// A line under the header, and whether it is a failure.
+    pub note: Option<(String, bool)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageFactState {
+    Loading { got: u64, total: Option<u64> },
+    Decoding,
+    Shown,
+    Failed(String),
+}
+
+/// The line over the rows: how many files were sent, or how many images when
+/// all of them are pictures.
 pub fn heading(files: &SentFiles) -> String {
     let count = files.len();
-    format!("Sent {count} file{}", if count == 1 { "" } else { "s" })
+    let pictures = shots(files).count();
+    let (word, many) = if count > 0 && pictures == count { ("image", "images") } else { ("file", "files") };
+    format!("Sent {count} {}", if count == 1 { word } else { many })
 }
 
 /// The most lines of a caption the zone draws. A caption's 4 KiB may be two
@@ -805,6 +848,9 @@ impl ChatModel {
     /// conversation shown, in place of any sheet; `false` for a file that is
     /// no picture.
     pub fn open_image(&mut self, entry: EntryId, index: usize) -> bool {
+        if self.awaits_answer() {
+            return false;
+        }
         let Some(shot) = self.shot(entry, index) else { return false };
         self.close_sheet();
         self.set_sheet(ZoneSheet::Image { entry, index });
@@ -868,7 +914,9 @@ impl ChatModel {
     pub(super) fn image_follows(&mut self) {
         let (ZoneSheet::Image { entry, index }, true) = (self.sheet(), self.shown_entries().is_some()) else { return };
         let held = self.shot(entry, index);
-        if held.is_none() || held.as_ref() != self.sent.image.as_ref().map(|image| &image.shot) {
+        // A request that waits for the person is drawn in the conversation,
+        // which the view covers.
+        if held.is_none() || held.as_ref() != self.sent.image.as_ref().map(|image| &image.shot) || self.awaits_answer() {
             return self.close_sheet();
         }
         let mark = self.shown_list().facts().pictures.mark();
@@ -879,6 +927,84 @@ impl ChatModel {
                 (image.at, image.of) = (at, of);
             }
         }
+    }
+
+    /// What the dump adds to a file's line: a picture's type and size and
+    /// how far its thumbnail is, and how a press on it is going.
+    pub(super) fn sent_picture_words(&self, entry: EntryId, index: usize, file: &SentFile) -> String {
+        let mut words = String::new();
+        if let Some(shot) = Shot::of(file) {
+            let thumbnail = match self.thumbnail(&shot.copy) {
+                Thumbnail::Waiting => "waiting",
+                Thumbnail::Loading => "loading",
+                Thumbnail::Shown => "shown",
+                Thumbnail::Failed => "failed",
+            };
+            words = format!(
+                " type={} width={} height={} thumbnail={thumbnail}",
+                shot.picture.kind().name(),
+                shot.picture.width(),
+                shot.picture.height()
+            );
+        }
+        let pressed = |own: &SentAt| own.entry == entry && own.index == index;
+        if self.sent.showing.iter().any(|showing| pressed(&showing.file.0) && matches!(showing.step, Step::Waiting(_) | Step::Downloading { .. })) {
+            words.push_str(" showing=downloading");
+        } else if self.sent.notes.0.iter().any(|((own, _), note)| pressed(own) && matches!(note, Note::Failed(_))) {
+            words.push_str(" showing=failed");
+        }
+        words
+    }
+
+    /// Whether a permission request or a question waits for the person, in
+    /// the conversation shown or the main one.
+    pub fn awaits_answer(&self) -> bool {
+        !self.pending_permissions().is_empty() || !self.shown_pending_permissions().is_empty() || !self.list.facts().questions.is_empty()
+    }
+
+    /// What the image view says: the open image's file, state and place, and
+    /// where Show in Folder goes.
+    pub fn image_facts(&self, place: &Place) -> Option<ImageFacts> {
+        let ZoneSheet::Image { entry, index } = self.sheet() else { return None };
+        let image = self.sent.image.as_ref()?;
+        let which = self.shown_which();
+        let Some(Entry::Sent { files, .. }) = self.shown_held(entry) else { return None };
+        let row = self.sent_rows(which, entry, files, place).into_iter().nth(index)?;
+        let state = match &image.state {
+            ImageState::Loading { progress, .. } => ImageFactState::Loading { got: progress.got, total: progress.total },
+            ImageState::Decoding => ImageFactState::Decoding,
+            ImageState::Shown => ImageFactState::Shown,
+            ImageState::Failed(why) => ImageFactState::Failed(why.clone()),
+        };
+        // What Show in Folder came to: how far a download is, or why it
+        // failed; what a changed original or a renamed download says.
+        let note = match row.showing {
+            Some(RowShowing::Failed) => row.under.clone().map(|why| (why, true)),
+            Some(RowShowing::Downloading { .. }) => row.description.clone().map(|words| (words, false)),
+            None => row.under.clone().filter(|under| under.starts_with(CHANGED) || under.contains(SAVED_AS)).map(|words| (words, false)),
+        };
+        let show = self.sent_at(which, entry, &row);
+        Some(ImageFacts { name: row.name, at: image.at, of: image.of, state, show, note })
+    }
+
+    /// The items of sent-files entry `entry` of list `which`, in the order
+    /// sent: a picture whose copy the server kept as a thumbnail, any other
+    /// file as its row.
+    pub fn sent_items(&self, which: Which, entry: EntryId, files: &SentFiles, place: &Place) -> Vec<SentItem> {
+        let tiles: Vec<(usize, Shot)> = shots(files).collect();
+        self.sent_rows(which, entry, files, place)
+            .into_iter()
+            .map(|row| match tiles.iter().find(|(own, _)| *own == row.index) {
+                Some((_, shot)) => SentItem::Picture(Tile {
+                    index: row.index,
+                    name: row.name,
+                    size: (shot.picture.width(), shot.picture.height()),
+                    thumbnail: self.thumbnail(&shot.copy),
+                    copy: shot.copy.clone(),
+                }),
+                None => SentItem::File(row),
+            })
+            .collect()
     }
 
     /// The file of `row`, of entry `entry` of list `which`, when it leads to
@@ -1484,6 +1610,83 @@ mod tests {
                 None => assert!(!under.contains(SAVED_AS), "{under:?}"),
             }
         }
+    }
+
+    /// A send of pictures says `images`, any other `files`, and its
+    /// pictures are tiles of their own size, in the order sent between rows.
+    #[test]
+    fn pictures_are_tiles_and_the_heading_counts_images() {
+        let place = Place::Here;
+        let zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW), kept("/p/b.txt", 2, None), kept("/p/c.png", 3, Some((9, 16)))], vec![kept("/p/d.png", 4, NOW)]]);
+        let items = |entry: u64| {
+            let Some(Entry::Sent { files, .. }) = zone.model.held(EntryId(entry)) else { panic!("no send") };
+            (heading(files), zone.model.sent_items(Which::Main, EntryId(entry), files, &place))
+        };
+        let (heading, mixed) = items(2);
+        assert_eq!(heading, "Sent 3 files");
+        let shape: Vec<_> = mixed
+            .iter()
+            .map(|item| match item {
+                SentItem::Picture(tile) => (tile.index, tile.name.as_str(), tile.size),
+                SentItem::File(row) => (row.index, row.name.as_str(), (0, 0)),
+            })
+            .collect();
+        assert_eq!(shape, [(0, "a.png", (640, 480)), (1, "b.txt", (0, 0)), (2, "c.png", (9, 16))]);
+        let (heading, only) = items(3);
+        assert_eq!((heading.as_str(), only.len()), ("Sent 1 image", 1));
+    }
+
+    /// What the image view says: the file, its place, how much has come, and
+    /// where Show in Folder goes, which stays when the picture can't be
+    /// shown.
+    #[test]
+    fn the_image_view_says_its_file_its_place_and_where_show_in_folder_goes() {
+        let place = Place::Here;
+        let mut zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW), kept("/p/b.png", 2, NOW)]]);
+        assert_eq!(zone.model.image_facts(&place), None, "closed");
+        assert!(zone.model.open_image(EntryId(2), 1));
+        let facts = zone.model.image_facts(&place).expect("open");
+        assert_eq!((facts.name.as_str(), facts.at, facts.of), ("b.png", 2, 2));
+        assert_eq!(facts.state, ImageFactState::Loading { got: 0, total: None });
+        assert_eq!(facts.show.map(|at| (at.entry, at.index, at.path)), Some((EntryId(2), 1, "/p/b.png".to_string())));
+        read(&mut zone, 5);
+        zone.model.sent_piece(5, 0, 4, vec![0, 0]);
+        assert_eq!(zone.model.image_facts(&place).map(|facts| facts.state), Some(ImageFactState::Loading { got: 2, total: Some(4) }));
+        read(&mut zone, 6);
+        zone.model.sent_refused(6, &ReplyError::Failed("the copy is no longer kept".into()));
+        let facts = zone.model.image_facts(&place).expect("still open");
+        assert!(matches!(facts.state, ImageFactState::Failed(_)), "{facts:?}");
+        assert!(facts.show.is_some(), "Show in Folder stays");
+    }
+
+    /// The design's "A permission request or a question that arrives while
+    /// the view is open": the view closes, and no thumbnail opens it while
+    /// one waits.
+    #[test]
+    fn a_permission_request_closes_the_image_view_and_keeps_it_closed() {
+        use super::super::harness::{added, permission};
+        let mut zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW)]]);
+        assert!(zone.model.open_image(EntryId(2), 0));
+        zone.feed(&[added(3, permission("Run a command"))]);
+        assert!(zone.model.awaits_answer());
+        assert_eq!(view(&zone), None, "the view closed");
+        assert!(!zone.model.open_image(EntryId(2), 0), "and stays closed while it waits");
+    }
+
+    /// The dump's `--- sent` line adds a picture's type, size and
+    /// thumbnail, and `--- image-view` says the view.
+    #[test]
+    fn the_dump_says_the_pictures_and_the_view() {
+        let mut zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW), kept("/p/b.txt", 2, None)]]);
+        let words = |zone: &Zone, index: usize| {
+            let Some(Entry::Sent { files: SentFiles::Looked { files }, .. }) = zone.model.held(EntryId(2)) else { panic!("no send") };
+            zone.model.sent_picture_words(EntryId(2), index, &files[index])
+        };
+        assert_eq!(words(&zone, 0), " type=png width=640 height=480 thumbnail=waiting");
+        assert_eq!(words(&zone, 1), "");
+        assert!(zone.model.open_image(EntryId(2), 0));
+        let line = super::super::dump::image_view_line(&zone.model);
+        assert_eq!(line, "--- image-view entry=2 index=0 at=1 of=1 state=loading name=\"a.png\"\n");
     }
 
     /// The open image's pieces go ahead of a download's, and those ahead of

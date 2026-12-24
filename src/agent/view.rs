@@ -959,6 +959,8 @@ pub struct AgentView {
     row_from: Option<(EntryId, usize)>,
     /// What had focus when a tool call's or a relayed text's sheet opened.
     sheet_return: Option<FocusHandle>,
+    /// The image view's focus handles (`view/sent.rs`).
+    image: sent::ImageFocus,
     /// The body of a tool call's or a relayed text's sheet (OpenSpec change
     /// `agents-ui-reference-gaps`, decision 5): a scroller over
     /// `sheet_items`, the items of `sheet_for`.
@@ -1039,6 +1041,9 @@ impl FocusStops for AgentView {
     /// While the zone's sheet is open, its close button alone, with its
     /// footer's button: focus stays inside it (gaps G8, G15).
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
+        if let Some(stops) = self.image_stops(cx) {
+            return stops;
+        }
         if self.sheet_open(cx) {
             let mut stops = vec![self.sheet_close.clone()];
             stops.extend(self.sheet_stop_task(cx).map(|_| self.sheet_stop.clone()));
@@ -1144,7 +1149,12 @@ impl AgentView {
                 })
                 // The code in view is highlighted first.
                 .on_items_view(move |in_view, cx| {
-                    sub_seen.update(cx, |this, cx| this.highlight_view(Which::Subagent, in_view, cx)).ok();
+                    sub_seen
+                        .update(cx, |this, cx| {
+                            this.look_at_pictures(Which::Subagent, in_view.clone(), cx);
+                            this.highlight_view(Which::Subagent, in_view, cx)
+                        })
+                        .ok();
                 })
         });
         // The line's two menus: ghost `sm` buttons that are stops of the
@@ -1324,6 +1334,7 @@ impl AgentView {
             row_focus: cx.focus_handle(),
             row_from: None,
             sheet_return: None,
+            image: sent::ImageFocus::new(cx),
             sheet_scroller,
             sheet_items: Vec::new(),
             sheet_for: ZoneSheet::Closed,
@@ -1433,6 +1444,9 @@ impl AgentView {
 
     /// The zone's stop with keyboard focus, as a pointer step names it.
     pub fn focused_agent_stop(&self, window: &Window, cx: &App) -> Option<AgentStop> {
+        if let Some(stop) = self.image_stop(window) {
+            return Some(stop);
+        }
         if self.sheet_close.is_focused(window) {
             return Some(AgentStop::SheetClose);
         }
@@ -2144,6 +2158,9 @@ impl AgentView {
             let home = self.home_focus(cx);
             window.focus(&home, cx);
         }
+        // The image view closed on its own (its image left, or a request
+        // came): focus goes back.
+        self.picture_closed(window, cx);
         self.follow_shown(window, cx);
         // A drag whose entry left lets the scroller follow again.
         self.follow_drag(cx);
@@ -2456,6 +2473,7 @@ impl AgentView {
     fn give_back(&mut self, in_view: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         // The code in view is highlighted first.
         self.highlight_view(Which::Main, in_view.clone(), cx);
+        self.look_at_pictures(Which::Main, in_view.clone(), cx);
         let Some(focused) = window.focused(cx) else { return };
         let Some(item) = self.request_item(&focused, cx) else { return };
         if gives_back(item, &in_view) {
@@ -3542,7 +3560,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
     let Some(block) = this.agent.read(cx).model().blocks_of(which).get(ix).cloned() else { return div().into_any_element() };
     // Sent files, drawn by `sent.rs` from where the agent runs.
     if let BlockBody::Sent { caption, files } = &block.body {
-        return sent::element(this, which, &block, caption.as_ref(), files, cx);
+        return sent::element(this, view, which, &block, caption.as_ref(), files, cx);
     }
     // The view's stops are the conversation shown's.
     let shown = this.agent.read(cx).model().shown_which() == which;
@@ -4817,6 +4835,7 @@ impl Render for AgentView {
         let prompt_handle = self.home_focus(cx);
         let guarded_frame = self.end_guarded_frame(cx);
         let sheet = self.sheet(cx);
+        let image = sent::image_view(self, cx);
         // The zone's surface: the scope's set (the zone's tokens), and its
         // text size as the rem the components inside are sized in, so they
         // follow the zone (the profile's font size, else the terminal's)
@@ -4956,6 +4975,7 @@ impl Render for AgentView {
             // The zone's one sheet, over the zone alone (gaps G8, G15).
             .relative()
             .children(sheet)
+            .children(image)
             .children(dragging)
             .child(guarded_frame)
     }
