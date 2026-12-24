@@ -7,7 +7,9 @@
 //!
 //! - It never runs on the UI thread. [`draw`] is slow, and only the
 //!   background executor calls it. One picture is decoded at a time in the
-//!   whole app, so the bounds below hold however many zones ask.
+//!   whole app, so the bounds below hold however many zones ask: a zone waits
+//!   for the [`Turn`] in a task of its own, which holds no thread and leaves
+//!   the line when its picture isn't wanted any more.
 //! - Only PNG, JPEG, GIF, and WebP are decoded, by what the bytes say, and
 //!   only when that is the type the server found.
 //! - What decoding takes is worked out from the bytes and refused past
@@ -22,11 +24,11 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use gpui::RenderImage;
+use futures::lock::{Mutex, OwnedMutexGuard};
+use gpui::{App, Global, RenderImage};
 use image::codecs::{gif::GifDecoder, jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::metadata::Orientation;
 use image::{DynamicImage, Frame, ImageDecoder, ImageError, Limits};
-use parking_lot::Mutex;
 
 use crate::agent::model::pictures::scaled;
 use crate::agent::transcript::{ImageType, MAX_PICTURE_PIXELS, Picture, image_size, image_type};
@@ -51,15 +53,32 @@ pub enum Undrawable {
     Panicked,
 }
 
-/// One picture is decoded at a time, whatever the number of zones: what each
-/// may take is bounded, so what all of them take is too.
-static DECODING: Mutex<()> = Mutex::new(());
+/// The app's one line for decoding a picture, whatever the number of zones:
+/// what each may take is bounded, so what all of them take is too.
+#[derive(Clone, Default)]
+pub struct DecodeLine(Arc<Mutex<()>>);
+
+impl Global for DecodeLine {}
+
+/// The right to decode a picture, one at a time.
+pub struct Turn(#[expect(dead_code, reason = "held, and let go when it is dropped")] OwnedMutexGuard<()>);
+
+impl DecodeLine {
+    pub fn of(cx: &mut App) -> Self {
+        cx.default_global::<Self>().clone()
+    }
+
+    /// Waits for the turn. A wait that is dropped leaves the line.
+    pub async fn turn(self) -> Turn {
+        Turn(self.0.lock_owned().await)
+    }
+}
 
 /// Decodes the bytes of `pieces`, one after another, as `picture`, and scales
 /// it so that no edge is over `edge` pixels; one that is smaller stays as it
-/// is. Slow: for the background executor alone.
-pub fn draw(pieces: Vec<Vec<u8>>, picture: Picture, edge: u32) -> Result<Arc<RenderImage>, Undrawable> {
-    let _turn = DECODING.lock();
+/// is. Slow: for the background executor alone. The turn goes on once it is
+/// over.
+pub fn draw(_turn: Turn, pieces: Vec<Vec<u8>>, picture: Picture, edge: u32) -> Result<Arc<RenderImage>, Undrawable> {
     let mut bytes = Vec::new();
     let length = pieces.iter().map(Vec::len).sum();
     bytes.try_reserve_exact(length).map_err(|_| Undrawable::TooLarge)?;
@@ -318,6 +337,11 @@ mod tests {
 
     const RED: Rgba<u8> = Rgba([200, 10, 20, 255]);
     const BLUE: Rgba<u8> = Rgba([10, 20, 200, 255]);
+
+    /// [`super::draw`], each at its turn of a line of its own.
+    fn draw(pieces: Vec<Vec<u8>>, picture: Picture, edge: u32) -> Result<Arc<RenderImage>, Undrawable> {
+        super::draw(futures::executor::block_on(DecodeLine::default().turn()), pieces, picture, edge)
+    }
 
     fn encoded(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
         let mut bytes = Vec::new();

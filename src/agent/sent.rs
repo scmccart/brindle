@@ -19,7 +19,7 @@ use super::model::downloads::{self as names, OriginalNow, Target};
 use super::model::pictures::{CopyName, IMAGE_EDGE, THUMBNAIL_EDGE};
 use super::model::sent::{Looked, SentAt, SentWork, ShownBy};
 use super::model::{Due, UNDRAWABLE, Which};
-use super::pictures;
+use super::pictures::{self, DecodeLine};
 use super::transcript::Original;
 use super::{Agent, AttachRefused};
 use crate::downloads::{self, Download, From, SessionsDir, Spot};
@@ -35,7 +35,9 @@ pub(super) struct SentTasks {
     /// The piece that is being written.
     writing: Option<Task<()>>,
     decoding_thumbnail: Option<Task<()>>,
-    decoding_image: Option<Task<()>>,
+    /// The open image's, by its copy: one that isn't open any more leaves
+    /// the line for its turn.
+    decoding_image: Option<(CopyName, Task<()>)>,
     thumbnails: HashMap<CopyName, Arc<RenderImage>>,
     image: Option<(CopyName, Arc<RenderImage>)>,
 }
@@ -165,25 +167,34 @@ impl Agent {
                 SentWork::Show { at, path, download } => self.show_file(at, path, download, cx),
                 SentWork::Thumbnail { shot, pieces } => {
                     let copy = shot.copy;
-                    let drawn = cx.background_executor().spawn(async move { pictures::draw(pieces.0, shot.picture, THUMBNAIL_EDGE) });
+                    let turn = DecodeLine::of(cx).turn();
                     self.sent.decoding_thumbnail = Some(cx.spawn(async move |this, cx| {
-                        let drawn = drawn.await;
+                        let turn = turn.await;
+                        let drawn = cx.background_executor().spawn(async move { pictures::draw(turn, pieces.0, shot.picture, THUMBNAIL_EDGE) }).await;
                         this.update(cx, |this, cx| this.thumbnail_drawn(copy, drawn, cx)).ok();
                     }));
                 }
                 SentWork::Image { shot, pieces } => {
                     let copy = shot.copy;
-                    let drawn = cx.background_executor().spawn(async move { pictures::draw(pieces.0, shot.picture, IMAGE_EDGE) });
-                    self.sent.decoding_image = Some(cx.spawn(async move |this, cx| {
-                        let drawn = drawn.await;
-                        this.update(cx, |this, cx| this.image_drawn(copy, drawn, cx)).ok();
-                    }));
+                    let turn = DecodeLine::of(cx).turn();
+                    let decoding = cx.spawn({
+                        let copy = copy.clone();
+                        async move |this, cx| {
+                            let turn = turn.await;
+                            let drawn = cx.background_executor().spawn(async move { pictures::draw(turn, pieces.0, shot.picture, IMAGE_EDGE) }).await;
+                            this.update(cx, |this, cx| this.image_drawn(copy, drawn, cx)).ok();
+                        }
+                    });
+                    self.sent.decoding_image = Some((copy, decoding));
                 }
                 SentWork::Say(why) => cx.emit(AttachRefused(why)),
             }
         }
         // The pixels of an image that isn't open any more go with its view.
         let open = self.model.image().map(|image| &image.shot.copy);
+        if self.sent.decoding_image.as_ref().is_some_and(|(copy, _)| Some(copy) != open) {
+            self.sent.decoding_image = None;
+        }
         if self.sent.image.as_ref().is_some_and(|(copy, _)| Some(copy) != open)
             && let Some((_, image)) = self.sent.image.take()
         {
@@ -580,6 +591,34 @@ mod tests {
         zone.agent.update(&mut cx, |agent, cx| agent.close_sheet(cx));
         zone.agent.read_with(&cx, |agent, _| assert!(agent.model().image().is_none() && agent.image_pixels().is_none()));
         assert_eq!(size(&zone, &cx), Some(264), "the thumbnail stays");
+    }
+
+    /// Stepping on while another zone's picture is decoded: the images that
+    /// aren't open any more leave the line, with their bytes, and what waits
+    /// holds no thread (the test's one thread would never come back).
+    #[test]
+    fn an_image_stepped_past_leaves_the_line() {
+        let mut cx = app();
+        let dir = TempDir::new("sent-line");
+        let files = [1, 2, 3].map(|id| kept(&dir.join(format!("{id}.png")), id, Some((600, 300))));
+        let mut zone = zone_with(&dir, files.to_vec(), &mut cx);
+        let another = futures::executor::block_on(cx.update(|cx| DecodeLine::of(cx)).turn());
+        let bytes = png(600, 300);
+        zone.agent.update(&mut cx, |agent, cx| agent.open_image(EntryId(2), 0, cx));
+        for step in 0..3 {
+            answer(&mut zone, 0, bytes.len() as u64, &bytes, &cx);
+            zone.agent.read_with(&cx, |agent, _| {
+                assert_eq!(agent.model().image().map(|image| image.state.clone()), Some(ImageState::Decoding), "{step}");
+                assert_eq!(agent.sent.decoding_image.as_ref().map(|(copy, _)| copy.id), Some(SentId(step + 1)));
+            });
+            if step < 2 {
+                zone.agent.update(&mut cx, |agent, cx| agent.step_image(Direction::Next, cx));
+                zone.agent.read_with(&cx, |agent, _| assert!(agent.sent.decoding_image.is_none(), "it left the line"));
+            }
+        }
+        drop(another);
+        settle(&cx);
+        zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().image().map(|image| image.state.clone()), Some(ImageState::Shown)));
     }
 
     fn write_download(dir: &SessionsDir, session: &str, send: &str, name: &str) -> PathBuf {
