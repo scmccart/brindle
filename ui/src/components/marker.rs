@@ -14,7 +14,7 @@
 //! Brindle addition (G4): `Marker::on_press`, the text as a link-style
 //! button that asks the owner when pressed and takes no focus (the failed
 //! Earlier row's retry).
-//! Brindle addition (agents-subagent-spawn-line): `Marker::repeats_a_press`,
+//! Brindle addition (G46): `Marker::repeats_a_press`,
 //! a pressed marker that is no button of its own for assistive technology,
 //! since its press repeats another control's (a subagent's task under its
 //! line).

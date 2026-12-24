@@ -1987,6 +1987,14 @@ forces it), an *approved gap* (naming the change and gap id), or a
   keys. `ImageView` takes the Dialog's panel parts (title, description,
   close button), the Carousel's two buttons and the Progress bar; see its
   entry above.
+- **G46, a subagent's task under its line** (`agents-subagent-spawn-line`,
+  awaiting the user's answer): shadcn's Subagent opens a collapsible with the
+  task, but Brindle's press shows the subagent's conversation and the task
+  is a second line of the trigger. `Marker::repeats_a_press` makes the
+  pressed task text no button of its own for assistive technology, since
+  its press repeats the line's; `TraceLine::also_described` and
+  `Tool::also_described` add words that only assistive technology reads
+  after the line's description (the task). Nothing about the look changes.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`
@@ -2111,13 +2119,13 @@ the additions listed for it.
   colour (an error notice, a failed fetch).
 - `Marker::on_press` (G4): a marker's text as a link-style button that asks
   the owner and takes no focus (the failed Earlier row's retry).
-- `Marker::repeats_a_press` (agents-subagent-spawn-line): a pressed marker
+- `Marker::repeats_a_press` (G46): a pressed marker
   that is no button of its own for assistive technology, its press
   repeating another control's (a subagent's task under its line).
-- `TraceLine::also_described` (agents-subagent-spawn-line), and
-  `Tool::also_described`: words that assistive technology reads after the
-  line's description and nothing shows (the task a subagent's line shows
-  beneath it).
+- `TraceLine::also_described` (G46): words that assistive technology reads
+  after the line's description and nothing shows (the task a subagent's
+  line shows beneath it).
+- `Tool::also_described` (G46): the same words, on a tool line.
 - `CodeBlock::show_all` (G8): a footer holding a small ghost `Show all`
   button that asks the owner and takes no focus (a capped tool detail).
 - `Button::wrap` (G43): a label that wraps on up to a number of lines,
@@ -2421,8 +2429,8 @@ cargo run -p brindle-ui --example gallery -- --check --page button   # only that
 ```
 
 Without the fontconfig development package, `-p brindle-ui` alone fails to
-build: build with `cargo build -p brindle-ui -p brindle --example gallery`
-(`-p brindle` turns on the `dlopen` feature the workspace builds with) and
+build: build with `cargo build --workspace --example gallery`, as CI does
+(the workspace turns on the `dlopen` feature the app builds with) and
 run `target/debug/examples/gallery` with the same arguments.
 
 The gallery is one page per component behind a `Sidebar` (the `ui-sidebar`

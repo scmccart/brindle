@@ -10,6 +10,10 @@
 //! the title, pending dims it, an error draws it in the destructive colour.
 //! There is no border and no badge.
 //!
+//! Brindle addition (G46): `Tool::also_described`, words only assistive
+//! technology reads after the description (a subagent's task, which the
+//! line shows beneath it).
+//!
 //! The call's input and output open in a sheet (the pattern's "Output in a
 //! Sheet", OpenSpec change `agents-ui-reference-gaps`, decision 5): a line
 //! the owner says opens ([`Tool::opens_sheet`]) ends in `chevron-right`, and

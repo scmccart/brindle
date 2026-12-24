@@ -251,6 +251,77 @@ fn a_running_subagents_group_keeps_the_motion_clock_after_the_turn() {
     assert!(!running(&mut f), "ended: nothing moves");
 }
 
+/// Review S5: a subagent holds its group live, and the clock running, only
+/// while the session can still report on it. Lost, broken, or exited, the
+/// group reads as ended and nothing moves; the shown subagent's own
+/// conversation stops working the same way.
+#[test]
+fn a_subagents_group_is_over_and_the_clock_stops_once_the_session_is_gone() {
+    type End = fn(&mut Fixture);
+    let ends: [(&str, End); 3] = [
+        ("lost", |f| f.zone.sink.lost("gone")),
+        ("broken", |f| f.zone.sink.broken("why")),
+        ("exited", |f| f.zone.sink.exited(Some(3))),
+    ];
+    for (name, end) in ends {
+        let mut f = Fixture::new();
+        let running = |f: &mut Fixture| f.cx.update(|_, cx| Motion::running(cx));
+        f.feed(&[ready(), added(1, user("go")), working()]);
+        f.feed(&[lister(1, "List files", ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+        f.feed(&[added(3, agent("Started it.")), Event::Turn { state: TurnState::Ended { stop: crate::agent::transcript::StopReason::EndTurn } }]);
+        assert!(running(&mut f), "{name}: the subagent runs");
+        end(&mut f);
+        f.settle();
+        let titles = f.view.read_with(f.cx, |view, cx| {
+            view.agent.read(cx).model().step_groups().map(|(_, _, title)| title.to_string()).collect::<Vec<_>>()
+        });
+        assert!(titles.is_empty(), "{name}: a finished run of one is bare, so no group is live: {titles:?}");
+        assert!(!running(&mut f), "{name}: nothing moves");
+    }
+}
+
+/// Review S5: a respawned session that finds the subagent still running
+/// holds its group live again, and the clock runs.
+#[test]
+fn a_subagents_group_goes_live_again_when_the_session_comes_back() {
+    let mut f = Fixture::new();
+    let running = |f: &mut Fixture| f.cx.update(|_, cx| Motion::running(cx));
+    let titles = |f: &mut Fixture| {
+        f.view.read_with(f.cx, |view, cx| {
+            view.agent.read(cx).model().step_groups().map(|(_, _, title)| title.to_string()).collect::<Vec<_>>()
+        })
+    };
+    f.feed(&[ready(), added(1, user("go")), working()]);
+    f.feed(&[lister(1, "List files", ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+    f.feed(&[added(3, agent("Started it.")), Event::Turn { state: TurnState::Ended { stop: crate::agent::transcript::StopReason::EndTurn } }]);
+    f.zone.sink.lost("gone");
+    f.settle();
+    assert!(!running(&mut f), "nothing moves while lost");
+    f.zone.agent.update(f.cx, |agent, cx| {
+        let absorbed = agent.model.respawning();
+        agent.apply_absorbed(absorbed, cx);
+    });
+    f.feed(&[ready(), lister(1, "List files", ChildState::Running)]);
+    f.settle();
+    assert_eq!(titles(&mut f), ["Working…"], "the group is live again");
+    assert!(running(&mut f), "and moves");
+}
+
+/// Review S5: a shown subagent's own conversation stops working once the
+/// session is gone.
+#[test]
+fn a_shown_subagents_working_row_ends_when_the_session_is_lost() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), lister(1, "List files", ChildState::Running), added(2, Entry::Subagent { thread: ThreadId(1) })]);
+    f.zone.agent.update(f.cx, |agent, cx| agent.show(Shown::Child(ThreadId(1)), cx));
+    f.settle();
+    let working = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().working_row_of(Which::Subagent));
+    assert!(working(&mut f).is_some(), "the subagent works");
+    f.zone.sink.lost("gone");
+    f.settle();
+    assert!(working(&mut f).is_none(), "no row once lost");
+}
+
 /// A subagent sent no task has no second line; one that waits says so.
 #[test]
 fn a_start_line_with_no_task_has_no_second_line_and_says_when_it_waits() {

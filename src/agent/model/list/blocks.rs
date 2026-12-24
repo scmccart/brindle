@@ -1381,7 +1381,7 @@ impl ChatList {
             |id| {
                 context.child_runs(id)
                     || matches!(self.held(id), Some(Entry::Subagent { thread })
-                        if tool::spawn_runs(context.thread, *thread, context.children))
+                        if context.reports() && tool::spawn_runs(context.thread, *thread, context.children))
             },
             |id| self.call_message(id, context.thread, context.children).is_some(),
         );

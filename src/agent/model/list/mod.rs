@@ -159,11 +159,20 @@ impl<'a> Context<'a> {
     /// Whether tool entry `id` of this list started a subagent that still
     /// runs: it keeps its step group live (decision 6).
     pub fn child_runs(&self, id: EntryId) -> bool {
-        self.children.iter().any(|child| child.parent == self.thread && child.call == Some(id) && child.state.is_live())
+        self.reports() && self.children.iter().any(|child| child.parent == self.thread && child.call == Some(id) && child.state.is_live())
     }
 }
 
 impl Context<'_> {
+    /// Whether the session can still report on a subagent: its agent's
+    /// phase is live and it is open. Once it is lost, broken, or ended, no
+    /// event will end a record that still reads running, so nothing holds a
+    /// group live or works for it; a respawn that finds it running brings
+    /// it back (`agents-subagent-spawn-line` review S5).
+    pub fn reports(&self) -> bool {
+        matches!(self.session.phase(), super::phase::AgentPhase::Live(_)) && self.session.life() == super::phase::SessionLife::Open
+    }
+
     /// Whether `entry` is a notice the zone doesn't draw.
     pub fn hides(&self, entry: &Entry) -> bool {
         notice_hidden(entry, self.transcript, self.details)
@@ -181,7 +190,7 @@ impl Context<'_> {
             None => working_row(self.session, self.profile, asks + self.asked.len(), self.tasks),
             Some(thread) => {
                 let child = self.children.iter().find(|child| child.thread == thread)?;
-                (child.state == ChildState::Running && asks == 0).then_some(WorkingRow::Working)
+                (self.reports() && child.state == ChildState::Running && asks == 0).then_some(WorkingRow::Working)
             }
         }
     }

@@ -25,7 +25,7 @@
 //! of `agents-ui-ai-elements`).
 //!
 //! Brindle addition (G14): `TraceLine::struck`, a cancelled plan step's text struck through.
-//! Brindle addition (agents-subagent-spawn-line): `TraceLine::also_described`,
+//! Brindle addition (G46): `TraceLine::also_described`,
 //! words only assistive technology reads after the description (a subagent's
 //! task, which the line shows beneath it).
 //!
