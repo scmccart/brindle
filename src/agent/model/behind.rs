@@ -129,7 +129,7 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
-    use brindle_remote_protocol::client::PromptAttachment;
+    use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
     use brindle_ui::TOKEN_CHAR;
 
     use crate::agent::commands::{Local, ZoneRun};
@@ -284,7 +284,7 @@ mod tests {
         zone.model.submit("one", false);
         assert!(matches!(zone.model.start_send("one"), SendStep::Upload(_)));
         zone.model.uploading(1);
-        zone.model.attach(Draft::text("b", "second")).unwrap();
+        zone.model.attach(Draft::image("b.png", b"\x89PNG\r\n\x1a\npixels".to_vec()).unwrap()).unwrap();
         then_two(&mut zone);
         assert!(matches!(zone.model.replied(1, Ok(())), Replied::Send(SendStep::Prompt { .. })));
         zone.model.sent(2, zone.model.sent_prompt("one", false));
@@ -292,7 +292,7 @@ mod tests {
         zone.model.replied(2, Ok(()));
         assert_eq!(zone.model.release(), Some(Submit::Send("two".into())));
         let SendStep::Upload(upload) = zone.model.start_send("two") else { panic!("an upload") };
-        assert_eq!(upload.name, "b");
+        assert_eq!((upload.name.as_str(), upload.kind), ("b.png", UploadKind::Png));
     }
 
     /// The first prompt's own marker, in the rest because its text was
