@@ -73,7 +73,7 @@ use crate::agent::model::sent::Looked;
 use crate::agent::model::{ALLOWED_BY_BRINDLE, ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
-    BackgroundChoice, DirFit, LineFit, LineWidths, LinePress, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
+    BackgroundChoice, DirFit, Finished, LineFit, LineWidths, LinePress, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
     AskRow, RequestKey, WAITING_BADGE, ellipsize, fit_line, short_dir,
 };
 use crate::agent::tool::{self, DetailPart};
@@ -1279,11 +1279,11 @@ impl AgentView {
             cx.subscribe(&prompt, |this, _, event: &PromptInputEvent, cx| this.on_prompt(event, cx)),
             cx.subscribe_in(&conversation_menu, window, |this, _, event: &MenuEvent, window, cx| {
                 let MenuEvent::Selected(key) = event;
-                this.choose_background(key, window, cx);
+                this.choose_background(BackgroundMenu::Conversation, key, window, cx);
             }),
             cx.subscribe_in(&tasks_menu, window, |this, _, event: &MenuEvent, window, cx| {
                 let MenuEvent::Selected(key) = event;
-                this.choose_background(key, window, cx);
+                this.choose_background(BackgroundMenu::Tasks, key, window, cx);
             }),
             cx.subscribe(&area, |this, _, event: &TextAreaEvent, cx| {
                 this.agent.update(cx, |agent, cx| agent.seen(cx));
@@ -2003,8 +2003,9 @@ impl AgentView {
 
     /// A row of the background-work menu chosen (decision 9): a
     /// conversation shows; a task opens its sheet, focus going into it.
-    fn choose_background(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_background(&mut self, from: BackgroundMenu, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
         match BackgroundChoice::of_key(key) {
+            Some(BackgroundChoice::Finished(finished)) => self.list_finished(from, finished, cx),
             Some(BackgroundChoice::Conversation(shown)) => self.show_conversation(shown, window, cx),
             Some(BackgroundChoice::Task(id)) => {
                 self.note_return(window, cx);
@@ -2016,6 +2017,24 @@ impl AgentView {
             }
             None => {}
         }
+    }
+
+    /// The last row of a menu `from` was chosen (`agents-menus-hide-finished`,
+    /// decision 2): the open menu gets its entries again from the model with
+    /// the finished rows listed or hidden, and the highlight stays on that
+    /// row, now its other half. The menu is still open, with focus where it
+    /// was.
+    fn list_finished(&mut self, from: BackgroundMenu, finished: Finished, cx: &mut Context<Self>) {
+        let model = self.agent.read(cx).model();
+        let (dropdown, entries) = match from {
+            BackgroundMenu::Conversation => (&self.conversation_menu, model.conversation_menu(finished)),
+            BackgroundMenu::Tasks => (&self.tasks_menu, model.tasks_menu(finished)),
+        };
+        let Some(open) = dropdown.read(cx).menu().cloned() else {
+            return;
+        };
+        let toggle = model::finished_key(&entries);
+        open.update(cx, |menu, cx| menu.replace_entries(entries, toggle.as_ref(), cx));
     }
 
     /// Shows `shown`, from a subagent's line, a crumb or the menu; focus
@@ -2780,7 +2799,9 @@ impl AgentView {
         };
         self.tasks_shown = line.tasks.is_some();
         self.conversation_menu_shown = line.conversation.menu;
-        let (conversation, tasks) = (model.conversation_menu(), model.tasks_menu());
+        // A menu opens folded: only the toggle's choice puts the finished
+        // rows in an open one (`list_finished`).
+        let (conversation, tasks) = (model.conversation_menu(Finished::Hidden), model.tasks_menu(Finished::Hidden));
         for (menu, entries) in [(&self.conversation_menu, conversation), (&self.tasks_menu, tasks)] {
             menu.update(cx, |menu, _| {
                 if menu.entries() != entries.as_slice() {
@@ -4885,6 +4906,13 @@ pub const COMPACTION_TITLE: &str = "Compaction summary";
 /// A commentary's sheet's title (OpenSpec change `agents-air-codex`,
 /// decision 4).
 pub const COMMENTARY_TITLE: &str = "Commentary";
+
+/// Which of the line's two menus a choice came from.
+#[derive(Clone, Copy)]
+enum BackgroundMenu {
+    Conversation,
+    Tasks,
+}
 
 /// One item of a tool call's or a relayed text's sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]

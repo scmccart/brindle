@@ -31,6 +31,8 @@
 //! subagent started by another (OpenSpec change `agents-breadcrumb-menus`,
 //! design decision 2, "Nested rows are indented").
 //!
+//! Brindle addition (G47): `MenuItem::keeps_open`, an item whose choice leaves the menu open, as shadcn's `DropdownMenuItem` does when its `onSelect` prevents the default (OpenSpec change `agents-menus-hide-finished`); the owner is told as of any item and may replace the open menu's entries with [`Menu::replace_entries`], naming the item to highlight by its key.
+//!
 //! Pointer, as Radix's menu with the [`Select`] threshold: moving over an
 //! enabled item highlights it, and over anything else in the menu (a
 //! disabled item, a separator, the padding) or out of it clears the
@@ -104,6 +106,10 @@ pub struct MenuItem {
     /// [`INDENT_STEP`] further in for each level, at most [`MAX_INDENT`]
     /// levels (Brindle addition G40).
     pub indent: usize,
+    /// Whether choosing the item leaves the menu open, shadcn's
+    /// `DropdownMenuItem` whose `onSelect` prevents the default (Brindle
+    /// addition G47). The owner is told of the choice all the same.
+    pub keeps_open: bool,
 }
 
 /// How far each level of a nested item's indent moves its label in, in rems
@@ -133,7 +139,16 @@ impl MenuItem {
             checked: None,
             mark: None,
             indent: 0,
+            keeps_open: false,
         }
+    }
+
+    /// Keeps the menu open when the item is chosen (Brindle addition G47):
+    /// the menu stays, with focus where it was, and the owner, told of the
+    /// choice, may replace the entries ([`Menu::replace_entries`]).
+    pub fn keeps_open(mut self, keeps_open: bool) -> Self {
+        self.keeps_open = keeps_open;
+        self
     }
 
     /// Nests the item `depth` levels under the one above it (Brindle
@@ -222,6 +237,18 @@ impl MenuEntry {
 /// among its items as they are now.
 pub fn entry_keyed(entries: &[MenuEntry], key: &ItemKey) -> Option<usize> {
     entries.iter().position(|entry| entry.key() == Some(key))
+}
+
+/// Whether choosing the item keyed `key` leaves the menu of `entries`
+/// open (G47). An item the menu doesn't hold closes it.
+pub fn keeps_open(entries: &[MenuEntry], key: &ItemKey) -> bool {
+    entries.iter().filter_map(MenuEntry::item).find(|item| &item.key == key).is_some_and(|item| item.keeps_open)
+}
+
+/// The index of the enabled item keyed `key`: where a rebuilt menu puts the
+/// highlight an owner asked for by key (never by index, `types R3`).
+pub fn highlight_of(entries: &[MenuEntry], key: &ItemKey) -> Option<usize> {
+    entry_keyed(entries, key).filter(|&ix| entries[ix].is_enabled())
 }
 
 /// The key of entry `ix` of `entries` when choosing it chooses something:
@@ -536,6 +563,21 @@ impl Menu {
 
     pub fn entries(&self) -> &[MenuEntry] {
         &self.entries
+    }
+
+    /// Replaces the open menu's entries (after a keep-open choice, G47),
+    /// highlighting the item keyed `highlight` and scrolling it into view,
+    /// or nothing when no enabled item has that key. Focus, the anchor, and
+    /// the pointer gesture are as they were; typeahead starts over.
+    pub fn replace_entries(&mut self, entries: Vec<MenuEntry>, highlight: Option<&ItemKey>, cx: &mut Context<Self>) {
+        let ix = highlight.and_then(|key| highlight_of(&entries, key));
+        self.nav = MenuNav::new(entries.len());
+        self.nav.set_highlight(ix);
+        self.entries = entries;
+        if let Some(ix) = ix {
+            self.scroll.scroll_to_item(ix);
+        }
+        cx.notify();
     }
 
     /// The highlighted entry, or `None` (as when the menu opens).
@@ -903,6 +945,13 @@ pub(crate) fn forward_selection<O: EventEmitter<MenuEvent> + 'static>(
         if slot.view() != Some(menu) {
             return;
         }
+        // A keep-open item (G47) tells the owner and leaves the menu
+        // where it is, focus included.
+        let MenuEvent::Selected(key) = event;
+        if keeps_open(menu.read(cx).entries(), key) {
+            cx.emit(event.clone());
+            return;
+        }
         slot.close(window, cx);
         cx.emit(event.clone());
         cx.notify();
@@ -1022,6 +1071,45 @@ mod tests {
         assert_eq!(nav.highlighted(), Some(1));
         // Case doesn't matter.
         assert_eq!(nav.type_char('B', t0 + Duration::from_secs(10), &entries), Some(0));
+    }
+
+    /// G47: an item keeps the menu open when it says so, and only that
+    /// one; an item the menu doesn't hold, a separator and a disabled item
+    /// close nothing because they choose nothing.
+    #[test]
+    fn a_keep_open_item_is_found_by_its_key() {
+        let entries: Vec<MenuEntry> = vec![
+            MenuItem::new("Explore").into(),
+            MenuEntry::Separator,
+            MenuItem::new("Show 6 finished").key("finished:show").keeps_open(true).into(),
+        ];
+        assert!(!MenuItem::new("a").keeps_open);
+        assert!(keeps_open(&entries, &ItemKey::new("finished:show")));
+        assert!(!keeps_open(&entries, &ItemKey::new("Explore")));
+        assert!(!keeps_open(&entries, &ItemKey::new("absent")));
+    }
+
+    /// The highlight an owner asks for by key lands on that item, wherever
+    /// the rebuilt entries put it, and on nothing for a key that is gone or
+    /// names a disabled item.
+    #[test]
+    fn a_highlight_by_key_follows_the_item() {
+        let before: Vec<MenuEntry> = vec![MenuItem::new("a").into(), MenuEntry::Separator, MenuItem::new("Show").key("show").into()];
+        let after: Vec<MenuEntry> = vec![
+            MenuItem::new("a").into(),
+            MenuItem::new("b").into(),
+            MenuItem::new("c").into(),
+            MenuEntry::Separator,
+            MenuItem::new("Hide").key("hide").into(),
+            MenuItem::new("off").disabled(true).into(),
+        ];
+        assert_eq!(highlight_of(&before, &ItemKey::new("show")), Some(2));
+        assert_eq!(highlight_of(&after, &ItemKey::new("hide")), Some(4));
+        assert_eq!(highlight_of(&after, &ItemKey::new("show")), None, "its key is gone");
+        assert_eq!(highlight_of(&after, &ItemKey::new("off")), None, "a disabled item takes no highlight");
+        let mut nav = MenuNav::new(after.len());
+        nav.set_highlight(highlight_of(&after, &ItemKey::new("hide")));
+        assert_eq!(nav.up(&after), Some(2), "up goes on from it");
     }
 
     #[test]

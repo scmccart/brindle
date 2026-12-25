@@ -1529,7 +1529,12 @@ line of its own, where it was sent, with the message under it. A press on any
 of these lines shows the subagent's own conversation, and so does a press on
 its row in the conversation menu (the conversation button in the line under
 the prompt) or Next Subagent and Previous Subagent; Back to Main Conversation
-shows the main one again.
+shows the main one again. The conversation menu and the tasks menu list what
+runs or waits, and the ones that ended, however they ended, are behind the
+menu's last row, `Show 6 finished`: it lists them in place with the menu still
+open and then reads `Hide finished`. A conversation that ended stays listed
+while it is shown, or has one under it that runs. The menu opens folded every
+time.
 
 An agent that needs a login says so, with its own message: log in through the
 agent's own command line, then open a new tab. An agent that exits, or speaks

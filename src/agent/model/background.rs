@@ -4,6 +4,8 @@
 //! [`conversation_menu`] lists the conversations (the main one and each
 //! subagent under its parent), [`tasks_menu`] the tasks under a heading per
 //! owning conversation, each conversation that waits on the person marked.
+//! Both hide what has ended behind a last `Show N finished` row (OpenSpec
+//! change `agents-menus-hide-finished`).
 //! No item stops all background work (the user's answer to open question 5
 //! of `agents-air-background-work`).
 //!
@@ -32,12 +34,31 @@ pub const WAITING_BADGE: &str = "waiting";
 /// The tasks item's words when every task held has ended.
 pub const TASKS: &str = "Tasks";
 
+/// Whether a menu lists the rows that have ended: a menu opens with them
+/// `Hidden`, and its last row sets it (`agents-menus-hide-finished`,
+/// decision 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finished {
+    Hidden,
+    Shown,
+}
+
+/// The last row of a menu with finished rows hidden: `Show N finished`.
+fn show_finished_words(hidden: usize) -> String {
+    format!("Show {hidden} finished")
+}
+
+/// The last row of a menu that lists them.
+pub const HIDE_FINISHED: &str = "Hide finished";
+
 /// What choosing a menu item does: show a conversation, or open a task's
 /// sheet (decision 10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackgroundChoice {
     Conversation(Shown),
     Task(String),
+    /// The last row of a menu: what it sets the list to.
+    Finished(Finished),
 }
 
 impl BackgroundChoice {
@@ -47,14 +68,19 @@ impl BackgroundChoice {
             Self::Conversation(Shown::Main) => ItemKey::new("main"),
             Self::Conversation(Shown::Child(thread)) => ItemKey::new(format!("thread:{}", thread.0)),
             Self::Task(id) => ItemKey::new(format!("task:{id}")),
+            Self::Finished(Finished::Shown) => ItemKey::new("finished:show"),
+            Self::Finished(Finished::Hidden) => ItemKey::new("finished:hide"),
         }
     }
 
     /// The choice a menu item's key names, if it names one.
     pub fn of_key(key: &ItemKey) -> Option<Self> {
         let key = key.as_str();
-        if key == "main" {
-            return Some(Self::Conversation(Shown::Main));
+        match key {
+            "main" => return Some(Self::Conversation(Shown::Main)),
+            "finished:show" => return Some(Self::Finished(Finished::Shown)),
+            "finished:hide" => return Some(Self::Finished(Finished::Hidden)),
+            _ => {}
         }
         if let Some(thread) = key.strip_prefix("thread:") {
             return thread.parse().ok().map(|thread| Self::Conversation(Shown::Child(ThreadId(thread))));
@@ -171,23 +197,74 @@ pub fn dock_line(
     DockLine { conversation: ConversationItem { label, menu: !children.is_empty(), waiting: elsewhere }, tasks }
 }
 
+/// The key of the row that sets `Finished` in `entries`, if the menu has
+/// one: where the highlight stays after it is chosen.
+pub fn finished_key(entries: &[MenuEntry]) -> Option<ItemKey> {
+    entries.iter().filter_map(MenuEntry::item).find(|item| item.keeps_open).map(|item| item.key.clone())
+}
+
+/// The last rows of a menu (`agents-menus-hide-finished`, decision 1): a
+/// separator and `Show N finished` while `hidden` rows are, or `Hide
+/// finished` while the list shows them (`folds`: some row would go), none
+/// when there is nothing to show or hide. The item keeps the menu open
+/// (gap G47). `rows` is what the menu holds before it: no separator over an
+/// empty menu.
+fn finished_rows(rows: &mut Vec<MenuEntry>, finished: Finished, hidden: usize, folds: bool) {
+    let (words, to) = match finished {
+        Finished::Hidden if hidden > 0 => (show_finished_words(hidden), Finished::Shown),
+        Finished::Shown if folds => (HIDE_FINISHED.to_string(), Finished::Hidden),
+        Finished::Hidden | Finished::Shown => return,
+    };
+    if !rows.is_empty() {
+        rows.push(MenuEntry::Separator);
+    }
+    rows.push(MenuEntry::Item(MenuItem::new(words).key(BackgroundChoice::Finished(to).key()).keeps_open(true)));
+}
+
+/// Which of the subagents, in the tree's order, a menu lists while the
+/// ended ones are hidden (decision 1): one that runs or waits, the one on
+/// screen, and any with one of those under it, so the indentation still
+/// has its parent.
+fn listed_children(rows: &[(&Child, usize)], shown: Shown, waiting: &[ThreadId]) -> Vec<bool> {
+    let kept: Vec<bool> = rows
+        .iter()
+        .map(|(child, _)| child.state.is_live() || shown == Shown::Child(child.thread) || waiting.contains(&child.thread))
+        .collect();
+    (0..rows.len())
+        .map(|at| {
+            // The subagents below a row follow it, one level deeper or more.
+            let below = rows[at + 1..].iter().take_while(|(_, depth)| *depth > rows[at].1).count();
+            kept[at..=at + below].iter().any(|kept| *kept)
+        })
+        .collect()
+}
+
 /// The conversation menu (decision 2): `Main conversation`, then under
 /// `Subagents` each subagent below its parent in the order they started,
 /// indented by depth, each with its state at the row's end, the shown one
 /// checked. A conversation not shown that holds a pending request says
 /// `Waiting for approval` there instead, so a row says one thing
-/// (`main_waits` for the main one, `waiting` for the subagents).
-pub fn conversation_menu(children: &[Child], shown: Shown, main_waits: bool, waiting: &[ThreadId]) -> Vec<MenuEntry> {
+/// (`main_waits` for the main one, `waiting` for the subagents). With
+/// `finished` hidden, a subagent that ended is left out unless
+/// [`listed_children`] keeps it, `Subagents` is drawn only over a row, and
+/// the last row shows them.
+pub fn conversation_menu(children: &[Child], shown: Shown, main_waits: bool, waiting: &[ThreadId], finished: Finished) -> Vec<MenuEntry> {
     let mut main = MenuItem::new(MAIN_CONVERSATION).key(BackgroundChoice::Conversation(Shown::Main).key()).checked(shown == Shown::Main);
     if main_waits && shown != Shown::Main {
         main = main.mark(WAITING_MARK);
     }
     let mut rows = vec![MenuEntry::Item(main)];
-    if children.is_empty() {
-        return rows;
+    let ordered = tree(children);
+    let listed = listed_children(&ordered, shown, waiting);
+    let hidden = listed.iter().filter(|listed| !**listed).count();
+    let lists = |at: usize| match finished {
+        Finished::Shown => true,
+        Finished::Hidden => listed[at],
+    };
+    if (0..ordered.len()).any(lists) {
+        rows.push(MenuEntry::Label(SUBAGENTS.into()));
     }
-    rows.push(MenuEntry::Label(SUBAGENTS.into()));
-    for (child, depth) in tree(children) {
+    for (_, (child, depth)) in ordered.into_iter().enumerate().filter(|(at, _)| lists(*at)) {
         let own = Shown::Child(child.thread);
         let state = if waiting.contains(&child.thread) && shown != own { WAITING_MARK } else { child_state_word(&child.state) };
         let item = MenuItem::new(child.name.clone())
@@ -197,6 +274,7 @@ pub fn conversation_menu(children: &[Child], shown: Shown, main_waits: bool, wai
             .checked(shown == own);
         rows.push(MenuEntry::Item(item));
     }
+    finished_rows(&mut rows, finished, hidden, hidden > 0);
     rows
 }
 
@@ -205,18 +283,25 @@ pub fn conversation_menu(children: &[Child], shown: Shown, main_waits: bool, wai
 /// its tasks in the order the agent published them, each with its state and
 /// kind, then its summary or description. A task whose owner isn't held
 /// goes under `Main conversation`; the agent's own turn isn't listed; a
-/// conversation with no task has no heading.
-pub fn tasks_menu(children: &[Child], tasks: &[BackgroundTask]) -> Vec<MenuEntry> {
+/// conversation with no task has no heading. With `finished` hidden, a task
+/// that ended is left out, its heading with the last of them, and the last
+/// row shows them.
+pub fn tasks_menu(children: &[Child], tasks: &[BackgroundTask], finished: Finished) -> Vec<MenuEntry> {
     let owner = |task: &BackgroundTask| match task.thread {
         Some(thread) if children.iter().any(|child| child.thread == thread) => Shown::Child(thread),
         Some(_) | None => Shown::Main,
     };
     let listed: Vec<&BackgroundTask> = tasks.iter().filter(|task| listed(task)).collect();
+    let ended = listed.iter().filter(|task| !task.state.is_live()).count();
+    let lists = |task: &BackgroundTask| match finished {
+        Finished::Shown => true,
+        Finished::Hidden => task.state.is_live(),
+    };
     let mut owners: Vec<(Shown, &str)> = vec![(Shown::Main, MAIN_CONVERSATION)];
     owners.extend(tree(children).into_iter().map(|(child, _)| (Shown::Child(child.thread), child.name.as_str())));
     let mut rows: Vec<MenuEntry> = Vec::new();
     for (own, name) in owners {
-        let held: Vec<&&BackgroundTask> = listed.iter().filter(|task| owner(task) == own).collect();
+        let held: Vec<&&BackgroundTask> = listed.iter().filter(|task| owner(task) == own && lists(task)).collect();
         if held.is_empty() {
             continue;
         }
@@ -233,6 +318,7 @@ pub fn tasks_menu(children: &[Child], tasks: &[BackgroundTask]) -> Vec<MenuEntry
             rows.push(MenuEntry::Item(item));
         }
     }
+    finished_rows(&mut rows, finished, ended, ended > 0);
     rows
 }
 
@@ -447,8 +533,8 @@ mod tests {
         let line = dock_line(&[], &[], Shown::Main, false, &[]);
         assert_eq!(line.conversation, ConversationItem { label: "Main conversation".into(), menu: false, waiting: false });
         assert_eq!(line.tasks, None);
-        assert_eq!(lines(&conversation_menu(&[], Shown::Main, false, &[])), ["Main conversation *"]);
-        assert!(tasks_menu(&[], &[]).is_empty());
+        assert_eq!(lines(&conversation_menu(&[], Shown::Main, false, &[], Finished::Hidden)), ["Main conversation *"]);
+        assert!(tasks_menu(&[], &[], Finished::Hidden).is_empty());
     }
 
     /// With a subagent the item is a menu, naming the shown conversation.
@@ -490,7 +576,7 @@ mod tests {
             child(4, Some(3), "linter", ChildState::Running),
         ];
         assert_eq!(
-            lines(&conversation_menu(&children, Shown::Main, false, &[])),
+            lines(&conversation_menu(&children, Shown::Main, false, &[], Finished::Shown)),
             [
                 "Main conversation *",
                 "[Subagents]",
@@ -498,9 +584,11 @@ mod tests {
                 "  code-reviewer !running",
                 "    linter !running",
                 "Plan !completed",
+                "--",
+                "Hide finished",
             ]
         );
-        let shown = lines(&conversation_menu(&children, Shown::Child(ThreadId(3)), false, &[]));
+        let shown = lines(&conversation_menu(&children, Shown::Child(ThreadId(3)), false, &[], Finished::Shown));
         assert_eq!(shown[0], "Main conversation");
         assert_eq!(shown[3], "  code-reviewer * !running");
     }
@@ -511,7 +599,7 @@ mod tests {
     fn a_deep_chain_of_sixty_four_subagents_keeps_every_row() {
         let children: Vec<Child> =
             (1..=64).map(|n| child(n, n.checked_sub(1).filter(|parent| *parent > 0), &format!("s{n}"), ChildState::Running)).collect();
-        let rows = conversation_menu(&children, Shown::Main, false, &[]);
+        let rows = conversation_menu(&children, Shown::Main, false, &[], Finished::Shown);
         let items: Vec<&MenuItem> = rows.iter().filter_map(MenuEntry::item).collect();
         assert_eq!(items.len(), 65);
         assert_eq!(items[64].label.as_ref() as &str, "s64");
@@ -526,12 +614,12 @@ mod tests {
         let children = [child(1, None, "Explore", ChildState::Blocked), running(2, "Plan")];
         let waiting = waiting_threads(&children, &[]);
         assert_eq!(waiting, [ThreadId(1)]);
-        let main = lines(&conversation_menu(&children, Shown::Main, false, &waiting));
+        let main = lines(&conversation_menu(&children, Shown::Main, false, &waiting, Finished::Hidden));
         assert_eq!(main, ["Main conversation *", "[Subagents]", "Explore !Waiting for approval", "Plan !running"]);
-        let explore = lines(&conversation_menu(&children, Shown::Child(ThreadId(1)), true, &waiting));
+        let explore = lines(&conversation_menu(&children, Shown::Child(ThreadId(1)), true, &waiting, Finished::Hidden));
         assert_eq!(explore[0], "Main conversation !Waiting for approval");
         assert_eq!(explore[2], "Explore * !waiting", "the shown one keeps its state");
-        let shown_main = lines(&conversation_menu(&children, Shown::Main, true, &waiting));
+        let shown_main = lines(&conversation_menu(&children, Shown::Main, true, &waiting, Finished::Hidden));
         assert_eq!(shown_main[0], "Main conversation *", "its requests are on screen");
     }
 
@@ -585,7 +673,7 @@ mod tests {
         ];
         tasks[2].summary = Some("waiting for CI".into());
         assert_eq!(
-            lines(&tasks_menu(&children, &tasks)),
+            lines(&tasks_menu(&children, &tasks, Finished::Shown)),
             [
                 "[Main conversation]",
                 "ping (running · shell · ping 127.0.0.1)",
@@ -599,18 +687,174 @@ mod tests {
                 "--",
                 "[Plan]",
                 "plan-lint (running · shell)",
+                "--",
+                "Hide finished",
             ]
         );
-        assert!(tasks_menu(&children, &[]).is_empty());
+        assert!(tasks_menu(&children, &[], Finished::Hidden).is_empty());
+        assert!(tasks_menu(&children, &[], Finished::Shown).is_empty(), "no task, no row");
+        let folded = lines(&tasks_menu(&children, &tasks, Finished::Hidden));
+        assert!(!folded.iter().any(|line| line.starts_with("orphan")), "{folded:?}");
+        assert_eq!(&folded[folded.len() - 2..], ["--", "Show 1 finished"]);
     }
 
     /// A conversation with no task has no heading, and an ended task is
-    /// listed as ended.
+    /// listed as ended once the list shows them.
     #[test]
     fn an_ended_task_is_listed_and_a_conversation_without_one_has_no_heading() {
         let children = [running(1, "Explore")];
         let tasks = [task("done", TaskKind::Shell, TaskState::Completed)];
-        assert_eq!(lines(&tasks_menu(&children, &tasks)), ["[Main conversation]", "done (completed · shell)"]);
+        assert_eq!(
+            lines(&tasks_menu(&children, &tasks, Finished::Shown)),
+            ["[Main conversation]", "done (completed · shell)", "--", "Hide finished"]
+        );
+    }
+
+    /// The tasks menu hides each task that ended, whatever its end, and a
+    /// heading with none left; with nothing live it is the row alone, no
+    /// separator over nothing.
+    #[test]
+    fn the_tasks_menu_hides_ended_tasks_and_their_headings() {
+        let children = [running(1, "Explore")];
+        let tasks = [
+            task("dev", TaskKind::Shell, TaskState::Running),
+            task("paused", TaskKind::Monitor, TaskState::Paused),
+            owned("build", 1, TaskState::Completed),
+            owned("lint", 1, TaskState::Failed),
+            task("old", TaskKind::Shell, TaskState::Stopped),
+            task("gone", TaskKind::Shell, TaskState::Lost),
+        ];
+        assert_eq!(
+            lines(&tasks_menu(&children, &tasks, Finished::Hidden)),
+            [
+                "[Main conversation]",
+                "dev (running · shell)",
+                "paused (paused · monitor)",
+                "--",
+                "Show 4 finished"
+            ],
+            "no Explore heading: both its tasks ended"
+        );
+        let shown = lines(&tasks_menu(&children, &tasks, Finished::Shown));
+        assert_eq!(shown.len(), 11, "{shown:?}");
+        assert!(shown.contains(&"[Explore]".to_string()));
+        assert_eq!(&shown[shown.len() - 2..], ["--", "Hide finished"]);
+        let ended = [task("old", TaskKind::Shell, TaskState::Stopped), task("gone", TaskKind::Shell, TaskState::Lost)];
+        assert_eq!(lines(&tasks_menu(&children, &ended, Finished::Hidden)), ["Show 2 finished"]);
+        let live = [task("dev", TaskKind::Shell, TaskState::Running)];
+        let folded = lines(&tasks_menu(&children, &live, Finished::Hidden));
+        assert_eq!(folded, ["[Main conversation]", "dev (running · shell)"], "nothing hidden: no row");
+    }
+
+    /// Every end hides the same, and what runs, waits, is on screen, or has
+    /// a live one under it stays, with `Subagents` only over a row.
+    #[test]
+    fn the_conversation_menu_hides_ended_subagents_but_what_the_rest_needs() {
+        use crate::agent::transcript::ChildEnd::{Cancelled, Completed, Disconnected, Failed, Other};
+        let ended = |end| ChildState::Ended { end };
+        let children = [
+            running(1, "Explore"),
+            child(2, None, "List files", ended(Completed)),
+            child(3, None, "Check links", ended(Failed)),
+            child(4, None, "Cancelled one", ended(Cancelled)),
+            child(5, None, "Dropped", ended(Disconnected)),
+            child(6, None, "Odd", ended(Other { name: "timeout".into() })),
+            child(7, None, "Runner", ChildState::Blocked),
+        ];
+        let waiting = waiting_threads(&children, &[]);
+        let folded = lines(&conversation_menu(&children, Shown::Main, false, &waiting, Finished::Hidden));
+        assert_eq!(
+            folded,
+            [
+                "Main conversation *",
+                "[Subagents]",
+                "Explore !running",
+                "Runner !Waiting for approval",
+                "--",
+                "Show 5 finished"
+            ]
+        );
+        let all = lines(&conversation_menu(&children, Shown::Main, false, &waiting, Finished::Shown));
+        assert_eq!(all.len(), 11);
+        assert_eq!(all[3], "List files !completed", "in place, in start order");
+        assert_eq!(&all[all.len() - 2..], ["--", "Hide finished"]);
+        // The ended one on screen stays, and is the one row of its kind.
+        let shown = lines(&conversation_menu(&children, Shown::Child(ThreadId(3)), false, &waiting, Finished::Hidden));
+        assert!(shown.contains(&"Check links * !failed".to_string()), "{shown:?}");
+        assert_eq!(shown.last().map(String::as_str), Some("Show 4 finished"));
+    }
+
+    /// An ended parent with a live one anywhere under it stays, as does one
+    /// above the conversation on screen, so no row is indented under
+    /// nothing.
+    #[test]
+    fn an_ended_parent_stays_over_a_live_or_shown_descendant() {
+        let done = ChildState::Ended { end: ChildEnd::Completed };
+        let children = [
+            child(1, None, "Plan", done.clone()),
+            child(2, Some(1), "Review", done.clone()),
+            child(3, Some(2), "linter", ChildState::Running),
+            child(4, None, "Old", done.clone()),
+            child(5, Some(4), "Older", done.clone()),
+        ];
+        assert_eq!(
+            lines(&conversation_menu(&children, Shown::Main, false, &[], Finished::Hidden)),
+            [
+                "Main conversation *",
+                "[Subagents]",
+                "Plan !completed",
+                "  Review !completed",
+                "    linter !running",
+                "--",
+                "Show 2 finished"
+            ]
+        );
+        let shown = lines(&conversation_menu(&children, Shown::Child(ThreadId(5)), false, &[], Finished::Hidden));
+        assert_eq!(
+            &shown[2..],
+            ["Plan !completed", "  Review !completed", "    linter !running", "Old !completed", "  Older * !completed"],
+            "an ended shown row keeps its parent; nothing is left to show"
+        );
+    }
+
+    /// With nothing live the menu holds the main conversation and the row,
+    /// with no `Subagents` over nothing; with nothing ended, no row; and
+    /// expanded with nothing to fold, no row either.
+    #[test]
+    fn the_conversation_menu_with_nothing_live_has_no_heading() {
+        let done = |thread| child(thread, None, "x", ChildState::Ended { end: ChildEnd::Completed });
+        let children = [done(1), done(2), done(3)];
+        assert_eq!(
+            lines(&conversation_menu(&children, Shown::Main, false, &[], Finished::Hidden)),
+            ["Main conversation *", "--", "Show 3 finished"]
+        );
+        assert_eq!(lines(&conversation_menu(&[running(1, "Explore")], Shown::Main, false, &[], Finished::Hidden)).len(), 3);
+        assert_eq!(
+            lines(&conversation_menu(&[running(1, "Explore")], Shown::Main, false, &[], Finished::Shown)),
+            ["Main conversation *", "[Subagents]", "Explore !running"],
+            "nothing ended: nothing to show or hide"
+        );
+    }
+
+    /// The row keeps the menu open and names what choosing it sets.
+    #[test]
+    fn the_finished_row_keeps_the_menu_open() {
+        let children = [child(1, None, "x", ChildState::Ended { end: ChildEnd::Failed })];
+        let toggle = |finished| {
+            let rows = conversation_menu(&children, Shown::Main, false, &[], finished);
+            rows.last().and_then(MenuEntry::item).cloned().expect("a last item")
+        };
+        let show = toggle(Finished::Hidden);
+        assert!(show.keeps_open);
+        assert_eq!(BackgroundChoice::of_key(&show.key), Some(BackgroundChoice::Finished(Finished::Shown)));
+        let hide = toggle(Finished::Shown);
+        assert!(hide.keeps_open);
+        assert_eq!(hide.label.as_ref() as &str, "Hide finished");
+        assert_eq!(BackgroundChoice::of_key(&hide.key), Some(BackgroundChoice::Finished(Finished::Hidden)));
+        let rows = conversation_menu(&children, Shown::Main, false, &[], Finished::Hidden);
+        assert!(rows.iter().filter_map(MenuEntry::item).filter(|item| item.keeps_open).count() == 1, "only the row");
+        assert_eq!(finished_key(&rows), Some(show.key.clone()));
+        assert_eq!(finished_key(&conversation_menu(&[], Shown::Main, false, &[], Finished::Hidden)), None);
     }
 
     /// Each choice's key names it again.
@@ -620,6 +864,8 @@ mod tests {
             BackgroundChoice::Conversation(Shown::Main),
             BackgroundChoice::Conversation(Shown::Child(ThreadId(7))),
             BackgroundChoice::Task("task:with:colons".into()),
+            BackgroundChoice::Finished(Finished::Shown),
+            BackgroundChoice::Finished(Finished::Hidden),
         ];
         for choice in choices {
             assert_eq!(BackgroundChoice::of_key(&choice.key()), Some(choice.clone()), "{choice:?}");

@@ -524,6 +524,22 @@ impl Gallery {
                 this.menu_log.push(format!("dropdown:{label}"));
                 cx.notify();
             }),
+            // The demo's owner of the breadcrumb menu: its last row keeps the
+            // menu open (G47), so it swaps the open menu's entries and names
+            // the row to highlight, as the agent zone does.
+            cx.subscribe_in(&crumb_menu, window, |this, dropdown, event: &MenuEvent, _, cx| {
+                let MenuEvent::Selected(key) = event;
+                let label = entry_label(dropdown.read(cx).entries(), key);
+                this.menu_log.push(format!("crumb:{label}"));
+                if key.as_str() == CRUMB_FINISHED {
+                    let open = dropdown.read(cx).menu().cloned();
+                    if let Some(open) = open {
+                        let all = open.read(cx).entries().len() == crumb_entries().len();
+                        open.update(cx, |menu, cx| menu.replace_entries(crumb_entries_with(all), Some(key), cx));
+                    }
+                }
+                cx.notify();
+            }),
             cx.subscribe(&long_dropdown, |this, dropdown, event: &MenuEvent, cx| {
                 let MenuEvent::Selected(key) = event;
                 let label = entry_label(dropdown.read(cx).entries(), key);
