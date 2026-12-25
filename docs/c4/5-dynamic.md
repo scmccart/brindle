@@ -113,7 +113,7 @@ sequenceDiagram
     Core->>UI: DATA…, to the reader thread
 ```
 
-A failure at any step (no helper, no connection, a refused spawn) becomes that tab's own message. Input typed meanwhile waits under the session's input budget. On Windows the starter runs `brindle-remote launch serve` from the per-build copy in place of `systemd-run`.
+A failure at any step (no helper, no connection, a refused spawn) becomes that tab's own message. Input typed meanwhile waits under the session's input budget. The `systemd-run` is run by `brindle-remote scoped`, which first asks whether a scope takes `OOMPolicy=continue`. On Windows the starter runs `brindle-remote launch serve` from the per-build copy in place of `systemd-run`.
 
 ## 4. A tab on a remote endpoint
 

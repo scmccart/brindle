@@ -35,6 +35,18 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    // What starts a role in a systemd scope, for the role's starter. Its
+    // arguments are paths, which needn't be UTF-8.
+    #[cfg(target_os = "linux")]
+    {
+        use brindle_remote_protocol::scope;
+        let args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
+        if let [role, args @ ..] = args.as_slice()
+            && role == scope::SCOPED_ROLE
+        {
+            return Err(scope::exec_scoped(args).to_string());
+        }
+    }
     let mut args = env::args().skip(1);
     let mode = args.next();
     let rest: Vec<String> = args.collect();
