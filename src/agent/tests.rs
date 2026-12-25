@@ -445,7 +445,8 @@ fn the_agents_own_turn_works_and_ends_done() {
     settle(&cx);
     zone.agent.read_with(&cx, |agent, _| {
         assert_eq!(agent.model().working_row(), Some(model::WorkingRow::Stopping));
-        assert!(!agent.model().cancel(), "stopping already");
+        // OpenSpec change `agents-stop-own-turn`: the agent may never end it.
+        assert!(agent.model().cancel(), "a second stop goes to the server");
     });
     zone.feed(&[Event::AgentTurn { state: AgentTurn::Idle }]);
     settle(&cx);
@@ -1685,6 +1686,27 @@ fn a_stop_forgets_the_enter_behind_the_prompt() {
     zone.sink.reply(1, Ok(()));
     settle(&cx);
     assert_eq!(zone.take_calls(), [Call::Prompt("one".into()), Call::Cancel]);
+}
+
+/// OpenSpec change `agents-stop-own-turn`: each stop of the agent's own
+/// turn goes to the server, also while the row reads `Stopping…`; none goes
+/// once the turn has ended.
+#[test]
+fn every_stop_of_the_agents_own_turn_goes_to_the_server() {
+    use crate::agent::transcript::AgentTurn;
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    zone.feed(&[ready()]);
+    for state in [AgentTurn::Running, AgentTurn::Stopping] {
+        zone.feed(&[Event::AgentTurn { state }]);
+        settle(&cx);
+        zone.agent.update(&mut cx, |agent, cx| agent.cancel(cx));
+        assert_eq!(zone.take_calls(), [Call::Cancel], "{state:?}");
+    }
+    zone.feed(&[Event::AgentTurn { state: AgentTurn::Idle }]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.cancel(cx));
+    assert!(zone.take_calls().is_empty(), "nothing to stop");
 }
 
 /// `agents-file-mentions` 4.4: typing an `@` word sends a search, its

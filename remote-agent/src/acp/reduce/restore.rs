@@ -497,7 +497,7 @@ mod tests {
 mod restoring {
     use brindle_remote_protocol::client::{StartingOption, StartingValue};
     use brindle_remote_protocol::serde_json::{self, Value, json};
-    use brindle_transcript::{AgentState, Continuation, OptionControl, StartStage};
+    use brindle_transcript::{AgentState, AgentTurn, Continuation, HoldReason, OptionControl, StartStage};
 
     use super::super::harness::*;
     use super::super::*;
@@ -629,6 +629,84 @@ mod restoring {
         assert_eq!(notices[notices.len() - 2..], [SET_BACK_MODEL.to_owned(), SET_BACK_MODE.to_owned()]);
         assert!(agent.s.restoring.is_empty());
         assert_eq!(agent.turn("again"), resume + 3);
+    }
+
+    /// A turn of the agent's own, `state` its `turn` task's, as Claude's
+    /// right after a resume.
+    fn own_turn(state: &str) -> String {
+        update(match state {
+            "running" => json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "own", "name": "Claude is working",
+                "taskType": "turn", "canStop": true}),
+            state => json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "own", "state": state}),
+        })
+    }
+
+    /// Continued by resume, an option's set out that the agent may never
+    /// answer, and its own turn running meanwhile; gives the set's id.
+    fn restoring_with_an_own_turn() -> (Agent, u64) {
+        let mut agent = exited_in(both(), "sonnet");
+        let resume = continuing(&mut agent, both(), "session/resume");
+        agent.feed(&result(resume, answer("plan", "opus")));
+        assert!(restoring(&agent));
+        agent.feed(&own_turn("running"));
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Running);
+        (agent, resume + 1)
+    }
+
+    /// OpenSpec change `agents-stop-own-turn`, decision 3: the agent's own
+    /// turn is stopped while the agent still starts, as once it is ready.
+    #[test]
+    fn a_stop_while_the_values_are_set_back_reaches_the_agents_own_turn() {
+        let (mut agent, set) = restoring_with_an_own_turn();
+        agent.prompt("next");
+        let sent = agent.sent.len();
+        agent.cmd(Command::Cancel);
+        let lines = agent.sent_since(sent);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!((&lines[0]["method"], &lines[0]["params"]["sessionId"]), (&json!("session/cancel"), &json!("s1")));
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Stopping);
+        assert_eq!(*agent.slot(), held("next", HoldReason::Cancelled));
+        // A second one ends it, and the start goes on.
+        agent.now += STOP_AGAIN_AFTER;
+        agent.cmd(Command::Cancel);
+        assert_eq!(agent.sent_since(sent).len(), 2);
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Idle);
+        assert!(restoring(&agent));
+        agent.feed(&result(set, json!({"configOptions": config("sonnet")})));
+        assert!(ready(&agent));
+        assert_eq!(*agent.slot(), held("next", HoldReason::Cancelled), "a held prompt stays held");
+    }
+
+    /// With no turn to stop, a stop leaves the start and its queued prompt.
+    #[test]
+    fn a_stop_while_the_agent_starts_with_no_turn_changes_nothing() {
+        let mut agent = exited_in(both(), "sonnet");
+        let resume = continuing(&mut agent, both(), "session/resume");
+        agent.feed(&result(resume, answer("plan", "opus")));
+        agent.prompt("next");
+        let out = agent.cmd(Command::Cancel);
+        assert!(out.stdin.is_empty() && out.events.is_empty());
+        assert_eq!(*agent.slot(), waiting("next"));
+    }
+
+    /// Decision 4: a prompt queued during the start waits for the agent's
+    /// own turn too. Sent beside it, that turn's end would count as the
+    /// prompt's, and the zone read `Claude is working` for ever after.
+    #[test]
+    fn a_prompt_queued_during_the_start_waits_for_the_agents_own_turn() {
+        let (mut agent, set) = restoring_with_an_own_turn();
+        agent.prompt("next");
+        let sent = agent.sent.len();
+        agent.feed(&result(set, json!({"configOptions": config("sonnet")})));
+        assert!(ready(&agent));
+        assert_eq!(*agent.slot(), waiting("next"));
+        assert!(agent.sent_since(sent).is_empty(), "nothing goes beside the agent's own turn");
+        agent.feed(&own_turn("completed"));
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Idle);
+        assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], json!("next"));
+        let id = agent.prompt_id();
+        agent.end(id, "end_turn");
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Idle);
     }
 
     #[test]

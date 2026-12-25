@@ -906,6 +906,9 @@ pub struct AgentView {
     /// The paste that just attached its text, while nothing has come between
     /// it and the next (`agents-prompt-paste-attachment`, decision 5).
     last_paste: Option<model::LastPaste>,
+    /// The key held down, whose repeats stop nothing (OpenSpec change
+    /// `agents-stop-own-turn`, decision 6).
+    held_key: model::HeldKey,
     /// When a large paste last attached or inserted its text, for
     /// [`model::paste_repeats`].
     large_paste_at: Option<Instant>,
@@ -1309,6 +1312,11 @@ impl AgentView {
             {
                 let (view, zone_window) = (cx.weak_entity(), window.window_handle().window_id());
                 cx.intercept_keystrokes(move |event, window, cx| {
+                    // Also before its action: whether the key repeats.
+                    if window.window_handle().window_id() == zone_window {
+                        let now = cx.background_executor().now();
+                        view.update(cx, |view, _| view.held_key.pressed(&event.keystroke, now)).ok();
+                    }
                     let held = window.window_handle().window_id() == zone_window
                         && view.upgrade().is_some_and(|view| view.read(cx).holds_back_key(&event.keystroke, window, cx));
                     if held {
@@ -1354,6 +1362,7 @@ impl AgentView {
             sheet_copy: cx.focus_handle(),
             prompt,
             last_paste: None,
+            held_key: model::HeldKey::default(),
             large_paste_at: None,
             typable_asked: false,
             messages: Vec::new(),
@@ -2171,7 +2180,7 @@ impl AgentView {
     fn on_prompt(&mut self, event: &PromptInputEvent, cx: &mut Context<Self>) {
         match event {
             PromptInputEvent::Submit(_) => self.send(cx),
-            PromptInputEvent::Stop => self.agent.update(cx, |agent, cx| agent.cancel(cx)),
+            PromptInputEvent::Stop => self.stop(cx),
             PromptInputEvent::RemoveQueued => self.agent.update(cx, |agent, cx| agent.unqueue(cx)),
             PromptInputEvent::ResendQueued => self.agent.update(cx, |agent, cx| agent.resend(cx)),
             PromptInputEvent::SendNow => self.agent.update(cx, |agent, cx| agent.send_now(cx)),
@@ -2899,7 +2908,16 @@ impl AgentView {
     }
 
     fn cancel(&mut self, _: &AgentCancel, _: &mut Window, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.cancel(cx));
+        self.stop(cx);
+    }
+
+    /// One stop for a press, however long the key is held: a repeat isn't
+    /// the second stop, which ends the agent's own turn without its word
+    /// (OpenSpec change `agents-stop-own-turn`, decision 6).
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if !self.held_key.repeats() {
+            self.agent.update(cx, |agent, cx| agent.cancel(cx));
+        }
     }
 
     fn unqueue(&mut self, _: &AgentUnqueue, _: &mut Window, cx: &mut Context<Self>) {
@@ -5190,7 +5208,12 @@ impl Render for AgentView {
             // press and leave the keyboard in no stop.
             // A press that no text took clears the conversation's selection
             // (`agents-chat-selection`, decision 10).
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.last_paste = None))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.last_paste = None;
+                // A press of the pointer is no key's repeat.
+                this.held_key.released();
+            }))
+            .capture_key_up(cx.listener(|this, _, _, _| this.held_key.released()))
             .on_any_mouse_down({
                 let view = cx.weak_entity();
                 move |_, window, cx| {

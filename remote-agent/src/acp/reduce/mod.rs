@@ -132,6 +132,10 @@ pub(in crate::acp) use children::{Announced, Children, LogSize, ThreadLog, ended
 pub(in crate::acp) use messages::MessageCalls;
 pub(in crate::acp) use plans::keep_plan_file;
 pub use clear::{Clearing, Via};
+pub(in crate::acp) use turn::OwnStop;
+#[cfg(test)]
+pub(in crate::acp) use turn::STOP_AGAIN_AFTER;
+pub use turn::{StopDid, StopOf, Stopped};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
 pub(in crate::acp) use rewind::REWOUND;
 #[cfg(test)]
@@ -295,6 +299,9 @@ pub(in crate::acp) struct Process {
     /// (`agents-air-extensions`, decision 8): from then on its `_meta`
     /// form is ignored. Not checkpointed.
     pub(in crate::acp) standard_seen: StandardSeen,
+    /// When the agent's own turn was last stopped (`agents-stop-own-turn`,
+    /// decision 6). Not checkpointed.
+    pub(in crate::acp) own_stop: OwnStop,
 }
 
 /// Whether an agent process sent ACP's own `prompt_suggestions_update`
@@ -327,6 +334,7 @@ impl Process {
             bad: None,
             book: ToolBook::starting_at(epoch),
             standard_seen: StandardSeen::default(),
+            own_stop: OwnStop::default(),
         }
     }
 }
@@ -957,9 +965,8 @@ impl AgentSession {
         matches!(self.phase, Phase::LoggingIn { .. })
     }
 
-    /// Why it is hung up to start again, while it is (the core reads it
-    /// from [`Release::Restart`]).
-    #[cfg(test)]
+    /// Why it is hung up to start again, while it is (the core acts on
+    /// [`Release::Restart`]'s, and logs this one).
     pub fn restarting(&self) -> Option<Restart> {
         match &self.phase {
             Phase::Restarting { restart, .. } => Some(*restart),
@@ -1679,6 +1686,9 @@ pub struct Output {
     /// (OpenSpec change `agents-brindle-instructions`, decision 5): that a
     /// start in `stdin` carries them, or that the agent refused one.
     pub instructions: Option<String>,
+    /// The stop the step took, for the core's log (OpenSpec change
+    /// `agents-stop-own-turn`, decision 5).
+    pub stop: Option<Stopped>,
 }
 
 /// The answer to a client's rewind, fork, archive or rename `req`: what it
@@ -1725,6 +1735,7 @@ impl Output {
             tool,
             look,
             instructions,
+            stop,
         } = later;
         let mut both = self;
         both.events.extend(events);
@@ -1746,6 +1757,7 @@ impl Output {
             read: read.or(both.read),
             tool: tool.or(both.tool),
             instructions: instructions.or(both.instructions),
+            stop: stop.or(both.stop),
             ..both
         }
     }
@@ -2526,12 +2538,7 @@ impl Step<'_> {
             return;
         };
         let session = session.clone();
-        self.out.stdin.extend(self.s.rpc.dialect().encode(Request::Cancel { session: &session }));
-        for cancelled in self.s.rpc.cancel_waiting() {
-            self.out.stdin.extend(cancelled.answer);
-            let _moment = self.record_cancelled(cancelled.entry, cancelled.ask, brindle_transcript::QuestionOutcome::Cancelled);
-        }
-        self.cancel_children_waiting(true);
+        self.write_cancel(&session);
     }
 
     fn tick(&mut self) {
@@ -2981,7 +2988,7 @@ impl Step<'_> {
             Command::Resend => self.resend(),
             Command::SendNow => self.send_now(),
             Command::Cancel => {
-                self.cancel();
+                self.stop();
                 return;
             }
             Command::Answer { entry, option } => self.answer(entry, option),
@@ -7250,6 +7257,7 @@ mod tests {
             tool: Some(ToolAnswer::Over),
             look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(1), paths: Vec::new() }],
             instructions: Some("is given the text".into()),
+            stop: Some(Stopped { of: StopOf::Own, did: StopDid::Asked }),
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -7277,8 +7285,10 @@ mod tests {
             tool: None,
             look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(2), paths: Vec::new() }],
             instructions: None,
+            stop: None,
         };
         let both = earlier.clone().then(later);
+        assert_eq!(both.stop, earlier.stop);
         assert_eq!(both.instructions, earlier.instructions, "the earlier start's, the later having none");
         assert_eq!(both.look.iter().map(|look| look.entry.0).collect::<Vec<_>>(), [1, 2], "both outputs' files, in order");
         assert_eq!(both.tool, Some(ToolAnswer::Over), "the earlier answer, the later having none");
