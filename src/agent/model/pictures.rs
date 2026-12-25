@@ -11,9 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Instant;
 
+use brindle_pictures::scaled;
+use brindle_remote_protocol::client::PictureEdge;
 use gpui::Keystroke;
 
-use crate::agent::transcript::{MAX_SENT_BYTES, Picture, SentCopy, SentFile, SentFiles, SentId, SentState, StoreName};
+use crate::agent::transcript::{ImageType, MAX_SENT_BYTES, Picture, SentCopy, SentFile, SentFiles, SentId, SentState, StoreName, image_size, image_type};
 
 use super::request_places::HOLD;
 
@@ -35,6 +37,59 @@ const LEAST: u64 = 16 * 1024;
 /// it is only tried again.
 const FAILED: usize = 1000;
 
+/// The longest edge a small picture is asked for with: the thumbnail's.
+pub const THUMBNAIL_WITHIN: PictureEdge = match PictureEdge::new(THUMBNAIL_EDGE) {
+    Some(edge) => edge,
+    None => panic!("a thumbnail's edge is one that a server takes"),
+};
+
+/// A copy of no more than this is read whole: it is about as small as its
+/// thumbnail.
+const WHOLE_UP_TO: u64 = 64 * 1024;
+
+/// The longest small picture that is taken: more than a thumbnail's pixels.
+const SMALL: u64 = 512 * 1024;
+
+/// How a thumbnail is read (OpenSpec change `agents-small-thumbnails`,
+/// design decision 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// The image, which Brindle scales.
+    Whole,
+    /// The small picture that the server makes of it.
+    Small,
+}
+
+/// The server that the zone's session is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Server {
+    /// It is another machine's: reads cross a network.
+    pub remote: bool,
+    /// It said that it makes small pictures.
+    pub makes_small: bool,
+}
+
+impl Way {
+    /// The way for a copy of `bytes` on `server`.
+    fn of(server: Server, bytes: u64) -> Self {
+        match server {
+            Server { remote: true, makes_small: true } if bytes > WHOLE_UP_TO => Self::Small,
+            Server { .. } => Self::Whole,
+        }
+    }
+}
+
+/// What `pieces`, the small picture a server sent for `picture`, are: a PNG
+/// of the size that `picture`'s thumbnail has, or that size on its side, for
+/// a photo that is stood up. None for anything else, which is never decoded.
+fn small_picture(picture: Picture, pieces: &Pieces) -> Option<Picture> {
+    let head: Vec<u8> = pieces.0.iter().flatten().take(64).copied().collect();
+    let (width, height) = image_size(&head)?;
+    let (across, down) = scaled(picture.width(), picture.height(), THUMBNAIL_EDGE);
+    let is_its = (width, height) == (across, down) || (width, height) == (down, across);
+    (image_type(&head) == Some(ImageType::Png) && is_its).then(|| Picture::new(ImageType::Png, width, height))?
+}
+
 /// A copy the server keeps, which no other file has the name of: ids are
 /// never used again in a store, and a new session has another store.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -48,13 +103,15 @@ pub struct CopyName {
 pub struct Shot {
     pub copy: CopyName,
     pub picture: Picture,
+    /// How long the file was as it was sent, and its copy with it.
+    pub bytes: u64,
 }
 
 impl Shot {
     pub fn of(file: &SentFile) -> Option<Self> {
         match &file.state {
-            SentState::There { copy: SentCopy::Kept { store, id, picture: Some(picture) }, .. } => {
-                Some(Self { copy: CopyName { store: store.clone(), id: *id }, picture: *picture })
+            SentState::There { original, copy: SentCopy::Kept { store, id, picture: Some(picture) } } => {
+                Some(Self { copy: CopyName { store: store.clone(), id: *id }, picture: *picture, bytes: original.bytes })
             }
             SentState::There { copy: SentCopy::Kept { picture: None, .. } | SentCopy::NotKept { .. }, .. } | SentState::NotShown { .. } => None,
         }
@@ -68,17 +125,6 @@ pub fn shots(files: &SentFiles) -> impl DoubleEndedIterator<Item = (usize, Shot)
         SentFiles::Looking { .. } => &[],
     };
     looked.iter().enumerate().filter_map(|(index, file)| Some((index, Shot::of(file)?)))
-}
-
-/// `width` by `height` with no edge over `edge`, its proportions kept: never
-/// larger, and never without a pixel.
-pub fn scaled(width: u32, height: u32, edge: u32) -> (u32, u32) {
-    let longest = width.max(height);
-    if longest <= edge {
-        return (width, height);
-    }
-    let fit = |side: u32| u32::try_from((u64::from(side) * u64::from(edge) + u64::from(longest) / 2) / u64::from(longest)).unwrap_or(edge).max(1);
-    (fit(width), fit(height))
 }
 
 /// What `picture`'s thumbnail is counted as: its pixels' bytes.
@@ -149,14 +195,14 @@ pub enum Thumbnail {
 /// The thumbnail that is on its way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Coming {
-    Reading { shot: Shot, progress: Progress, pieces: Pieces },
-    Decoding { shot: Shot },
+    Reading { shot: Shot, way: Way, progress: Progress, pieces: Pieces },
+    Decoding { shot: Shot, way: Way },
 }
 
 impl Coming {
     fn shot(&self) -> &Shot {
         match self {
-            Self::Reading { shot, .. } | Self::Decoding { shot } => shot,
+            Self::Reading { shot, .. } | Self::Decoding { shot, .. } => shot,
         }
     }
 }
@@ -166,6 +212,7 @@ struct Held {
     cost: u64,
     /// When it was last in view, by [`Thumbnails::clock`].
     seen: u64,
+    way: Way,
 }
 
 /// The thumbnails of a zone: those wanted, the one that is read or decoded,
@@ -177,11 +224,41 @@ pub struct Thumbnails {
     coming: Option<Coming>,
     shown: BTreeMap<CopyName, Held>,
     failed: BTreeSet<CopyName>,
+    /// Those that the server couldn't make a small picture of, for a reason
+    /// that isn't the image's: read whole.
+    whole: BTreeSet<CopyName>,
+    server: Server,
     /// Counts the changes of the view.
     clock: u64,
 }
 
+/// Adds `copy` to `known`, which starts over when it is full.
+fn remember(known: &mut BTreeSet<CopyName>, copy: CopyName) {
+    if known.len() >= FAILED {
+        known.clear();
+    }
+    known.insert(copy);
+}
+
 impl Thumbnails {
+    /// The server that the next ones are read from.
+    pub fn read_from(&mut self, server: Server) {
+        self.server = server;
+    }
+
+    /// How the one that is read is.
+    pub fn way(&self) -> Way {
+        match &self.coming {
+            Some(Coming::Reading { way, .. } | Coming::Decoding { way, .. }) => *way,
+            None => Way::Whole,
+        }
+    }
+
+    /// Whether `copy`'s thumbnail shows and came small.
+    pub fn came_small(&self, copy: &CopyName) -> bool {
+        self.shown.get(copy).is_some_and(|held| held.way == Way::Small)
+    }
+
     pub fn state(&self, copy: &CopyName) -> Thumbnail {
         if self.shown.contains_key(copy) {
             Thumbnail::Shown
@@ -245,41 +322,61 @@ impl Thumbnails {
             return None;
         }
         let id = shot.copy.id;
-        self.coming = Some(Coming::Reading { shot, progress: Progress::default(), pieces: Pieces::default() });
+        let way = if self.whole.contains(&shot.copy) { Way::Whole } else { Way::of(self.server, shot.bytes) };
+        self.coming = Some(Coming::Reading { shot, way, progress: Progress::default(), pieces: Pieces::default() });
         Some((id, 0))
     }
 
     /// A piece of the one being read came: the whole picture to decode, once
-    /// it was the last. A piece for one that was dropped is nothing.
+    /// it was the last, with what its bytes are (the image, or the small
+    /// picture). A piece for one that was dropped is nothing. A small picture
+    /// that isn't the one that was asked for fails.
     pub fn piece(&mut self, copy: SentId, offset: u64, total: u64, data: Vec<u8>) -> Option<(Shot, Pieces)> {
-        let Some(Coming::Reading { shot, progress, pieces }) = &mut self.coming else { return None };
+        let Some(Coming::Reading { shot, way, progress, pieces }) = &mut self.coming else { return None };
         if shot.copy.id != copy {
             return None;
         }
-        match progress.take(offset, total, data.len()) {
-            Ok(last) => {
-                pieces.0.push(data);
-                if !last {
-                    return None;
-                }
-                let (shot, pieces) = (shot.clone(), std::mem::take(pieces));
-                self.coming = Some(Coming::Decoding { shot: shot.clone() });
-                Some((shot, pieces))
-            }
-            Err(OutOfStep) => {
-                self.fail();
-                None
-            }
+        let way = *way;
+        let took = match way {
+            Way::Small if total > SMALL => Err(OutOfStep),
+            Way::Small | Way::Whole => progress.take(offset, total, data.len()),
+        };
+        if took.is_ok() {
+            pieces.0.push(data);
         }
+        if took == Ok(false) {
+            return None;
+        }
+        let picture = match (took, way) {
+            (Err(OutOfStep), _) => None,
+            (Ok(_), Way::Whole) => Some(shot.picture),
+            (Ok(_), Way::Small) => small_picture(shot.picture, pieces),
+        };
+        let Some(picture) = picture else {
+            self.fail();
+            return None;
+        };
+        let (shot, pieces) = (shot.clone(), std::mem::take(pieces));
+        self.coming = Some(Coming::Decoding { shot: shot.clone(), way });
+        Some((Shot { picture, ..shot }, pieces))
     }
 
     /// The one that was coming can't be drawn.
     fn fail(&mut self) {
         if let Some(coming) = self.coming.take() {
-            if self.failed.len() >= FAILED {
-                self.failed.clear();
+            remember(&mut self.failed, coming.shot().copy.clone());
+        }
+    }
+
+    /// The server couldn't make the small picture that was being read: the
+    /// image is read whole, after this.
+    pub fn unavailable(&mut self) {
+        match self.coming.take() {
+            Some(Coming::Reading { shot, way: Way::Small, .. }) => remember(&mut self.whole, shot.copy),
+            other => {
+                self.coming = other;
+                self.refused();
             }
-            self.failed.insert(coming.shot().copy.clone());
         }
     }
 
@@ -300,8 +397,8 @@ impl Thumbnails {
     /// `copy` was decoded, or can't be: whether its pixels are kept, and the
     /// ones whose are let go for it, those last in view the longest ago.
     pub fn decoded(&mut self, copy: &CopyName, drawn: bool) -> (bool, Vec<CopyName>) {
-        let cost = match &self.coming {
-            Some(Coming::Decoding { shot }) if shot.copy == *copy => cost(shot.picture),
+        let (cost, way) = match &self.coming {
+            Some(Coming::Decoding { shot, way }) if shot.copy == *copy => (cost(shot.picture), *way),
             Some(Coming::Decoding { .. } | Coming::Reading { .. }) | None => return (false, Vec::new()),
         };
         if !drawn {
@@ -327,7 +424,7 @@ impl Thumbnails {
         }
         let wanted = self.wanted.iter().any(|shot| shot.copy == *copy);
         let seen = if wanted { self.clock } else { self.clock.saturating_sub(1) };
-        self.shown.insert(copy.clone(), Held { cost, seen });
+        self.shown.insert(copy.clone(), Held { cost, seen, way });
         (true, gone)
     }
 }
@@ -473,16 +570,6 @@ pub(super) mod tests {
         Some((id.0, kept, gone.into_iter().map(|copy| copy.id.0).collect()))
     }
 
-    #[test]
-    fn a_picture_keeps_its_proportions_and_is_never_enlarged() {
-        assert_eq!(scaled(600, 300, 264), (264, 132));
-        assert_eq!(scaled(300, 600, 264), (132, 264));
-        assert_eq!(scaled(100, 264, 264), (100, 264));
-        assert_eq!(scaled(1, 1, 264), (1, 1));
-        assert_eq!(scaled(50_000_000, 1, 264), (264, 1));
-        assert_eq!(scaled(u32::MAX, u32::MAX, 4096), (4096, 4096));
-    }
-
     /// The bound, on both sides, counted from the frame that showed the view
     /// gone and not from its closing; and the keys it is about.
     #[test]
@@ -620,5 +707,93 @@ pub(super) mod tests {
         assert_eq!(thumbnails.state(&shot(3).copy), Thumbnail::Failed);
         assert_eq!(thumbnails.next(), Some((SentId(4), 0)));
         assert_eq!(thumbnails.decoded(&shot(9).copy, true), (false, Vec::new()), "one that nobody asked for");
+    }
+
+    const REMOTE: Server = Server { remote: true, makes_small: true };
+
+    /// A sent picture of 4,000 by 3,000 px, `bytes` long.
+    fn photo(id: u64, bytes: u64) -> Shot {
+        Shot { bytes, ..Shot::of(&kept("/p/photo.png", id, Some((4000, 3000)))).expect("a picture") }
+    }
+
+    /// The first bytes of a PNG of `width` by `height`.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &width.to_be_bytes(), &height.to_be_bytes()].concat()
+    }
+
+    /// The specs' "A small icon", "A local agent", and "A server that doesn't
+    /// make them": small only for a large image of a remote that makes them.
+    #[test]
+    fn a_thumbnail_is_read_small_from_a_remote_that_makes_it_and_whole_from_any_other() {
+        let servers = [(false, false), (false, true), (true, false), (true, true)].map(|(remote, makes_small)| Server { remote, makes_small });
+        for server in servers {
+            for (bytes, large) in [(1, false), (WHOLE_UP_TO, false), (WHOLE_UP_TO + 1, true), (MAX_SENT_BYTES, true)] {
+                let mut thumbnails = Thumbnails::default();
+                thumbnails.read_from(server);
+                thumbnails.want(vec![photo(1, bytes)]);
+                assert_eq!(thumbnails.next(), Some((SentId(1), 0)));
+                let way = if server == REMOTE && large { Way::Small } else { Way::Whole };
+                assert_eq!(thumbnails.way(), way, "{server:?} {bytes}");
+            }
+        }
+    }
+
+    fn reading_small() -> Thumbnails {
+        let mut thumbnails = Thumbnails::default();
+        thumbnails.read_from(REMOTE);
+        thumbnails.want(vec![photo(1, 3_000_000), photo(2, 3_000_000)]);
+        thumbnails.next();
+        thumbnails
+    }
+
+    /// The small picture, in pieces, is what is decoded, as what it is; the
+    /// place it takes is the thumbnail's all the same.
+    #[test]
+    fn a_small_picture_is_decoded_as_the_png_it_is() {
+        for (width, height) in [(264, 198), (198, 264)] {
+            let mut thumbnails = reading_small();
+            let bytes = png(width, height);
+            assert_eq!(thumbnails.piece(SentId(1), 0, 24, bytes[..20].to_vec()), None);
+            assert_eq!(thumbnails.next(), Some((SentId(1), 20)));
+            let (drawn, pieces) = thumbnails.piece(SentId(1), 20, 24, bytes[20..].to_vec()).expect("whole");
+            assert_eq!((drawn.picture, pieces.0.concat()), (Picture::new(ImageType::Png, width, height).expect("a picture"), bytes));
+            assert!(!thumbnails.came_small(&drawn.copy), "not drawn yet");
+            assert_eq!(thumbnails.decoded(&drawn.copy, true), (true, Vec::new()));
+            assert!(thumbnails.came_small(&drawn.copy));
+            assert_eq!(thumbnails.used(), 264 * 198 * 4);
+        }
+    }
+
+    /// The spec's "A server that answers with something else": a picture of
+    /// another size, or that is no PNG, or too long, is the icon and is never
+    /// decoded.
+    #[test]
+    fn a_picture_of_another_size_is_the_icon() {
+        let gif = b"GIF89a\x08\x01\xc6\0\0\0\0".to_vec();
+        for wrong in [png(4000, 3000), png(264, 264), png(263, 198), png(1, 1), png(264, 198)[..23].to_vec(), gif, b"<svg/>".to_vec()] {
+            let mut thumbnails = reading_small();
+            assert_eq!(thumbnails.piece(SentId(1), 0, wrong.len() as u64, wrong), None);
+            assert_eq!(thumbnails.state(&photo(1, 0).copy), Thumbnail::Failed);
+            assert_eq!(thumbnails.next(), Some((SentId(2), 0)), "and the next one is read");
+        }
+        let mut thumbnails = reading_small();
+        assert_eq!(thumbnails.piece(SentId(1), 0, SMALL + 1, png(264, 198)), None);
+        assert_eq!(thumbnails.state(&photo(1, 0).copy), Thumbnail::Failed, "with its first piece");
+    }
+
+    /// The specs' "Damaged bytes on a remote" and "The host can't start one
+    /// more program".
+    #[test]
+    fn one_that_cant_be_drawn_isnt_read_whole_and_one_the_server_couldnt_make_is() {
+        let mut thumbnails = reading_small();
+        thumbnails.refused();
+        assert_eq!(thumbnails.state(&photo(1, 0).copy), Thumbnail::Failed);
+        assert_eq!((thumbnails.next(), thumbnails.way()), (Some((SentId(2), 0)), Way::Small));
+        thumbnails.unavailable();
+        assert_eq!(thumbnails.state(&photo(2, 0).copy), Thumbnail::Waiting);
+        assert_eq!((thumbnails.next(), thumbnails.way()), (Some((SentId(2), 0)), Way::Whole));
+        // It says the same of the image itself, which nothing is left to try.
+        thumbnails.unavailable();
+        assert_eq!((thumbnails.state(&photo(2, 0).copy), thumbnails.next()), (Thumbnail::Failed, None));
     }
 }

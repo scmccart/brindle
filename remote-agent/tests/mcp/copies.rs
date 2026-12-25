@@ -40,7 +40,7 @@ fn sent_stores(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[track_caller]
-fn the_store(dir: &TempDir) -> PathBuf {
+pub fn the_store(dir: &TempDir) -> PathBuf {
     match &sent_stores(&dir.path)[..] {
         [store] => store.clone(),
         other => panic!("not one store: {other:?}"),
@@ -48,7 +48,7 @@ fn the_store(dir: &TempDir) -> PathBuf {
 }
 
 /// What `store` keeps, but for its marker.
-fn names(store: &Path) -> Vec<String> {
+pub fn names(store: &Path) -> Vec<String> {
     let listed = fs::read_dir(store).map(|entries| entries.flatten().collect::<Vec<_>>()).unwrap_or_default();
     let mut names: Vec<String> = listed.iter().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
     names.retain(|name| name != "expires");

@@ -1678,6 +1678,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/server/platform/wait.rs",
     "remote-agent/src/server/platform/piped.rs",
     "remote-agent/src/server/platform/follow.rs",
+    "remote-agent/src/server/platform/small.rs",
     "remote-agent/src/conpty/choice.rs",
     "remote-agent/src/conpty/hosts.rs",
     "remote-agent/src/pty/program.rs",
@@ -1690,6 +1691,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/server/core/dirs.rs",
     "remote-agent/src/server/core/git.rs",
     "remote-agent/src/server/core/sent.rs",
+    "remote-agent/src/server/core/small.rs",
     "remote-agent/src/server/core/tools.rs",
     "remote-agent/src/server/core/looks.rs",
     "remote-agent/src/server/holder/policy.rs",
@@ -2010,6 +2012,8 @@ const SEAMS: &[&str] = &[
     // the relay, which runs on Linux only
     "remote-agent/src/server/relay.rs",
     "remote-agent/src/liveness.rs",
+    // the program that decodes a sent image, which shuts itself in, on Linux only
+    "remote-agent/src/server/picture.rs",
     // resources compiled into the Windows executables
     "build.rs",
     "remote-agent/build.rs",

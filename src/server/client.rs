@@ -1400,6 +1400,7 @@ mod tests {
                 home: None,
                 send_now: false,
                 paced: false,
+                small_pictures: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             let mut got = Vec::new();
@@ -1461,6 +1462,7 @@ mod tests {
                 req: Some(kill.req),
                 session: None,
                 message: "no session 9".into(),
+                picture: None,
             })]),
             _ => None,
         });

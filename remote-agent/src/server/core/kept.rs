@@ -509,13 +509,18 @@ impl<L: EventLoop> Core<L> {
             id: number,
             offset,
             length: _,
+            within,
         } = read;
         if self.attached_session(client, id, Some(req)).is_none() {
             return;
         }
-        match store {
-            client::KeptStore::Attachments => {}
-            client::KeptStore::Sent => return self.read_sent(client, req, id, number, offset, most),
+        match (store, within) {
+            // The decoder refuses the two together.
+            (client::KeptStore::Attachments, _) => {}
+            (client::KeptStore::Sent, None) => return self.read_sent(client, req, id, number, offset, most),
+            // A small picture is answered once it is made (OpenSpec change
+            // `agents-small-thumbnails`).
+            (client::KeptStore::Sent, Some(edge)) => return self.read_small(client, req, id, number, offset, most, edge),
         }
         let attached = AttachmentId(number);
         let file = self

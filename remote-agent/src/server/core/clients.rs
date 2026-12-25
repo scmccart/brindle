@@ -218,6 +218,7 @@ impl<L: EventLoop> Core<L> {
                 home: policy::home_said(protocol, home, platform::pty::PATH_STYLE),
                 send_now: policy::offers_send_now(protocol),
                 paced: policy::offers_paced(protocol),
+                small_pictures: policy::offers_small_pictures(protocol, platform::MAKES_PICTURES),
             }),
         );
         let ClientOptions {
@@ -300,6 +301,7 @@ impl<L: EventLoop> Core<L> {
             self.drop_source(old);
             self.client_replaced(old, Instant::now());
             self.drop_uploads(old, None);
+            self.drop_small(old, None);
         }
     }
 
@@ -580,6 +582,7 @@ impl<L: EventLoop> Core<L> {
         self.drop_uploads(client, None);
         self.quota_reads.forget(client);
         self.git.forget(client);
+        self.drop_small(client, None);
     }
 
     /// The token of a connected client, if its `HELLO` named one.
@@ -603,6 +606,7 @@ pub(super) fn error(
         req,
         session,
         message: message.into(),
+        picture: None,
     })
 }
 

@@ -31,6 +31,8 @@ pub use piped::{
     required_directory,
     spawn_piped,
 };
+mod picture;
+pub use picture::{MAKES_PICTURES, small_picture};
 mod pipe;
 pub mod pty;
 pub mod store;

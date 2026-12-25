@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui::{Context, RenderImage, Task};
 
 use super::model::downloads::{self as names, OriginalNow, Target};
-use super::model::pictures::{CopyName, IMAGE_EDGE, Pieces, THUMBNAIL_EDGE};
+use super::model::pictures::{CopyName, IMAGE_EDGE, Pieces, Server, THUMBNAIL_EDGE};
 use super::model::sent::{Looked, SentAt, SentWork, ShownBy};
 use super::model::{Due, UNDRAWABLE, Which};
 use super::pictures::{self, DecodeLine};
@@ -134,12 +134,15 @@ impl Agent {
     /// changed.
     pub(super) fn drive_sent(&mut self, cx: &mut Context<Self>) {
         let mut worked = false;
+        let remote = !self.host.is_local();
+        let makes_small = remote && self.requests().is_some_and(|requests| requests.offers_small_pictures());
+        self.model.read_pictures_from(Server { remote, makes_small });
         while let Some(work) = self.model.sent_work() {
             worked = true;
             match work {
                 SentWork::Look { at, original, target } => self.look_at_sent(at, original, target, cx),
-                SentWork::Read { id, offset, purpose } => {
-                    let asked = self.through(|requests| requests.read_sent(id.0, offset, purpose));
+                SentWork::Read { id, offset, purpose, within } => {
+                    let asked = self.through(|requests| requests.read_sent(id.0, offset, purpose, within));
                     self.model.sent_asked(asked);
                 }
                 SentWork::Drop(request) => self.drop_read(request),
@@ -367,6 +370,8 @@ mod tests {
     use crate::agent::transcript::{
         Entry, EntryId, Event, ImageType, Picture, SentCopy, SentFile, SentFiles, SentId, SentPath, SentState, StoreName,
     };
+    use crate::config::RemoteTarget;
+    use crate::server::Host;
     use crate::server::agent::{AttachmentChunk, ReplyError};
     use crate::settings::FolderOpener;
     use crate::test_support::TempDir;
@@ -594,6 +599,54 @@ mod tests {
         zone.agent.update(&mut cx, |agent, cx| agent.close_sheet(cx));
         zone.agent.read_with(&cx, |agent, _| assert!(agent.model().image().is_none() && agent.image_pixels().is_none()));
         assert_eq!(size(&zone, &cx), Some(264), "the thumbnail stays");
+    }
+
+    /// `agents-small-thumbnails`: on a remote a large image's thumbnail comes
+    /// from the server's small picture, which is pixel for pixel the one that
+    /// Brindle makes of the image on this machine, and opening it reads the
+    /// image. One of another size is never drawn.
+    #[test]
+    fn a_remotes_thumbnail_comes_small_and_looks_the_same() {
+        let mut image = brindle_pictures::RgbaImage::new(600, 300);
+        image.enumerate_pixels_mut().for_each(|(x, y, pixel)| pixel.0 = [(x / 3) as u8, y as u8, (x + y) as u8, (y / 2 + 100) as u8]);
+        let whole = brindle_pictures::png(&image).unwrap();
+        let header = brindle_pictures::Header { kind: brindle_pictures::Kind::Png, width: 600, height: 300 };
+        let made = |edge| brindle_pictures::png(&brindle_pictures::draw(&whole, header, edge).unwrap()).unwrap();
+        let copy = |id| CopyName { store: StoreName::new(STORE).unwrap(), id: SentId(id) };
+        let mut seen = Vec::new();
+        for host in [Host::Local, Host::named("A8", RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() })] {
+            let mut cx = app();
+            let dir = TempDir::new("sent-small");
+            let files = [1, 2].map(|id| {
+                let mut file = kept(&dir.join(format!("{id}.png")), id, Some((600, 300)));
+                let SentState::There { original, .. } = &mut file.state else { panic!("{file:?}") };
+                original.bytes = 3_000_000;
+                file
+            });
+            let mut zone = zone_with(&dir, files.to_vec(), &mut cx);
+            let remote = !host.is_local();
+            zone.agent.update(&mut cx, |agent, _| agent.host = host);
+            let blocks = zone.agent.read_with(&cx, |agent, _| agent.model().blocks_of(Which::Main).len());
+            zone.agent.update(&mut cx, |agent, cx| agent.pictures_in_view(Which::Main, 0..blocks, Looked::Moved, cx));
+            let bytes = if remote { made(THUMBNAIL_EDGE) } else { whole.clone() };
+            assert_eq!(zone.take_calls(), [if remote { Call::ReadSmall(1, 0, THUMBNAIL_EDGE) } else { Call::ReadSent(1, 0) }]);
+            answer(&mut zone, 0, bytes.len() as u64, &bytes, &cx);
+            zone.agent.read_with(&cx, |agent, _| {
+                let drawn = agent.thumbnail_pixels(&copy(1)).expect("it shows");
+                assert_eq!(drawn.size(0).width.0, 264);
+                seen.push(drawn.as_bytes(0).unwrap().to_vec());
+            });
+            if remote {
+                assert_eq!(zone.take_calls(), [Call::ReadSmall(2, 0, THUMBNAIL_EDGE)]);
+                let wrong = made(100);
+                answer(&mut zone, 0, wrong.len() as u64, &wrong, &cx);
+                zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().thumbnail(&copy(2)), Thumbnail::Failed));
+                assert_eq!(zone.take_calls(), [], "nor is the image read for it");
+                zone.agent.update(&mut cx, |agent, cx| agent.open_image(EntryId(2), 0, cx));
+                assert_eq!(zone.take_calls(), [Call::ReadSent(1, 0)]);
+            }
+        }
+        assert!(seen[0] == seen[1], "another picture");
     }
 
     /// Stepping on while another zone's picture is decoded: the images that

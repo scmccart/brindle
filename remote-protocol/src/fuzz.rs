@@ -551,6 +551,16 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_WELCOME,
             format!(r#"{{"protocol":4,"core_version":"v","pid":1,"paced":{value}}}"#),
         ));
+        // Small pictures (`agents-small-thumbnails`).
+        cases.push((
+            client::MSG_AGENT_READ_ATTACHMENT,
+            format!(r#"{{"req":1,"session":1,"store":"sent","id":1,"within":{value}}}"#),
+        ));
+        cases.push((client::MSG_ERROR, format!(r#"{{"message":"m","picture":{value}}}"#)));
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"small_pictures":{value}}}"#),
+        ));
         cases.push((
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","attachments_dir":{value},"attachments_keep_days":{value}}}"#),

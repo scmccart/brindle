@@ -1968,6 +1968,7 @@ impl<L: EventLoop> Core<L> {
         log!("session {id}: detached by client {client}");
         // Its untaken uploads go with it (`agents-prompt-context`).
         self.drop_uploads(client, Some(id));
+        self.drop_small(client, Some(id));
         // A replay it still waited for answers its `ATTACH` first (and, for
         // a session whose program had exited, ends it with its `EXIT`).
         self.send_waiting_replay(id);

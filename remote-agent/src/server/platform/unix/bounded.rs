@@ -34,17 +34,18 @@ pub fn run_bounded(
     trees: &Trees,
 ) -> RunOutcome {
     let mut command = Command::new(program);
-    command
-        .args(args)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+    command.args(args).env_clear().envs(env).stdin(Stdio::null());
     if let Some(dir) = dir {
         command.current_dir(dir);
     }
+    run(command, program, time, cap, trees)
+}
+
+/// [`run_bounded`]'s half that is the same whatever the program's input is:
+/// `command`, called `program` in a failure, has its input, its environment,
+/// and its directory.
+pub(super) fn run(mut command: Command, program: &str, time: Duration, cap: usize, trees: &Trees) -> RunOutcome {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     // SAFETY: the closure runs in the child between fork and exec and
     // calls only `prctl`, which is async-signal-safe.
     unsafe {

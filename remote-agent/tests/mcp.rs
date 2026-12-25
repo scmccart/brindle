@@ -15,6 +15,9 @@ mod copies;
 mod ends;
 #[path = "mcp/files.rs"]
 mod files;
+#[cfg(unix)]
+#[path = "mcp/small_picture.rs"]
+mod small_picture;
 
 use std::fs;
 use std::path::{Path, PathBuf};

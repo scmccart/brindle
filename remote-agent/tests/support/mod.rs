@@ -1748,7 +1748,19 @@ impl TestClient {
     pub fn start_read(&mut self, store: client::KeptStore, session: SessionId, id: u64, offset: u64, length: Option<u64>) -> RequestId {
         let req = self.take_req();
         let length = length.and_then(std::num::NonZeroU64::new);
-        self.send(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset, length }));
+        self.send(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset, length, within: None }));
+        req
+    }
+
+    /// The same of a sent file's small picture, with no edge over `edge`
+    /// (OpenSpec change `agents-small-thumbnails`): a piece of its PNG.
+    pub fn start_small(&mut self, session: SessionId, id: u64, offset: u64, length: Option<u64>, edge: u32) -> RequestId {
+        let req = self.take_req();
+        let length = length.and_then(std::num::NonZeroU64::new);
+        let within = client::PictureEdge::new(edge);
+        assert!(within.is_some(), "{edge}");
+        let store = client::KeptStore::Sent;
+        self.send(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset, length, within }));
         req
     }
 

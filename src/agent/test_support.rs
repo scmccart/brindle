@@ -80,6 +80,9 @@ pub enum Call {
     /// A read of the copy of a sent file, from an offset (OpenSpec change
     /// `agents-sent-files`).
     ReadSent(u64, u64),
+    /// The same of its small picture, within an edge (OpenSpec change
+    /// `agents-small-thumbnails`).
+    ReadSmall(u64, u64, u32),
     /// What a read gave was taken up to a byte, and a read isn't wanted any
     /// more (OpenSpec change `remotes-pace-transfers`).
     ReadTaken(RequestId, u64),
@@ -203,8 +206,22 @@ impl Requests for FakeRequests {
         self.record(Call::ReadAttachment(id, until))
     }
 
-    fn read_sent(&self, id: u64, offset: u64, _purpose: crate::server::agent::ReadPurpose) -> Result<RequestId, NotSent> {
-        self.record(Call::ReadSent(id, offset))
+    fn read_sent(
+        &self,
+        id: u64,
+        offset: u64,
+        _purpose: crate::server::agent::ReadPurpose,
+        within: Option<brindle_remote_protocol::client::PictureEdge>,
+    ) -> Result<RequestId, NotSent> {
+        self.record(match within {
+            Some(edge) => Call::ReadSmall(id, offset, edge.px()),
+            None => Call::ReadSent(id, offset),
+        })
+    }
+
+    /// As every core on Linux does.
+    fn offers_small_pictures(&self) -> bool {
+        true
     }
 
     fn read_taken(&self, request: RequestId, upto: u64) {

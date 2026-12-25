@@ -147,7 +147,7 @@ impl GitWatch {
             Err(ReplyError::Failed(message)) => {
                 self.shown = GitShown::Known { state: GitState::Refused { message: message.clone() }, at: now };
             }
-            Err(ReplyError::Unanswered(_)) | Ok(()) => {}
+            Err(ReplyError::Unanswered(_) | ReplyError::NoPicture(..)) | Ok(()) => {}
         }
         let dir = self.dir.as_ref().map(|(dir, _)| dir.clone());
         asking.again.then_some(dir).flatten()
