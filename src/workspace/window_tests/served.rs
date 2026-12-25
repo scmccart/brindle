@@ -342,6 +342,35 @@ fn a_replay_after_a_core_restart_notifies_nothing_and_brings_the_status_back() {
     s.stop(vec![tab]);
 }
 
+/// Two tabs whose holder is killed (what an out-of-memory kill of its scope
+/// does, OpenSpec change `server-survives-oom`): both stay open, the one
+/// in the background too, each on its last screen with the line saying the
+/// session was lost and why. An agent zone's side is
+/// `agent::view::tests::real_core::continues::an_agent_whose_holder_is_killed_is_continued_on_the_same_session`.
+#[cfg(unix)]
+#[test]
+fn tabs_whose_holder_is_killed_stay_open_and_say_their_sessions_were_lost() {
+    let Some(mut s) = Served::new("hlost-tabs", SHELL) else { return };
+    let waiting = |word: &str| program(&format!("echo {word}-ready; read never"), "");
+    let behind = s.tab(waiting("behind"), None);
+    let shown = s.tab(waiting("shown"), None);
+    let tabs = [(behind.terminal.clone(), "behind-ready"), (shown.terminal.clone(), "shown-ready")];
+    for (terminal, ready) in &tabs {
+        s.until_shown(terminal, ready);
+    }
+    let holders = s.core.role_pids("hold");
+    let [holder] = holders.as_slice() else { panic!("holders: {holders:?}") };
+
+    s.core.kill(*holder);
+    for (terminal, ready) in &tabs {
+        s.until_shown(terminal, "Session lost: the terminal server lost it: its holder ended");
+        assert!(s.screen(terminal).contains(ready), "the last screen went");
+    }
+    assert_eq!(s.w.tabs(), (3, Some(2)), "both tabs open");
+    assert!(s.listed().is_empty(), "the core still lists them");
+    s.stop(vec![behind, shown]);
+}
+
 /// What the failing tab's program prints, in one write, and its sink
 /// panics on.
 const SINK_PANIC: &str = "brindle-test-sink-panic";

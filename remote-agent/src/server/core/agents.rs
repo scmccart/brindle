@@ -2108,7 +2108,7 @@ impl<L: EventLoop> Core<L> {
             return log!("holder {holder} reported session {id}, which isn't its");
         }
         let exited = match session.life {
-            Life::ExitedAwaitingOwner { code, .. } => Some(code),
+            Life::ExitedAwaitingOwner { end, .. } => Some(end.code()),
             Life::Starting { .. }
             | Life::Restarting { .. }
             | Life::Running { .. }
