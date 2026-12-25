@@ -2001,6 +2001,15 @@ forces it), an *approved gap* (naming the change and gap id), or a
   its press repeats the line's; `TraceLine::also_described` and
   `Tool::also_described` add words that only assistive technology reads
   after the line's description (the task). Nothing about the look changes.
+- **G47, a menu item that keeps the menu open** (`agents-menus-hide-finished`,
+  approved by the user 2026-12-24 with the change's mockup): shadcn's
+  `DropdownMenuItem` stays open when its `onSelect` handler calls
+  `preventDefault`, and the conversation and tasks menus' `Show N finished`
+  row needs that. gpui has no event to prevent, so the item says it in
+  advance: `MenuItem::keeps_open`. The owner is told of the choice as of
+  any item, focus stays in the menu, and `Menu::replace_entries` swaps the
+  open menu's entries, highlighting the item named by its key. The look is
+  the plain item's.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`
@@ -2194,6 +2203,9 @@ the additions listed for it.
 - `MenuItem::indent` (G40): an item nested under another, its text
   starting 0.75rem in for each level (the conversation menu's subagents,
   `agents-breadcrumb-menus`).
+- `MenuItem::keeps_open` (G47): an item whose choice leaves the menu open,
+  with `Menu::replace_entries` (the conversation and tasks menus' `Show N
+  finished`, `agents-menus-hide-finished`).
 - `BreadcrumbItem::Menu` (G41): a `DropdownMenu` the owner holds, as an
   item of the trail, with `Breadcrumb::one_line` and `Breadcrumb::cap`
   (the zone's dock line, `agents-breadcrumb-menus`).
