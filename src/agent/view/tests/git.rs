@@ -266,10 +266,11 @@ pub(super) fn git_focus(f: &mut Fixture) -> FocusHandle {
 }
 
 /// Opening the zone asks once; focusing it again asks again; the answer
-/// for a subdirectory shows the row below the breadcrumb's row and above
-/// the prompt input, the repository's name its first badge.
+/// for a subdirectory shows the row after the directory, in the
+/// breadcrumb's first item and on its line (`agents-git-in-breadcrumb`),
+/// the repository's name its first badge.
 #[test]
-fn the_row_shows_below_the_breadcrumb_with_the_repositorys_name_in_a_subdirectory() {
+fn the_row_follows_the_directory_with_the_repositorys_name_in_a_subdirectory() {
     let mut f = in_dir(BRINDLE_SRC);
     assert_eq!(asked(&f), [BRINDLE_SRC], "asked on opening");
     answer(&mut f, true, BRINDLE_SRC, repo(BRINDLE, "src/", 5));
@@ -278,12 +279,14 @@ fn the_row_shows_below_the_breadcrumb_with_the_repositorys_name_in_a_subdirector
     assert_eq!(labels.first(), Some(&"brindle"), "{labels:?}");
     assert!(labels.contains(&"main"), "{labels:?}");
     assert_eq!(view.name, "Repository brindle: main, 2 ahead, 5 changed files");
-    // The git badges end the dock's one line (`agents-breadcrumb-menus`).
     let (trail, git, prompt) =
         (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-git"), bounds_of(&mut f, "agent-prompt-drop"));
-    let crumbs = bounds_of(&mut f, "breadcrumb");
+    let (crumbs, first, next) = (bounds_of(&mut f, "breadcrumb"), bounds_of(&mut f, "breadcrumb-item-0"), bounds_of(&mut f, "breadcrumb-item-1"));
+    let separator = bounds_of(&mut f, "breadcrumb-separator-0");
     assert!(trail.top() <= git.top() && git.bottom() <= trail.bottom(), "{git:?} on the line {trail:?}");
-    assert!(crumbs.right() <= git.left(), "after the crumbs: {crumbs:?} {git:?}");
+    assert!(crumbs.left() <= git.left() && git.right() <= crumbs.right(), "inside the breadcrumb: {crumbs:?} {git:?}");
+    assert!(first.left() < git.left() && git.right() <= first.right(), "inside its first item, after the directory: {first:?} {git:?}");
+    assert!(git.right() <= separator.left() && separator.right() <= next.left(), "before the first separator: {git:?} {separator:?} {next:?}");
     assert!(trail.bottom() <= prompt.top(), "{trail:?} above {prompt:?}");
     assert!(f.hit_names().iter().any(|name| name == "git"), "the row is @git");
 }
@@ -446,8 +449,13 @@ fn a_shown_subagent_keeps_the_same_row_as_the_docks_last() {
     assert_eq!(shown(&mut f), Some(before), "the same row");
     let (trail, git) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-git"));
     assert!(trail.top() <= git.top() && git.bottom() <= trail.bottom(), "{git:?} on the line {trail:?}");
-    let git = git_focus(&mut f);
-    assert_eq!(f.view.read_with(f.cx, |view, cx| view.stops(cx)).last(), Some(&git), "the last stop");
+    // The line's stops come after the conversation's: the git badges, then
+    // the conversation button (a menu with the subagent held).
+    let (git, button) = (git_focus(&mut f), f.view.read_with(f.cx, |view, _| view.conversation_button.clone()));
+    let stops = f.view.read_with(f.cx, |view, cx| view.stops(cx));
+    let at = stops.iter().position(|stop| *stop == git).expect("the git stop");
+    assert_eq!(stops.get(at + 1), Some(&button), "the conversation button next: {stops:?}");
+    assert_eq!(stops.last(), Some(&button), "the line's last stop");
 }
 
 /// The agent-zones scenario "The git row appears while following the end"
@@ -573,4 +581,197 @@ fn the_line_stays_one_row_at_any_width() {
         let with = row(&mut f, width);
         assert_eq!((with.origin.y, with.size.height), (without.origin.y, without.size.height), "{width}px: the line moved when git's badges came");
     }
+}
+
+/// A zone at a repository's top level, on `main` with a worktree, two
+/// commits ahead, lines and 3 changed files (the user's mockup of
+/// 2026-12-25), holding a subagent and a task: its line has the directory,
+/// every badge, the conversation menu and the tasks menu.
+fn line_with_everything() -> Fixture {
+    use super::background::{child_named, task};
+    use crate::agent::transcript::{ChildState, TaskState};
+    use brindle_remote_protocol::client::{GitLines, Worktree};
+    let mut state = repo(BRINDLE, "", 3);
+    if let GitState::Repo(repo) = &mut state {
+        repo.worktree = Some(Worktree { name: "paste".into(), path: BRINDLE.into(), main: "/w/main".into() });
+        repo.lines = Some(GitLines { added: 19, removed: 4 });
+    }
+    let mut f = settled_in(BRINDLE, state);
+    f.feed(&[ready(), added(1, user("go"))]);
+    f.feed(&[child_named(1, "explorer", ChildState::Running)]);
+    f.feed(&[Event::Task { task: task("t1", None, TaskState::Running) }]);
+    f
+}
+
+/// The window `width` wide, and what the line keeps of its parts there.
+fn fit_at(f: &mut Fixture, width: f32) -> model::LineFit {
+    f.cx.simulate_resize(gpui::size(px(width), px(480.)));
+    f.settle();
+    f.settle();
+    f.view.read_with(f.cx, |view, _| view.line_kept.borrow().clone()).expect("measured").fit
+}
+
+/// The first width, going down from 1000 px in steps of 20, at which the
+/// line keeps its directory as `dir`.
+fn narrowed_until(f: &mut Fixture, dir: model::DirFit) -> f32 {
+    let mut width = 1000.;
+    while fit_at(f, width).dir != dir {
+        width -= 20.;
+        assert!(width > 40., "no width gives {dir:?}");
+    }
+    width
+}
+
+/// `agents-git-in-breadcrumb`, "Directory and badges": at a wide size the
+/// line reads the directory, the badges inside its item, a separator, the
+/// conversation, a separator and the tasks, in that order, and nothing
+/// after: the right end of the line is empty.
+#[test]
+fn the_line_reads_the_directory_the_badges_then_the_conversation_and_the_tasks() {
+    let mut f = line_with_everything();
+    let fit = fit_at(&mut f, 1200.);
+    assert!(fit.git.iter().all(|kept| *kept) && fit.dir == model::DirFit::Full, "everything kept: {fit:?}");
+    let view = shown(&mut f).expect("a row");
+    assert_eq!(view.badges.iter().map(|badge| badge.label.as_str()).collect::<Vec<_>>(), ["main", "wt paste", "↑2", "+19 −4", "● 3"]);
+    let names = ["breadcrumb-item-0", "agent-git", "breadcrumb-separator-0", "breadcrumb-item-1", "breadcrumb-separator-1", "breadcrumb-item-2"];
+    let b: Vec<_> = names.iter().map(|name| bounds_of(&mut f, name)).collect();
+    let (item, git, first, conversation, second, tasks) = (b[0], b[1], b[2], b[3], b[4], b[5]);
+    assert!(item.left() < git.left() && git.right() <= item.right(), "the badges in the directory's item, after its text: {item:?} {git:?}");
+    assert!(git.left() - item.left() > px(30.), "after the directory's text: {item:?} {git:?}");
+    assert!(item.right() <= first.left() && first.right() <= conversation.left(), "{item:?} {first:?} {conversation:?}");
+    assert!(conversation.right() <= second.left() && second.right() <= tasks.left(), "{conversation:?} {second:?} {tasks:?}");
+    let (line, crumbs) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "breadcrumb"));
+    assert_eq!(crumbs.right(), tasks.right(), "the trail ends with the tasks");
+    assert!(line.right() - tasks.right() > px(300.), "the right end is empty: {line:?} {tasks:?}");
+    // The first separator comes after the badges, the first of the line.
+    assert!(cx_bounds(&mut f, "breadcrumb-separator-2").is_none(), "two separators");
+    // One row, as it was.
+    assert!(line.size.height <= px(33.), "{line:?}");
+}
+
+fn cx_bounds(f: &mut Fixture, name: &'static str) -> Option<gpui::Bounds<Pixels>> {
+    f.cx.debug_bounds(name)
+}
+
+/// "A narrow zone" and "The directory is gone": the badges give up what the
+/// design says first and stay in the first item after the directory, then
+/// stay first in the line when the directory goes, before the separator.
+#[test]
+fn the_badges_stay_in_the_first_segment_as_the_line_narrows() {
+    let mut f = line_with_everything();
+    let short = narrowed_until(&mut f, model::DirFit::Short);
+    let fit = fit_at(&mut f, short);
+    assert!(fit.git[0], "the branch stays: {fit:?}");
+    let (item, git, first) = (bounds_of(&mut f, "breadcrumb-item-0"), bounds_of(&mut f, "agent-git"), bounds_of(&mut f, "breadcrumb-separator-0"));
+    assert!(item.left() < git.left() && git.right() <= first.left(), "after the short directory: {item:?} {git:?} {first:?}");
+
+    let gone = narrowed_until(&mut f, model::DirFit::Gone);
+    assert!(gone < short);
+    let fit = fit_at(&mut f, gone);
+    assert!(fit.git[0], "the branch stays: {fit:?}");
+    let (crumbs, item, git, first) =
+        (bounds_of(&mut f, "breadcrumb"), bounds_of(&mut f, "breadcrumb-item-0"), bounds_of(&mut f, "agent-git"), bounds_of(&mut f, "breadcrumb-separator-0"));
+    assert_eq!(item.left(), crumbs.left(), "the line starts with the first item");
+    assert_eq!(git.left(), item.left(), "the badges start it, with no gap before them: {item:?} {git:?}");
+    assert!(git.right() <= first.left(), "before the separator: {git:?} {first:?}");
+    let next = bounds_of(&mut f, "breadcrumb-item-1");
+    assert!(first.right() <= next.left(), "the conversation after it");
+    assert!(bounds_of(&mut f, "agent-trail").size.height <= px(33.), "one row");
+    assert!(f.hit("breadcrumb-conversation").is_ok() && f.hit("breadcrumb-tasks").is_ok(), "both buttons stay");
+}
+
+/// "Neither": a zone that isn't in a repository, its directory taken by
+/// the width, starts with the conversation and has no separator before it;
+/// while the directory shows it is first, and no badges follow it.
+#[test]
+fn a_zone_without_a_repository_starts_with_its_directory_then_its_conversation() {
+    use super::background::{child_named, task};
+    use crate::agent::transcript::{ChildState, TaskState};
+    let mut f = settled_in(ELSEWHERE, GitState::NotARepo);
+    f.feed(&[ready(), added(1, user("go")), child_named(1, "explorer", ChildState::Running)]);
+    f.feed(&[Event::Task { task: task("t1", None, TaskState::Running) }]);
+    let fit = fit_at(&mut f, 1200.);
+    assert_eq!(fit.dir, model::DirFit::Full);
+    assert!(cx_bounds(&mut f, "agent-git").is_none(), "no badges");
+    let (item, first, next) = (bounds_of(&mut f, "breadcrumb-item-0"), bounds_of(&mut f, "breadcrumb-separator-0"), bounds_of(&mut f, "breadcrumb-item-1"));
+    assert!(item.right() <= first.left() && first.right() <= next.left(), "directory, separator, conversation: {item:?} {first:?} {next:?}");
+
+    narrowed_until(&mut f, model::DirFit::Gone);
+    let (crumbs, item, first) = (bounds_of(&mut f, "breadcrumb"), bounds_of(&mut f, "breadcrumb-item-0"), bounds_of(&mut f, "breadcrumb-separator-0"));
+    assert_eq!(item.left(), crumbs.left(), "the line starts with the conversation");
+    assert!(item.right() <= first.left(), "no separator before it: {item:?} {first:?}");
+    let tasks = bounds_of(&mut f, "breadcrumb-item-1");
+    assert!(first.right() <= tasks.left(), "the one separator is before the tasks");
+    assert!(cx_bounds(&mut f, "breadcrumb-separator-1").is_none(), "one separator");
+}
+
+/// A zone with no directory of its own starts with its conversation, and
+/// with a repository that its conversation's directory gives, with the
+/// badges alone before the separator.
+#[test]
+fn a_zone_without_a_directory_starts_with_the_conversation_or_the_badges() {
+    let mut app = app();
+    set_config(FAKE_PROFILE, &mut app);
+    let profile = app.update(|cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
+    let zone = app.update(|cx| Zone::linked(&profile, None, None, cx));
+    let mut f = Fixture::over(zone, app);
+    f.settle();
+    activate(&mut f);
+    f.cx.simulate_resize(gpui::size(px(800.), px(480.)));
+    f.settle();
+    let (crumbs, item) = (bounds_of(&mut f, "breadcrumb"), bounds_of(&mut f, "breadcrumb-item-0"));
+    assert_eq!(item.left(), crumbs.left(), "the conversation is first");
+    assert!(cx_bounds(&mut f, "breadcrumb-separator-0").is_none(), "nothing to separate it from");
+    assert!(cx_bounds(&mut f, "agent-git").is_none());
+
+    f.feed(&[conversation_in(BRINDLE), ready()]);
+    answer(&mut f, true, BRINDLE, repo(BRINDLE, "", 2));
+    let (crumbs, item, git, first) =
+        (bounds_of(&mut f, "breadcrumb"), bounds_of(&mut f, "breadcrumb-item-0"), bounds_of(&mut f, "agent-git"), bounds_of(&mut f, "breadcrumb-separator-0"));
+    assert!(f.view.read_with(f.cx, |view, _| view.crumb_root.is_none()), "the zone has no directory of its own");
+    assert_eq!((item.left(), git.left()), (crumbs.left(), crumbs.left()), "the badges are first: {item:?} {git:?}");
+    assert!(git.right() <= first.left(), "before the separator");
+}
+
+/// "From the prompt": the line's stops are the git badges, the
+/// conversation button, then the tasks button, just before the prompt
+/// input, going round either way, and the tree a screen reader reads has
+/// the same order.
+#[test]
+fn the_line_tabs_and_reads_git_then_the_conversation_then_the_tasks() {
+    use crate::test_support::a11y::{self as tree, A11yTree};
+    let mut f = line_with_everything();
+    fit_at(&mut f, 1200.);
+    let (git, conversation, tasks) = f.view.read_with(f.cx, |view, _| {
+        (view.git_focus.clone(), view.conversation_button.clone(), view.tasks_button.clone())
+    });
+    let stops = f.view.read_with(f.cx, |view, cx| view.stops(cx));
+    let at = stops.iter().position(|stop| *stop == git).expect("the git stop");
+    assert_eq!(stops[at..], [git.clone(), conversation.clone(), tasks.clone()], "the line's stops end the zone's: {stops:?}");
+    let prompt = f.prompt_handle();
+    f.focus(&prompt);
+    f.cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    assert_eq!(f.focused(), Some(git.clone()), "back from the prompt: the tasks, the conversation, the badges");
+    assert_eq!(f.tabs(3), [conversation, tasks, prompt], "forward again to the prompt");
+
+    tree::activate(f.cx);
+    let tree = A11yTree::read(f.cx);
+    let names: Vec<&str> = tree.all().into_iter().map(|node| node.name()).collect();
+    let place = |name: &str| names.iter().position(|label| *label == name).unwrap_or_else(|| panic!("{name}: {}", tree.outline()));
+    let (crumbs, badges) = (place("breadcrumb"), place("Repository: main, 2 ahead, 3 changed files"));
+    let (conversation, tasks) = (place("Main conversation"), place("1 task"));
+    assert!(crumbs < badges && badges < conversation && conversation < tasks, "read in the line's order: {}", tree.outline());
+}
+
+/// The badges' hover card opens above them from their left end, inside the
+/// window, where it would have run off its left edge ending at theirs.
+#[test]
+fn the_badges_card_opens_from_their_left_end_inside_the_zone() {
+    let mut f = line_with_everything();
+    fit_at(&mut f, 1200.);
+    let git = git_focus(&mut f);
+    f.focus(&git);
+    let (trigger, card) = (bounds_of(&mut f, "ui-hover-card-trigger"), bounds_of(&mut f, "ui-hover-card"));
+    assert_eq!(card.left(), trigger.left(), "from the badges' left end: {card:?} {trigger:?}");
+    assert!(card.left() >= px(0.) && card.bottom() <= trigger.top(), "inside the window, above them: {card:?}");
 }
