@@ -270,8 +270,11 @@ fn what_it_was_started_with_is_closed() {
     }
     let mut child = command.spawn().unwrap();
     drop(writes);
-    let mut said = Vec::new();
-    assert_eq!(reads.read_to_end(&mut said).unwrap(), 0);
+    shut_in(child.id());
+    // One that is still open has nothing to read, which isn't its end.
+    // SAFETY: the descriptor is this test's own, and open.
+    assert_eq!(unsafe { libc::fcntl(reads.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+    assert!(matches!(reads.read(&mut [0]), Ok(0)), "the pipe is still open in it");
     assert!(child.try_wait().unwrap().is_none(), "it runs on");
     let png = drawing(600, 300);
     child.stdin.take().unwrap().write_all(&png).unwrap();
