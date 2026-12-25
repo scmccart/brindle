@@ -679,6 +679,9 @@ struct Negotiated {
     /// read's length (OpenSpec change `remotes-pace-transfers`, decision 6).
     /// Only a relay's link makes use of it.
     paced: bool,
+    /// `WELCOME.small_pictures`: the core makes small pictures of sent images
+    /// (OpenSpec change `agents-small-thumbnails`, decision 8).
+    small_pictures: bool,
     /// `WELCOME.home` of a remote endpoint, checked ([`Negotiated::remote`]):
     /// what `~` stands for there (OpenSpec change
     /// `agents-remote-home-paths`, decision 2). `None` when it wasn't said,
@@ -700,6 +703,7 @@ impl Negotiated {
             quota: welcome.quota,
             git: welcome.git,
             paced: welcome.paced,
+            small_pictures: welcome.small_pictures,
             home: None,
         }
     }
@@ -734,6 +738,7 @@ impl Negotiated {
             quota: false,
             git: false,
             paced: false,
+            small_pictures: false,
             home: None,
         }
     }
@@ -1669,7 +1674,7 @@ impl Connection {
 
     /// An `ERROR` for `req` that came at `at`: true when it was a read's,
     /// which is then over; its zone is told, unless it dropped the read.
-    fn read_refused(&self, req: RequestId, message: &str, at: Instant) -> bool {
+    fn read_refused(&self, req: RequestId, error: &client::ErrorMessage, at: Instant) -> bool {
         let told = {
             let mut state = self.state.lock();
             let answer = state.reads.refused(req, at);
@@ -1685,7 +1690,12 @@ impl Connection {
             }
         };
         if let Some((req, session, sink)) = told {
-            self.deliver(session, &sink, |sink| sink.reply(req, Err(ReplyError::Failed(message.to_string()))));
+            let message = error.message.clone();
+            let why = match error.picture {
+                Some(picture) => ReplyError::NoPicture(picture, message),
+                None => ReplyError::Failed(message),
+            };
+            self.deliver(session, &sink, |sink| sink.reply(req, Err(why)));
         }
         true
     }
@@ -2360,7 +2370,7 @@ impl Connection {
             }
             ToClient::Error(error) => {
                 if let Some(req) = error.req {
-                    if self.read_refused(req, &error.message, at) {
+                    if self.read_refused(req, &error, at) {
                         return;
                     }
                     // A refused begin or end ends its upload; the next
@@ -3972,6 +3982,7 @@ impl Running {
             from: 0,
             until: Some(until),
             purpose: ReadPurpose::Shown,
+            within: None,
         };
         self.start_read(&mut state, Carry::NextLink, read)
     }
@@ -3981,17 +3992,21 @@ impl Running {
     /// (OpenSpec change `agents-sent-files`, decision 5), `purpose` saying
     /// how urgent it is among all zones' on the connection. Never held for
     /// the next link ([`NotSent::LinkDown`], [`Carry::Never`]): a download
-    /// says that the link is down, and is tried again by the person.
-    pub fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose) -> Result<RequestId, NotSent> {
+    /// says that the link is down, and is tried again by the person. `within`
+    /// an edge, the small picture that the core makes of it (OpenSpec change
+    /// `agents-small-thumbnails`): only of a core that said it makes them
+    /// ([`NotSent::NotOffered`]).
+    pub fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose, within: Option<client::PictureEdge>) -> Result<RequestId, NotSent> {
         let mut state = self.conn.state.lock();
         if !state.shows(self.id, self.key.as_ref()) {
             return Err(NotSent::Gone);
         }
         match state.link {
+            LinkPhase::Up(Negotiated { small_pictures: false, .. }) if within.is_some() => return Err(NotSent::NotOffered),
             LinkPhase::Up(_) => {}
             LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
         }
-        let read = |req, session| ReadRequest { req, session, store: client::KeptStore::Sent, id, from: offset, until: None, purpose };
+        let read = |req, session| ReadRequest { req, session, store: client::KeptStore::Sent, id, from: offset, until: None, purpose, within };
         self.start_read(&mut state, Carry::Never, read)
     }
 
@@ -4056,6 +4071,15 @@ impl Running {
         state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
         self.conn.send(ToCore::AgentSendNow(AgentRequest { req, session }));
         Ok(req)
+    }
+
+    /// Whether the session's core makes small pictures of sent images, as the
+    /// link that is up, or was last, said.
+    pub fn offers_small_pictures(&self) -> bool {
+        match self.conn.state.lock().link {
+            LinkPhase::Up(Negotiated { small_pictures, .. }) | LinkPhase::Down(Negotiated { small_pictures, .. }) => small_pictures,
+            LinkPhase::NeverUp => false,
+        }
     }
 
     /// Whether the session's core takes `AGENT_SEND_NOW`, as the link that
@@ -4690,6 +4714,7 @@ pub(super) mod fake {
             home: None,
             send_now: false,
             paced: false,
+            small_pictures: false,
         }
     }
 
@@ -4773,7 +4798,7 @@ pub(super) mod fake {
         std::thread::spawn(move || {
             let frame = Frame::read_from(&mut far_reader).unwrap();
             let ToCore::Hello(_) = ToCore::decode(&frame).unwrap() else { panic!("not HELLO") };
-            far.send(ToClient::Error(client::ErrorMessage { req: None, session: None, message: why }));
+            far.send(ToClient::Error(client::ErrorMessage { req: None, session: None, message: why, picture: None }));
         });
         let wire = Arc::new(PipeWire { pipe: Mutex::new(client_writer), far: out });
         Link { reader: Box::new(client_reader), wire }
@@ -5443,6 +5468,7 @@ mod tests {
                     req: Some(find.req),
                     session: Some(find.session),
                     message: "session 11: too many file searches are running".into(),
+                    picture: None,
                 }));
             }
             ToCore::AgentFindFiles(find) => out.send(ToClient::AgentFiles(client::AgentFiles {
@@ -5650,7 +5676,7 @@ mod tests {
         assert_eq!(seen(&tab), format!("progress {req} {bytes}"));
         assert_eq!(seen(&tab), format!("reply {req} Ok(())"));
 
-        let req = running.read_sent(3, 0, ReadPurpose::Download).unwrap();
+        let req = running.read_sent(3, 0, ReadPurpose::Download, None).unwrap();
         let reads = asked(sent_for_it(&connection, &far));
         assert_eq!(reads.iter().map(|read| (read.offset, read.length)).collect::<Vec<_>>(), [(0, None)]);
         answer_read(&far, &reads[0], bytes as u64);
@@ -5677,7 +5703,7 @@ mod tests {
         let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         far.next();
         let total = 30 * PAGE as u64;
-        let req = running.read_sent(3, 0, ReadPurpose::Shown).unwrap();
+        let req = running.read_sent(3, 0, ReadPurpose::Shown, None).unwrap();
         let mut reads = std::collections::VecDeque::from(asked(sent_for_it(&connection, &far)));
         assert_eq!(reads.len(), 4);
         let mut came = 0;
@@ -5692,14 +5718,14 @@ mod tests {
         assert_eq!(came, total);
         assert!(connection.state.lock().requests.is_empty(), "it is over");
 
-        let refused = running.read_sent(4, 0, ReadPurpose::Shown).unwrap();
+        let refused = running.read_sent(4, 0, ReadPurpose::Shown, None).unwrap();
         for read in asked(sent_for_it(&connection, &far)) {
             let message = "session 11: sent file 4 is no longer kept".to_string();
-            far.out.send(ToClient::Error(client::ErrorMessage { req: Some(read.req), session: Some(read.session), message }));
+            far.out.send(ToClient::Error(client::ErrorMessage { req: Some(read.req), session: Some(read.session), message, picture: None }));
         }
         assert_eq!(seen(&tab), format!("reply {refused} Err(Failed(\"session 11: sent file 4 is no longer kept\"))"));
 
-        let dropped = running.read_sent(5, 0, ReadPurpose::Thumbnail).unwrap();
+        let dropped = running.read_sent(5, 0, ReadPurpose::Thumbnail, None).unwrap();
         let reads = asked(sent_for_it(&connection, &far));
         running.drop_read(dropped);
         for read in &reads {
@@ -5709,6 +5735,48 @@ mod tests {
         told_nothing_more(&tab);
         let state = connection.state.lock();
         assert!(state.requests.is_empty() && state.reads.on_way() == 0);
+    }
+
+    /// `agents-small-thumbnails`: a small picture is asked for by its edge,
+    /// one piece until it is made, and only of a core that makes them; why
+    /// there is none reaches the zone as what it is.
+    #[test]
+    fn a_small_picture_is_read_from_a_core_that_makes_them() {
+        for makes in [true, false] {
+            let (connection, plan) = relay("A8");
+            let welcome = client::Welcome { protocol: 4, paced: true, small_pictures: makes, ..fake::welcome() };
+            let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, fake::spawning);
+            plan.link(link);
+            let (sink, tab) = fake::sink();
+            let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+            far.next();
+            assert_eq!(running.offers_small_pictures(), makes);
+            let small = |id| running.read_sent(id, 0, ReadPurpose::Thumbnail, client::PictureEdge::new(264));
+            if !makes {
+                assert_eq!(small(3), Err(NotSent::NotOffered));
+                assert_eq!(sent_for_it(&connection, &far), [], "nothing was sent");
+                continue;
+            }
+            let req = small(3).unwrap();
+            let reads = asked(sent_for_it(&connection, &far));
+            assert_eq!(reads.iter().map(|read| (read.offset, read.within.map(client::PictureEdge::px))).collect::<Vec<_>>(), [(0, Some(264))]);
+            let total = PAGE as u64 + 5;
+            answer_read(&far, &reads[0], total);
+            assert_eq!(seen(&tab), format!("piece {req} 0+{PAGE} of {total}"));
+            let rest = asked(sent_for_it(&connection, &far));
+            assert_eq!(rest.iter().map(|read| (read.offset, read.most(), read.within.is_some())).collect::<Vec<_>>(), [(PAGE as u64, 5, true)]);
+            answer_read(&far, &rest[0], total);
+            assert_eq!(seen(&tab), format!("piece {req} {PAGE}+5 of {total}"));
+            for why in [client::NoPicture::Undrawable, client::NoPicture::Unavailable] {
+                let req = small(4).unwrap();
+                let read = asked(sent_for_it(&connection, &far)).remove(0);
+                let refusal = client::ErrorMessage { req: Some(read.req), session: Some(read.session), message: "no".into(), picture: Some(why) };
+                far.out.send(ToClient::Error(refusal));
+                assert_eq!(seen(&tab), format!("reply {req} Err(NoPicture({why:?}, \"no\"))"));
+            }
+            let state = connection.state.lock();
+            assert!(state.requests.is_empty() && state.reads.on_way() == 0);
+        }
     }
 
     /// A link that goes down: a sent file's read fails, as it did, and the
@@ -5729,7 +5797,7 @@ mod tests {
             answer_read(&far, &reads[0], total);
             assert_eq!(seen(&tab), format!("piece {kept} 0+{PAGE} of {total}"));
             running.read_taken(kept, PAGE as u64);
-            let sent = running.read_sent(2, 0, ReadPurpose::Download).unwrap();
+            let sent = running.read_sent(2, 0, ReadPurpose::Download, None).unwrap();
             settled(&connection, &far);
             far.out.cut();
             eventually("the sent file's read failed with its link", || seen(&tab).starts_with(&format!("reply {sent} Err(")));
@@ -5774,7 +5842,7 @@ mod tests {
             far.next();
             let sending = upload(&running, 40 * PAGE);
             let waiting = upload(&running, PAGE);
-            let read = running.read_sent(3, 0, ReadPurpose::Shown).unwrap();
+            let read = running.read_sent(3, 0, ReadPurpose::Shown, None).unwrap();
             let sent = sent_for_it(&connection, &far);
             assert_eq!(pieces(&sent).0.len(), 4);
             let_go(&connection, &running);
@@ -5830,7 +5898,7 @@ mod tests {
             let (sink, tab) = fake::sink();
             let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
             far.next();
-            let read = running.read_sent(3, 0, ReadPurpose::Download).unwrap();
+            let read = running.read_sent(3, 0, ReadPurpose::Download, None).unwrap();
             fall_behind(&connection, &far, asked(sent_for_it(&connection, &far)), LONG);
             assert!(connection.state.lock().requests.contains_key(&read), "{paced}: it waits for the zone");
             // Asked to be told of one that nobody acknowledges.
@@ -5895,7 +5963,7 @@ mod tests {
         let (sink, tab) = fake::sink();
         let old = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         far.next();
-        let read = old.read_sent(3, 0, ReadPurpose::Download).unwrap();
+        let read = old.read_sent(3, 0, ReadPurpose::Download, None).unwrap();
         fall_behind(&connection, &far, asked(sent_for_it(&connection, &far)), LONG);
         let (sink, _other) = fake::sink();
         let new = connection.spawn(spawn_request(&[]), sink, None).unwrap();
@@ -5915,12 +5983,12 @@ mod tests {
         let (sink, _tab) = fake::sink();
         let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         far.next();
-        running.read_sent(3, 0, ReadPurpose::Thumbnail).unwrap();
+        running.read_sent(3, 0, ReadPurpose::Thumbnail, None).unwrap();
         let reads = asked(sent_for_it(&connection, &far));
         assert_eq!(reads.len(), 4);
-        running.read_sent(4, 0, ReadPurpose::Thumbnail).unwrap();
+        running.read_sent(4, 0, ReadPurpose::Thumbnail, None).unwrap();
         assert_eq!(asked(sent_for_it(&connection, &far)), [], "it waits for room");
-        let refusal = client::ErrorMessage { req: Some(reads[0].req), session: Some(running.id()), message: "it is no longer kept".into() };
+        let refusal = client::ErrorMessage { req: Some(reads[0].req), session: Some(running.id()), message: "it is no longer kept".into(), picture: None };
         far.out.send(ToClient::Error(refusal));
         let next = asked(sent_for_it(&connection, &far));
         assert_eq!(next.iter().map(|read| read.id).collect::<Vec<_>>(), [4]);
@@ -5982,7 +6050,7 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(running.input(&vec![b'x'; 1 << 20]), Delivery::Queued);
         }
-        let read = running.read_sent(3, 0, ReadPurpose::Shown).unwrap();
+        let read = running.read_sent(3, 0, ReadPurpose::Shown, None).unwrap();
         acknowledge(&far, sending, 4 * PAGE);
         eventually("more pieces are queued", || seen(&tab) == format!("progress {sending} {}", 4 * PAGE));
         assert!(connection.state.lock().uploads.on_way() > 0);
@@ -6081,6 +6149,7 @@ mod tests {
                 req: Some(ask.req),
                 session: None,
                 message: "GIT_STATUS: the directory must be absolute".into(),
+                picture: None,
             })),
             ToCore::GitStatus(ask) => {
                 out.send(ToClient::Git(client::Git { req: Some(ask.req), dir: ask.dir.clone(), state: client::GitState::NotARepo }));
@@ -6229,6 +6298,7 @@ mod tests {
                 req: Some(rewind.req),
                 session: Some(rewind.session),
                 message: "session 11: this message can't be rewound to".into(),
+                picture: None,
             })),
             ToCore::AgentArchive(archive) => out.send(ToClient::Ok(client::Request { req: archive.req })),
             ToCore::AgentRename(rename) => out.send(ToClient::Ok(client::Request { req: rename.req })),
@@ -6282,6 +6352,7 @@ mod tests {
                 req: Some(request.req),
                 session: Some(request.session),
                 message: "session 11: the agent isn't ready".into(),
+                picture: None,
             })),
             ToCore::AgentSendNow(request) => out.send(ToClient::Ok(client::Request { req: request.req })),
             _ => fake::spawning(message, out),
@@ -6322,6 +6393,7 @@ mod tests {
                     req: Some(find.req),
                     session: None,
                     message: "/bad isn't an absolute path".into(),
+                    picture: None,
                 }));
             }
             ToCore::FindDirs(find) => {
@@ -6382,11 +6454,14 @@ mod tests {
             home: None,
             send_now: false,
             paced: false,
+            small_pictures: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
         let paced = client::Welcome { paced: true, ..welcome(false) };
         assert_eq!(Negotiated::of(&paced), Negotiated { paced: true, ..Negotiated::on(4) });
+        let pictures = client::Welcome { small_pictures: true, ..welcome(false) };
+        assert_eq!(Negotiated::of(&pictures), Negotiated { small_pictures: true, ..Negotiated::on(4) });
         let ledger = client::Welcome { usage: true, ..welcome(false) };
         assert_eq!(Negotiated::of(&ledger), Negotiated { usage: true, ..Negotiated::on(4) });
         let manages = client::Welcome { manage: true, ..welcome(false) };
@@ -6411,6 +6486,7 @@ mod tests {
                     req: Some(usage.req),
                     session: None,
                     message: "this host keeps no usage ledger".into(),
+                    picture: None,
                 }));
             }
             ToCore::Usage(usage) => {
@@ -6827,7 +6903,7 @@ mod tests {
         assert!(matches!(far.next(), ToCore::Spawn(_)));
 
         let error = |session, message: &str| {
-            ToClient::Error(client::ErrorMessage { req: None, session: Some(session), message: message.into() })
+            ToClient::Error(client::ErrorMessage { req: None, session: Some(session), message: message.into(), picture: None })
         };
         far.out.send(error(running.id(), "its holder failed on this input"));
         assert_eq!(seen(&tab), "note the terminal server: its holder failed on this input");
@@ -6849,6 +6925,7 @@ mod tests {
             req: None,
             session: Some(running.id() + 1),
             message: "another session's failure".into(),
+            picture: None,
         }));
         assert_eq!(settled(&connection, &far), []);
         told_nothing_more(&tab);

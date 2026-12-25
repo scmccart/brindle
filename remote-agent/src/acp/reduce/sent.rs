@@ -109,6 +109,15 @@ impl AgentSession {
     /// Every copy that an entry of the session's conversations names: what
     /// its store keeps, and all that a client may read of it.
     pub fn sent_named(&self) -> BTreeSet<SentId> {
+        self.sent_kept().map(|(id, _)| id).collect()
+    }
+
+    /// The file that copy `id` is of, when an entry names it.
+    pub fn sent_copy(&self, id: SentId) -> Option<&SentFile> {
+        self.sent_kept().find(|(named, _)| *named == id).map(|(_, file)| file)
+    }
+
+    fn sent_kept(&self) -> impl Iterator<Item = (SentId, &SentFile)> {
         let own = self.sent_store.as_ref().map(|store| &store.name);
         self.logs()
             .flat_map(|(_, log)| log.entries())
@@ -129,10 +138,7 @@ impl AgentSession {
                 | Entry::Compaction { .. } => None,
             })
             .flatten()
-            .filter_map(SentFile::kept)
-            .filter(|(store, _)| Some(*store) == own)
-            .map(|(_, id)| id)
-            .collect()
+            .filter_map(move |file| file.kept().filter(|(store, _)| Some(*store) == own).map(|(_, id)| (id, file)))
     }
 
     /// The main conversation's log and each subagent's.

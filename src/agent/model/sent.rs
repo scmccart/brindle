@@ -21,6 +21,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 
+use brindle_remote_protocol::client::{NoPicture, PictureEdge};
 use brindle_term_core::shell_integration::PathStyle;
 
 use crate::agent::transcript::{Entry, EntryId, Original, SentFile, SentFiles, SentId, SentState, ThreadId};
@@ -28,7 +29,7 @@ use crate::directory_palette;
 use crate::server::agent::ReadPurpose;
 
 use super::downloads::{self, OriginalNow, Source, Target};
-use super::pictures::{CopyName, ImageState, OpenImage, Pieces, Progress, Shot, Thumbnail, Thumbnails, shots};
+use super::pictures::{CopyName, ImageState, OpenImage, Pieces, Progress, Server, Shot, THUMBNAIL_WITHIN, Thumbnail, Thumbnails, Way, shots};
 use super::{BlockBody, ChatModel, Direction, Link, NotSent, ReplyError, RequestId, SessionHandle, Shown, Splice, Which, ZoneSheet};
 
 /// Where the agent that sent the files runs.
@@ -313,8 +314,9 @@ pub enum SentWork {
     /// Look at the original, on this machine, and for a download that is
     /// already there; [`ChatModel::sent_looked`] is told.
     Look { at: SentAt, original: Option<Original>, target: Option<Target> },
-    /// Read a copy from `offset` to its end ([`ChatModel::sent_asked`]).
-    Read { id: SentId, offset: u64, purpose: ReadPurpose },
+    /// Read a copy from `offset` to its end, or its small picture `within`
+    /// an edge ([`ChatModel::sent_asked`]).
+    Read { id: SentId, offset: u64, purpose: ReadPurpose, within: Option<PictureEdge> },
     /// The read that went out as this request isn't wanted any more, for
     /// now or for good.
     Drop(RequestId),
@@ -401,12 +403,14 @@ impl Reader {
     }
 }
 
-/// A read, for `reader` from byte `at` of copy `id`.
+/// A read, for `reader` from byte `at` of copy `id`, or of the small picture
+/// that the server makes of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Wanted {
     reader: Reader,
     id: SentId,
     at: u64,
+    way: Way,
 }
 
 /// The read on its way: `wanted.at` is where its next piece starts.
@@ -467,7 +471,7 @@ fn refused(why: &ReplyError) -> String {
 fn gone(why: &ReplyError) -> bool {
     match why {
         ReplyError::Failed(text) => text.ends_with("no longer kept"),
-        ReplyError::Unanswered(_) => false,
+        ReplyError::Unanswered(_) | ReplyError::NoPicture(..) => false,
     }
 }
 
@@ -562,7 +566,11 @@ impl SentModel {
             return if same { None } else { self.reading.take()?.request.map(SentWork::Drop) };
         }
         let wanted = wanted?;
-        let work = SentWork::Read { id: wanted.id, offset: wanted.at, purpose: wanted.reader.purpose() };
+        let within = match wanted.way {
+            Way::Small => Some(THUMBNAIL_WITHIN),
+            Way::Whole => None,
+        };
+        let work = SentWork::Read { id: wanted.id, offset: wanted.at, purpose: wanted.reader.purpose(), within };
         self.reading = Some(Reading { wanted, request: None });
         Some(work)
     }
@@ -572,7 +580,7 @@ impl SentModel {
     /// only when one may go (`online`).
     fn wanted_read(&mut self, online: bool) -> Option<Wanted> {
         if let Some((copy, (id, at))) = self.image.as_ref().and_then(|image| Some((image.shot.copy.clone(), image.next()?))) {
-            return Some(Wanted { reader: Reader::Image(copy), id, at });
+            return Some(Wanted { reader: Reader::Image(copy), id, at, way: Way::Whole });
         }
         if !self.showing.iter().any(|showing| matches!(showing.step, Step::Downloading { .. }))
             && let Some(showing) = self.showing.iter_mut().find(|showing| matches!(showing.step, Step::Waiting(_)))
@@ -587,7 +595,7 @@ impl SentModel {
                 // One that was dropped for an image starts again only once
                 // the disk has all that came of it.
                 let goes = !progress.is_whole() && (disk.is_idle() || on_its_way == Some(&reader));
-                return goes.then_some(Wanted { reader, id: fetch.copy, at: progress.got });
+                return goes.then_some(Wanted { reader, id: fetch.copy, at: progress.got, way: Way::Whole });
             }
         }
         // One on its way while the link is down is answered with its loss.
@@ -598,7 +606,7 @@ impl SentModel {
         } else {
             return None;
         };
-        Some(Wanted { reader: Reader::Thumbnail(id), id, at })
+        Some(Wanted { reader: Reader::Thumbnail(id), id, at, way: self.thumbnails.way() })
     }
 
     /// The read on its way isn't wanted any more.
@@ -852,6 +860,11 @@ impl ChatModel {
                 return;
             }
             Err(NotSent::Starting) => super::ledger::STARTING,
+            // The link is another server's than when the read was chosen.
+            Err(NotSent::NotOffered) if self.sent.reading.as_ref().is_some_and(|reading| reading.wanted.way == Way::Small) => {
+                self.sent.reading = None;
+                return self.sent.thumbnails.unavailable();
+            }
             Err(NotSent::Gone | NotSent::NotOffered) => super::prompt::UNSENT,
             Err(NotSent::LinkDown) => super::LINK_DOWN,
         };
@@ -891,6 +904,11 @@ impl ChatModel {
         if self.reads_sent(request)
             && let Some(reading) = self.sent.reading.take()
         {
+            match (why, &reading.wanted.reader) {
+                (ReplyError::NoPicture(NoPicture::Undrawable, _), Reader::Thumbnail(_)) => return self.sent.thumbnails.refused(),
+                (ReplyError::NoPicture(NoPicture::Unavailable, _), Reader::Thumbnail(_)) => return self.sent.thumbnails.unavailable(),
+                (ReplyError::NoPicture(..) | ReplyError::Failed(_) | ReplyError::Unanswered(_), _) => {}
+            }
             // The server's own words are the session's; any other are about
             // the link, and the read may do better on the next one.
             let servers = super::queue::without_session(why.text()) != why.text();
@@ -962,6 +980,11 @@ impl ChatModel {
             Looked::Moved => self.sent.held = false,
             Looked::Again => {}
         }
+    }
+
+    /// The thumbnails are read from `server` from now on.
+    pub fn read_pictures_from(&mut self, server: Server) {
+        self.sent.thumbnails.read_from(server);
     }
 
     /// How far the thumbnail of `copy` is.
@@ -1075,8 +1098,9 @@ impl ChatModel {
         }
     }
 
-    /// What the dump adds to a file's line: a picture's type and size and
-    /// how far its thumbnail is, and how a press on it is going.
+    /// What the dump adds to a file's line: a picture's type and size, how
+    /// far its thumbnail is, and whether that came small from the server, and
+    /// how a press on it is going.
     pub(super) fn sent_picture_words(&self, entry: EntryId, index: usize, file: &SentFile) -> String {
         let mut words = String::new();
         if let Some(shot) = Shot::of(file) {
@@ -1092,6 +1116,9 @@ impl ChatModel {
                 shot.picture.width(),
                 shot.picture.height()
             );
+            if self.sent.thumbnails.came_small(&shot.copy) {
+                words.push_str(" small=yes");
+            }
         }
         let pressed = |own: &SentAt| own.entry == entry && own.index == index;
         if self.sent.showing.iter().any(|showing| pressed(&showing.file.0) && matches!(showing.step, Step::Waiting(_) | Step::Downloading { .. })) {
@@ -1478,7 +1505,7 @@ mod tests {
     /// The next thing to do, a read answered as asked: its id and offset.
     fn read(zone: &mut Zone, request: u64) -> Option<(u64, u64)> {
         match zone.model.sent_work() {
-            Some(SentWork::Read { id, offset, purpose: _ }) => {
+            Some(SentWork::Read { id, offset, purpose: _, within: None }) => {
                 zone.model.sent_asked(Ok(request));
                 Some((id.0, offset))
             }
@@ -1611,7 +1638,7 @@ mod tests {
 
         let at = download(&mut zone, &Place::Here, 2, 0);
         assert_eq!(row(&zone, 0).showing, Some(RowShowing::Downloading { got: 0, total: None }));
-        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(1), offset: 0, purpose: ReadPurpose::Download }), "from its start");
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(1), offset: 0, purpose: ReadPurpose::Download, within: None }), "from its start");
         // The link is down when it is asked for.
         zone.model.sent_asked(Err(NotSent::LinkDown));
         assert_eq!(zone.model.sent_written(&at, Ok(None)), None, "nothing of it is written");
@@ -1933,20 +1960,20 @@ mod tests {
         let mut zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW), kept("/p/b.txt", 2, None), kept("/p/c.png", 3, NOW)]]);
         let blocks = zone.model.blocks_of(Which::Main).len();
         zone.model.pictures_in_view(Which::Main, 0..blocks, Looked::Moved);
-        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(1), offset: 0, purpose: ReadPurpose::Thumbnail }));
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(1), offset: 0, purpose: ReadPurpose::Thumbnail, within: None }));
         zone.model.sent_asked(Ok(1));
         assert_eq!((zone.model.sent_piece(1, 0, 9, vec![0]), zone.model.sent_work()), (Some(1), None), "more of it comes");
         let at = download(&mut zone, &Place::Here, 2, 1);
         assert_eq!(zone.model.sent_work(), Some(SentWork::Drop(1)));
         assert_eq!(zone.model.sent_piece(1, 1, 9, vec![0]), None, "a late piece of it is nothing");
-        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(2), offset: 0, purpose: ReadPurpose::Download }));
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(2), offset: 0, purpose: ReadPurpose::Download, within: None }));
         zone.model.sent_asked(Ok(2));
         zone.model.sent_piece(2, 0, 3, vec![7]);
         let write = zone.model.sent_work();
         assert!(matches!(write, Some(SentWork::Write { starts: true, .. })), "{write:?}");
         assert!(zone.model.open_image(EntryId(2), 2));
         assert_eq!(zone.model.sent_work(), Some(SentWork::Drop(2)));
-        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(3), offset: 0, purpose: ReadPurpose::Shown }));
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(3), offset: 0, purpose: ReadPurpose::Shown, within: None }));
         zone.model.sent_asked(Ok(3));
         assert_eq!(zone.model.sent_piece(3, 0, 2, vec![0]), Some(1));
         assert_eq!(zone.model.sent_work(), None, "until it is here");
@@ -1965,6 +1992,46 @@ mod tests {
         assert_eq!(read(&mut zone, 5), Some((1, 1)), "the thumbnail goes on where it was");
         zone.model.image_decoded(&shot.copy, true);
         assert_eq!(zone.model.image().map(|image| image.state.clone()), Some(ImageState::Shown));
+    }
+
+    /// `agents-small-thumbnails`: on a remote that makes them, a large
+    /// picture's thumbnail is asked for small, and the picture itself only
+    /// when it is opened or downloaded. Each refusal does what it says.
+    #[test]
+    fn a_remotes_thumbnail_is_asked_for_small_and_the_image_whole() {
+        let large = |path: &str, id: u64| {
+            let mut file = kept(path, id, NOW);
+            let SentState::There { original, .. } = &mut file.state else { panic!("{file:?}") };
+            original.bytes = 3_000_000;
+            file
+        };
+        let files = (1..=4).map(|id| large(&format!("/p/{id}.png"), id)).collect();
+        let mut zone = zone_of(vec![files]);
+        zone.model.read_pictures_from(Server { remote: true, makes_small: true });
+        let blocks = zone.model.blocks_of(Which::Main).len();
+        zone.model.pictures_in_view(Which::Main, 0..blocks, Looked::Moved);
+        let small = |id| Some(SentWork::Read { id: SentId(id), offset: 0, purpose: ReadPurpose::Thumbnail, within: Some(THUMBNAIL_WITHIN) });
+        let whole = |id, purpose| Some(SentWork::Read { id: SentId(id), offset: 0, purpose, within: None });
+        assert_eq!(zone.model.sent_work(), small(1));
+        zone.model.sent_asked(Ok(1));
+        zone.model.sent_refused(1, &ReplyError::NoPicture(NoPicture::Undrawable, "session 1: it isn't drawn".into()));
+        let state = |zone: &Zone, id| zone.model.thumbnail(&CopyName { store: store('1'), id: SentId(id) });
+        assert_eq!(state(&zone, 1), Thumbnail::Failed, "the icon, and the image isn't read for it");
+
+        assert_eq!(zone.model.sent_work(), small(2));
+        zone.model.sent_asked(Ok(2));
+        zone.model.sent_refused(2, &ReplyError::NoPicture(NoPicture::Unavailable, "session 1: not now".into()));
+        assert_eq!(zone.model.sent_work(), whole(2, ReadPurpose::Thumbnail), "the server couldn't try");
+        zone.model.sent_asked(Ok(3));
+        zone.model.sent_refused(3, &"session 1: sent file 2 is no longer kept".into());
+
+        assert_eq!(zone.model.sent_work(), small(3));
+        zone.model.sent_asked(Err(NotSent::NotOffered));
+        assert_eq!(zone.model.sent_work(), whole(3, ReadPurpose::Thumbnail), "another server by now");
+        zone.model.sent_asked(Ok(4));
+        assert!(zone.model.open_image(EntryId(2), 3));
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Drop(4)));
+        assert_eq!(zone.model.sent_work(), whole(4, ReadPurpose::Shown));
     }
 
     /// An image closed half read and opened again is read from its first

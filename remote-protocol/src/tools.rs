@@ -394,6 +394,7 @@ impl CoreToTool {
             req: None,
             session: None,
             message: message.into(),
+            picture: None,
         })
     }
 

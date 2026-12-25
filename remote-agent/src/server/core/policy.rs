@@ -1344,6 +1344,14 @@ pub(super) fn offers_paced(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
 }
 
+/// Whether a connection that negotiated `protocol` is told the core makes
+/// small pictures (`WELCOME`'s `small_pictures`, OpenSpec change
+/// `agents-small-thumbnails`, decision 8): only on [`AGENT_PROTOCOL`] and
+/// later, and on a host whose platform `makes` them.
+pub(super) fn offers_small_pictures(protocol: u32, makes: bool) -> bool {
+    protocol >= AGENT_PROTOCOL && makes
+}
+
 /// Whether a connection that negotiated `protocol` is told the core takes
 /// `AGENT_REWIND`, `AGENT_FORK`, `AGENT_ARCHIVE` and `AGENT_RENAME`
 /// (`WELCOME`'s `manage`, OpenSpec change `agents-air-session-management`,
@@ -3523,6 +3531,8 @@ mod tests {
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_send_now).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_paced).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(|protocol| offers_small_pictures(protocol, true)).collect::<Vec<_>>(), [false, false, false, true]);
+        assert!(!offers_small_pictures(4, false), "a host that can't make them offers none");
         assert_eq!((1..=4).map(offers_manage).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_background).collect::<Vec<_>>(), [false, false, false, true]);
     }
@@ -3614,6 +3624,7 @@ mod tests {
                     id: 1,
                     offset: 0,
                     length: None,
+                    within: None,
                 }),
                 AgentRequest::ReadAttachment,
                 Some(5),

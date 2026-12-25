@@ -97,7 +97,7 @@ use crate::agent::transcript::{Conversation, EntryId, GoalAction, ThreadId};
 use crate::config::{Config, Profile, Suggestions};
 use crate::notify::osc::{Notice, Source};
 use crate::agent_options::RememberedValue;
-use brindle_remote_protocol::client::{KeptOption, OptionValue, PromptAttachment, QuotaReader, Reply, StartingOption, UploadKind};
+use brindle_remote_protocol::client::{KeptOption, OptionValue, PictureEdge, PromptAttachment, QuotaReader, Reply, StartingOption, UploadKind};
 use brindle_remote_protocol::{RequestId, SessionId};
 use crate::server::agent::ReadPurpose;
 use crate::server::homes::{HostHomes, home_of};
@@ -134,8 +134,14 @@ pub trait Requests {
     /// Reads the server's copy `id` of a file the agent sent from `offset`
     /// to its end, as [`Requests::read_attachment`] does an attachment
     /// (OpenSpec change `agents-sent-files`, decision 5). Never held for the
-    /// next link ([`NotSent::LinkDown`]).
-    fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose) -> Result<RequestId, NotSent>;
+    /// next link ([`NotSent::LinkDown`]). With `within`, of the small picture
+    /// that the server makes of it (OpenSpec change
+    /// `agents-small-thumbnails`), on a core that offers them alone
+    /// ([`NotSent::NotOffered`]).
+    fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose, within: Option<PictureEdge>) -> Result<RequestId, NotSent>;
+    /// Whether the session's core makes small pictures of sent images (its
+    /// `WELCOME`'s `small_pictures`).
+    fn offers_small_pictures(&self) -> bool;
     /// What read `request` gave was taken up to byte `upto`: a zone that
     /// says nothing is given no more after a while.
     fn read_taken(&self, request: RequestId, upto: u64);
@@ -317,8 +323,12 @@ impl Requests for crate::server::AgentLink {
         crate::server::AgentLink::read_attachment(self, id, until)
     }
 
-    fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose) -> Result<RequestId, NotSent> {
-        crate::server::AgentLink::read_sent(self, id, offset, purpose)
+    fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose, within: Option<PictureEdge>) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::read_sent(self, id, offset, purpose, within)
+    }
+
+    fn offers_small_pictures(&self) -> bool {
+        crate::server::AgentLink::offers_small_pictures(self)
     }
 
     fn read_taken(&self, request: RequestId, upto: u64) {

@@ -242,7 +242,7 @@ pub fn check_helper(helper: &Path, bin: &Path, default_bin: &Path) -> Result {
             // scripts/run-throwaway.sh and scripts/linux-helper.ps1 check the
             // same directories (plus remote-agent/Cargo.toml and Cargo.lock):
             // change the three lists together.
-            let sources = ["remote-agent/src", "remote-protocol/src", "term-core/src", "transcript/src"];
+            let sources = ["remote-agent/src", "remote-protocol/src", "term-core/src", "transcript/src", "pictures/src"];
             let newer = sources
                 .iter()
                 .flat_map(|dir| files(&root.join(dir)))

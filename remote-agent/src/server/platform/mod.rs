@@ -49,7 +49,11 @@
 //!   and reaped at a deadline, or with every other run in [`Trees`] when
 //!   the core exits; what it came to is `crate::program::RunOutcome`. The
 //!   half both share is `bounded`, with what it decides (a run's verdict,
-//!   a batch file's `cmd` line).
+//!   a batch file's `cmd` line);
+//! - `small_picture` and `MAKES_PICTURES`: a sent image's copy scaled down
+//!   by a program of its own that has shut itself in (OpenSpec change
+//!   `agents-small-thumbnails`), on Linux alone; what it came to is
+//!   [`small::Small`].
 //!
 //! Both platforms implement every module. On Windows, `listen`'s paths are
 //! pipe names.
@@ -66,6 +70,8 @@
 //!   readiness (`pipe`);
 //! - `follow`: where a path goes, what a link in it leads to and when to
 //!   stop, and what Windows says of a link and a drive (both `follow`s);
+//! - `small`: how the program that makes a small picture says how it ended,
+//!   its bounds, and what its answer is taken for (`picture`);
 //! - `wait`: a wait's timeout in whole milliseconds, never `INFINITE`
 //!   (the Windows `event_loop`, `pipe` and `listen`);
 //! - `piped`: a pipe session's Windows creation flags, handle list and job
@@ -78,6 +84,12 @@
 // killing its tree at the deadline.
 mod bounded;
 pub use bounded::{RUN_ERRORS, Trees};
+
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "only a Linux host makes small pictures")
+)]
+pub mod small;
 
 #[cfg_attr(
     windows,

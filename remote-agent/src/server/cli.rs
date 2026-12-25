@@ -632,6 +632,7 @@ mod tests {
             req: Some(1),
             session: None,
             message: "no session 9".into(),
+            picture: None,
         });
         assert_eq!(unexpected(&error), "no session 9");
         assert_eq!(

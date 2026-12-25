@@ -10,7 +10,8 @@
 # The helper is right when all of these hold:
 #   1. it is a Linux ELF;
 #   2. it is no older than its sources (remote-agent/src, remote-protocol/src,
-#      term-core/src, transcript/src), remote-agent/Cargo.toml or Cargo.lock;
+#      term-core/src, transcript/src, pictures/src), remote-agent/Cargo.toml
+#      or Cargo.lock;
 #   3. its --version, run in Docker, is the release -Bin prints
 #      (`brindle X.Y.Z` for a helper that prints X.Y.Z).
 #
@@ -51,7 +52,7 @@ $ErrorActionPreference = 'Stop'
 # tests/common/server.rs `check_helper` names, and scripts/run-throwaway.sh
 # checks the same list: change the three together. The manifest and the
 # lockfile catch a version bump or a dependency change that touches no source.
-$sourceDirs = @('remote-agent/src', 'remote-protocol/src', 'term-core/src', 'transcript/src')
+$sourceDirs = @('remote-agent/src', 'remote-protocol/src', 'term-core/src', 'transcript/src', 'pictures/src')
 $sourceFiles = @('remote-agent/Cargo.toml', 'Cargo.lock')
 
 $target = 'target/linux-helper'

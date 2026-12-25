@@ -96,8 +96,8 @@ flowchart TB
         *[Component: server/core/commands.rs]*
         The terminals an agent asks for, run as PTYs on the agent's own holder`"]:::component
         kept["`**Attachment store**
-        *[Component: server/core/kept.rs, attachments.rs]*
-        Takes uploads, reads kept texts and images into prompts, drops what nothing references`"]:::component
+        *[Component: server/core/kept.rs, attachments.rs, small_reads.rs, small.rs]*
+        Takes uploads, reads kept texts and images into prompts, drops what nothing references; has small pictures of sent images made by a program that is shut in`"]:::component
         finder["`**File search**
         *[Component: server/core/finder.rs, files.rs]*
         An agent zone's file mentions, searched on a file-search thread`"]:::component

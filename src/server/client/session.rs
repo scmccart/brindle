@@ -22,6 +22,7 @@ use super::{AttachRequest, Connection, Foreground, Host, LocalServer, SessionSin
 use crate::server::{HostHome, SessionKey};
 use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, ReadPurpose, StartFailure};
 use crate::server::budget::{Delivery, Offer};
+use brindle_remote_protocol::client::PictureEdge;
 use brindle_remote_protocol::{RequestId, SessionId};
 
 /// How a tab let its session go.
@@ -436,9 +437,15 @@ impl Session {
 
     /// Reads the core's copy of a file the agent sent from `offset`
     /// ([`Running::read_sent`]), as [`Session::read_attachment`], but never
-    /// on the next link.
-    pub fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose) -> Result<RequestId, NotSent> {
-        self.running(|running| running.read_sent(id, offset, purpose))
+    /// on the next link; or the small picture of it `within` an edge.
+    pub fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose, within: Option<PictureEdge>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.read_sent(id, offset, purpose, within))
+    }
+
+    /// Whether the session's core makes small pictures of sent images; false
+    /// until it runs.
+    pub fn offers_small_pictures(&self) -> bool {
+        self.running(|running| Ok(running.offers_small_pictures())).unwrap_or(false)
     }
 
     /// Read `req` was taken up to byte `upto` ([`Running::read_taken`]);
@@ -953,6 +960,7 @@ mod tests {
                 home: None,
                 send_now: false,
                 paced: false,
+                small_pictures: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1015,6 +1023,7 @@ mod tests {
                 send_now: false,
                 // A local link is never paced, whatever its core takes.
                 paced: protocol >= 4,
+                small_pictures: protocol >= 4,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1023,7 +1032,7 @@ mod tests {
                     // [`settled`]'s round trip, which it answers itself.
                     ToCore::Kill(kill) if kill.target == KillTarget::Session(SETTLE) => {
                         let message = "no such session".to_string();
-                        send(&mut stream, ToClient::Error(client::ErrorMessage { req: Some(kill.req), session: None, message }));
+                        send(&mut stream, ToClient::Error(client::ErrorMessage { req: Some(kill.req), session: None, message, picture: None }));
                     }
                     _ => answer(&message, &mut stream),
                 }
@@ -1174,6 +1183,7 @@ mod tests {
                     home: None,
                     send_now: false,
                     paced: false,
+                    small_pictures: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
@@ -1316,7 +1326,7 @@ mod tests {
         let _core = scripted_core(&dir, |message, stream| {
             if let ToCore::Attach(attach) = message {
                 let message = format!("session {} is attached to another client", attach.session);
-                let error = client::ErrorMessage { req: Some(attach.req), session: Some(attach.session), message };
+                let error = client::ErrorMessage { req: Some(attach.req), session: Some(attach.session), message, picture: None };
                 send(stream, ToClient::Error(error));
             }
         });
@@ -1444,7 +1454,7 @@ mod tests {
             ToCore::Kill(kill) => match kill.target {
                 client::KillTarget::Session(4) => send(stream, ToClient::Ok(client::Request { req: kill.req })),
                 _ => {
-                    let error = client::ErrorMessage { req: Some(kill.req), session: None, message: "no session 9".into() };
+                    let error = client::ErrorMessage { req: Some(kill.req), session: None, message: "no session 9".into(), picture: None };
                     send(stream, ToClient::Error(error));
                 }
             },
@@ -1900,7 +1910,7 @@ mod tests {
     }
 
     fn refuse(stream: &mut Stream, req: RequestId, message: &str) {
-        let error = client::ErrorMessage { req: Some(req), session: Some(AGENT), message: message.into() };
+        let error = client::ErrorMessage { req: Some(req), session: Some(AGENT), message: message.into(), picture: None };
         send(stream, ToClient::Error(error));
     }
 
@@ -2225,7 +2235,7 @@ mod tests {
         // piece's own; the zone gets it under the read's.
         let read = agent.session.read_attachment(1, 3).unwrap();
         let store = client::KeptStore::Attachments;
-        let asked = client::AgentReadAttachment { req: read + 1, session: AGENT, store, id: 1, offset: 0, length: None };
+        let asked = client::AgentReadAttachment { req: read + 1, session: AGENT, store, id: 1, offset: 0, length: None, within: None };
         assert_eq!(recv(&agent.core), ToCore::AgentReadAttachment(asked));
         let piece = AgentEvent::Attachment { request: read, offset: 0, total: 3, data: b"ok\n".to_vec() };
         assert_eq!(next_life(&mut agent.feed), piece);
@@ -2236,9 +2246,9 @@ mod tests {
 
         // `agents-sent-files`, decision 5: a sent file's copy, of the store
         // that numbers its own.
-        let read = agent.session.read_sent(1, 0, ReadPurpose::Shown).unwrap();
+        let read = agent.session.read_sent(1, 0, ReadPurpose::Shown, None).unwrap();
         let store = client::KeptStore::Sent;
-        let asked = client::AgentReadAttachment { req: read + 1, session: AGENT, store, id: 1, offset: 0, length: None };
+        let asked = client::AgentReadAttachment { req: read + 1, session: AGENT, store, id: 1, offset: 0, length: None, within: None };
         assert_eq!(recv(&agent.core), ToCore::AgentReadAttachment(asked));
         let piece = AgentEvent::Attachment { request: read, offset: 0, total: 3, data: b"ok\n".to_vec() };
         assert_eq!(next_life(&mut agent.feed), piece);

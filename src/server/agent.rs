@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use brindle_remote_protocol::client::{AgentConversation, ListedConversation, SpawnStart, StartingOption};
+use brindle_remote_protocol::client::{AgentConversation, ListedConversation, NoPicture, SpawnStart, StartingOption};
 
 use crate::config::{Config, ProfileBilling};
 pub use crate::config::Suggestions;
@@ -47,6 +47,9 @@ pub enum ReplyError {
     /// It was written on a link that went down before its answer: the core
     /// may have taken it.
     Unanswered(String),
+    /// The core has no small picture of a copy that it keeps, for this
+    /// reason (OpenSpec change `agents-small-thumbnails`).
+    NoPicture(NoPicture, String),
 }
 
 /// The tests' refusals: the core's.
@@ -61,7 +64,7 @@ impl ReplyError {
     /// What it says.
     pub fn text(&self) -> &str {
         match self {
-            Self::Failed(why) | Self::Unanswered(why) => why,
+            Self::Failed(why) | Self::Unanswered(why) | Self::NoPicture(_, why) => why,
         }
     }
 }

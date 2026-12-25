@@ -359,6 +359,7 @@ mod tests {
                     id: 1,
                     offset: 0,
                     length: None,
+                    within: None,
                 }),
                 None,
             ),

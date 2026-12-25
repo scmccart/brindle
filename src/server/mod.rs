@@ -40,6 +40,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
+use brindle_remote_protocol::client::PictureEdge;
+
 use self::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, ReadPurpose};
 use crate::config::RemoteTarget;
 
@@ -120,9 +122,14 @@ impl AgentLink {
 
     /// Reads the server's copy `id` of a file the agent sent from `offset`
     /// to its end: as [`AgentLink::read_attachment`], but never on the next
-    /// link.
-    pub fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose) -> Result<brindle_remote_protocol::RequestId, NotSent> {
-        self.0.read_sent(id, offset, purpose)
+    /// link. `within` an edge, the small picture the server makes of it.
+    pub fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose, within: Option<PictureEdge>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.read_sent(id, offset, purpose, within)
+    }
+
+    /// Whether the session's core makes small pictures of sent images.
+    pub fn offers_small_pictures(&self) -> bool {
+        self.0.offers_small_pictures()
     }
 
     /// What read `req` gave was taken up to byte `upto`: more comes as it
@@ -401,7 +408,11 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn read_sent(&self, _id: u64, _offset: u64, _purpose: ReadPurpose) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn read_sent(&self, _id: u64, _offset: u64, _purpose: ReadPurpose, _within: Option<PictureEdge>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn offers_small_pictures(&self) -> bool {
         match *self {}
     }
 

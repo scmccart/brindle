@@ -11,17 +11,19 @@ brindle (src/)  ─────────┬──▶ brindle-ui (ui/)        
                          ├──▶ brindle-term-core (term-core/)              ──▶ alacritty_terminal
 brindle-remote-agent ────┼──▶ brindle-remote-protocol (remote-protocol/)  ──▶ serde
 (remote-agent/)          ├──▶ brindle-transcript (transcript/)            ──▶ serde, regex
+                         ├──▶ brindle-pictures (pictures/)                ──▶ image
                          │
                          references point only rightward
 ```
 
-- **`brindle`**, the app: GPUI entities, the server's client, config, the composition root (`main.rs`). It depends on all four shared crates and may add dependencies with care.
-- **`brindle-remote-agent`**, the `brindle-remote` helper: the terminal server's roles, the relay, the management commands, and the ACP client its core runs agents with. It depends on `brindle-term-core`, `brindle-remote-protocol` and `brindle-transcript`, never on `gpui` or `brindle-ui`. It alone names `agent-client-protocol-schema`, in `src/acp/` only, so ACP's types never enter Brindle's build.
+- **`brindle`**, the app: GPUI entities, the server's client, config, the composition root (`main.rs`). It depends on all five shared crates and may add dependencies with care.
+- **`brindle-remote-agent`**, the `brindle-remote` helper: the terminal server's roles, the relay, the management commands, and the ACP client its core runs agents with. It depends on `brindle-term-core`, `brindle-remote-protocol`, `brindle-transcript`, and, on Linux only, `brindle-pictures`, never on `gpui` or `brindle-ui`. It alone names `agent-client-protocol-schema`, in `src/acp/` only, so ACP's types never enter Brindle's build.
 - **The two binaries never reference each other.** What both need goes in a shared crate. The one thing shared another way is test support: a file under `remote-agent/tests/support/` that names only `std` (`capability.rs`, the skip helper) may be included by `#[path]` from the app's `#[cfg(test)]` code, which adds no crate reference and keeps the file inside the trees the test rules scan.
 - **`brindle-ui`**: components and tokens on `gpui` (and the `log` facade). It knows nothing of terminals, config or the `ACTIONS` table.
 - **`brindle-term-core`**: the pure terminal state both sides share (parser, marks, status records, replay, emulator). No IO, no clock, no threads.
 - **`brindle-remote-protocol`**: frames, messages and versions (pure codecs), plus the small platform helpers both sides must agree on (server directory, endpoint names, access checks, scopes).
 - **`brindle-transcript`**: the agent transcript's events and their fold, which Brindle and the server core share; client protocol 4 carries the events as JSON values the protocol crate doesn't interpret. Pure as a crate (no IO, no clock, no threads), with `serde`, `serde_json`, and `regex` (a form field's pattern, OpenSpec change `agents-form-elicitation`) as its closed list.
+- **`brindle-pictures`**: an image's bytes decoded within limits, scaled, and turned (OpenSpec change `agents-small-thumbnails`, decision 9). Brindle draws with it, and a remote's server makes small pictures with it, so both refuse the same images. It alone names `image`. Pure as a crate.
 - **The shared crates never reference each other**, and each has a closed list of dependencies (`ports R3`).
 
 ## Read by layer
@@ -33,6 +35,7 @@ brindle-remote-agent ────┼──▶ brindle-remote-protocol (remote-pr
 | `ui/**` | ports, fcis, design |
 | `remote-protocol/**` | process, types, railway |
 | `transcript/**` | fcis, types, railway, process |
+| `pictures/**` | fcis, railway, ports |
 | `remote-agent/**` | process, ports, railway |
 | `remote-agent/src/acp/**` | fcis, railway, ports (R14: one module per ACP version) |
 | an ACP method or field name, or a new ACP version | ports (R14) |
@@ -65,7 +68,7 @@ brindle-remote-agent ────┼──▶ brindle-remote-protocol (remote-pr
 
 ## Enforcement
 
-`tests/architecture.rs` runs with plain `cargo test` on every platform CI builds. It checks the crate boundaries from the manifests, module band order (`ports R15`: `app_modules_stay_in_their_bands`, `helper_modules_stay_in_their_bands`), the wire-envelope boundary (`types R9`: `only_the_server_client_names_wire_envelopes`), and a few source rules by text search; each doc's Enforcement section says which of its rules that covers. CI also runs `cargo clippy --workspace --all-targets -- -D warnings` on Linux and Windows, and the crate roots switch on `clippy::wildcard_enum_match_arm` (all six crates) and `clippy::unwrap_used` and `clippy::expect_used` (`brindle-remote-protocol`, `brindle-term-core` and `brindle-transcript`) for non-test code; `tests/architecture.rs` fails if a root loses one. Everything else is held by review, through the `architecture-review` skill.
+`tests/architecture.rs` runs with plain `cargo test` on every platform CI builds. It checks the crate boundaries from the manifests, module band order (`ports R15`: `app_modules_stay_in_their_bands`, `helper_modules_stay_in_their_bands`), the wire-envelope boundary (`types R9`: `only_the_server_client_names_wire_envelopes`), and a few source rules by text search; each doc's Enforcement section says which of its rules that covers. CI also runs `cargo clippy --workspace --all-targets -- -D warnings` on Linux and Windows, and the crate roots switch on `clippy::wildcard_enum_match_arm` (all seven crates) and `clippy::unwrap_used` and `clippy::expect_used` (`brindle-pictures`, `brindle-remote-protocol`, `brindle-term-core`, and `brindle-transcript`) for non-test code; `tests/architecture.rs` fails if a root loses one. Everything else is held by review, through the `architecture-review` skill.
 
 ## Scope of adoption
 

@@ -58,12 +58,30 @@ pub const SHARE_PANIC: &str = "BRINDLE_TEST_SHARE_PANIC";
 /// only in debug builds.
 pub const LOOK_GATE: &str = "BRINDLE_TEST_LOOK_GATE";
 
+/// The switch for the program that decodes a sent image (OpenSpec change
+/// `agents-small-thumbnails`): `picture.rs`, on Linux only, has it
+/// crash, hang, lie, fail at a step of shutting itself in, stay open to a
+/// test's eyes, or try what an image that took it over might, by the
+/// switch's value. The core hands it on.
+pub const THUMBNAIL: &str = "BRINDLE_TEST_THUMBNAIL";
+
 /// The switches this build honours, as `--list-fault-switches` prints
 /// them: all in a debug build, none in a release build, which never reads
 /// them (`process R20`).
 pub fn honoured() -> &'static [&'static str] {
     if cfg!(debug_assertions) {
-        &[HOLDER_PANIC, FEED_PANIC, ACP_PANIC, ACP_PANIC_LATE, HOLDER_EXIT, SEARCH_GATE, AGENT_WARM_MS, SHARE_PANIC, LOOK_GATE]
+        &[
+            HOLDER_PANIC,
+            FEED_PANIC,
+            ACP_PANIC,
+            ACP_PANIC_LATE,
+            HOLDER_EXIT,
+            SEARCH_GATE,
+            AGENT_WARM_MS,
+            SHARE_PANIC,
+            LOOK_GATE,
+            THUMBNAIL,
+        ]
     } else {
         &[]
     }
@@ -145,7 +163,8 @@ mod tests {
                     "BRINDLE_TEST_SEARCH_GATE",
                     "BRINDLE_TEST_AGENT_WARM_MS",
                     "BRINDLE_TEST_SHARE_PANIC",
-                    "BRINDLE_TEST_LOOK_GATE"
+                    "BRINDLE_TEST_LOOK_GATE",
+                    "BRINDLE_TEST_THUMBNAIL"
                 ]
             );
         } else {

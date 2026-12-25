@@ -43,8 +43,8 @@
 # target/debug/brindle. `brindle-remote` must be beside it (cargo build
 # builds both): it runs the terminal server, and SSH and container profiles
 # deploy it. For a binary in this checkout's target/, a helper older than
-# any file under remote-agent/src, remote-protocol/src, term-core/src or
-# transcript/src, or than remote-agent/Cargo.toml or Cargo.lock, stops the
+# any file under remote-agent/src, remote-protocol/src, term-core/src,
+# transcript/src, or pictures/src, or than remote-agent/Cargo.toml or Cargo.lock, stops the
 # run: run cargo build. It builds nothing itself.
 #
 # This opens a window on your desktop and takes focus: don't start it
@@ -115,7 +115,7 @@ fi
 case $bin in
     "$root"/target/*)
         newer=$(find "$root/remote-agent/src" "$root/remote-protocol/src" \
-            "$root/term-core/src" "$root/transcript/src" \
+            "$root/term-core/src" "$root/transcript/src" "$root/pictures/src" \
             "$root/remote-agent/Cargo.toml" "$root/Cargo.lock" \
             -type f -newer "$helper" 2>/dev/null | head -n 1)
         if [ -n "$newer" ]; then

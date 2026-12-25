@@ -113,9 +113,20 @@ impl Drop for Held {
     }
 }
 
+/// How a program ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(unix, test)), allow(dead_code, reason = "every end is a code on Windows"))]
+pub(super) enum End {
+    Code(i32),
+    /// It was killed, which only another can do to it.
+    Killed,
+    /// Another signal, such as a crash's.
+    Signal,
+}
+
 /// A started program as [`collect`] watches it: its id (for messages), its
-/// stdout's and stderr's read ends, and a wait for its exit code (none
-/// when a signal ended it), its failure as text.
+/// stdout's and stderr's read ends, and a wait for its end, its failure as
+/// text.
 pub(super) struct Started<O, E, W> {
     pub pid: u32,
     pub stdout: O,
@@ -127,7 +138,7 @@ pub(super) struct Started<O, E, W> {
 enum Part {
     Stdout(Vec<u8>, bool),
     Stderr(Vec<u8>, bool),
-    Exit(Result<Option<i32>, String>),
+    Exit(Result<End, String>),
 }
 
 /// At most `cap` bytes of `pipe`, the rest read and dropped to its end so
@@ -149,24 +160,25 @@ fn read_capped(mut pipe: impl Read, cap: usize) -> (Vec<u8>, bool) {
     (kept, truncated)
 }
 
-/// A program's exit as the worker saw it: its code, or why it couldn't be
+/// A program's exit as the worker saw it: how it ended, or why it couldn't be
 /// waited for, and whether it came before the deadline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Exit {
-    pub code: Result<Option<i32>, String>,
+    pub end: Result<End, String>,
     pub in_time: bool,
 }
 
 /// What a run came to: an exit before the deadline is `Exited` with what
-/// was read of its pipes (each with whether it was cut), and a failure to
-/// wait for it `Failed`; no exit, or one past the deadline, timed out.
-/// `pid` names the program in a failure.
+/// was read of its pipes (each with whether it was cut), or `Killed`, and a
+/// failure to wait for it `Failed`; no exit, or one past the deadline, timed
+/// out. `pid` names the program in a failure.
 pub(super) fn verdict(exit: Option<Exit>, stdout: (Vec<u8>, bool), stderr: (Vec<u8>, bool), pid: u32) -> RunOutcome {
+    let exited = |code| RunOutcome::Exited { code, stdout: stdout.0, stderr: stderr.0, truncated: stdout.1 || stderr.1 };
     match exit {
-        Some(Exit { code: Ok(code), in_time: true }) => {
-            RunOutcome::Exited { code, stdout: stdout.0, stderr: stderr.0, truncated: stdout.1 || stderr.1 }
-        }
-        Some(Exit { code: Err(why), in_time: true }) => RunOutcome::Failed(format!("can't wait for program {pid}: {why}")),
+        Some(Exit { end: Ok(End::Code(code)), in_time: true }) => exited(Some(code)),
+        Some(Exit { end: Ok(End::Signal), in_time: true }) => exited(None),
+        Some(Exit { end: Ok(End::Killed), in_time: true }) => RunOutcome::Killed,
+        Some(Exit { end: Err(why), in_time: true }) => RunOutcome::Failed(format!("can't wait for program {pid}: {why}")),
         Some(Exit { in_time: false, .. }) | None => RunOutcome::TimedOut,
     }
 }
@@ -179,7 +191,7 @@ pub(super) fn collect<O, E, W>(started: Started<O, E, W>, kill: Kill, trees: &Tr
 where
     O: Read + Send + 'static,
     E: Read + Send + 'static,
-    W: FnOnce() -> Result<Option<i32>, String> + Send + 'static,
+    W: FnOnce() -> Result<End, String> + Send + 'static,
 {
     let _held = trees.hold(kill.clone());
     let Started { pid, stdout, stderr, wait } = started;
@@ -221,7 +233,7 @@ where
                 match part {
                     Part::Stdout(bytes, truncated) => stdout = (bytes, truncated),
                     Part::Stderr(bytes, truncated) => stderr = (bytes, truncated),
-                    Part::Exit(code) => exit = Some(Exit { code, in_time: !killed }),
+                    Part::Exit(end) => exit = Some(Exit { end, in_time: !killed }),
                 }
             }
             // The deadline: its tree goes (a process it started holding a
@@ -294,16 +306,21 @@ mod tests {
         let out = (b"out".to_vec(), false);
         let err = (b"err".to_vec(), true);
         assert_eq!(
-            verdict(Some(Exit { code: Ok(Some(3)), in_time: true }), out.clone(), err.clone(), 9),
+            verdict(Some(Exit { end: Ok(End::Code(3)), in_time: true }), out.clone(), err.clone(), 9),
             RunOutcome::Exited { code: Some(3), stdout: b"out".to_vec(), stderr: b"err".to_vec(), truncated: true }
         );
         assert_eq!(
-            verdict(Some(Exit { code: Err("no child".into()), in_time: true }), out.clone(), err.clone(), 9),
+            verdict(Some(Exit { end: Err("no child".into()), in_time: true }), out.clone(), err.clone(), 9),
             RunOutcome::Failed("can't wait for program 9: no child".into())
         );
         // Killed at the deadline, whatever it then exited with.
-        assert_eq!(verdict(Some(Exit { code: Ok(None), in_time: false }), out.clone(), err.clone(), 9), RunOutcome::TimedOut);
-        assert_eq!(verdict(None, out, err, 9), RunOutcome::TimedOut);
+        assert_eq!(verdict(Some(Exit { end: Ok(End::Killed), in_time: false }), out.clone(), err.clone(), 9), RunOutcome::TimedOut);
+        assert_eq!(verdict(None, out.clone(), err.clone(), 9), RunOutcome::TimedOut);
+        // Before it, something else did that; and one that crashed did it
+        // itself.
+        assert_eq!(verdict(Some(Exit { end: Ok(End::Killed), in_time: true }), out.clone(), err.clone(), 9), RunOutcome::Killed);
+        let crashed = verdict(Some(Exit { end: Ok(End::Signal), in_time: true }), out, err, 9);
+        assert!(matches!(crashed, RunOutcome::Exited { code: None, .. }), "{crashed:?}");
     }
 
     /// A kill that counts its calls in `count`.
@@ -349,7 +366,7 @@ mod tests {
     fn a_run_that_ends_in_time_leaves_the_trees_and_one_past_its_time_is_killed() {
         let trees = Trees::default();
         let kills = Arc::new(AtomicUsize::new(0));
-        let started = Started { pid: 1, stdout: &b"out"[..], stderr: &b""[..], wait: || Ok(Some(0)) };
+        let started = Started { pid: 1, stdout: &b"out"[..], stderr: &b""[..], wait: || Ok(End::Code(0)) };
         let ran = collect(started, counting(&kills), &trees, Duration::from_secs(60), 100);
         assert_eq!(ran, RunOutcome::Exited { code: Some(0), stdout: b"out".to_vec(), stderr: Vec::new(), truncated: false });
         assert_eq!((trees.running(), kills.load(Ordering::SeqCst)), (0, 0));
@@ -362,7 +379,7 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
             let _ = ending.lock().unwrap_or_else(PoisonError::into_inner).send(());
         });
-        let wait = move || end.recv().map(|()| None).map_err(|error| error.to_string());
+        let wait = move || end.recv().map(|()| End::Killed).map_err(|error| error.to_string());
         let started = Started { pid: 2, stdout: &b""[..], stderr: &b""[..], wait };
         assert_eq!(collect(started, kill, &trees, Duration::ZERO, 100), RunOutcome::TimedOut);
         assert_eq!((trees.running(), kills.load(Ordering::SeqCst)), (0, 1));

@@ -36,7 +36,7 @@
 //! |   23 | `AGENT_FETCH`   | client → core | `req, session, before, max_bytes, thread?` (protocol 4)        |
 //! |   24 | `AGENT_SET_OPTION` | client → core | `req, session, option, value` (protocol 4)                  |
 //! |   25 | (retired)       |               | was `AGENT_ATTACH`, never reused                               |
-//! |   26 | `AGENT_READ_ATTACHMENT` | client → core | `req, session, store?, id, offset?, length?` (protocol 4) |
+//! |   26 | `AGENT_READ_ATTACHMENT` | client → core | `req, session, store?, id, offset?, length?, within?` (protocol 4) |
 //! |   27 | `AGENT_UPLOAD_BEGIN` | client → core | `req, session, upload, kind, name, bytes, acks?` (protocol 4) |
 //! |   28 | `AGENT_UPLOAD_CHUNK` | client → core | session, upload, bytes (binary; protocol 4)               |
 //! |   29 | `AGENT_UPLOAD_END` | client → core | `req, session, upload` (protocol 4)                         |
@@ -59,8 +59,8 @@
 //! |   79 | `GIT_STATUS`    | client → core | `req, dir` (protocol 4)                                        |
 //! |   81 | `QUOTA_READ`    | client → core | `req, session?, readers?: [{profile, program, env}]` (protocol 4) |
 //! |   82 | `AGENT_SEND_NOW` | client → core | `req, session` (protocol 4)                                  |
-//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?, home?, send_now?, paced?` |
-//! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?, home?, send_now?, paced?, small_pictures?` |
+//! |   33 | `ERROR`         | core → client | `req?, session?, message, picture?`                            |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
 //! |   36 | `REPLAY_START`  | core → client | `req?, session, pid`                                           |
@@ -243,6 +243,17 @@
 //!   [`MAX_PIECE`], as many as a piece holds, and 0 is refused as
 //!   malformed. A client may have several reads on their way at once, and
 //!   the core answers them in the order they came.
+//! - Small pictures (OpenSpec change `agents-small-thumbnails`, its design
+//!   decision 8, amending protocol 4 in place by the same rule): a core that
+//!   makes them says so with `WELCOME`'s `small_pictures`, set only on a
+//!   connection that negotiated 4, and a client asks only such a core.
+//!   `AGENT_READ_ATTACHMENT`'s `within` ([`PictureEdge`], of the store
+//!   `sent` alone) asks for the copy's image scaled to fit that edge, as a
+//!   PNG: `ATTACHMENT`'s offsets and total are then the PNG's. It is made
+//!   when it is first asked for, so the answer can take seconds, and answers
+//!   to other requests may come before it. An `ERROR` with a `picture`
+//!   ([`NoPicture`]) says why there is none; one without it, that the copy
+//!   isn't kept, or that too many wait.
 //! - File searches (OpenSpec change `agents-file-mentions`, amending
 //!   protocol 4 before it shipped): a core that takes them says so with
 //!   `WELCOME`'s `find_files`, set only on a connection that negotiated 4,
@@ -756,6 +767,11 @@ pub struct Welcome {
     /// `remotes-pace-transfers`); set only on a connection that negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub paced: bool,
+    /// The core makes small pictures of sent images (protocol 4, OpenSpec
+    /// change `agents-small-thumbnails`); set only on a connection that
+    /// negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub small_pictures: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -925,6 +941,20 @@ pub struct ErrorMessage {
     #[serde(default)]
     pub session: Option<SessionId>,
     pub message: String,
+    /// Why there is no small picture, when that was asked for (protocol 4,
+    /// `agents-small-thumbnails`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<NoPicture>,
+}
+
+/// Why the core has no small picture of a copy that it keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoPicture {
+    /// It is no image, or one that can't be drawn, whoever tries.
+    Undrawable,
+    /// The core couldn't try: the client may read the copy itself.
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1749,9 +1779,55 @@ pub struct AgentReadAttachment {
     /// whose `WELCOME` has `paced`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<NonZeroU64>,
+    /// The image small (OpenSpec change `agents-small-thumbnails`), as a PNG
+    /// with no edge over this: of the store `sent` alone, and sent only to a
+    /// core whose `WELCOME` has `small_pictures`. Left out, the copy itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<PictureEdge>,
+}
+
+/// The longest edge of a small picture, in pixels: 16 to 512.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct PictureEdge(u32);
+
+impl PictureEdge {
+    pub const LEAST: u32 = 16;
+    pub const MOST: u32 = 512;
+
+    /// None outside its bounds.
+    pub const fn new(px: u32) -> Option<Self> {
+        if px >= Self::LEAST && px <= Self::MOST { Some(Self(px)) } else { None }
+    }
+
+    pub const fn px(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<u32> for PictureEdge {
+    type Error = String;
+
+    fn try_from(px: u32) -> Result<Self, Self::Error> {
+        Self::new(px).ok_or_else(|| format!("a small picture's edge of {px} px, not {} to {}", Self::LEAST, Self::MOST))
+    }
+}
+
+impl From<PictureEdge> for u32 {
+    fn from(edge: PictureEdge) -> Self {
+        edge.0
+    }
 }
 
 impl AgentReadAttachment {
+    fn decode(frame: &Frame) -> io::Result<Self> {
+        let read: Self = wire::from_json("AGENT_READ_ATTACHMENT", frame)?;
+        match (read.store, read.within) {
+            (KeptStore::Attachments, Some(_)) => Err(wire::invalid("AGENT_READ_ATTACHMENT asks for a small picture of an attachment")),
+            (KeptStore::Attachments, None) | (KeptStore::Sent, _) => Ok(read),
+        }
+    }
+
     /// The most bytes the answer holds: the length asked for, at most
     /// [`MAX_PIECE`].
     pub fn most(&self) -> u64 {
@@ -2995,9 +3071,7 @@ impl ToCore {
             }
             MSG_AGENT_UPLOAD_CHUNK => Self::AgentUploadChunk(AgentUploadChunk::decode(frame)?),
             MSG_AGENT_UPLOAD_END => Self::AgentUploadEnd(wire::from_json("AGENT_UPLOAD_END", frame)?),
-            MSG_AGENT_READ_ATTACHMENT => {
-                Self::AgentReadAttachment(wire::from_json("AGENT_READ_ATTACHMENT", frame)?)
-            }
+            MSG_AGENT_READ_ATTACHMENT => Self::AgentReadAttachment(AgentReadAttachment::decode(frame)?),
             MSG_AGENT_FIND_FILES => Self::AgentFindFiles(wire::from_json("AGENT_FIND_FILES", frame)?),
             MSG_AGENT_SET_TITLE => {
                 Self::AgentSetTitle(wire::from_json("AGENT_SET_TITLE", frame)?)
@@ -3155,6 +3229,7 @@ pub fn answer_hello(hello: &Hello, supported: VersionRange) -> Result<u32, Error
         req: None,
         session: None,
         message: error.to_string(),
+        picture: None,
     })
 }
 
@@ -3379,6 +3454,7 @@ pub(crate) mod samples {
                 id: 5,
                 offset: 0,
                 length: None,
+                within: None,
             }),
             ToCore::AgentReadAttachment(AgentReadAttachment {
                 req: 29,
@@ -3387,6 +3463,7 @@ pub(crate) mod samples {
                 id: 5,
                 offset: 1_048_540,
                 length: NonZeroU64::new(16_384),
+                within: PictureEdge::new(264),
             }),
             ToCore::AgentCancel(SessionRef { session: 9 }),
             ToCore::AgentPermission(AgentPermission {
@@ -3706,6 +3783,7 @@ pub(crate) mod samples {
                 home: None,
                 send_now: false,
                 paced: false,
+                small_pictures: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -3724,17 +3802,20 @@ pub(crate) mod samples {
                 home: Some("/home/u".into()),
                 send_now: true,
                 paced: true,
+                small_pictures: true,
             }),
             ToClient::AgentUploadGot(AgentUploadGot { session: 7, upload: 12, got: 65_536 }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
                 session: Some(3),
                 message: "session 3 is attached".into(),
+                picture: Some(NoPicture::Undrawable),
             }),
             ToClient::Error(ErrorMessage {
                 req: None,
                 session: None,
                 message: "no common protocol version".into(),
+                picture: None,
             }),
             ToClient::Spawned(Spawned {
                 req: 1,
@@ -4162,6 +4243,7 @@ mod tests {
                 req: None,
                 session: None,
                 message: "m".into(),
+                picture: None,
             })
         );
         let frame = Frame::new(MSG_REPLAY_START, br#"{"session":2,"pid":9}"#.to_vec()).unwrap();
@@ -4299,8 +4381,42 @@ mod tests {
         for wrong in [r#","length":0"#, r#","length":-1"#, r#","length":"1""#] {
             assert_eq!(read(wrong).unwrap_err().kind(), io::ErrorKind::InvalidData, "{wrong}");
         }
-        let asked = AgentReadAttachment { req: 4, session: 5, store: KeptStore::Attachments, id: 3, offset: 0, length: NonZeroU64::new(9) };
+        let asked = AgentReadAttachment { req: 4, session: 5, store: KeptStore::Attachments, id: 3, offset: 0, length: NonZeroU64::new(9), within: None };
         assert_eq!(ToCore::AgentReadAttachment(asked).encode().unwrap().payload, br#"{"req":4,"session":5,"id":3,"length":9}"#);
+    }
+
+    /// `agents-small-thumbnails`, task 2.1: a small picture is asked for by
+    /// its edge, of a sent file alone; an edge outside its bounds, and one of
+    /// an attachment, are refused where they are read. Each reason there is
+    /// none is left out when there is no reason to give.
+    #[test]
+    fn a_small_picture_is_asked_for_by_an_edge_in_its_bounds() {
+        let read = |rest: &str| {
+            let payload = format!(r#"{{"req":4,"session":5,"id":3{rest}}}"#).into_bytes();
+            ToCore::decode(&Frame::new(MSG_AGENT_READ_ATTACHMENT, payload).unwrap())
+        };
+        for (px, edge) in [(16, PictureEdge::new(16)), (264, PictureEdge::new(264)), (512, PictureEdge::new(512))] {
+            let Ok(ToCore::AgentReadAttachment(asked)) = read(&format!(r#","store":"sent","within":{px}"#)) else { panic!("{px}") };
+            assert!(asked.within == edge && edge.is_some_and(|edge| edge.px() == px), "{px}");
+        }
+        for wrong in ["0", "15", "513", "4294967295", "4294967296", "-1", "264.5", r#""264""#, "true", "[]"] {
+            assert_eq!(read(&format!(r#","store":"sent","within":{wrong}"#)).unwrap_err().kind(), io::ErrorKind::InvalidData, "{wrong}");
+        }
+        assert_eq!(read(r#","within":264"#).unwrap_err().kind(), io::ErrorKind::InvalidData, "an attachment");
+        let asked = AgentReadAttachment { req: 4, session: 5, store: KeptStore::Sent, id: 3, offset: 0, length: None, within: PictureEdge::new(264) };
+        assert_eq!(ToCore::AgentReadAttachment(asked).encode().unwrap().payload, br#"{"req":4,"session":5,"store":"sent","id":3,"within":264}"#);
+        let refused = |picture| ToClient::Error(ErrorMessage { req: Some(4), session: Some(5), message: "m".into(), picture });
+        for (picture, said) in [
+            (None, ""),
+            (Some(NoPicture::Undrawable), r#","picture":"undrawable""#),
+            (Some(NoPicture::Unavailable), r#","picture":"unavailable""#),
+        ] {
+            let frame = refused(picture).encode().unwrap();
+            assert_eq!(String::from_utf8_lossy(&frame.payload), format!(r#"{{"req":4,"session":5,"message":"m"{said}}}"#));
+            assert_eq!(ToClient::decode(&frame).unwrap(), refused(picture));
+        }
+        let odd = Frame::new(MSG_ERROR, br#"{"message":"m","picture":"later"}"#.to_vec()).unwrap();
+        assert_eq!(ToClient::decode(&odd).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     /// A security review of `agents-prompt-images`: a piece whose bytes
@@ -4906,7 +5022,7 @@ mod tests {
         // A read from the start leaves its offset out, and one of an
         // attachment its store.
         let read = |store, offset| {
-            let read = AgentReadAttachment { req: 4, session: 5, store, id: 3, offset, length: None };
+            let read = AgentReadAttachment { req: 4, session: 5, store, id: 3, offset, length: None, within: None };
             let frame = ToCore::AgentReadAttachment(read).encode().unwrap();
             assert_eq!(frame.msg_type, 26);
             String::from_utf8(frame.payload.to_vec()).unwrap()
@@ -5071,6 +5187,7 @@ mod tests {
             home: None,
             send_now: false,
             paced: false,
+            small_pictures: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -5164,6 +5281,13 @@ mod tests {
             br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"paced":true}"#
         );
         assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { paced: false, .. })));
+        // `small_pictures` (`agents-small-thumbnails`) likewise.
+        let small = ToClient::Welcome(Welcome { small_pictures: true, ..welcome(false) }).encode().unwrap();
+        assert_eq!(
+            small.payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"small_pictures":true}"#
+        );
+        assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { small_pictures: false, .. })));
         // `send_now` (`agents-prompt-ghost-text-send-now`) is left out when
         // false, and a core from before it takes none.
         let sending = ToClient::Welcome(Welcome { send_now: true, ..welcome(false) }).encode().unwrap();

@@ -150,10 +150,15 @@ pub(super) fn png(width: u32, height: u32, grey: u8) -> Vec<u8> {
         raw.push(0);
         raw.extend(std::iter::repeat_n(grey, width as usize * 3));
     }
-    let mut zlib = vec![0x78, 0x01, 0x01];
-    zlib.extend((raw.len() as u16).to_le_bytes());
-    zlib.extend((!(raw.len() as u16)).to_le_bytes());
-    zlib.extend(&raw);
+    let mut zlib = vec![0x78, 0x01];
+    let blocks = raw.chunks(usize::from(u16::MAX));
+    let last = blocks.len().saturating_sub(1);
+    for (index, block) in blocks.enumerate() {
+        zlib.push(u8::from(index == last));
+        zlib.extend((block.len() as u16).to_le_bytes());
+        zlib.extend((!(block.len() as u16)).to_le_bytes());
+        zlib.extend(block);
+    }
     let (mut a, mut b) = (1u32, 0u32);
     for byte in &raw {
         a = (a + u32::from(*byte)) % 65_521;

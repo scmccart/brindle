@@ -68,6 +68,9 @@ fn run() -> Result<(), String> {
         // What the relay's login shell `exec`s to report its environment.
         #[cfg(target_os = "linux")]
         Some("login-env") => server::relay::login_env_role(&rest),
+        // What the core runs to make a sent image small.
+        #[cfg(target_os = "linux")]
+        Some(server::picture::ROLE) => server::picture::run(&rest),
         // The trampoline that starts a role detached, for the role's starter.
         #[cfg(windows)]
         Some("launch") => server::daemon::launch(&rest),

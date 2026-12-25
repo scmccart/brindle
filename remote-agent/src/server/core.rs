@@ -92,6 +92,8 @@ mod processes;
 mod screen;
 mod sent;
 mod sent_copies;
+mod small;
+mod small_reads;
 mod sent_files;
 mod sessions;
 mod tool_conns;
@@ -384,6 +386,10 @@ pub(super) struct Core<L: EventLoop> {
     /// the reads in flight (OpenSpec change `agents-git-status`), on
     /// `children`; memory only.
     git: git_reads::GitReads,
+    /// The small pictures of sent images, the one being made and those kept
+    /// (OpenSpec change `agents-small-thumbnails`), on a place of their own
+    /// on `children`; memory only.
+    small: small_reads::SmallReads,
     /// Brindle's MCP server, as this core offers it to its agents (OpenSpec
     /// change `agents-mcp-server`): none until [`run`] sets it.
     offer: tool_server::Offer,
@@ -455,6 +461,7 @@ impl<L: EventLoop> Core<L> {
             children: finder::ChildPlaces::default(),
             readers: usage::Readers::default(),
             git: git_reads::GitReads::default(),
+            small: small_reads::SmallReads::default(),
             offer: tool_server::Offer::none(),
             tools: HashMap::new(),
             closing: HashMap::new(),
@@ -495,6 +502,7 @@ impl<L: EventLoop> Core<L> {
         self.take_reads();
         self.take_cli_reads();
         self.take_git_reads();
+        self.take_small();
         self.tend_ledger(Instant::now());
         self.reap_starters();
         self.tick(Instant::now());
@@ -746,9 +754,11 @@ impl<L: EventLoop> Core<L> {
         // A read of an agent's limits in flight is dropped, its program
         // killed with its tree (`agents-usage-antigravity`, decision 8):
         // a process group outlives the worker that started it. So is a read
-        // of a directory's git state (`agents-git-status`, decision 2).
+        // of a directory's git state (`agents-git-status`, decision 2), and
+        // a small picture that is being made (`agents-small-thumbnails`).
         self.readers.end();
         self.git.end();
+        self.small.end();
         let stepped_down = self.stepping_down.take();
         // The next core has the sessions' stores; without one, those of the
         // sessions that ended go now (`agents-sent-files`, decision 2).

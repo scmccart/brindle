@@ -488,7 +488,9 @@ pub fn agent_ssh(ctx: &Ctx) -> Result<Outcome> {
 /// and the call's line says Brindle allowed it, the picture shows as a
 /// thumbnail, and a press on the other file's row downloads the copy the
 /// container's server kept and gives its path here to the folder opener
-/// (`agents-sent-files`). Skips like [`agent_ssh`]. Never run in a hidden
+/// (`agents-sent-files`). A large picture's thumbnail comes small, made by
+/// the container's server, and a press on it opens the picture itself
+/// (`agents-small-thumbnails`). Skips like [`agent_ssh`]. Never run in a hidden
 /// directory with a snap's Docker: CI's remote job runs it.
 pub fn agent_send_files(ctx: &Ctx) -> Result<Outcome> {
     let needs = match Needs::check(ctx)? {
@@ -509,18 +511,21 @@ pub fn agent_send_files(ctx: &Ctx) -> Result<Outcome> {
     ssh.container.copy_to(&fake, agent)?;
     ssh.container.exec(&["chmod", "755", agent])?;
     // The files are in the container only: made here and copied in.
-    let (a, b) = ("/root/out/a.png".to_string(), format!("/root/out/{ODD}"));
+    let (a, b, c) = ("/root/out/a.png".to_string(), format!("/root/out/{ODD}"), "/root/out/large.png".to_string());
     ssh.container.exec(&["mkdir", "-p", "/root/out"])?;
     // A picture, which shows as a thumbnail, and a file, which is a link
     // that downloads the copy the container's server kept (OpenSpec change
     // `agents-sent-files`, task 6.2).
     let picture = super::agent_send_files::png(4, 3, 90);
-    for (name, bytes, at) in [("a.png", &picture[..], &a), (ODD, &b"1234"[..], &b)] {
-        let made = ctx.dir.join(format!("made-{}", if name == ODD { "odd" } else { "a" }));
+    // Over the 64 KiB up to which a picture is read whole.
+    let large = super::agent_send_files::png(600, 300, 90);
+    ensure!(large.len() > 64 * 1024, "the large picture is {} bytes", large.len());
+    for (name, bytes, at) in [("a", &picture[..], &a), ("odd", &b"1234"[..], &b), ("large", &large[..], &c)] {
+        let made = ctx.dir.join(format!("made-{name}"));
         std::fs::write(&made, bytes).map_err(|e| e.to_string())?;
         ssh.container.copy_to(&made, at)?;
     }
-    let sender = sender(Path::new(received), Path::new(told), &[&a, &b]).write(ctx, "sender")?;
+    let sender = sender(Path::new(received), Path::new(told), &[&a, &b, &c]).write(ctx, "sender")?;
     ssh.container.copy_to(&sender, script)?;
     let opened = ctx.dir.join("opened.log");
     let opener = super::links::script(ctx, "folder-opener", &format!("printf '%s\\n' \"$@\" >> '{}'\n", opened.display()))?;
@@ -533,14 +538,20 @@ pub fn agent_send_files(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("send them")
         .keep_detached()
         .wait_for("agent \"Sent.\"")
-        .wait_for_dump("thumbnail=shown")
+        .wait_for_dump("width=600 height=300 thumbnail=shown small=yes")
         .click_element("sent:4.1")
+        .click_element("sent:4.2")
+        .wait_for_dump("--- image-view entry=4 index=2 at=2 of=2 state=shown")
         .dump_at(40.0)
         .run()?;
     super::agent::waited(&out)?;
     let sent = out.dump.agent_sent(4);
-    ensure!(sent.len() == 2, "two files: {sent:?}");
-    ensure!(sent[0].contains("type=png width=4 height=3 thumbnail=shown"), "the container's picture shows: {:?}", sent[0]);
+    ensure!(sent.len() == 3, "three files: {sent:?}");
+    ensure!(
+        sent[0].contains("type=png width=4 height=3 thumbnail=shown") && !sent[0].contains("small="),
+        "the container's small picture shows, read whole: {:?}",
+        sent[0]
+    );
     ensure!(sent[1].contains(&format!("name={ODD:?}")) && sent[1].ends_with("bytes=4"), "the file: {:?}", sent[1]);
     ensure!(
         out.dump.agent.iter().any(|line| line.starts_with("entry 2 tool ") && line.contains(" allowed-by=brindle ")),

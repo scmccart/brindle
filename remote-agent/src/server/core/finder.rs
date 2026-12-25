@@ -130,6 +130,10 @@ pub(super) enum ChildKind {
     Usage,
     /// A read of a directory's git state (`agents-git-status`).
     Git,
+    /// A small picture of a sent image (`agents-small-thumbnails`, decision
+    /// 3): one place of its own beside the two, so neither kind of read
+    /// waits for a picture, nor a picture for them.
+    Picture,
 }
 
 /// The places of the workers that start a program, apart from the
@@ -141,38 +145,45 @@ pub(super) enum ChildKind {
 /// be waiting on git reads holding both places), in turn with the others
 /// of its kind waiting, and whoever frees a place starts what waits for
 /// it; and the core has at most two child processes (each with its tree)
-/// running for readers, each killed with its tree at its deadline and at
-/// the core's exit.
+/// running for readers, and one for a small picture, each killed with its
+/// tree at its deadline and at the core's exit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ChildPlaces {
+    /// Of the two that usage and git share.
     running: usize,
     usage: usize,
+    picture: bool,
 }
 
 impl ChildPlaces {
     /// Takes a place for a `kind` worker: `false` when none is free for
     /// it, and the worker waits for one.
     pub(super) fn take(&mut self, kind: ChildKind) -> bool {
-        let free = self.running < MAX_CHILD_READS
-            && match kind {
-                ChildKind::Usage => self.usage == 0,
-                ChildKind::Git => true,
-            };
+        let shared = self.running < MAX_CHILD_READS;
+        let (free, usage) = match kind {
+            ChildKind::Usage => (shared && self.usage == 0, 1),
+            ChildKind::Git => (shared, 0),
+            ChildKind::Picture => return !std::mem::replace(&mut self.picture, true),
+        };
         if free {
             self.running += 1;
-            if kind == ChildKind::Usage {
-                self.usage += 1;
-            }
+            self.usage += usage;
         }
         free
     }
 
     /// Frees a place a `kind` worker took.
     pub(super) fn free(&mut self, kind: ChildKind) {
+        let usage = match kind {
+            ChildKind::Usage => 1,
+            ChildKind::Git => 0,
+            ChildKind::Picture => {
+                self.picture = false;
+                return;
+            }
+        };
         self.running = self.running.saturating_sub(1);
-        if kind == ChildKind::Usage {
-            self.usage = self.usage.saturating_sub(1);
-        }
+        self.usage = self.usage.saturating_sub(usage);
     }
 }
 
@@ -442,6 +453,12 @@ mod tests {
         places.free(ChildKind::Usage);
         assert!(places.take(ChildKind::Git));
         assert!(!places.take(ChildKind::Usage), "both taken by git");
+        // A picture has a place of its own, one.
+        assert!(places.take(ChildKind::Picture));
+        assert!(!places.take(ChildKind::Picture));
+        places.free(ChildKind::Picture);
+        assert!(!places.take(ChildKind::Git), "which is no other's");
+        assert!(places.take(ChildKind::Picture));
         places.free(ChildKind::Git);
         assert!(places.take(ChildKind::Usage));
         // The finder's places are their own.

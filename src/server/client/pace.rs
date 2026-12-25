@@ -64,8 +64,28 @@ impl Lane {
 pub struct Ticket {
     bytes: usize,
     sent: Instant,
-    /// Sent while the link's own delay was measured again.
-    measures: bool,
+    trip: Trip,
+}
+
+/// What a piece's trip says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trip {
+    /// How long the pieces wait in queues.
+    Waits,
+    /// The same, sent while the link's own delay was measured again.
+    Measures,
+    /// Nothing: the core works on the answer first.
+    Untimed,
+}
+
+impl Trip {
+    /// How many of a piece's `bytes` the core works on first.
+    fn untimed(self, bytes: usize) -> usize {
+        match self {
+            Self::Untimed => bytes,
+            Self::Waits | Self::Measures => 0,
+        }
+    }
 }
 
 /// The shortest trip lately, which is the link's own delay, and when it was.
@@ -90,6 +110,8 @@ enum Phase {
 pub struct Pacer {
     window: usize,
     on_way: usize,
+    /// Those of them that the core works on first.
+    untimed: usize,
     phase: Phase,
     shortest: Option<Shortest>,
     /// The bytes that came since the window last changed.
@@ -102,7 +124,7 @@ pub struct Pacer {
 
 impl Default for Pacer {
     fn default() -> Self {
-        Self { window: START, on_way: 0, phase: Phase::Open, shortest: None, round: 0, limited: false, used: None }
+        Self { window: START, on_way: 0, untimed: 0, phase: Phase::Open, shortest: None, round: 0, limited: false, used: None }
     }
 }
 
@@ -118,6 +140,19 @@ impl Pacer {
     /// How long the next piece is at `now`, of `left` bytes that are still
     /// to go; `None` when it has to wait for one that is on its way.
     pub fn room(&mut self, left: u64, now: Instant) -> Option<usize> {
+        self.room_beside(self.on_way, left, now)
+    }
+
+    /// The same for one that goes before what the core still works on
+    /// ([`Pacer::sent_untimed`]), however long that takes: only the others
+    /// are in its way. Those had room, so at most a second window is on its
+    /// way.
+    pub fn room_before_untimed(&mut self, left: u64, now: Instant) -> Option<usize> {
+        self.room_beside(self.on_way.saturating_sub(self.untimed), left, now)
+    }
+
+    /// The same beside `on_way` bytes.
+    fn room_beside(&mut self, on_way: usize, left: u64, now: Instant) -> Option<usize> {
         // After a while the link may be another one, and a window that was
         // right for it would put seconds in front of a key.
         if self.on_way == 0 && self.used.is_some_and(|used| now.saturating_duration_since(used) > KEEP) {
@@ -129,7 +164,7 @@ impl Pacer {
         if piece == 0 {
             return None;
         }
-        if self.on_way > 0 && self.on_way + piece > window {
+        if on_way > 0 && on_way + piece > window {
             self.limited = true;
             return None;
         }
@@ -138,20 +173,38 @@ impl Pacer {
 
     /// A piece of `bytes` goes at `now`.
     pub fn sent(&mut self, bytes: usize, now: Instant) -> Ticket {
-        self.on_way += bytes;
-        self.used = Some(now);
-        let measures = match self.phase {
-            Phase::Open => false,
-            Phase::Measuring { .. } => true,
+        let trip = match self.phase {
+            Phase::Open => Trip::Waits,
+            Phase::Measuring { .. } => Trip::Measures,
         };
-        Ticket { bytes, sent: now, measures }
+        self.ticket(bytes, now, trip)
+    }
+
+    /// The same of one that the core works on before it answers, as a small
+    /// picture that it makes first (OpenSpec change
+    /// `agents-small-thumbnails`, decision 7): it is on its way like any
+    /// other, and how long it takes says nothing of the link.
+    pub fn sent_untimed(&mut self, bytes: usize, now: Instant) -> Ticket {
+        self.ticket(bytes, now, Trip::Untimed)
+    }
+
+    fn ticket(&mut self, bytes: usize, now: Instant, trip: Trip) -> Ticket {
+        self.on_way += bytes;
+        self.untimed += trip.untimed(bytes);
+        self.used = Some(now);
+        Ticket { bytes, sent: now, trip }
     }
 
     /// The answer to `ticket`'s piece came at `now`.
     pub fn arrived(&mut self, ticket: Ticket, now: Instant) {
-        let Ticket { bytes, sent, measures } = ticket;
-        self.on_way = self.on_way.saturating_sub(bytes);
+        let Ticket { bytes, sent, trip: says } = ticket;
+        self.off_way(&ticket);
         self.used = Some(now);
+        let measures = match says {
+            Trip::Waits => false,
+            Trip::Measures => true,
+            Trip::Untimed => return,
+        };
         let trip = now.saturating_duration_since(sent);
         match &mut self.phase {
             Phase::Measuring { left, shortest } => {
@@ -198,7 +251,12 @@ impl Pacer {
     /// `ticket`'s piece will never be answered: its bytes are no longer on
     /// their way, and say nothing of the link.
     pub fn given_up(&mut self, ticket: Ticket) {
-        self.on_way = self.on_way.saturating_sub(ticket.bytes);
+        self.off_way(&ticket);
+    }
+
+    fn off_way(&mut self, Ticket { bytes, trip, .. }: &Ticket) {
+        self.on_way = self.on_way.saturating_sub(*bytes);
+        self.untimed = self.untimed.saturating_sub(trip.untimed(*bytes));
     }
 
     /// The bytes on their way.
@@ -350,6 +408,26 @@ mod tests {
             pacer.arrived(ticket, now);
         }
         assert_eq!((pacer.on_way(), pacer.phase), (0, Phase::Measuring { left: 2 * FLOOR, shortest: None }));
+    }
+
+    /// `agents-small-thumbnails`, task 5.2: a slow host's second for each of
+    /// several pictures, with a download beside them, and while the link's
+    /// delay is measured again.
+    #[test]
+    fn a_second_spent_making_a_picture_doesnt_shrink_the_window() {
+        let (mut pacer, mut now) = (Pacer::default(), Instant::now());
+        rounds(&mut pacer, &mut now, 4, LINK);
+        let (window, shortest) = (pacer.window, pacer.shortest);
+        for phase in [Phase::Open, Phase::Measuring { left: 2 * FLOOR, shortest: None }] {
+            pacer.phase = phase;
+            for _ in 0..5 {
+                let ticket = pacer.sent_untimed(LEAST_PIECE, now);
+                assert_eq!(pacer.on_way(), LEAST_PIECE, "it is on its way like any other");
+                now += Duration::from_secs(1);
+                pacer.arrived(ticket, now);
+            }
+            assert_eq!((pacer.window, pacer.shortest, pacer.phase, pacer.on_way(), pacer.round), (window, shortest, phase, 0, 0));
+        }
     }
 
     /// The network may be another one by the next transfer.
@@ -530,6 +608,7 @@ mod tests {
                                 from: 0,
                                 until: None,
                                 purpose: ReadPurpose::Download,
+                                within: None,
                             };
                             self.reads.start(request);
                         }

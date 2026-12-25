@@ -19,6 +19,14 @@
 //! that was dropped meanwhile is counted until it is answered, and then
 //! thrown away.
 //!
+//! A small picture (OpenSpec change `agents-small-thumbnails`, decision 7) is
+//! made by the core once it is asked for, which can take seconds, and other
+//! reads are answered meanwhile. So its first piece goes alone, and how long
+//! it takes isn't taken for a wait in the link's queues. The rest follows as
+//! any read's. An image that is opened, or a download, goes past those that
+//! are still made, also of pictures that nobody wants any more: the core
+//! isn't told of those.
+//!
 //! A whole pure module (`fcis` R2, `PURE_MODULES`): the connection queues
 //! what it gives and tells the zones.
 
@@ -26,7 +34,7 @@ use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::time::Instant;
 
-use brindle_remote_protocol::client::{AgentReadAttachment, KeptStore, MAX_PIECE, ToCore};
+use brindle_remote_protocol::client::{AgentReadAttachment, KeptStore, MAX_PIECE, PictureEdge, ToCore};
 use brindle_remote_protocol::{RequestId, SessionId};
 
 use super::pace::{Lane, Ticket};
@@ -37,8 +45,9 @@ use crate::server::agent::ReadPurpose;
 const HIGH: u64 = 4 * 1024 * 1024;
 const LOW: u64 = 1024 * 1024;
 
-/// A zone's read of copy `id` of its session's `store`, from byte `from` to
-/// `until`, or to the copy's end.
+/// A zone's read of copy `id` of its session's `store`, or of the small
+/// picture of it `within` an edge, from byte `from` to `until`, or to its
+/// end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRequest {
     pub req: RequestId,
@@ -48,6 +57,7 @@ pub struct ReadRequest {
     pub from: u64,
     pub until: Option<u64>,
     pub purpose: ReadPurpose,
+    pub within: Option<PictureEdge>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -84,15 +94,26 @@ impl Read {
         self.end().saturating_sub(self.next)
     }
 
+    /// Whether the core still makes what it reads, as far as is known.
+    fn is_made(&self) -> bool {
+        self.request.within.is_some() && self.total.is_none()
+    }
+
+    /// Whether a piece of it is to be asked for now. What is made comes with
+    /// its first piece, so none goes behind that one.
+    fn wants_more(&self) -> bool {
+        self.left() > 0 && !self.held && !(self.is_made() && self.next > self.request.from)
+    }
+
     fn weigh(&mut self) {
         let waiting = self.given.saturating_sub(self.taken);
         self.held = if self.held { waiting >= LOW } else { waiting > HIGH };
     }
 
     fn ask(&self, wire: RequestId, length: Option<u64>) -> ToCore {
-        let ReadRequest { session, store, id, .. } = self.request;
+        let ReadRequest { session, store, id, within, .. } = self.request;
         let length = length.and_then(NonZeroU64::new);
-        ToCore::AgentReadAttachment(AgentReadAttachment { req: wire, session, store, id, offset: self.next, length })
+        ToCore::AgentReadAttachment(AgentReadAttachment { req: wire, session, store, id, offset: self.next, length, within })
     }
 }
 
@@ -181,11 +202,15 @@ impl Reads {
                 (index, None, None)
             }
             Lane::Paced(pacer) => {
-                let wants = self.reads.iter().enumerate().filter(|(_, read)| read.left() > 0 && !read.held);
+                let wants = self.reads.iter().enumerate().filter(|(_, read)| read.wants_more());
                 // The first of them that has the first purpose.
                 let (index, read) = wants.min_by_key(|(_, read)| read.request.purpose)?;
-                let bytes = pacer.room(read.left(), now)?;
-                (index, Some(bytes as u64), Some(pacer.sent(bytes, now)))
+                let bytes = match read.request.purpose {
+                    ReadPurpose::Shown | ReadPurpose::Download => pacer.room_before_untimed(read.left(), now),
+                    ReadPurpose::Thumbnail => pacer.room(read.left(), now),
+                }?;
+                let ticket = if read.is_made() { pacer.sent_untimed(bytes, now) } else { pacer.sent(bytes, now) };
+                (index, Some(bytes as u64), Some(ticket))
             }
         };
         let mut read = self.reads.remove(index);
@@ -310,7 +335,11 @@ mod tests {
     const LONG: u64 = 50 * 1024 * 1024;
 
     fn read(req: RequestId, session: SessionId, purpose: ReadPurpose) -> ReadRequest {
-        ReadRequest { req, session, store: KeptStore::Sent, id: req, from: 0, until: None, purpose }
+        ReadRequest { req, session, store: KeptStore::Sent, id: req, from: 0, until: None, purpose, within: None }
+    }
+
+    fn small(req: RequestId, session: SessionId) -> ReadRequest {
+        ReadRequest { within: PictureEdge::new(264), ..read(req, session, ReadPurpose::Thumbnail) }
     }
 
     /// Reads on a link that is up, their pieces numbered from 100.
@@ -391,6 +420,87 @@ mod tests {
         assert_eq!((asking.goes(), asking.reads.on_way()), (vec![], 3606));
         assert_eq!(asking.answer(more[0], 20_000), Answer::For { req: 1, last: true });
         assert_eq!((asking.reads.on_way(), asking.answer(more[0], 20_000)), (0, Answer::NotARead));
+    }
+
+    /// `agents-small-thumbnails`: one piece goes until the picture is made,
+    /// while a download beside it goes on, answered before it; then the rest
+    /// goes. A second of making changes nothing for the download.
+    #[test]
+    fn a_small_picture_is_asked_for_with_one_piece_until_it_is_made() {
+        let mut asking = Asking::paced();
+        asking.reads.start(small(1, 5));
+        let first = asking.goes();
+        assert_eq!(first, [(101, 1, 0, Some(4096))]);
+        asking.reads.start(read(2, 6, ReadPurpose::Download));
+        let others = asking.goes();
+        assert_eq!(others.iter().map(|piece| piece.1).collect::<Vec<_>>(), [2; 4], "a window of its own");
+        asking.now += LINK;
+        for piece in others {
+            assert_eq!(asking.answer(piece, 16_384), Answer::For { req: 2, last: piece.2 == 12_288 });
+        }
+        asking.now += Duration::from_secs(1);
+        assert_eq!(asking.goes(), [], "it isn't made yet");
+        assert_eq!(asking.answer(first[0], 10_000), Answer::For { req: 1, last: false });
+        // The download opened the window, and the second didn't close it.
+        let rest = asking.goes();
+        assert_eq!(rest, [(106, 1, 4096, Some(5904))]);
+        assert_eq!(asking.answer(rest[0], 10_000), Answer::For { req: 1, last: true });
+
+        // One that comes whole, and one that was dropped and goes on.
+        asking.reads.start(small(3, 5));
+        let piece = asking.goes();
+        assert_eq!(asking.answer(piece[0], 900), Answer::For { req: 3, last: true });
+        asking.reads.start(ReadRequest { from: 5000, ..small(4, 5) });
+        let piece = asking.goes();
+        assert_eq!(piece.iter().map(|piece| piece.2).collect::<Vec<_>>(), [5000]);
+        assert_eq!(asking.reads.refused(piece[0].0, asking.now), Answer::For { req: 4, last: true });
+        assert_eq!(asking.reads.on_way(), 0);
+    }
+
+    /// A person who scrolled past pictures and opens an image doesn't wait
+    /// until the core made those: their places are theirs alone, and what
+    /// else is on its way keeps its own.
+    #[test]
+    fn an_image_that_is_opened_doesnt_wait_for_pictures_that_are_still_made() {
+        let mut asking = Asking::paced();
+        for (req, session) in (1..=4).zip(1..) {
+            asking.reads.start(small(req, session));
+        }
+        assert_eq!(asking.goes().len(), 4, "a fresh link is full");
+        for req in 1..=4 {
+            asking.reads.drop(req);
+        }
+        asking.reads.start(small(5, 5));
+        assert_eq!(asking.goes(), [], "another thumbnail waits");
+        asking.reads.start(read(6, 5, ReadPurpose::Shown));
+        let shown = asking.goes();
+        assert_eq!(shown.iter().map(|piece| piece.1).collect::<Vec<_>>(), [6; 4], "as many as with nothing before it");
+        asking.reads.start(read(7, 5, ReadPurpose::Download));
+        assert_eq!(asking.goes(), [], "which are counted for the next");
+        // Each place comes back with its answer, whoever has it.
+        for wire in 101..=104 {
+            assert_eq!(asking.reads.refused(wire, asking.now), Answer::Unwanted);
+        }
+        asking.now += LINK;
+        for piece in shown {
+            assert!(matches!(asking.answer(piece, 16_384), Answer::For { req: 6, .. }));
+        }
+        assert_eq!(asking.reads.on_way(), 0);
+    }
+
+    /// The message has its edge, and no other read's does.
+    #[test]
+    fn a_small_picture_is_asked_for_by_its_edge() {
+        let mut reads = Reads::default();
+        reads.link_up(Lane::new(true));
+        reads.start(small(1, 5));
+        let edge = |message: Option<ToCore>| {
+            let Some(ToCore::AgentReadAttachment(asked)) = message else { panic!("{message:?}") };
+            asked.within
+        };
+        assert_eq!(edge(reads.next(Instant::now(), || 7)), PictureEdge::new(264));
+        reads.start(read(2, 5, ReadPurpose::Shown));
+        assert_eq!(edge(reads.next(Instant::now(), || 8)), None);
     }
 
     /// The pieces asked for past the end of a short copy are thrown away,

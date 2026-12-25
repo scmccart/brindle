@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 
 /// The workspace's crates by directory, with their package names. A new
 /// crate needs an entry here and its rules below.
-const CRATES: [(&str, &str); 6] = [
+const CRATES: [(&str, &str); 7] = [
     (".", "brindle"),
+    ("pictures", "brindle-pictures"),
     ("remote-agent", "brindle-remote-agent"),
     ("remote-protocol", "brindle-remote-protocol"),
     ("term-core", "brindle-term-core"),
@@ -28,7 +29,8 @@ const CRATES: [(&str, &str); 6] = [
 
 /// Every dependency a crate below the app may name, of any kind (normal,
 /// build, dev) and for any target. The app (`brindle`) has no closed list.
-const ALLOWED: [(&str, &[&str]); 5] = [
+const ALLOWED: [(&str, &[&str]); 6] = [
+    ("pictures", &["image"]),
     ("ui", &["gpui", "log"]),
     (
         "term-core",
@@ -40,6 +42,7 @@ const ALLOWED: [(&str, &[&str]); 5] = [
         "remote-agent",
         &[
             "agent-client-protocol-schema",
+            "brindle-pictures",
             "brindle-remote-protocol",
             "brindle-term-core",
             "brindle-transcript",
@@ -502,7 +505,7 @@ fn assert_none(found: Vec<String>, rule: &str) {
 
 /// ports R1: the rules below cover every crate there is.
 #[test]
-fn the_workspace_is_the_six_crates_these_rules_cover() {
+fn the_workspace_is_the_seven_crates_these_rules_cover() {
     let manifest = manifest(".");
     let members: BTreeSet<&str> = manifest["workspace"]["members"]
         .as_array()
@@ -702,6 +705,7 @@ fn the_app_and_the_helper_build_on_the_shared_crates() {
     let app = dependencies(".", &["dependencies"]);
     for shared in [
         "brindle-ui",
+        "brindle-pictures",
         "brindle-term-core",
         "brindle-remote-protocol",
         "brindle-transcript",
@@ -709,7 +713,7 @@ fn the_app_and_the_helper_build_on_the_shared_crates() {
         assert!(app.contains(shared), "brindle must depend on {shared}");
     }
     let helper = dependencies("remote-agent", &["dependencies"]);
-    for shared in ["brindle-term-core", "brindle-remote-protocol", "brindle-transcript"] {
+    for shared in ["brindle-pictures", "brindle-term-core", "brindle-remote-protocol", "brindle-transcript"] {
         assert!(
             helper.contains(shared),
             "brindle-remote-agent must depend on {shared}"
@@ -725,7 +729,7 @@ fn no_crate_names_a_forbidden_dependency() {
     assert!(
         !app.contains("brindle-remote-agent"),
         "brindle must not depend on the helper's crate: shared code goes in \
-         brindle-remote-protocol, brindle-term-core or brindle-transcript"
+         brindle-remote-protocol, brindle-term-core, brindle-transcript, or brindle-pictures"
     );
     for (dir, name) in CRATES {
         let named = dependencies(dir, &EVERY_KIND);
@@ -791,6 +795,43 @@ fn transcript_does_no_io_and_reads_no_clock() {
         "brindle-transcript takes values and returns values \
          (docs/architecture/functional-core-imperative-shell.md R4)",
     );
+}
+
+/// fcis R4: `brindle-pictures` is pure as a crate.
+#[test]
+fn pictures_does_no_io_and_reads_no_clock() {
+    let files = sources("pictures/src");
+    assert!(!files.is_empty());
+    let needles = [IO, &CLOCK_AND_THREADS[..]].concat();
+    assert_none(
+        offenders(&files, Scope::All, &needles),
+        "brindle-pictures takes bytes and returns pixels \
+         (docs/architecture/functional-core-imperative-shell.md R4)",
+    );
+}
+
+/// The image decoders' one home (ports R3): no other crate's sources or
+/// manifest name `image`, so both sides decode within the same limits, and
+/// the helper takes the crate for Linux alone, so Windows' has no decoder.
+#[test]
+fn only_the_pictures_crate_names_the_image_crate() {
+    let mut files = vec![PathBuf::from("build.rs")];
+    files.extend(sources("src"));
+    files.extend(sources("tests"));
+    for (dir, _) in CRATES.iter().filter(|(dir, _)| ![".", "pictures"].contains(dir)) {
+        files.extend(sources(dir));
+    }
+    // This file names it to look for it.
+    files.retain(|file| file != Path::new("tests/architecture.rs"));
+    assert_none(
+        offenders(&files, Scope::All, &["image::"]),
+        "only brindle-pictures names image; use what it re-exports (docs/architecture/ports-and-adapters.md R3)",
+    );
+    let listing: Vec<&str> =
+        CRATES.iter().filter(|(dir, _)| dependencies(dir, &EVERY_KIND).contains("image")).map(|(_, name)| *name).collect();
+    assert_eq!(listing, ["brindle-pictures"]);
+    let everywhere = names(&manifest("remote-agent"), "dependencies", None);
+    assert!(!everywhere.iter().any(|name| name == "brindle-pictures"), "the helper decodes on Linux only");
 }
 
 /// The ACP schema crate's home: no source outside the helper's pure
@@ -1638,6 +1679,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/server/platform/wait.rs",
     "remote-agent/src/server/platform/piped.rs",
     "remote-agent/src/server/platform/follow.rs",
+    "remote-agent/src/server/platform/small.rs",
     "remote-agent/src/conpty/choice.rs",
     "remote-agent/src/conpty/hosts.rs",
     "remote-agent/src/pty/program.rs",
@@ -1651,6 +1693,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/server/core/dirs.rs",
     "remote-agent/src/server/core/git.rs",
     "remote-agent/src/server/core/sent.rs",
+    "remote-agent/src/server/core/small.rs",
     "remote-agent/src/server/core/tools.rs",
     "remote-agent/src/server/core/looks.rs",
     "remote-agent/src/server/holder/policy.rs",
@@ -1971,6 +2014,8 @@ const SEAMS: &[&str] = &[
     // the relay, which runs on Linux only
     "remote-agent/src/server/relay.rs",
     "remote-agent/src/liveness.rs",
+    // the program that decodes a sent image, which shuts itself in, on Linux only
+    "remote-agent/src/server/picture.rs",
     // resources compiled into the Windows executables
     "build.rs",
     "remote-agent/build.rs",
@@ -3374,10 +3419,14 @@ mod tests {
 }
 
 /// The lints a crate root must switch on, as `(root file, lints)`: the
-/// wildcard lint on every crate, and the panicking-call lints on the three
+/// wildcard lint on every crate, and the panicking-call lints on the four
 /// crates that decode what comes from outside the process.
-const ROOT_LINTS: [(&str, &[&str]); 6] = [
+const ROOT_LINTS: [(&str, &[&str]); 7] = [
     ("src/main.rs", &["clippy::wildcard_enum_match_arm"]),
+    (
+        "pictures/src/lib.rs",
+        &["clippy::wildcard_enum_match_arm", "clippy::unwrap_used", "clippy::expect_used"],
+    ),
     ("remote-agent/src/main.rs", &["clippy::wildcard_enum_match_arm"]),
     (
         "remote-protocol/src/lib.rs",

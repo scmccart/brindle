@@ -10,10 +10,14 @@
 /// How a bounded run of a program ended (`types R1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
-    /// It exited before its deadline: its code (none when a signal ended
-    /// it), at most the cap of its stdout and of its stderr, and whether
+    /// It exited before its deadline: its code (none when it crashed, or a
+    /// signal but the kill ended it), at most the cap of its stdout and of its stderr, and whether
     /// either was cut there.
     Exited { code: Option<i32>, stdout: Vec<u8>, stderr: Vec<u8>, truncated: bool },
+    /// Something killed it before its deadline, which no program can keep it
+    /// from: the kernel when memory ran out, a person, or the core as it
+    /// exits.
+    Killed,
     /// The program isn't there to start.
     NotFound,
     /// It ran past its deadline, and was killed with every process it

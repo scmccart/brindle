@@ -305,7 +305,12 @@ impl<L: EventLoop> Core<L> {
                     copies.listed(&store, files);
                     changed.extend(self.kept.iter().find(|(_, kept)| kept.has_sent(&store)).map(|(id, _)| *id));
                 }
-                News::Tidied(Tidied::Gone { store, id }) => copies.gone(&store, id),
+                News::Tidied(Tidied::Gone { store, id }) => {
+                    copies.gone(&store, id);
+                    if let Some((session, _)) = self.kept.iter().find(|(_, kept)| kept.has_sent(&store)) {
+                        self.small.copy_gone(*session, id);
+                    }
+                }
                 News::Tidied(Tidied::Ended { store }) => copies.removed(&store),
                 News::Tidied(Tidied::Done) => chores.done(),
             }

@@ -5,4 +5,7 @@
 
 *.ico binary
 *.png binary
+*.gif binary
+*.jpg binary
+*.webp binary
 *.bacp binary
