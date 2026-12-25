@@ -44,7 +44,7 @@ use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, Optio
 use brindle_ui::MenuEntry;
 use brindle_ui::{Badge, Breadcrumb, BreadcrumbItem, ChainOfThought, StepInset};
 use brindle_ui::{DropdownMenu, DropdownTrigger, MenuEvent};
-use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCard, HoverCardState, Sheet, SheetFooter};
+use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverAlign, HoverCard, HoverCardState, Sheet, SheetFooter};
 use brindle_ui::a11y::Semantic as _;
 use gpui::{AnyElement, px};
 use brindle_ui::{ChipText, LinkKey, SelectableText, SelectionFrame, TextPress};
@@ -73,7 +73,7 @@ use crate::agent::model::sent::Looked;
 use crate::agent::model::{ALLOWED_BY_BRINDLE, ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
-    BackgroundChoice, DirFit, Finished, LineFit, LineWidths, LinePress, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
+    BackgroundChoice, DirFit, Finished, LineFit, LinePart, LineWidths, LinePress, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
     AskRow, RequestKey, WAITING_BADGE, ellipsize, fit_line, short_dir,
 };
 use crate::agent::tool::{self, DetailPart};
@@ -906,6 +906,9 @@ pub struct AgentView {
     /// The paste that just attached its text, while nothing has come between
     /// it and the next (`agents-prompt-paste-attachment`, decision 5).
     last_paste: Option<model::LastPaste>,
+    /// The key held down, whose repeats stop nothing (OpenSpec change
+    /// `agents-stop-own-turn`, decision 6).
+    held_key: model::HeldKey,
     /// When a large paste last attached or inserted its text, for
     /// [`model::paste_repeats`].
     large_paste_at: Option<Instant>,
@@ -1309,6 +1312,11 @@ impl AgentView {
             {
                 let (view, zone_window) = (cx.weak_entity(), window.window_handle().window_id());
                 cx.intercept_keystrokes(move |event, window, cx| {
+                    // Also before its action: whether the key repeats.
+                    if window.window_handle().window_id() == zone_window {
+                        let now = cx.background_executor().now();
+                        view.update(cx, |view, _| view.held_key.pressed(&event.keystroke, now)).ok();
+                    }
                     let held = window.window_handle().window_id() == zone_window
                         && view.upgrade().is_some_and(|view| view.read(cx).holds_back_key(&event.keystroke, window, cx));
                     if held {
@@ -1354,6 +1362,7 @@ impl AgentView {
             sheet_copy: cx.focus_handle(),
             prompt,
             last_paste: None,
+            held_key: model::HeldKey::default(),
             large_paste_at: None,
             typable_asked: false,
             messages: Vec::new(),
@@ -2171,7 +2180,7 @@ impl AgentView {
     fn on_prompt(&mut self, event: &PromptInputEvent, cx: &mut Context<Self>) {
         match event {
             PromptInputEvent::Submit(_) => self.send(cx),
-            PromptInputEvent::Stop => self.agent.update(cx, |agent, cx| agent.cancel(cx)),
+            PromptInputEvent::Stop => self.stop(cx),
             PromptInputEvent::RemoveQueued => self.agent.update(cx, |agent, cx| agent.unqueue(cx)),
             PromptInputEvent::ResendQueued => self.agent.update(cx, |agent, cx| agent.resend(cx)),
             PromptInputEvent::SendNow => self.agent.update(cx, |agent, cx| agent.send_now(cx)),
@@ -2609,36 +2618,35 @@ impl AgentView {
         self.failures.iter().find(|((_, own), _)| *own == action).map(|(_, handle)| handle)
     }
 
-    /// The dock's breadcrumb row: the zone's directory as the trail's
-    /// current page, its full path the tooltip, the row's end left free
-    /// (OpenSpec change `agents-zone-breadcrumb`, decision 3).
-    /// The line's stops, in the spec's order: the conversation button while
-    /// it is a menu, the tasks button while there is one, then the git
-    /// row's.
+    /// The line's stops, in the line's order ([`model::line_stops`],
+    /// `agents-git-in-breadcrumb`): the git badges while they show, the
+    /// conversation button while it is a menu, the tasks button while there
+    /// is one.
     fn line_stops(&self) -> Vec<FocusHandle> {
-        let mut stops = Vec::new();
-        if self.conversation_menu_shown {
-            stops.push(self.conversation_button.clone());
-        }
-        if self.tasks_shown {
-            stops.push(self.tasks_button.clone());
-        }
-        if self.git_view.is_some() {
-            stops.push(self.git_focus.clone());
-        }
-        stops
+        model::line_stops(self.git_view.is_some(), self.conversation_menu_shown, self.tasks_shown)
+            .into_iter()
+            .filter_map(|part| match part {
+                LinePart::Git => Some(self.git_focus.clone()),
+                LinePart::Conversation => Some(self.conversation_button.clone()),
+                LinePart::Tasks => Some(self.tasks_button.clone()),
+                LinePart::Directory => None,
+            })
+            .collect()
     }
 
-    /// The dock's one line (OpenSpec change `agents-breadcrumb-menus`,
-    /// decisions 1 and 3): the zone's directory, the conversation button
-    /// (a menu while the session holds a subagent, with the destructive
-    /// `waiting` badge while a request waits that the conversation shown
-    /// doesn't show, gap G26), the tasks button while the session has tasks,
-    /// and the git badges at the end. It is one row at any width and font
+    /// The dock's one line (OpenSpec changes `agents-breadcrumb-menus`,
+    /// decisions 1 and 3, and `agents-git-in-breadcrumb`): the breadcrumb's
+    /// first segment holds the zone's directory and, after it, the git
+    /// badges; then the conversation button (a menu while the session holds
+    /// a subagent, with the destructive `waiting` badge while a request
+    /// waits that the conversation shown doesn't show, gap G26) and the tasks
+    /// button while the session has tasks. The parts and their order are
+    /// [`model::line_segments`]'. It is one row at any width and font
     /// size: a prepaint canvas measures every part and [`fit_line`] gives up
     /// the git details, the directory and the words in the design's order;
     /// the two buttons never go. Its height is the row's, whether or not
-    /// git has badges, so the conversation never moves when they arrive.
+    /// git has badges, so the conversation never moves when they arrive, and
+    /// its right end is empty.
     fn line(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let model = self.agent.read(cx).model();
         let dock = model.dock_line();
@@ -2648,36 +2656,62 @@ impl AgentView {
         let fit = kept.as_ref().map(|kept| kept.fit.clone());
         let dir = self.crumb_root.clone();
         let dir_shown = fit.as_ref().map_or(DirFit::Full, |fit| fit.dir);
+        let mut git_row = self.git_row(fit.as_ref(), window, cx);
+        let directory = dir.is_some() && dir_shown != DirFit::Gone;
+        let segments = model::line_segments(directory, git_row.is_some(), dock.tasks.is_some());
         let mut items = Vec::new();
+        let mut after = None;
         let mut cap = None;
-        if let Some((label, _)) = &dir {
-            match dir_shown {
-                DirFit::Full => items.push(BreadcrumbItem::page(label.clone())),
-                DirFit::Short => items.push(BreadcrumbItem::page(short_dir(label))),
-                DirFit::Gone => {}
+        let mut directory_at = None;
+        let mut conversation_at = 0;
+        for segment in &segments {
+            let at = items.len();
+            for part in segment {
+                match part {
+                    LinePart::Directory => {
+                        if let Some((label, _)) = &dir {
+                            directory_at = Some(at);
+                            items.push(match dir_shown {
+                                DirFit::Short => BreadcrumbItem::page(short_dir(label)),
+                                DirFit::Full | DirFit::Gone => BreadcrumbItem::page(label.clone()),
+                            });
+                        }
+                    }
+                    LinePart::Git => {
+                        // The badges after the directory, in its item; alone,
+                        // in an item of their own.
+                        if !segment.contains(&LinePart::Directory) {
+                            items.push(BreadcrumbItem::Slot);
+                        }
+                        after = git_row.take().map(|row| (at, row));
+                    }
+                    LinePart::Conversation => {
+                        conversation_at = at;
+                        let label: SharedString = kept
+                            .as_ref()
+                            .and_then(|kept| kept.conversation.clone())
+                            .unwrap_or_else(|| SharedString::from(dock.conversation.label.clone()));
+                        if dock.conversation.menu {
+                            items.push(BreadcrumbItem::Menu(self.conversation_menu.clone()));
+                        } else {
+                            cap = fit.as_ref().and_then(|fit| fit.conversation_max);
+                            items.push(BreadcrumbItem::page(label));
+                        }
+                    }
+                    LinePart::Tasks => items.push(BreadcrumbItem::Menu(self.tasks_menu.clone())),
+                }
             }
         }
-        let conversation_at = items.len();
-        let conversation_label: SharedString = kept
-            .as_ref()
-            .and_then(|kept| kept.conversation.clone())
-            .unwrap_or_else(|| SharedString::from(dock.conversation.label.clone()));
-        if dock.conversation.menu {
-            items.push(BreadcrumbItem::Menu(self.conversation_menu.clone()));
-        } else {
-            cap = fit.as_ref().and_then(|fit| fit.conversation_max);
-            items.push(BreadcrumbItem::page(conversation_label));
-        }
-        if dock.tasks.is_some() {
-            items.push(BreadcrumbItem::Menu(self.tasks_menu.clone()));
-        }
         let mut trail = Breadcrumb::new("agent-trail", items).one_line();
+        if let Some((at, row)) = after {
+            trail = trail.after(at, row);
+        }
         if let Some(width) = cap {
             trail = trail.cap(conversation_at, px(width));
         }
         // The directory's full path is the tooltip, over the directory alone.
-        if let (Some((_, full)), true) = (&dir, conversation_at > 0) {
-            trail = trail.tooltip(0, full.clone());
+        if let (Some((_, full)), Some(at)) = (&dir, directory_at) {
+            trail = trail.tooltip(at, full.clone());
         }
         // What the width takes from a conversation that is no button (its
         // button has a tooltip of its own).
@@ -2689,21 +2723,17 @@ impl AgentView {
             trail = trail.badge(conversation_at, Badge::destructive(WAITING_BADGE));
         }
         let measure = self.measure_line(&dock, git.as_ref(), dir.as_ref().map(|(label, _)| label.clone()), cx);
-        let git_row = self.git_row(fit.as_ref(), window, cx);
         div()
             .debug_selector(|| "agent-trail".into())
             .relative()
             .flex()
             .items_center()
-            .justify_between()
-            .gap_2()
             .w_full()
             .min_w_0()
             .min_h(gpui::rems(2.))
             .overflow_hidden()
             .child(measure)
             .child(div().min_w_0().child(trail))
-            .children(git_row)
             .into_any_element()
     }
 
@@ -2754,7 +2784,8 @@ impl AgentView {
                     conversation_least: least + extra,
                     tasks: tasks.as_ref().map(|(words, short)| (button(words, window, cx), button(short, window, cx))),
                     join,
-                    git_gap: f32::from(rem * 0.5),
+                    // The item's own gap, between the directory and the badges.
+                    git_gap: f32::from(rem * 0.375),
                     git: labels.iter().map(|label| git_badge_width(label, window, cx)).collect(),
                     // The branch cut to its ellipsis and a few letters.
                     branch_least: git_badge_width(&SharedString::from("…"), window, cx) * 3.,
@@ -2877,7 +2908,16 @@ impl AgentView {
     }
 
     fn cancel(&mut self, _: &AgentCancel, _: &mut Window, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.cancel(cx));
+        self.stop(cx);
+    }
+
+    /// One stop for a press, however long the key is held: a repeat isn't
+    /// the second stop, which ends the agent's own turn without its word
+    /// (OpenSpec change `agents-stop-own-turn`, decision 6).
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if !self.held_key.repeats() {
+            self.agent.update(cx, |agent, cx| agent.cancel(cx));
+        }
     }
 
     fn unqueue(&mut self, _: &AgentUnqueue, _: &mut Window, cx: &mut Context<Self>) {
@@ -3205,7 +3245,8 @@ impl AgentView {
             .when_some(fitted.map(|fit| fit.git_room), |row, room| row.max_w(px(room)))
             .children(badges)
             .hit_target(hit_name(AgentStop::Git));
-        let card = HoverCard::new("agent-git-card", row).on_hover({
+        // The row is at the line's start: its card opens from its left end.
+        let card = HoverCard::new("agent-git-card", row).align(HoverAlign::Start).on_hover({
             let view = cx.weak_entity();
             move |over, _, cx| {
                 view.update(cx, |this, cx| {
@@ -5167,7 +5208,12 @@ impl Render for AgentView {
             // press and leave the keyboard in no stop.
             // A press that no text took clears the conversation's selection
             // (`agents-chat-selection`, decision 10).
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.last_paste = None))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.last_paste = None;
+                // A press of the pointer is no key's repeat.
+                this.held_key.released();
+            }))
+            .capture_key_up(cx.listener(|this, _, _, _| this.held_key.released()))
             .on_any_mouse_down({
                 let view = cx.weak_entity();
                 move |_, window, cx| {

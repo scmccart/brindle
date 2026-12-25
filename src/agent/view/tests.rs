@@ -125,6 +125,20 @@ impl Fixture {
         settle(self.cx);
     }
 
+    /// `key` goes down, as a held key's repeat with `is_held`, and stays
+    /// down: `simulate_keystrokes` sends no key-up either.
+    fn key_down(&mut self, key: &'static str, is_held: bool) {
+        let keystroke = gpui::Keystroke::parse(key).expect("a keystroke");
+        self.cx.simulate_event(gpui::KeyDownEvent { keystroke, is_held, prefer_character_input: false });
+        self.settle();
+    }
+
+    fn key_up(&mut self, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).expect("a keystroke");
+        self.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        self.settle();
+    }
+
     fn prompt_handle(&mut self) -> FocusHandle {
         self.view.read_with(self.cx, |view, cx| view.focus_handle(cx))
     }
@@ -785,6 +799,31 @@ fn enter_while_composing_sends_nothing() {
     assert!(f.calls().is_empty());
 }
 
+/// OpenSpec change `agents-stop-own-turn`, decision 6: escape held for
+/// three seconds is one stop, whether or not the platform marks its repeats
+/// (X11 doesn't). Let go and pressed again, or the stop button clicked, it
+/// is another.
+#[test]
+fn escape_held_down_stops_once() {
+    use crate::agent::transcript::AgentTurn;
+    for marked in [true, false] {
+        let mut f = Fixture::new();
+        f.feed(&[ready(), Event::AgentTurn { state: AgentTurn::Running }]);
+        f.key_down("escape", false);
+        assert_eq!(f.calls(), [Call::Cancel]);
+        f.feed(&[Event::AgentTurn { state: AgentTurn::Stopping }]);
+        f.cx.executor().advance_clock(Duration::from_millis(500));
+        for _ in 0..90 {
+            f.key_down("escape", marked);
+            f.cx.executor().advance_clock(Duration::from_millis(33));
+        }
+        assert!(f.calls().is_empty(), "marked: {marked}");
+        f.key_up("escape");
+        f.key_down("escape", false);
+        assert_eq!(f.calls(), [Call::Cancel], "a press of its own");
+    }
+}
+
 /// Escape stops the running turn, from the prompt (its stop) and from a
 /// permission button (the zone's); with no turn it sends nothing.
 #[test]
@@ -792,9 +831,11 @@ fn escape_cancels_the_turn() {
     let mut f = Fixture::new();
     f.feed(&[ready()]);
     f.cx.simulate_keystrokes("escape");
+    f.key_up("escape");
     assert!(f.calls().is_empty(), "no turn to stop");
     f.feed(&[working(), added(1, permission())]);
     f.cx.simulate_keystrokes("escape");
+    f.key_up("escape");
     assert_eq!(f.calls(), [Call::Cancel]);
     let allow = f.view.read_with(f.cx, |view, _| view.permission_handle(EntryId(1), "allow-once").cloned()).unwrap();
     f.focus(&allow);

@@ -17,6 +17,12 @@ impl Gallery {
             // places one: each trail's bounds by its place.
             .child({
                 let records = self.records.clone();
+                // An element after an item's text (G26 widened): badges
+                // after the directory, and alone in a slot, as an agent
+                // zone's git badges are.
+                let badges = |name: &'static str| {
+                    recorded(div().flex().gap_1().child(Badge::outline("main")).child(Badge::outline("↑2")), name, &self.records)
+                };
                 div()
                     .flex()
                     .flex_col()
@@ -50,10 +56,27 @@ impl Gallery {
                         ])
                         .one_line(),
                     )
+                    .child(
+                        Breadcrumb::new("trail-after", [BreadcrumbItem::page("~/src/api"), BreadcrumbItem::page("code-reviewer")])
+                            .after(0, badges("crumb-after"))
+                            .one_line(),
+                    )
+                    .child(
+                        Breadcrumb::new("trail-slot", [BreadcrumbItem::Slot, BreadcrumbItem::page("code-reviewer")])
+                            .after(0, badges("crumb-slot-after"))
+                            .one_line(),
+                    )
                     .on_children_prepainted(move |bounds, _, _| {
                         let mut records = records.borrow_mut();
-                        let names =
-                            ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep", "breadcrumb:waiting", "breadcrumb:menu"];
+                        let names = [
+                            "breadcrumb:alone",
+                            "breadcrumb:link",
+                            "breadcrumb:deep",
+                            "breadcrumb:waiting",
+                            "breadcrumb:menu",
+                            "breadcrumb:after",
+                            "breadcrumb:slot",
+                        ];
                         for (name, bounds) in names.into_iter().zip(bounds) {
                             records.insert(name.to_string(), bounds);
                         }
@@ -93,6 +116,22 @@ pub(crate) async fn text_paints_inside_its_box(c: &mut Checker) -> Check {
             ensure!(inked > 0, "{name} {bounds:?}: no ink 28-50px along its middle line, its text isn't across");
         }
     }
+    Ok(())
+}
+
+/// G26 widened (`agents-git-in-breadcrumb`): an element given with `after`
+/// is painted after its item's text, inside the trail and before the
+/// separator, and in a slot it starts the trail with no gap before it.
+pub(crate) async fn crumb_after_follows_the_text(c: &mut Checker) -> Check {
+    let trail = c.reveal("breadcrumb:after").await?;
+    let after = c.recorded("crumb-after")?;
+    ensure!(
+        after.left() - trail.left() > px(40.) && after.right() <= trail.right(),
+        "the badges {after:?} aren't after the directory's text inside the trail {trail:?}"
+    );
+    let slot = c.reveal("breadcrumb:slot").await?;
+    let alone = c.recorded("crumb-slot-after")?;
+    ensure!(close_to(alone.left(), slot.left()), "the slot's element {alone:?} doesn't start the trail {slot:?}");
     Ok(())
 }
 

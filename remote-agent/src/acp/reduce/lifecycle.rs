@@ -1,7 +1,7 @@
 use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_transcript::{
     AgentState, Continuation, Conversation, Event, HoldReason, LimitHit, NoticeLevel, NoticeWeight, QuestionOutcome,
-    Slot, StartStage, StopReason, TurnState, clean,
+    StartStage, StopReason, TurnState, clean,
 };
 
 use crate::acp::forms::{Continued, Failure, Offered};
@@ -1227,11 +1227,10 @@ impl Step<'_> {
         // A continued conversation shows its limits before its first
         // prompt (`agents-usage-codex`, decision 4).
         self.ask_read();
-        if let Some((text, attachments)) = self.unsent() {
-            self.emit(Event::Queue { slot: Slot::Empty });
-            self.mark(Moment::QueueChanged);
-            self.send_prompt(text, attachments);
-        }
+        // Not beside a turn of the agent's own that began meanwhile, whose
+        // end would then count as the prompt's (OpenSpec change
+        // `agents-stop-own-turn`, decision 4): that end sends it.
+        self.send_waiting();
     }
 
     /// What `initialize` said, as the log has it once the agent is ready:

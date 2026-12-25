@@ -123,6 +123,56 @@ pub struct DockLine {
     pub tasks: Option<TasksItem>,
 }
 
+/// A part of the dock's line, in the order a person reads and tabs them
+/// (OpenSpec change `agents-git-in-breadcrumb`, decision 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinePart {
+    /// The zone's directory.
+    Directory,
+    /// The git badges, one hover card and one stop.
+    Git,
+    /// The conversation item.
+    Conversation,
+    /// The tasks item.
+    Tasks,
+}
+
+/// The line's segments, left to right, each the parts it holds, a separator
+/// between two segments: the first holds the directory and, after it, the
+/// git badges, and is not there when neither is (so no separator comes
+/// before the conversation); the conversation and the tasks follow, one
+/// segment each. `directory` and `git` say whether each shows now.
+pub fn line_segments(directory: bool, git: bool, tasks: bool) -> Vec<Vec<LinePart>> {
+    let first: Vec<LinePart> = [(directory, LinePart::Directory), (git, LinePart::Git)]
+        .into_iter()
+        .filter_map(|(shown, part)| shown.then_some(part))
+        .collect();
+    let mut segments = Vec::new();
+    if !first.is_empty() {
+        segments.push(first);
+    }
+    segments.push(vec![LinePart::Conversation]);
+    if tasks {
+        segments.push(vec![LinePart::Tasks]);
+    }
+    segments
+}
+
+/// The parts that are keyboard stops, in the line's order: the git badges
+/// while they show, the conversation item while it is a menu (`menu`), and
+/// the tasks item while there is one. The directory is none.
+pub fn line_stops(git: bool, menu: bool, tasks: bool) -> Vec<LinePart> {
+    line_segments(false, git, tasks)
+        .into_iter()
+        .flatten()
+        .filter(|part| match part {
+            LinePart::Directory => false,
+            LinePart::Git | LinePart::Tasks => true,
+            LinePart::Conversation => menu,
+        })
+        .collect()
+}
+
 /// A subagent's state, as its row says it.
 fn child_state_word(state: &ChildState) -> &str {
     match state {
@@ -452,6 +502,34 @@ mod tests {
         assert_eq!(ellipsize("", fits(0)), "");
         assert_eq!(ellipsize("שלום עולם", fits(5)), "שלום…", "right-to-left text is cut in its logical order");
         assert_eq!(ellipsize("日本語のテキスト", fits(4)), "日本語…");
+    }
+
+    /// The line's parts in their order (`agents-git-in-breadcrumb`, decision
+    /// 1): the directory and the git badges share the first segment, the
+    /// conversation and the tasks follow, one each; a first segment with
+    /// neither is not there, so no separator comes before the conversation.
+    #[test]
+    fn the_lines_first_segment_holds_the_directory_and_the_badges() {
+        use LinePart::{Conversation, Directory, Git, Tasks};
+        assert_eq!(line_segments(true, true, true), [vec![Directory, Git], vec![Conversation], vec![Tasks]]);
+        assert_eq!(line_segments(true, true, false), [vec![Directory, Git], vec![Conversation]]);
+        assert_eq!(line_segments(true, false, true), [vec![Directory], vec![Conversation], vec![Tasks]]);
+        assert_eq!(line_segments(false, true, true), [vec![Git], vec![Conversation], vec![Tasks]], "the badges stay first");
+        assert_eq!(line_segments(false, true, false), [vec![Git], vec![Conversation]]);
+        assert_eq!(line_segments(false, false, true), [vec![Conversation], vec![Tasks]], "no separator before the conversation");
+        assert_eq!(line_segments(false, false, false), [vec![Conversation]]);
+    }
+
+    /// The keyboard stops, in the line's order: the badges, the conversation
+    /// button while it is a menu, the tasks button; never the directory.
+    #[test]
+    fn the_lines_stops_follow_its_order() {
+        use LinePart::{Conversation, Git, Tasks};
+        assert_eq!(line_stops(true, true, true), [Git, Conversation, Tasks]);
+        assert_eq!(line_stops(true, false, true), [Git, Tasks], "a conversation with no menu is no stop");
+        assert_eq!(line_stops(false, true, true), [Conversation, Tasks]);
+        assert_eq!(line_stops(true, true, false), [Git, Conversation]);
+        assert_eq!(line_stops(false, false, false), []);
     }
 
     /// The Stop Background Task… palette's rows: each stoppable task by

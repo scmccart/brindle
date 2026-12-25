@@ -1314,6 +1314,8 @@ mod tests {
         let new = agent.last("session/new")["id"].as_u64().expect("an id");
         agent.feed(&result(new, json!({"sessionId": "s2"})));
         assert_eq!(times_sent(&agent), 1);
+        // The old conversation's log was empty, and its turn went with it.
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Idle);
     }
 
     /// A turn left blocked with no prompt out ends with the cancel itself,

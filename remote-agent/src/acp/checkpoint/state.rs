@@ -27,7 +27,7 @@ use crate::acp::limits::{
 use crate::acp::reduce::{Announced, Children, LogSize, ThreadLog, ended_turn, keep_plan_file};
 use crate::acp::reduce::{
     AfterLogin, AgentSession, Applied, BadRun, Clearing, ContinueOrigin, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
-    MessageCalls, MessageMark, ReplayEnd, Restart, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
+    MessageCalls, MessageMark, OwnStop, ReplayEnd, Restart, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
     kept_from_value, kept_to_value, tool_index,
 };
 use crate::acp::rpc::{Ask, Cancelled, ChildWaiting, Purpose, Rpc, Waiting};
@@ -1614,6 +1614,7 @@ pub(super) fn restore(
                 ..ToolBook::starting_at(tool_epoch)
             },
             standard_seen: StandardSeen::default(),
+            own_stop: OwnStop::default(),
         },
         phase,
         cwd,

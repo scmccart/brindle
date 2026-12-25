@@ -639,7 +639,9 @@ mod tests {
     fn a_cancel_while_a_login_is_needed_does_nothing() {
         let mut agent = Agent::needing_login();
         let out = agent.cmd(Command::Cancel);
-        assert_eq!(out, Output::default());
+        // But for what the core's log says of it.
+        let stop = Some(Stopped { of: StopOf::Nothing, did: StopDid::Already });
+        assert_eq!(out, Output { stop, ..Output::default() });
     }
 
     #[test]

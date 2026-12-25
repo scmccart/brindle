@@ -70,6 +70,7 @@
 //!   directory for its life.
 
 mod agent_files;
+mod agent_log;
 mod agents;
 mod attachments;
 mod clients;

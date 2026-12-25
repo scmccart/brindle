@@ -105,8 +105,6 @@ fn a_stop_during_the_agents_own_turn_sends_session_cancel_and_ends_at_idle() {
 
     client.cancel(id);
     client.transcript_until(id, "has the agent's turn stopping", agent_turn_is(AgentTurn::Stopping));
-    // A second stop changes nothing.
-    client.cancel(id);
     until("the agent is sent session/cancel", TIMEOUT, || {
         methods(&own.record).iter().any(|method| method == "session/cancel").then_some(())
     });
@@ -118,6 +116,67 @@ fn a_stop_during_the_agents_own_turn_sends_session_cancel_and_ends_at_idle() {
     let shapes: Vec<String> = client.events(id).iter().map(shape).collect();
     assert_in_order(&client.events(id), &["agent turn Running", "agent turn Stopping", "agent turn Idle"]);
     assert_eq!(shapes.iter().filter(|shape| *shape == "agent turn Stopping").count(), 1, "{shapes:#?}");
+}
+
+/// OpenSpec change `agents-stop-own-turn`: the agent takes the stop and
+/// never says it is idle, as `claude-agent-acp` 0.119.2 does when the
+/// result of the turn it interrupted names no origin.
+#[test]
+fn a_second_stop_ends_an_own_turn_the_agent_never_ends() {
+    let (mut dir, mut client) = agent_core("agent-own-turn-stuck", &[]);
+    let (mut script, record) = started(&dir.path, "own-turn-stuck");
+    script
+        .step("expect session/prompt")
+        .step(elicit("q1", fruit_form()))
+        .step(stop("end_turn"))
+        .step(r#"expect-response "q1""#)
+        .step(thread_status("active"))
+        .step("expect session/cancel")
+        .step("expect session/cancel")
+        .step("expect session/prompt")
+        .step(said("back"))
+        .step(stop("end_turn"));
+    let script = script.write();
+    let (id, _) = answered_late(&mut client, &mut dir, &script, false);
+    client.transcript_until(id, "has the agent's own turn", agent_turn_is(AgentTurn::Running));
+
+    client.cancel(id);
+    client.transcript_until(id, "has the agent's turn stopping", agent_turn_is(AgentTurn::Stopping));
+    // Stops within the first second are the same press, so one after
+    // another until the turn is over.
+    until("a second stop ends the turn", TIMEOUT, || {
+        client.cancel(id);
+        core_messages(&dir).iter().any(|line| line.ends_with("its agent's own turn ended (without the agent's word)")).then_some(())
+    });
+    client.transcript_until(id, "has the agent's turn end", agent_turn_is(AgentTurn::Idle));
+    client.prompt(id, "next").unwrap();
+    client.transcript_until(id, "has the next turn's end", |log| {
+        says(log).contains(&"agent: back".to_owned()) && *log.turn() == end(StopReason::EndTurn)
+    });
+    prompted(&record, &["ask", "next"]);
+    assert_in_order(
+        &client.events(id),
+        &["agent turn Running", "agent turn Stopping", "agent turn Idle", "user next"],
+    );
+    // The core's log alone tells the story.
+    let said: Vec<String> = core_messages(&dir)
+        .iter()
+        .filter_map(|line| line.strip_prefix(&format!("session {id}: ")).map(str::to_owned))
+        .filter(|line| line.contains("turn") && !line.starts_with("pid ") && !line.ends_with("nothing sent"))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "a prompt's turn starts",
+            "the prompt's turn ended (end_turn)",
+            "its agent's own turn starts",
+            "a stop (agent ready): the agent's own turn; session/cancel sent",
+            "a stop (agent ready): the agent's own turn, stopping already; session/cancel sent again",
+            "its agent's own turn ended (without the agent's word)",
+            "a prompt's turn starts",
+            "the prompt's turn ended (end_turn)",
+        ]
+    );
 }
 
 #[test]
