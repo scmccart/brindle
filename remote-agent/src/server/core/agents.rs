@@ -252,6 +252,9 @@ pub(super) struct Agent {
     /// `agents-mcp-server`, decision 11), whichever start they were of.
     /// Memory only: a new core counts from none.
     tool_calls: Calls,
+    /// How often its agent started and ended turns of its own, for the log
+    /// (OpenSpec change `agents-stop-own-turn`, decision 5).
+    flips: agent_log::Flips,
 }
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
@@ -394,6 +397,7 @@ impl Agent {
             start: None,
             turn_began: None,
             tool_calls: Calls::default(),
+            flips: agent_log::Flips::default(),
         }
     }
 
@@ -1626,7 +1630,7 @@ impl<L: EventLoop> Core<L> {
         let before = agent_log::Before::of(acp, &input);
         let stepped = guarded_step(id, acp, input, now);
         let (Stepped::Clean(output) | Stepped::Faulted(output)) = &stepped;
-        for line in agent_log::step_lines(id, before, output) {
+        for line in agent_log::step_lines(id, before, output, &mut agent.flips, now) {
             log!("{line}");
         }
         let (reply, counted) = match stepped {

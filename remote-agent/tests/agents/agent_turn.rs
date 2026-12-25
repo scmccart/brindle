@@ -142,7 +142,12 @@ fn a_second_stop_ends_an_own_turn_the_agent_never_ends() {
 
     client.cancel(id);
     client.transcript_until(id, "has the agent's turn stopping", agent_turn_is(AgentTurn::Stopping));
-    client.cancel(id);
+    // Stops within the first second are the same press, so one after
+    // another until the turn is over.
+    until("a second stop ends the turn", TIMEOUT, || {
+        client.cancel(id);
+        core_messages(&dir).iter().any(|line| line.ends_with("its agent's own turn ended (without the agent's word)")).then_some(())
+    });
     client.transcript_until(id, "has the agent's turn end", agent_turn_is(AgentTurn::Idle));
     client.prompt(id, "next").unwrap();
     client.transcript_until(id, "has the next turn's end", |log| {
@@ -157,7 +162,7 @@ fn a_second_stop_ends_an_own_turn_the_agent_never_ends() {
     let said: Vec<String> = core_messages(&dir)
         .iter()
         .filter_map(|line| line.strip_prefix(&format!("session {id}: ")).map(str::to_owned))
-        .filter(|line| line.contains("turn") && !line.starts_with("pid "))
+        .filter(|line| line.contains("turn") && !line.starts_with("pid ") && !line.ends_with("nothing sent"))
         .collect();
     assert_eq!(
         said,

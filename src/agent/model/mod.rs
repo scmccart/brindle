@@ -72,6 +72,7 @@ mod queue;
 mod question;
 mod quota;
 mod recovery;
+mod held_key;
 mod request_places;
 mod selection;
 pub mod sent;
@@ -100,6 +101,7 @@ pub use background::{
 };
 pub use asks::AskRow;
 #[cfg(test)]
+pub use held_key::HeldKey;
 pub use request_places::HOLD;
 pub use request_places::{Placed, RequestButton, RequestKey, RequestPlaces, Viewed};
 pub use goal::{goal_actions, goal_line, goal_on};

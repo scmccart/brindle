@@ -667,6 +667,7 @@ mod restoring {
         assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Stopping);
         assert_eq!(*agent.slot(), held("next", HoldReason::Cancelled));
         // A second one ends it, and the start goes on.
+        agent.now += STOP_AGAIN_AFTER;
         agent.cmd(Command::Cancel);
         assert_eq!(agent.sent_since(sent).len(), 2);
         assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Idle);

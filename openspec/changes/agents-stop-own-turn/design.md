@@ -39,10 +39,26 @@ A clear of an empty log left the own turn in the same way, since no `Cleared` wa
 
 The reducer says what a stop found and did (`Output::stop`). `server/core/agent_log.rs` turns that and the step's events into lines, purely, and the core logs them before it applies the step. A restart's line names the reducer's own reason (`Restart`), where every one read "after its login".
 
+Only the agent decides how often its own turn starts and ends by its word, so those lines are bounded (`Flips`): 20 a minute, then one line that says so, then none until a minute stays within the bound. Lines that a person or a process's end is behind are always written, a stop during such a flood among them.
+
 *Rejected:* logging the ACP lines. They hold the conversation.
+
+### 6. One press is one stop (`fcis R2`)
+
+A double click sends two cancels, a held escape one for each repeat, and a slow link delivers presses together. None of these means "I won't wait". After `Send now` the harm was real: the first of two ended the own turn and sent the message, and the second cancelled it.
+
+- **In the core,** a cancel less than `STOP_AGAIN_AFTER` (1 s) after the one that stopped the own turn does nothing. So does one less than that after a second stop, when that stop sent the message: a double click may come at any time. `OwnStop` holds the moment, from the step's `now`, beside the process's other state. Any other prompt clears it, so a new turn can be stopped at once. This covers older clients too.
+- **It isn't in the checkpoint.** A turn restored while it stops was stopped before the core's restart, so the next cancel counts as the second. A double click across a restart is the price, and it does what a second stop does.
+- **In the client,** a held key's repeats send nothing, since a press held for longer than the second would otherwise become the second stop. GPUI runs a key's action before any listener sees the event with its `is_held`, and X11 never sets that. So `HeldKey` tells a repeat by the key-up that hasn't come, within 1.2 s of the last key-down: a key-up that went elsewhere can't silence the key for longer.
+
+Two deliberate stops after `Send now` stop the message too: the second is a stop of that message's turn, which then shows as working.
+
+*Rejected:*
+- **Counting the second from the last cancel** instead of the turn's stop. Someone pressing escape twice a second at a hung agent would never get out.
 
 ## Risks
 
-- [Escape pressed twice by habit] → the zone reads idle a moment before the agent does. The agent gets the interrupt before anything sent after it.
+- [An older client's escape held for over a second] → the core can't tell its repeats from presses, so the second stop comes after a second.
+- [X11 releases a held key between two repeats when the events come over 20 ms apart] → GPUI then reports a key-up, and a repeat counts as a press.
 - [The adapter still holds its own turn open] → Claude's next own turn isn't announced until a prompt's echo closes the old one. The text shows, without the working row.
 - [The CLI is hung] → a prompt sent next goes unanswered, but its stop is answered at once by the adapter, and a clear or continuing the conversation starts anew.

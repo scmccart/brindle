@@ -132,6 +132,9 @@ pub(in crate::acp) use children::{Announced, Children, LogSize, ThreadLog, ended
 pub(in crate::acp) use messages::MessageCalls;
 pub(in crate::acp) use plans::keep_plan_file;
 pub use clear::{Clearing, Via};
+pub(in crate::acp) use turn::OwnStop;
+#[cfg(test)]
+pub(in crate::acp) use turn::STOP_AGAIN_AFTER;
 pub use turn::{StopDid, StopOf, Stopped};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
 pub(in crate::acp) use rewind::REWOUND;
@@ -296,6 +299,9 @@ pub(in crate::acp) struct Process {
     /// (`agents-air-extensions`, decision 8): from then on its `_meta`
     /// form is ignored. Not checkpointed.
     pub(in crate::acp) standard_seen: StandardSeen,
+    /// When the agent's own turn was last stopped (`agents-stop-own-turn`,
+    /// decision 6). Not checkpointed.
+    pub(in crate::acp) own_stop: OwnStop,
 }
 
 /// Whether an agent process sent ACP's own `prompt_suggestions_update`
@@ -328,6 +334,7 @@ impl Process {
             bad: None,
             book: ToolBook::starting_at(epoch),
             standard_seen: StandardSeen::default(),
+            own_stop: OwnStop::default(),
         }
     }
 }

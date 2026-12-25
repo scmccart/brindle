@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use brindle_transcript::{
     AgentTurn, Attachment, Entry, EntryId, Event, Failure as FailureRecord, HoldReason, LimitHit, MAX_ATTACHMENTS, NoticeLevel,
     NoticeWeight, QuestionOutcome, SendingHow, Severity, Slot, StopReason, TurnState, clean,
@@ -10,6 +12,34 @@ use crate::acp::limits::MAX_PROMPT;
 use super::lifecycle::{Ending, Phase};
 use super::text::bound;
 use super::{Answer, Moment, Refused, Step, attach, failures, queues_early};
+
+/// How long the agent's own turn has been stopping before another stop
+/// counts as the second, which ends it (OpenSpec change
+/// `agents-stop-own-turn`, decision 6). One sooner is the same press: a
+/// double click, a key's repeats, or presses that a slow link held up.
+pub const STOP_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
+/// When the person last stopped the agent's own turn, or ended it by a
+/// second stop: `None` once a turn that this press can't have meant runs.
+/// Never checkpointed: a turn restored while it stops was stopped before a
+/// restart of the core, so the next stop counts as the second. Always
+/// equal, as [`StandardSeen`](super::StandardSeen) is, so a restored
+/// session equals the live one it came from.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::acp) struct OwnStop(Option<Instant>);
+
+impl OwnStop {
+    /// Whether a stop at `now` is of the same press as that one.
+    fn same_press(self, now: Instant) -> bool {
+        self.0.is_some_and(|at| now.saturating_duration_since(at) < STOP_AGAIN_AFTER)
+    }
+}
+
+impl PartialEq for OwnStop {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
 
 /// What a stop found and did, for the core's log (OpenSpec change
 /// `agents-stop-own-turn`, decision 5).
@@ -42,6 +72,9 @@ pub enum StopDid {
     AskedAgain,
     /// Nothing: a stop before it is under way, or there was none to make.
     Already,
+    /// Nothing: it is of the same press as the stop before it
+    /// ([`STOP_AGAIN_AFTER`]).
+    TooSoon,
     /// Nothing: no conversation is open to name.
     NoSession,
 }
@@ -162,8 +195,10 @@ impl Step<'_> {
         };
         self.add_prompt(&text, super::UserParts { attachments, steered: false });
         self.went_without(missing);
-        // A prompt is no run the agent's chunks extend.
+        // A prompt is no run the agent's chunks extend, and a stop from
+        // here on is of its turn.
         self.s.process.run = None;
+        self.s.process.own_stop = OwnStop::default();
         self.turn(TurnState::Working);
         self.out.stdin.extend(line);
         // For the process's quota watch (`agents-quota-status`, decision 4).
@@ -393,6 +428,7 @@ impl Step<'_> {
         }
         self.write_cancel(&session);
         if own {
+            self.s.process.own_stop = OwnStop(Some(self.now));
             self.agent_turn(AgentTurn::Stopping);
         }
         if !prompts {
@@ -421,16 +457,27 @@ impl Step<'_> {
     /// change `agents-stop-own-turn`). No request of Brindle's waits on that
     /// turn, only the agent's word that it is idle, which may never come. The
     /// agent is asked once more, and what it says later counts as ever.
+    ///
+    /// A stop of the same press as the one before it does nothing
+    /// ([`STOP_AGAIN_AFTER`], decision 6): neither to that turn, nor to the
+    /// message it was stopped for, which its end has just sent.
     pub(super) fn stop(&mut self) {
-        let again = self.s.transcript.agent_turn() == AgentTurn::Stopping && !self.prompt_awaited();
-        let session = self.s.conversation_id().filter(|_| again).map(str::to_owned);
+        // No prompt is out while the agent's own turn is stopping, but in a
+        // session taken over from a core that could send one beside it. That
+        // prompt's turn is then stopped as any.
+        let prompt = self.prompt_awaited();
+        let stopping = self.s.transcript.agent_turn() == AgentTurn::Stopping && !prompt;
+        if (stopping || prompt) && self.s.process.own_stop.same_press(self.now) {
+            let of = if prompt { StopOf::Prompt } else { StopOf::Own };
+            self.out.stop = Some(Stopped { of, did: StopDid::TooSoon });
+            return;
+        }
+        let session = self.s.conversation_id().filter(|_| stopping).map(str::to_owned);
         let Some(session) = session else {
             return self.cancel();
         };
         self.out.stop = Some(Stopped { of: StopOf::Own, did: StopDid::AskedAgain });
-        if self.s.rpc.stop_steer() {
-            self.mark(Moment::QueueChanged);
-        }
+        self.s.process.own_stop = OwnStop(Some(self.now));
         if matches!(self.s.transcript.slot(), Slot::Waiting { .. }) {
             self.hold_unsent(HoldReason::Cancelled);
         }
@@ -500,10 +547,14 @@ impl Step<'_> {
         if self.holds_prompts() || self.s.pending_clear || self.readiness().is_err() {
             return;
         }
+        // The press that let a message go doesn't stop it too (OpenSpec
+        // change `agents-stop-own-turn`, decision 6).
+        let press = if self.stopping() { self.s.process.own_stop } else { OwnStop::default() };
         if let Some((text, attachments)) = self.unsent() {
             self.emit(Event::Queue { slot: Slot::Empty });
             self.mark(Moment::QueueChanged);
             self.send_prompt(text, attachments);
+            self.s.process.own_stop = press;
         }
     }
 }
@@ -1377,6 +1428,7 @@ mod tests {
         agent.prompt("next");
         assert_eq!(*agent.slot(), waiting("next"));
         let sent = agent.sent.len();
+        agent.now += STOP_AGAIN_AFTER;
         let out = agent.cmd(Command::Cancel);
         assert_eq!(moved(&out.events), ["queue held", "agent turn idle"]);
         assert_eq!(out.checkpoint, Some(Moment::AgentTurn));
@@ -1408,6 +1460,7 @@ mod tests {
         assert_eq!(*agent.turn_state(), TurnState::Blocked);
         let sent = agent.sent.len();
         // One stop ends both the wait and the turn.
+        agent.now += STOP_AGAIN_AFTER;
         let out = agent.cmd(Command::Cancel);
         assert_eq!(moved(&out.events), ["replied", "agent turn idle", "turn ended"]);
         assert_eq!(out.stop, Some(Stopped { of: StopOf::Own, did: StopDid::AskedAgain }));
@@ -1417,6 +1470,108 @@ mod tests {
         assert_eq!(lines[1]["result"]["action"], json!("cancel"));
         assert!(moved(&agent.feed(&idle()).events).is_empty(), "idle already");
         assert_eq!(moved(&agent.feed(&active()).events), ["agent turn running"]);
+    }
+
+    /// `presses` stops `every` apart, the first at once.
+    fn stops(agent: &mut Agent, presses: u32, every: Duration) {
+        for press in 0..presses {
+            if press > 0 {
+                agent.now += every;
+            }
+            agent.cmd(Command::Cancel);
+        }
+    }
+
+    /// Decision 6: a double click, and an old client's key repeats within
+    /// the first second, are one stop.
+    #[test]
+    fn stops_that_follow_at_once_are_the_same_press() {
+        for (presses, every) in [(2, Duration::ZERO), (2, Duration::from_millis(200)), (30, Duration::from_millis(33))] {
+            let mut agent = Agent::ready();
+            agent.feed(&active());
+            agent.prompt("next");
+            let sent = agent.sent.len();
+            stops(&mut agent, presses, every);
+            assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Stopping, "{presses} every {every:?}");
+            assert_eq!(agent.sent_since(sent).len(), 1, "one session/cancel");
+            let out = agent.cmd(Command::Cancel);
+            assert_eq!(out, Output { stop: Some(Stopped { of: StopOf::Own, did: StopDid::TooSoon }), ..Output::default() });
+            // The second counts from the turn's stop, however many came.
+            agent.now += STOP_AGAIN_AFTER;
+            agent.cmd(Command::Cancel);
+            assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Idle);
+            assert_eq!(*agent.slot(), held("next", HoldReason::Cancelled));
+        }
+    }
+
+    /// `Send now`, then a double stop: at once, or after the second that
+    /// lets its first end the turn. The message goes, and stays.
+    #[test]
+    fn a_double_stop_after_send_now_doesnt_cancel_the_message() {
+        for (waited, sent_by_the_stop) in [(Duration::ZERO, false), (STOP_AGAIN_AFTER, true)] {
+            let mut agent = Agent::ready();
+            agent.feed(&active());
+            agent.prompt("mine");
+            assert_eq!(agent.cmd(Command::SendNow).reply, Some(Ok(())));
+            agent.now += waited;
+            stops(&mut agent, 2, Duration::from_millis(150));
+            assert_eq!(*agent.slot() == Slot::Empty, sent_by_the_stop);
+            // Without the stop, the agent's word sends it; a last click of
+            // the same press may still follow.
+            agent.feed(&idle());
+            agent.cmd(Command::Cancel);
+            assert_eq!(*agent.turn_state(), TurnState::Working, "{waited:?}");
+            assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], json!("mine"));
+            assert_eq!(*agent.slot(), Slot::Empty);
+            // A deliberate one later stops it, as any prompt's turn.
+            agent.now += STOP_AGAIN_AFTER;
+            agent.cmd(Command::Cancel);
+            assert_eq!(*agent.turn_state(), TurnState::Cancelling);
+        }
+    }
+
+    /// Only the message the turn was stopped for is spared: a prompt sent
+    /// by hand, and another turn of the agent's own, stop at once.
+    #[test]
+    fn a_stop_soon_after_another_reaches_a_new_turn() {
+        let mut agent = Agent::ready();
+        agent.feed(&active());
+        agent.cmd(Command::Cancel);
+        agent.feed(&idle());
+        agent.prompt("next");
+        agent.cmd(Command::Cancel);
+        assert_eq!(*agent.turn_state(), TurnState::Cancelling);
+
+        let mut agent = Agent::ready();
+        agent.feed(&active());
+        agent.cmd(Command::Cancel);
+        agent.feed(&idle());
+        agent.feed(&active());
+        agent.cmd(Command::Cancel);
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Stopping);
+    }
+
+    /// The moment of the stop isn't kept: a turn restored while stopping
+    /// was stopped long enough ago, so the next stop ends it.
+    #[test]
+    fn a_stop_of_a_turn_restored_while_stopping_ends_it() {
+        let mut agent = Agent::ready();
+        agent.feed(&active());
+        agent.cmd(Command::Cancel);
+        agent.s = agent.round_trip();
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Stopping);
+        agent.cmd(Command::Cancel);
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Idle);
+    }
+
+    /// A question that outlived its turn, with nothing running: the log
+    /// calls it no prompt's turn.
+    #[test]
+    fn a_stop_of_a_request_with_no_turn_is_told_apart() {
+        let mut agent = Agent::ready();
+        agent.ask(json!("p"), &ALLOW_REJECT);
+        let out = agent.cmd(Command::Cancel);
+        assert_eq!(out.stop, Some(Stopped { of: StopOf::Request, did: StopDid::Asked }));
     }
 
     /// A message the turn is being stopped for goes at the second stop, as
@@ -1431,6 +1586,7 @@ mod tests {
         assert_eq!(agent.cmd(Command::SendNow).reply, Some(Ok(())));
         assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Stopping);
         assert_eq!(agent.sent.len(), sent, "stopping already");
+        agent.now += STOP_AGAIN_AFTER;
         agent.cmd(Command::Cancel);
         let lines = agent.sent_since(sent);
         assert_eq!(lines[0]["method"], json!("session/cancel"));

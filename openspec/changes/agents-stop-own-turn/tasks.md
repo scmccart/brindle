@@ -21,6 +21,14 @@
 - [x] 4.1 `Output::stop`, and `server/core/agent_log.rs` with its tests
 - [x] 4.2 The restart's reason in its line, checked for a start that its shared process refused
 
-## 5. Docs
+- [x] 4.3 A bound on the lines that the agent alone causes
 
-- [x] 5.1 `docs/code-map.md`
+## 5. One press is one stop
+
+- [x] 5.1 Failing tests in `acp/reduce/turn.rs`: a double click, repeats within the second, a double stop after `Send now`, and a turn restored while it stops
+- [x] 5.2 `STOP_AGAIN_AFTER` and `OwnStop`
+- [x] 5.3 `HeldKey` in Brindle, with a view test of escape held for three seconds
+
+## 6. Docs
+
+- [x] 6.1 `docs/code-map.md`, and the pure modules in `fcis` and `tests/architecture.rs`
