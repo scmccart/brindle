@@ -144,14 +144,111 @@ fn a_decoder_that_takes_memory_without_end_is_ended_at_its_limit() {
     assert_eq!((output.status.signal(), output.stdout.len(), read), (GAVE_UP, 0, 0), "{output:?}");
 }
 
+/// Each step of shutting itself in, and a kernel that takes the filter and
+/// doesn't use it: there is no way past one that failed.
 #[test]
 fn one_that_cant_shut_itself_in_reads_nothing() {
     if skip_without_switch(SWITCH) {
         return;
     }
     let dir = TempDir::new("small-no-shut-in");
-    let (output, read) = run(&dir, &drawing(600, 300), Some("no-shut-in"));
-    assert_eq!((output.status.code(), output.stdout.len(), read), (Some(11), 0, 0), "{output:?}");
+    let steps = [
+        "close what it was started with",
+        "offer itself first when memory runs out",
+        "close itself to other programs",
+        "limit its memory",
+        "limit its processor time",
+        "limit its open files",
+        "limit its written files",
+        "limit its core dumps",
+        "give up gaining privileges",
+        "give up its system calls",
+        "see that its filter is used",
+    ];
+    let failures = steps.map(|step| (step, format!("can't {step}: told so\n")));
+    let unused = ("unused-filter", "can't see that its filter is used: the kernel took it and answers a call that it doesn't allow\n".to_string());
+    for (fault, said) in failures.into_iter().chain([unused]) {
+        let (output, read) = run(&dir, &drawing(600, 300), Some(fault));
+        assert_eq!((output.status.code(), output.stdout.len(), read), (Some(11), 0, 0), "{fault}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), said);
+    }
+}
+
+/// What the kernel says of process `pid` in its file `name`.
+fn proc(pid: u32, name: &str) -> std::io::Result<String> {
+    fs::read(format!("/proc/{pid}/{name}")).map(|text| String::from_utf8_lossy(&text).into_owned())
+}
+
+/// The value of `field` in what the kernel says of `pid`'s state.
+fn state(pid: u32, field: &str) -> Option<String> {
+    proc(pid, "status").ok()?.lines().find_map(|line| Some(line.strip_prefix(field)?.strip_prefix(':')?.trim().to_string()))
+}
+
+/// Waits until the kernel holds `pid` to a filter.
+fn shut_in(pid: u32) {
+    assert!(eventually(TIMEOUT, || state(pid, "Seccomp").as_deref() == Some("2")), "{:?}", proc(pid, "status"));
+}
+
+/// What the program has given up by the time it waits for its image, as the
+/// kernel says it.
+#[test]
+fn the_program_that_waits_for_its_image_is_shut_in() {
+    let mut child = program(None).stdin(Stdio::piped()).spawn().unwrap();
+    let pid = child.id();
+    shut_in(pid);
+    assert_eq!(state(pid, "NoNewPrivs").as_deref(), Some("1"));
+    assert_eq!(state(pid, "Threads").as_deref(), Some("1"), "so all of it is");
+    assert_eq!(proc(pid, "oom_score_adj").unwrap().trim(), "1000");
+    let limits = proc(pid, "limits").unwrap();
+    for (name, most) in [
+        ("Max address space", 512 << 20),
+        ("Max cpu time", 11),
+        ("Max open files", 0),
+        ("Max file size", 0),
+        ("Max core file size", 0),
+    ] {
+        let line = limits.lines().find_map(|line| line.strip_prefix(name)).unwrap_or_else(|| panic!("{name}: {limits}"));
+        let [soft, hard] = [0, 1].map(|at| line.split_whitespace().nth(at).and_then(|limit| limit.parse::<u64>().ok()));
+        assert_eq!((soft, hard), (Some(most), Some(most)), "{name}");
+    }
+    // Closed to the user's other programs, this one too; root sees it all.
+    // SAFETY: `geteuid` has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        for name in ["maps", "environ"] {
+            assert_eq!(proc(pid, name).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "{name}");
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// And what a debug build alone lets a test see, of the one that a real core
+/// runs: no descriptor but its three, nothing of the core's environment, no
+/// folder of the user's, and no memory that can be written and then run.
+#[test]
+fn the_cores_program_has_its_image_and_nothing_else() {
+    if skip_without_switch(SWITCH) {
+        return;
+    }
+    let (dir, mut client, id) = sent_files("small-seen", &[(SWITCH, "seen")], &[("a.png", drawing(600, 300))]);
+    let core = client.core_pid();
+    client.start_small(id, 1, 0, None, EDGE);
+    assert!(eventually(TIMEOUT, || !programs(core).is_empty()));
+    let pid = programs(core)[0];
+    shut_in(pid);
+    let open = fs::read_dir(format!("/proc/{pid}/fd")).unwrap();
+    let mut open: Vec<(String, PathBuf)> =
+        open.map(|entry| entry.unwrap()).map(|entry| (entry.file_name().into_string().unwrap(), fs::read_link(entry.path()).unwrap())).collect();
+    open.sort();
+    assert_eq!(open.iter().map(|(number, _)| number.as_str()).collect::<Vec<_>>(), ["0", "1", "2"], "{open:?}");
+    assert_eq!(open[0].1, the_store(&dir).join("1"), "its input is the copy");
+    assert!(open[1..].iter().all(|(_, at)| at.to_string_lossy().starts_with("pipe:")), "{open:?}");
+    assert_eq!(proc(pid, "environ").unwrap(), format!("{SWITCH}=seen\0"));
+    assert_eq!(fs::read_link(format!("/proc/{pid}/cwd")).unwrap(), Path::new("/"));
+    let maps = proc(pid, "maps").unwrap();
+    let kinds: Vec<&str> = maps.lines().filter_map(|line| line.split_whitespace().nth(1)).collect();
+    assert!(kinds.iter().any(|kind| kind.contains('x')) && kinds.iter().any(|kind| kind.contains('w')), "{maps}");
+    assert!(!kinds.iter().any(|kind| kind.contains('w') && kind.contains('x')), "{maps}");
 }
 
 /// What the core had open isn't the program's: a pipe it was started with
@@ -299,6 +396,26 @@ fn the_server_carries_on_when_an_image_crashes_its_decoder() {
     }
 }
 
+/// A small host that runs out of memory kills the program first, and that
+/// says nothing about its image: Brindle then reads the whole of it, and the
+/// next picture is tried.
+#[test]
+fn a_picture_whose_program_the_system_kills_can_still_be_read_whole() {
+    if skip_without_switch(SWITCH) {
+        return;
+    }
+    let (dir, mut client, id) = sent_files("small-killed", &[(SWITCH, "hang")], &[("a.png", drawing(600, 300))]);
+    let core = client.core_pid();
+    for _ in 0..2 {
+        let req = client.start_small(id, 1, 0, None, EDGE);
+        assert!(eventually(TIMEOUT, || !programs(core).is_empty()));
+        kill(programs(core)[0]);
+        assert_eq!(client.piece_reply(id, 1, 0, req).unwrap_err().picture, Some(NoPicture::Unavailable));
+    }
+    assert!(client.read_sent(id, 1).unwrap() == drawing(600, 300));
+    assert!(core_messages(&dir).iter().any(|line| line.contains("something killed")), "{}", dir.server_logs());
+}
+
 /// The specs' "One that takes too long", and "Many at once"' terminal: the
 /// core waits for nothing, and gives the picture up after its ten seconds.
 #[test]
@@ -370,12 +487,29 @@ fn a_host_that_cant_shut_the_program_in_makes_none_and_says_so_once() {
         return;
     }
     let files = [("a.png", drawing(600, 300)), ("b.png", drawing(600, 301))];
-    let (dir, mut client, id) = sent_files("small-cant", &[(SWITCH, "no-shut-in")], &files);
+    let (dir, mut client, id) = sent_files("small-cant", &[(SWITCH, "unused-filter")], &files);
     for number in [1, 2, 1] {
         assert_eq!(refused(&mut client, id, number), Some(NoPicture::Unavailable));
     }
     let said = core_messages(&dir).into_iter().filter(|line| line.contains("makes no small pictures")).count();
     assert_eq!(said, 1, "{}", dir.server_logs());
+}
+
+/// An image that has the program may say anything: that this host makes no
+/// small pictures isn't believed of one that read any of it. It loses its own
+/// picture, the next one is tried, and none of its words are in the log.
+#[test]
+fn a_program_that_is_taken_over_cant_stop_the_other_pictures() {
+    if skip_without_switch(SWITCH) {
+        return;
+    }
+    let files = [("a.png", drawing(600, 300)), ("b.png", drawing(600, 301))];
+    let (dir, mut client, id) = sent_files("small-lie", &[(SWITCH, "lie")], &files);
+    for number in [1, 2, 1] {
+        assert_eq!(refused(&mut client, id, number), Some(NoPicture::Undrawable));
+    }
+    let logged = core_messages(&dir);
+    assert!(!logged.iter().any(|line| line.contains("makes n")), "{logged:?}");
 }
 
 /// A client from before them isn't told of them, and reads the copies.

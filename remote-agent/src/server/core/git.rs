@@ -156,9 +156,9 @@ pub(super) fn plan(mut run: impl FnMut(Command) -> RunOutcome) -> GitState {
     let (ran, untracked) = match run(Command::Status { untracked: true }) {
         RunOutcome::TimedOut => match run(Command::Status { untracked: false }) {
             RunOutcome::TimedOut => return GitState::TimedOut,
-            other @ (RunOutcome::Exited { .. } | RunOutcome::NotFound | RunOutcome::Failed(_)) => (other, false),
+            other @ (RunOutcome::Exited { .. } | RunOutcome::Killed | RunOutcome::NotFound | RunOutcome::Failed(_)) => (other, false),
         },
-        other @ (RunOutcome::Exited { .. } | RunOutcome::NotFound | RunOutcome::Failed(_)) => (other, true),
+        other @ (RunOutcome::Exited { .. } | RunOutcome::Killed | RunOutcome::NotFound | RunOutcome::Failed(_)) => (other, true),
     };
     let (stdout, truncated) = match ran {
         // Cut is the stdout read to its cap: a cut stderr (many warnings)
@@ -168,6 +168,7 @@ pub(super) fn plan(mut run: impl FnMut(Command) -> RunOutcome) -> GitState {
             (stdout, cut)
         }
         RunOutcome::Exited { code, stderr, .. } => return refusal(code, &stderr),
+        RunOutcome::Killed => return refusal(None, &[]),
         RunOutcome::NotFound => return GitState::NoGit,
         RunOutcome::Failed(reason) => return GitState::Refused { message: cut(reason, client::MAX_GIT_MESSAGE) },
         RunOutcome::TimedOut => return GitState::TimedOut,
@@ -180,13 +181,13 @@ pub(super) fn plan(mut run: impl FnMut(Command) -> RunOutcome) -> GitState {
     };
     let found = match run(Command::RevParse) {
         RunOutcome::Exited { code: Some(0), stdout, .. } => parse_rev_parse(&stdout).ok(),
-        RunOutcome::Exited { .. } | RunOutcome::NotFound | RunOutcome::TimedOut | RunOutcome::Failed(_) => None,
+        RunOutcome::Exited { .. } | RunOutcome::Killed | RunOutcome::NotFound | RunOutcome::TimedOut | RunOutcome::Failed(_) => None,
     };
     let lines = match status.head {
         Head::Unborn { .. } => None,
         Head::Branch { .. } | Head::Detached { .. } => match run(Command::Diff) {
             RunOutcome::Exited { code: Some(0), stdout, .. } => parse_shortstat(&stdout).ok(),
-            RunOutcome::Exited { .. } | RunOutcome::NotFound | RunOutcome::TimedOut | RunOutcome::Failed(_) => None,
+            RunOutcome::Exited { .. } | RunOutcome::Killed | RunOutcome::NotFound | RunOutcome::TimedOut | RunOutcome::Failed(_) => None,
         },
     };
     let (top, prefix, worktree) = match found {
@@ -1048,6 +1049,7 @@ mod tests {
         assert_eq!(planned(|_| exited(1, b"", b"\x1b[31mred\x07")).0, GitState::Refused { message: "[31mred".into() });
         assert_eq!(planned(|_| RunOutcome::NotFound).0, GitState::NoGit);
         assert_eq!(planned(|_| RunOutcome::Failed("can't start git: denied".into())).0, GitState::Refused { message: "can't start git: denied".into() });
+        assert_eq!(planned(|_| RunOutcome::Killed).0, GitState::Refused { message: "git status was ended by a signal".into() });
         let (state, _) = planned(|_| exited(0, b"# branch.oid a1\0", b""));
         assert_eq!(state, GitState::Refused { message: "git status printed what couldn't be read: it names no branch".into() });
         // A long message is cut at a character's end.

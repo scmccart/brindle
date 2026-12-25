@@ -60,8 +60,9 @@ pub const LOOK_GATE: &str = "BRINDLE_TEST_LOOK_GATE";
 
 /// The switch for the program that decodes a sent image (OpenSpec change
 /// `agents-small-thumbnails`): `picture.rs`, on Linux only, has it
-/// crash, hang, fail to shut itself in, or try what an image that took it
-/// over might, by the switch's value. The core hands it on.
+/// crash, hang, lie, fail at a step of shutting itself in, stay open to a
+/// test's eyes, or try what an image that took it over might, by the
+/// switch's value. The core hands it on.
 pub const THUMBNAIL: &str = "BRINDLE_TEST_THUMBNAIL";
 
 /// The switches this build honours, as `--list-fault-switches` prints

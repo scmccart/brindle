@@ -41,7 +41,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use super::super::bounded::{Kill, Started, Trees, batch_line, collect, is_batch};
+use super::super::bounded::{End, Kill, Started, Trees, batch_line, collect, is_batch};
 use super::super::piped::{CREATION_FLAGS, ChildEnds, STARTUP_FLAGS};
 use super::event_loop::{os_error, win32};
 use super::piped::{AttributeList, Job, inheritable};
@@ -174,7 +174,7 @@ fn start(application: &str, line: &str, dir: Option<&Path>, env: &BTreeMap<Strin
 }
 
 /// Waits for `process` to exit: its exit code.
-fn exit_code(process: &OwnedHandle) -> Result<Option<i32>, String> {
+fn exit_code(process: &OwnedHandle) -> Result<End, String> {
     let handle = HANDLE(process.as_raw_handle());
     // SAFETY: the process handle is open while `process` lives.
     if unsafe { WaitForSingleObject(handle, INFINITE) } != WAIT_OBJECT_0 {
@@ -184,7 +184,7 @@ fn exit_code(process: &OwnedHandle) -> Result<Option<i32>, String> {
     // SAFETY: as above; `code` outlives the call.
     unsafe { GetExitCodeProcess(handle, &mut code) }.map_err(|error| error.to_string())?;
     // An exit code is a DWORD; a status such as 0xC000013A reads negative.
-    Ok(Some(code as i32))
+    Ok(End::Code(code as i32))
 }
 
 #[cfg(test)]

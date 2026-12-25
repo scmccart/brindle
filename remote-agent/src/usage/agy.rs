@@ -143,6 +143,7 @@ fn one_run(run: RunOutcome, observed_at: u64, parse: fn(&[u8], u64) -> Result<Qu
             Err(why) => AgyRead::Unreadable(why),
         },
         RunOutcome::Exited { code, stderr, .. } => AgyRead::Failed { code, message: error_line(&stderr) },
+        RunOutcome::Killed => AgyRead::Failed { code: None, message: None },
         RunOutcome::NotFound => AgyRead::NotFound,
         RunOutcome::TimedOut => AgyRead::TimedOut,
         RunOutcome::Failed(why) => AgyRead::Failed { code: None, message: Some(bounded(&why)) },
@@ -474,6 +475,7 @@ mod tests {
         assert_eq!(outcome(RunOutcome::NotFound, None, NOW), AgyRead::NotFound);
         assert_eq!(outcome(RunOutcome::NotFound, None, NOW).reason("agy").as_deref(), Some("agy wasn't found on this host"));
         assert_eq!(outcome(RunOutcome::TimedOut, None, NOW), AgyRead::TimedOut);
+        assert_eq!(outcome(RunOutcome::Killed, None, NOW).reason("agy").as_deref(), Some("agy usage ended without an exit code"));
         assert_eq!(
             AgyRead::TimedOut.reason("/opt/agy").as_deref(),
             Some("/opt/agy usage took longer than 10 seconds")

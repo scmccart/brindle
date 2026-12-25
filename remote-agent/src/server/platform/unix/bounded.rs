@@ -10,13 +10,13 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::super::bounded::{Kill, Started, Trees, collect};
+use super::super::bounded::{End, Kill, Started, Trees, collect};
 use crate::program::RunOutcome;
 
 /// Runs `program` with `args` in `dir` (the core's own without one) and
@@ -77,7 +77,12 @@ pub(super) fn run(mut command: Command, program: &str, time: Duration, cap: usiz
         return RunOutcome::Failed(format!("can't read {program}'s output"));
     };
     let pid = child.id();
-    let wait = move || child.wait().map(|status| status.code()).map_err(|error| error.to_string());
+    let end = |status: ExitStatus| match (status.code(), status.signal()) {
+        (Some(code), _) => End::Code(code),
+        (None, Some(libc::SIGKILL)) => End::Killed,
+        (None, _) => End::Signal,
+    };
+    let wait = move || child.wait().map(end).map_err(|error| error.to_string());
     collect(Started { pid, stdout, stderr, wait }, kill, trees, time, cap)
 }
 
@@ -104,6 +109,17 @@ mod tests {
             RunOutcome::Exited { code: Some(3), stdout: b"out".to_vec(), stderr: b"err".to_vec(), truncated: false }
         );
         assert_eq!(trees.running(), 0, "the run left the trees");
+    }
+
+    /// The kernel out of memory, or a person, kills a program; one that
+    /// crashes ends itself, by another signal.
+    #[test]
+    fn a_kill_is_told_from_a_crash() {
+        let ran = |script: &str| run(&["-c", script], None, Duration::from_secs(10), 1024, &Trees::default());
+        assert_eq!(ran("kill -KILL $$"), RunOutcome::Killed);
+        for crash in ["ABRT", "SEGV", "SYS", "TERM"] {
+            assert!(matches!(ran(&format!("kill -{crash} $$")), RunOutcome::Exited { code: None, .. }), "{crash}");
+        }
     }
 
     #[test]
@@ -178,10 +194,7 @@ mod tests {
         };
         let pids = until("both pids are written", Duration::from_secs(10), || pids(&file));
         trees.kill_all();
-        // Killed, it exited before its deadline with no code (a signal
-        // ended it).
-        let ran = worker.join().unwrap();
-        assert!(matches!(ran, RunOutcome::Exited { code: None, .. }), "{ran:?}");
+        assert_eq!(worker.join().unwrap(), RunOutcome::Killed, "before its deadline");
         for pid in pids {
             assert!(gone(pid), "process {pid} still runs");
         }
