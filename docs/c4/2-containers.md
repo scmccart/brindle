@@ -172,7 +172,7 @@ flowchart TB
 
 ## Build view: which crate builds which container
 
-Six workspace crates. The two binaries never reference each other, and the four shared crates never reference each other (`docs/architecture/README.md`, checked by `tests/architecture.rs`).
+Seven workspace crates. The two binaries never reference each other, and the five shared crates never reference each other (`docs/architecture/README.md`, checked by `tests/architecture.rs`).
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%

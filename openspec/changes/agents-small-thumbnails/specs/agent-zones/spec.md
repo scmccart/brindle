@@ -47,6 +47,31 @@ When a remote's server can't make small pictures, or couldn't make this one for 
 - **WHEN** the server can't start the program that makes a small picture
 - **THEN** the thumbnail is made from the whole image, and the server's log says why
 
+#### Scenario: The host is out of memory
+- **WHEN** the system ends the program that makes a small picture because the host's memory ran out
+- **THEN** the thumbnail is made from the whole image
+
 #### Scenario: A server that answers with something else
 - **WHEN** a remote's server answers with a picture of 4,000 by 4,000 px in place of the small one
 - **THEN** the thumbnail is the image icon, and the picture isn't decoded
+
+## MODIFIED Requirements
+
+### Requirement: Sent pictures are decoded within limits
+Brindle SHALL decode a sent image off the UI thread, only as the type the server found, within fixed limits on its dimensions, its memory, and how often it goes over the image's pixels, one image at a time in the whole app, and SHALL show the first frame of an animated one. An image that can't be decoded within them SHALL show an image icon and its name, and SHALL still offer Show in Folder. A zone SHALL keep a bounded amount of thumbnails, and only the open image at full size.
+
+#### Scenario: Damaged bytes
+- **WHEN** a sent PNG's bytes are cut short
+- **THEN** its thumbnail is an image icon with its name, and the zone carries on
+
+#### Scenario: Many images
+- **WHEN** a conversation with 200 sent images is scrolled from end to end
+- **THEN** the zone's thumbnails stay within their bound, and those scrolled back to are fetched again
+
+#### Scenario: A file made to keep the decoder busy
+- **WHEN** an agent sends a JPEG of 1 MiB that goes over the same picture 100,000 times
+- **THEN** its thumbnail is an image icon with its name at once, and the next image's thumbnail shows
+
+#### Scenario: A photo with a film after it
+- **WHEN** an agent sends a JPEG that a phone wrote a film behind
+- **THEN** its thumbnail is the photo

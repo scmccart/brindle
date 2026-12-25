@@ -32,6 +32,10 @@ The server SHALL decode an image only in a program of its own that it starts for
 - **WHEN** an image's bytes make the decoding program try to open a file
 - **THEN** the program is ended by the system, and no file was opened
 
+#### Scenario: A decoder that lies
+- **WHEN** a decoding program that read some of its image says that this host can't make small pictures
+- **THEN** the client gets an error saying that image can't be drawn, the next small picture is made, and none of the program's words are in the server's log
+
 #### Scenario: Where it can't be shut in
 - **WHEN** the host's kernel doesn't let the program give up opening files
 - **THEN** it reads nothing of the image, and the client is told that the server can't make a small picture
@@ -46,6 +50,10 @@ The server SHALL make one small picture at a time, each within 10 seconds and th
 #### Scenario: One that takes too long
 - **WHEN** an image isn't decoded within 10 seconds
 - **THEN** its program is ended, and the client gets an error saying the image can't be drawn
+
+#### Scenario: One that the system ends
+- **WHEN** the system ends the program because the host's memory ran out
+- **THEN** the client is told that the server couldn't make this small picture, and not that the image can't be drawn
 
 #### Scenario: A decoder that takes memory without end
 - **WHEN** an image makes its decoder ask for more and more memory

@@ -62,9 +62,9 @@ pub const MEMORY: u64 = 256 * 1024 * 1024;
 const EXTRAS: u64 = 4 * 1024 * 1024;
 
 /// The most scans a JPEG has that is drawn. Each is a pass over the whole
-/// picture, and may be 11 bytes long. A progressive photo has about 10, one
-/// whose script was searched for or written by hand a few dozen at most, and
-/// one that isn't progressive has one for each colour. The decoder has this
+/// picture, and may be 11 bytes long. Encoders write about 10 for a
+/// progressive photo, somewhat more by a script of one's own, and one, or one
+/// for each colour, for any other. The decoder has this
 /// limit itself for progressive ones, and none for the others. The slowest
 /// file that was made within it, 47 MB of whole scans of 45 megapixels, takes
 /// 2.6 s.

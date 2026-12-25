@@ -14,7 +14,7 @@ Tests come first in each group, named as sentences (`testing R15`). No test slee
 ## 3. The program that decodes
 
 - [x] 3.1 Add the hidden role `brindle-remote thumbnail EDGE` in `remote-agent/src/server/picture.rs`, declared for Linux only, a row in `ports`' table and `SEAMS`: it shuts itself in as design decision 2 says, then reads, draws, and writes. Its statuses are a closed enum that the core reads. The crate joins the helper's Linux dependencies and its list in `ports R3`. Tests run the real binary: each type, damaged bytes, one over the limits, an input that isn't an image. Verify: `cargo test -p brindle-remote-agent --test mcp small_picture`.
-- [x] 3.2 Add the debug-only switch `BRINDLE_TEST_THUMBNAIL` (`crash`, `hang`, `memory`, `no-shut-in`, and what an image that took the program over might try: `open-a-file`, `open-a-socket`, `connect`, `fork`, `exec`, `ptrace`, `signal`), listed by `--list-fault-switches` and in `process R20`. Tests: "a program that opens a file is ended by the kernel", "one that can't shut itself in reads nothing". Verify: the same command.
+- [x] 3.2 Add the debug-only switch `BRINDLE_TEST_THUMBNAIL` (`crash`, `hang`, `memory`, `lie`, the name of a step of shutting itself in, which then fails, `unused-filter`, `seen`, which leaves it open to a test's eyes, and what an image that took the program over might try: `open-a-file`, `open-a-socket`, `connect`, `fork`, `exec`, `ptrace`, `signal`), listed by `--list-fault-switches` and in `process R20`. Tests: "a program that opens a file is ended by the kernel", "one that can't shut itself in reads nothing". Verify: the same command.
 - [x] 3.3 Build the static helper and record its size beside design.md's. Verify: `cargo build --release --locked -p brindle-remote-agent --target x86_64-unknown-linux-musl`, at most 1.2 MiB larger than `main`'s.
 
 ## 4. The core
@@ -34,6 +34,13 @@ Tests come first in each group, named as sentences (`testing R15`). No test slee
 
 - [x] 6.1 Add an image over 64 KiB to the e2e case for a remote's sent files (`tests/e2e/cases/remote.rs`): its thumbnail shows, the dump says it came small, and pressing it opens the whole image. Verify: the case passes in CI, or from a checkout outside hidden directories.
 - [x] 6.2 Run `cargo test --workspace --locked`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `openspec validate agents-small-thumbnails --strict`. Verify: all pass.
+
+## 7. After the review
+
+- [x] 7.1 Refuse a JPEG of more than 100 scans, and give its decoder nothing after the picture's end; give a PNG's decoder no extra data, and work out what it takes from its header first. Tests: "a JPEG of more scans than any encoder writes is refused", "what follows a JPEG's end is left out", "a PNG's extra data is never unpacked". Verify: `cargo test -p brindle-pictures`.
+- [x] 7.2 Hold the lockdown by tests: the filter for every call number and machine, each step failing, and what the kernel says of the waiting program. Allow `madvise` only for giving memory back, and fail on a machine whose calls aren't known. Verify: `cargo test -p brindle-remote-agent small_picture`, `cargo test -p brindle-remote-agent server::picture`, and each of the review's mutations fails one.
+- [x] 7.3 Read the whole image when something else killed the program, and believe that a host makes no small pictures only while the image was untouched. Verify: `cargo test -p brindle-remote-agent --test mcp small_picture`.
+- [x] 7.4 Let an opened image go before pictures that are still made, and don't keep one whose copy went meanwhile. Verify: `cargo test -p brindle server::client`, `cargo test -p brindle-remote-agent server::core::small`.
 
 ## Workflow follow-up
 
