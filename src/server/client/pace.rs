@@ -78,6 +78,16 @@ enum Trip {
     Untimed,
 }
 
+impl Trip {
+    /// How many of a piece's `bytes` the core works on first.
+    fn untimed(self, bytes: usize) -> usize {
+        match self {
+            Self::Untimed => bytes,
+            Self::Waits | Self::Measures => 0,
+        }
+    }
+}
+
 /// The shortest trip lately, which is the link's own delay, and when it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shortest {
@@ -100,6 +110,8 @@ enum Phase {
 pub struct Pacer {
     window: usize,
     on_way: usize,
+    /// Those of them that the core works on first.
+    untimed: usize,
     phase: Phase,
     shortest: Option<Shortest>,
     /// The bytes that came since the window last changed.
@@ -112,7 +124,7 @@ pub struct Pacer {
 
 impl Default for Pacer {
     fn default() -> Self {
-        Self { window: START, on_way: 0, phase: Phase::Open, shortest: None, round: 0, limited: false, used: None }
+        Self { window: START, on_way: 0, untimed: 0, phase: Phase::Open, shortest: None, round: 0, limited: false, used: None }
     }
 }
 
@@ -128,6 +140,19 @@ impl Pacer {
     /// How long the next piece is at `now`, of `left` bytes that are still
     /// to go; `None` when it has to wait for one that is on its way.
     pub fn room(&mut self, left: u64, now: Instant) -> Option<usize> {
+        self.room_beside(self.on_way, left, now)
+    }
+
+    /// The same for one that goes before what the core still works on
+    /// ([`Pacer::sent_untimed`]), however long that takes: only the others
+    /// are in its way. Those had room, so at most a second window is on its
+    /// way.
+    pub fn room_before_untimed(&mut self, left: u64, now: Instant) -> Option<usize> {
+        self.room_beside(self.on_way.saturating_sub(self.untimed), left, now)
+    }
+
+    /// The same beside `on_way` bytes.
+    fn room_beside(&mut self, on_way: usize, left: u64, now: Instant) -> Option<usize> {
         // After a while the link may be another one, and a window that was
         // right for it would put seconds in front of a key.
         if self.on_way == 0 && self.used.is_some_and(|used| now.saturating_duration_since(used) > KEEP) {
@@ -139,7 +164,7 @@ impl Pacer {
         if piece == 0 {
             return None;
         }
-        if self.on_way > 0 && self.on_way + piece > window {
+        if on_way > 0 && on_way + piece > window {
             self.limited = true;
             return None;
         }
@@ -165,6 +190,7 @@ impl Pacer {
 
     fn ticket(&mut self, bytes: usize, now: Instant, trip: Trip) -> Ticket {
         self.on_way += bytes;
+        self.untimed += trip.untimed(bytes);
         self.used = Some(now);
         Ticket { bytes, sent: now, trip }
     }
@@ -172,7 +198,7 @@ impl Pacer {
     /// The answer to `ticket`'s piece came at `now`.
     pub fn arrived(&mut self, ticket: Ticket, now: Instant) {
         let Ticket { bytes, sent, trip: says } = ticket;
-        self.on_way = self.on_way.saturating_sub(bytes);
+        self.off_way(&ticket);
         self.used = Some(now);
         let measures = match says {
             Trip::Waits => false,
@@ -225,7 +251,12 @@ impl Pacer {
     /// `ticket`'s piece will never be answered: its bytes are no longer on
     /// their way, and say nothing of the link.
     pub fn given_up(&mut self, ticket: Ticket) {
-        self.on_way = self.on_way.saturating_sub(ticket.bytes);
+        self.off_way(&ticket);
+    }
+
+    fn off_way(&mut self, Ticket { bytes, trip, .. }: &Ticket) {
+        self.on_way = self.on_way.saturating_sub(*bytes);
+        self.untimed = self.untimed.saturating_sub(trip.untimed(*bytes));
     }
 
     /// The bytes on their way.

@@ -23,7 +23,9 @@
 //! made by the core once it is asked for, which can take seconds, and other
 //! reads are answered meanwhile. So its first piece goes alone, and how long
 //! it takes isn't taken for a wait in the link's queues. The rest follows as
-//! any read's.
+//! any read's. An image that is opened, or a download, goes past those that
+//! are still made, also of pictures that nobody wants any more: the core
+//! isn't told of those.
 //!
 //! A whole pure module (`fcis` R2, `PURE_MODULES`): the connection queues
 //! what it gives and tells the zones.
@@ -203,7 +205,10 @@ impl Reads {
                 let wants = self.reads.iter().enumerate().filter(|(_, read)| read.wants_more());
                 // The first of them that has the first purpose.
                 let (index, read) = wants.min_by_key(|(_, read)| read.request.purpose)?;
-                let bytes = pacer.room(read.left(), now)?;
+                let bytes = match read.request.purpose {
+                    ReadPurpose::Shown | ReadPurpose::Download => pacer.room_before_untimed(read.left(), now),
+                    ReadPurpose::Thumbnail => pacer.room(read.left(), now),
+                }?;
                 let ticket = if read.is_made() { pacer.sent_untimed(bytes, now) } else { pacer.sent(bytes, now) };
                 (index, Some(bytes as u64), Some(ticket))
             }
@@ -428,17 +433,17 @@ mod tests {
         assert_eq!(first, [(101, 1, 0, Some(4096))]);
         asking.reads.start(read(2, 6, ReadPurpose::Download));
         let others = asking.goes();
-        assert_eq!(others.iter().map(|piece| piece.1).collect::<Vec<_>>(), [2, 2, 2]);
+        assert_eq!(others.iter().map(|piece| piece.1).collect::<Vec<_>>(), [2; 4], "a window of its own");
         asking.now += LINK;
         for piece in others {
-            assert_eq!(asking.answer(piece, 12_288), Answer::For { req: 2, last: piece.2 == 8192 });
+            assert_eq!(asking.answer(piece, 16_384), Answer::For { req: 2, last: piece.2 == 12_288 });
         }
         asking.now += Duration::from_secs(1);
         assert_eq!(asking.goes(), [], "it isn't made yet");
         assert_eq!(asking.answer(first[0], 10_000), Answer::For { req: 1, last: false });
         // The download opened the window, and the second didn't close it.
         let rest = asking.goes();
-        assert_eq!(rest, [(105, 1, 4096, Some(5904))]);
+        assert_eq!(rest, [(106, 1, 4096, Some(5904))]);
         assert_eq!(asking.answer(rest[0], 10_000), Answer::For { req: 1, last: true });
 
         // One that comes whole, and one that was dropped and goes on.
@@ -449,6 +454,37 @@ mod tests {
         let piece = asking.goes();
         assert_eq!(piece.iter().map(|piece| piece.2).collect::<Vec<_>>(), [5000]);
         assert_eq!(asking.reads.refused(piece[0].0, asking.now), Answer::For { req: 4, last: true });
+        assert_eq!(asking.reads.on_way(), 0);
+    }
+
+    /// A person who scrolled past pictures and opens an image doesn't wait
+    /// until the core made those: their places are theirs alone, and what
+    /// else is on its way keeps its own.
+    #[test]
+    fn an_image_that_is_opened_doesnt_wait_for_pictures_that_are_still_made() {
+        let mut asking = Asking::paced();
+        for (req, session) in (1..=4).zip(1..) {
+            asking.reads.start(small(req, session));
+        }
+        assert_eq!(asking.goes().len(), 4, "a fresh link is full");
+        for req in 1..=4 {
+            asking.reads.drop(req);
+        }
+        asking.reads.start(small(5, 5));
+        assert_eq!(asking.goes(), [], "another thumbnail waits");
+        asking.reads.start(read(6, 5, ReadPurpose::Shown));
+        let shown = asking.goes();
+        assert_eq!(shown.iter().map(|piece| piece.1).collect::<Vec<_>>(), [6; 4], "as many as with nothing before it");
+        asking.reads.start(read(7, 5, ReadPurpose::Download));
+        assert_eq!(asking.goes(), [], "which are counted for the next");
+        // Each place comes back with its answer, whoever has it.
+        for wire in 101..=104 {
+            assert_eq!(asking.reads.refused(wire, asking.now), Answer::Unwanted);
+        }
+        asking.now += LINK;
+        for piece in shown {
+            assert!(matches!(asking.answer(piece, 16_384), Answer::For { req: 6, .. }));
+        }
         assert_eq!(asking.reads.on_way(), 0);
     }
 
