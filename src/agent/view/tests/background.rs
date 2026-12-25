@@ -841,6 +841,175 @@ fn the_focus_line_names_the_requests_and_the_lines_buttons() {
     }
 }
 
+/// A subagent's state once it has ended.
+fn over() -> ChildState {
+    ChildState::Ended { end: ChildEnd::Completed }
+}
+
+impl Fixture {
+    /// The open conversation or tasks menu's rows as words, its highlight,
+    /// and whether it is open at all.
+    fn menu_now(&mut self, tasks: bool) -> Option<(Vec<String>, Option<usize>)> {
+        self.view.read_with(self.cx, |view, cx| {
+            let dropdown = if tasks { view.tasks_menu() } else { view.conversation_menu() };
+            let menu = dropdown.read(cx).menu()?.read(cx);
+            Some((menu_words(menu.entries()), menu.highlighted()))
+        })
+    }
+
+    /// The closed menu's own entries, which the next opening shows.
+    fn menu_when_closed(&mut self, tasks: bool) -> Vec<String> {
+        self.view.read_with(self.cx, |view, cx| {
+            let dropdown = if tasks { view.tasks_menu() } else { view.conversation_menu() };
+            menu_words(dropdown.read(cx).entries())
+        })
+    }
+}
+
+/// `agents-menus-hide-finished`: the conversation menu opens with the
+/// ended subagents hidden behind `Show N finished`; choosing it with the
+/// pointer lists them in place, the menu stays open, the row reads `Hide
+/// finished` and stays highlighted, and choosing it again folds the list.
+#[test]
+fn the_conversation_menu_hides_finished_subagents_until_the_row_shows_them() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running), child(2, None, over()), child(3, None, over())]);
+    f.calls();
+    f.press("breadcrumb-conversation");
+    let (words, highlighted) = f.menu_now(false).expect("the menu is open");
+    assert_eq!(words, ["Main conversation", "[Subagents]", "explorer 1", "-", "Show 2 finished"]);
+    assert_eq!(highlighted, None);
+    f.press("breadcrumb-conversation-item:4");
+    let (words, highlighted) = f.menu_now(false).expect("choosing the row keeps the menu open");
+    assert_eq!(words, ["Main conversation", "[Subagents]", "explorer 1", "explorer 2", "explorer 3", "-", "Hide finished"]);
+    assert_eq!(highlighted, Some(6), "the row stays highlighted, so enter folds it again");
+    assert_eq!(f.calls(), [], "nothing was shown");
+    assert_eq!(f.model_shown(), Shown::Main);
+    // Its hit targets follow the new rows.
+    f.press("breadcrumb-conversation-item:6");
+    let (words, _) = f.menu_now(false).expect("still open");
+    assert_eq!(words, ["Main conversation", "[Subagents]", "explorer 1", "-", "Show 2 finished"]);
+    // An expanded subagent is chosen as any is, and closes the menu.
+    f.press("breadcrumb-conversation-item:4");
+    f.press("breadcrumb-conversation-item:3");
+    assert!(f.menu_now(false).is_none(), "a subagent's row closes the menu");
+    assert_eq!(f.model_shown(), Shown::Child(ThreadId(2)));
+}
+
+/// The same from the keyboard: down to the row and enter lists them with
+/// the menu open and the row highlighted; enter again folds; escape closes
+/// with focus back on the button, and the next opening is folded.
+#[test]
+fn the_finished_row_works_from_the_keyboard_and_every_opening_is_folded() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running), child(2, None, over())]);
+    let button = f.view.read_with(f.cx, |view, _| view.conversation_button().clone());
+    f.focus(&button);
+    f.cx.simulate_keystrokes("enter");
+    f.cx.run_until_parked();
+    assert_eq!(f.menu_now(false).map(|menu| menu.0.len()), Some(5));
+    // Main, explorer 1, then the row; typing its first letter is as good.
+    f.cx.simulate_keystrokes("down down down");
+    f.cx.run_until_parked();
+    assert_eq!(f.menu_now(false).and_then(|menu| menu.1), Some(4));
+    f.cx.simulate_keystrokes("enter");
+    f.cx.run_until_parked();
+    let (words, highlighted) = f.menu_now(false).expect("enter keeps the menu open");
+    assert_eq!(words, ["Main conversation", "[Subagents]", "explorer 1", "explorer 2", "-", "Hide finished"]);
+    assert_eq!(highlighted, Some(5), "the row is still highlighted");
+    f.cx.simulate_keystrokes("enter");
+    f.cx.run_until_parked();
+    let (words, highlighted) = f.menu_now(false).expect("and so does the second");
+    assert_eq!(words.last().map(String::as_str), Some("Show 1 finished"));
+    assert_eq!(highlighted, Some(4));
+    // Expanded again, then closed: the next opening is folded.
+    f.cx.simulate_keystrokes("enter escape");
+    f.cx.run_until_parked();
+    assert!(f.menu_now(false).is_none(), "escape closes it");
+    assert_eq!(f.focused(), Some(button.clone()), "focus back on the button");
+    f.cx.simulate_keystrokes("enter");
+    f.cx.run_until_parked();
+    let (words, highlighted) = f.menu_now(false).expect("opens again");
+    assert_eq!(words.last().map(String::as_str), Some("Show 1 finished"), "every opening starts folded");
+    assert_eq!(highlighted, None);
+}
+
+/// A row that ends while the menu is open stays where it is: the open menu
+/// keeps its own rows, so nothing moves under the pointer. The next opening
+/// has it hidden.
+#[test]
+fn a_subagent_that_ends_while_the_menu_is_open_stays_until_it_closes() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), child(1, None, ChildState::Running), child(2, None, ChildState::Running)]);
+    f.press("breadcrumb-conversation");
+    let before = f.menu_now(false).expect("open").0;
+    assert_eq!(before, ["Main conversation", "[Subagents]", "explorer 1", "explorer 2"]);
+    f.feed(&[child(1, None, over())]);
+    assert_eq!(f.menu_now(false).expect("still open").0, before, "the ended row didn't vanish");
+    f.cx.simulate_keystrokes("escape");
+    f.cx.run_until_parked();
+    assert_eq!(f.menu_when_closed(false), ["Main conversation", "[Subagents]", "explorer 2", "-", "Show 1 finished"]);
+}
+
+/// The tasks menu hides ended tasks the same way, a heading with them; with
+/// nothing running it holds only the row.
+#[test]
+fn the_tasks_menu_hides_finished_tasks_behind_the_same_row() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        Event::Task { task: task("a", None, TaskState::Running) },
+        Event::Task { task: task("b", None, TaskState::Completed) },
+    ]);
+    f.press("breadcrumb-tasks");
+    let (words, _) = f.menu_now(true).expect("open");
+    assert_eq!(words, ["[Main conversation]", "task a", "-", "Show 1 finished"]);
+    f.press("breadcrumb-tasks-item:3");
+    let (words, highlighted) = f.menu_now(true).expect("choosing the row keeps it open");
+    assert_eq!(words, ["[Main conversation]", "task a", "task b", "-", "Hide finished"]);
+    assert_eq!(highlighted, Some(4));
+    f.cx.simulate_keystrokes("enter");
+    f.cx.run_until_parked();
+    assert_eq!(f.menu_now(true).expect("open").0, ["[Main conversation]", "task a", "-", "Show 1 finished"]);
+    f.cx.simulate_keystrokes("escape");
+    f.cx.run_until_parked();
+    // Nothing runs any more: the row alone, and `Tasks` on the button.
+    f.feed(&[Event::Task { task: task("a", None, TaskState::Failed) }]);
+    assert_eq!(f.menu_when_closed(true), ["Show 2 finished"]);
+    let button = f.view.read_with(f.cx, |view, _| view.tasks_button().clone());
+    f.focus(&button);
+    f.cx.simulate_keystrokes("enter down enter");
+    f.cx.run_until_parked();
+    let (words, highlighted) = f.menu_now(true).expect("open");
+    assert_eq!(words, ["[Main conversation]", "task a", "task b", "-", "Hide finished"]);
+    assert_eq!(highlighted, Some(4));
+}
+
+/// Expanded to more rows than the window holds, the menu scrolls and the
+/// row, last of them, stays highlighted and in view.
+#[test]
+fn an_expanded_menu_taller_than_the_window_keeps_its_row_in_view() {
+    let mut f = Fixture::new();
+    let mut events = vec![ready(), added(1, user("go")), child(1, None, ChildState::Running)];
+    events.extend((2..=64).map(|thread| child(thread, None, over())));
+    f.feed(&events);
+    f.press("breadcrumb-conversation");
+    let last = f.menu_now(false).expect("open").0.len() - 1;
+    f.press(&format!("breadcrumb-conversation-item:{last}"));
+    f.settle();
+    f.cx.run_until_parked();
+    let (rows, highlighted, row, panel) = f.view.read_with(f.cx, |view, cx| {
+        let menu = view.conversation_menu().read(cx).menu().expect("open").read(cx);
+        let last = menu.entries().len() - 1;
+        (menu.entries().len(), menu.highlighted(), menu.entry_bounds(last), menu.bounds())
+    });
+    assert_eq!(rows, 4 + 64 - 1 + 1 - 1 + 1, "Main, the heading, 64 subagents, a separator and the row");
+    assert_eq!(highlighted, Some(rows - 1));
+    let (row, panel) = (row.expect("the row was drawn"), panel.expect("the menu was drawn"));
+    assert!(panel.contains(&row.center()), "the row {row:?} is outside the menu {panel:?}");
+}
+
 /// The conversation button opens its menu with enter, a choice with enter
 /// shows the subagent, escape closes it with focus back on the button, and
 /// typing a name's first letters highlights it.
@@ -978,8 +1147,14 @@ fn a_tasks_call_sheet_names_the_conversation_that_owns_it() {
     let theirs = BackgroundTask { thread: Some(ThreadId(1)), ..task("t1", Some(3), TaskState::Running) };
     f.feed(&[Event::Task { task: theirs }, Event::Task { task: task("t2", Some(2), TaskState::Completed) }]);
     f.cx.run_until_parked();
-    for (item, words) in [(4, "Shell, running, started by explorer 1"), (1, "Shell, completed, started by Main conversation")] {
+    // The ended task is behind `Show 1 finished`, the last row of the menu.
+    for (finished, item, words) in
+        [(false, 1, "Shell, running, started by explorer 1"), (true, 1, "Shell, completed, started by Main conversation")]
+    {
         f.press("breadcrumb-tasks");
+        if finished {
+            f.press("breadcrumb-tasks-item:3");
+        }
         f.press(&format!("breadcrumb-tasks-item:{item}"));
         f.cx.run_until_parked();
         assert_eq!(described(&mut f).as_deref(), Some(words));

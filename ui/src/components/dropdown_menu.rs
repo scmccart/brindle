@@ -273,6 +273,7 @@ impl Render for DropdownMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::ItemKey;
     use crate::components::menu::MenuItem;
     use crate::primitives::hit_targets::{HitRecord, enable_hit_targets, hit_targets};
 
@@ -335,6 +336,74 @@ mod tests {
         let (records, dropdown, cx) = open_named(false, &mut app);
         assert!(cx.update(|_, cx| dropdown.read(cx).is_open()));
         assert!(records.is_empty(), "{records:?}");
+    }
+
+    /// G47: choosing a keep-open item, by key or by click, tells the owner
+    /// and leaves the menu open with focus in it; once the owner replaces
+    /// the entries the item, now another one, stays highlighted by its key.
+    /// A plain item still closes the menu.
+    #[test]
+    fn a_keep_open_item_tells_the_owner_and_leaves_the_menu_open() {
+        let mut app = crate::test_support::app();
+        let heard: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+        let dropdown = app.new(|_| {
+            let entries: Vec<MenuEntry> = vec![
+                MenuItem::new("bash").into(),
+                MenuEntry::Separator,
+                MenuItem::new("Show 2 finished").key("show").keeps_open(true).into(),
+            ];
+            DropdownMenu::new(|_: &DropdownTrigger, _: &mut Window, _: &mut App| div().w(gpui::px(40.)).h(gpui::px(20.)).child("⌄"), entries)
+        });
+        let held = dropdown.clone();
+        let (_, cx) = app.add_window_view(move |_, _| Host { dropdown: held });
+        let log = heard.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&dropdown, move |_, event: &MenuEvent, _| {
+                let MenuEvent::Selected(key) = event;
+                log.borrow_mut().push(key.as_str().to_string());
+            })
+        });
+        cx.run_until_parked();
+        let open = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| dropdown.update(cx, |dropdown, cx| dropdown.open(window, cx)));
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| dropdown.read(cx).is_open());
+        open(cx);
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        assert_eq!(*heard.borrow(), ["show"], "the owner is told");
+        assert!(is_open(cx), "the menu stays open");
+        // The owner swaps the entries and names the item to highlight.
+        let menu = cx.update(|_, cx| dropdown.read(cx).menu().cloned()).expect("an open menu");
+        let replaced: Vec<MenuEntry> = vec![
+            MenuItem::new("bash").into(),
+            MenuItem::new("fish").into(),
+            MenuItem::new("zsh").into(),
+            MenuEntry::Separator,
+            MenuItem::new("Hide finished").key("hide").keeps_open(true).into(),
+        ];
+        cx.update(|_, cx| menu.update(cx, |menu, cx| menu.replace_entries(replaced, Some(&ItemKey::new("hide")), cx)));
+        cx.run_until_parked();
+        let highlighted = cx.update(|_, cx| menu.read(cx).highlighted());
+        assert_eq!(highlighted, Some(4), "the item is highlighted by its key, not its old index");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(*heard.borrow(), ["show", "hide"], "enter again chooses it again");
+        assert!(is_open(cx));
+        // The pointer: a click on a keep-open item tells the owner and leaves it open.
+        let row = cx.update(|_, cx| menu.read(cx).entry_bounds(4)).expect("the row was painted");
+        cx.simulate_click(row.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*heard.borrow(), ["show", "hide", "hide"]);
+        assert!(is_open(cx), "a click keeps it open too");
+        assert!(cx.update(|window, cx| gpui::Focusable::focus_handle(menu.read(cx), cx).is_focused(window)), "focus stays in the menu");
+        // A plain item closes it.
+        let first = cx.update(|_, cx| menu.read(cx).entry_bounds(0)).expect("the first row was painted");
+        cx.simulate_click(first.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*heard.borrow(), ["show", "hide", "hide", "bash"]);
+        assert!(!is_open(cx), "a plain item closes the menu");
     }
 
     /// What a key on a focused, closed trigger does, the way gpui gets

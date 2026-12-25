@@ -23,6 +23,7 @@ use crate::agent::transcript::{
 
 use super::asks::{AskRow, ask_rows, asker};
 use super::attention::WorkingRow;
+use super::background::Finished;
 use super::list::change::{Copied, Due};
 use super::list::{ChatList, Context};
 use super::paging::{Earlier, Fetch, Pages};
@@ -418,15 +419,16 @@ impl ChatModel {
         super::background::waiting_threads(self.threads.children(), self.threads.asks())
     }
 
-    /// The conversation menu's entries.
-    pub fn conversation_menu(&self) -> Vec<brindle_ui::MenuEntry> {
+    /// The conversation menu's entries, with the finished rows hidden as a
+    /// menu opens or shown as its last row sets (`agents-menus-hide-finished`).
+    pub fn conversation_menu(&self, finished: Finished) -> Vec<brindle_ui::MenuEntry> {
         let waiting = self.waiting_threads();
-        super::background::conversation_menu(self.threads.children(), self.threads.shown(), self.main_waits(), &waiting)
+        super::background::conversation_menu(self.threads.children(), self.threads.shown(), self.main_waits(), &waiting, finished)
     }
 
     /// The tasks menu's entries.
-    pub fn tasks_menu(&self) -> Vec<brindle_ui::MenuEntry> {
-        super::background::tasks_menu(self.threads.children(), self.threads.tasks())
+    pub fn tasks_menu(&self, finished: Finished) -> Vec<brindle_ui::MenuEntry> {
+        super::background::tasks_menu(self.threads.children(), self.threads.tasks(), finished)
     }
 
     /// The subagents' pending requests the main conversation shows, oldest
@@ -1261,13 +1263,22 @@ mod tests {
             "--- menu conversation\n",
             "--- menu-item conversation 0 \"Main conversation\" checked\n",
             "--- menu-item conversation 2 \"Explore\" mark=\"Waiting for approval\"\n",
-            "--- menu-item conversation 3 \"code-reviewer\" indent=1 mark=\"merged\"\n",
+            // The ended `code-reviewer` is behind the last row, which the
+            // second list (`-all`) turns into `Hide finished`
+            // (`agents-menus-hide-finished`).
+            "--- menu-item conversation 4 \"Show 1 finished\" keeps-open\n",
+            "--- menu conversation-all\n",
+            "--- menu-item conversation-all 0 \"Main conversation\" checked\n",
+            "--- menu-item conversation-all 3 \"code-reviewer\" indent=1 mark=\"merged\"\n",
+            "--- menu-item conversation-all 5 \"Hide finished\" keeps-open\n",
             "--- menu tasks\n",
             "--- menu-item tasks 1 \"ping\" description=\"paused · shell\"\n",
         ];
         for line in wanted {
             assert!(dump.contains(line), "{line:?} in {dump}");
         }
+        assert!(!dump.contains("--- menu tasks-all"), "nothing ended in the tasks menu: {dump}");
+        assert!(!dump.contains("menu-item conversation 3"), "the folded menu hides the ended one: {dump}");
         let agent = dump.find("--- agent").unwrap();
         assert!(agent < dump.find("--- shown").unwrap(), "after the agent's line");
     }
