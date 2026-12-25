@@ -2526,12 +2526,7 @@ impl Step<'_> {
             return;
         };
         let session = session.clone();
-        self.out.stdin.extend(self.s.rpc.dialect().encode(Request::Cancel { session: &session }));
-        for cancelled in self.s.rpc.cancel_waiting() {
-            self.out.stdin.extend(cancelled.answer);
-            let _moment = self.record_cancelled(cancelled.entry, cancelled.ask, brindle_transcript::QuestionOutcome::Cancelled);
-        }
-        self.cancel_children_waiting(true);
+        self.write_cancel(&session);
     }
 
     fn tick(&mut self) {
@@ -2981,7 +2976,7 @@ impl Step<'_> {
             Command::Resend => self.resend(),
             Command::SendNow => self.send_now(),
             Command::Cancel => {
-                self.cancel();
+                self.stop();
                 return;
             }
             Command::Answer { entry, option } => self.answer(entry, option),
