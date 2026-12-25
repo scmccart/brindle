@@ -12,6 +12,7 @@ use brindle_remote_protocol::client::{GitRepo, GitState, Head};
 use brindle_term_core::directory::{normal_dir, same_dir};
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
+use super::background::line_segments;
 use super::limits::EpochSeconds;
 use super::{NotSent, ReplyError};
 use crate::directory_palette::{below_tilde, expand};
@@ -428,9 +429,11 @@ pub enum DirFit {
 }
 
 /// The widths of the dock line's parts, in pixels, measured in prepaint
-/// (`agents-breadcrumb-menus`, decision 3). A part's gap or separator to
-/// the one before it is counted in `join`; the git row's in `git_gap`; each
-/// git badge's width has its own gap in it.
+/// (`agents-breadcrumb-menus`, decision 3; `agents-git-in-breadcrumb`,
+/// decision 3). A segment's separator to the one before it is counted in
+/// `join`; the git badges' gap to the directory before them, inside the
+/// first segment, in `git_gap`; each git badge's width has its own gap in
+/// it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineWidths {
     /// The directory's full and short widths, `None` without a directory.
@@ -442,9 +445,9 @@ pub struct LineWidths {
     /// The tasks button at its full words and its short ones, `None`
     /// without one.
     pub tasks: Option<(f32, f32)>,
-    /// The space between two items of the breadcrumb.
+    /// The space between two segments of the breadcrumb.
     pub join: f32,
-    /// The space between the breadcrumb and the git row.
+    /// The space between the directory and the git badges after it.
     pub git_gap: f32,
     /// The git badges' widths, in order, and the branch's with its label cut
     /// to its least.
@@ -471,9 +474,12 @@ pub struct LineFit {
 /// Which parts of the dock line a row `room` wide keeps (decision 3), the
 /// steps in order, each taken only while the line is too wide: the git
 /// row's changed-files mark, lines, ahead and behind, worktree and
-/// repository name, then the directory is shortened, `2 tasks` becomes `2`, the branch ends in an ellipsis, the
-/// conversation's label ends in an ellipsis, and the directory goes. The
-/// conversation button and the tasks button never go.
+/// repository name, then the directory is shortened, `2 tasks` becomes `2`,
+/// the branch ends in an ellipsis, the conversation's label ends in an
+/// ellipsis, and the directory goes. The conversation button and the tasks
+/// button never go. The line's segments are [`line_segments`]': the first
+/// holds the directory and the badges kept, a join comes between two
+/// segments, and the gap only between a directory and the badges after it.
 pub fn fit_line(view: Option<&GitView>, widths: &LineWidths, room: f32) -> LineFit {
     let git_widths: &[f32] = if view.is_some() { &widths.git } else { &[] };
     let branch = view.and_then(|view| view.badges.iter().position(|badge| matches!(badge.kind, BadgeKind::Branch | BadgeKind::Muted)));
@@ -485,30 +491,31 @@ pub fn fit_line(view: Option<&GitView>, widths: &LineWidths, room: f32) -> LineF
         conversation_max: None,
         git_room: 0.,
     };
+    // The directory's width as the fit shows it, `None` while it is gone.
+    let dir_width = |fit: &LineFit| match (widths.dir, fit.dir) {
+        (Some((full, _)), DirFit::Full) => Some(full),
+        (Some((_, short)), DirFit::Short) => Some(short),
+        (Some(_), DirFit::Gone) | (None, _) => None,
+    };
     let total = |fit: &LineFit| -> f32 {
-        let mut items = 0;
-        let mut sum = 0.;
-        if let Some((full, short)) = widths.dir {
-            match fit.dir {
-                DirFit::Full => (items, sum) = (items + 1, sum + full),
-                DirFit::Short => (items, sum) = (items + 1, sum + short),
-                DirFit::Gone => {}
-            }
-        }
-        sum += fit.conversation_max.unwrap_or(widths.conversation);
-        items += 1;
-        if let Some((full, short)) = widths.tasks {
-            sum += if fit.tasks_short { short } else { full };
-            items += 1;
-        }
-        sum += widths.join * (items - 1) as f32;
+        let dir = dir_width(fit);
+        let git_kept = fit.git.iter().any(|kept| *kept);
         let git: f32 = git_widths
             .iter()
             .enumerate()
             .filter(|(ix, _)| fit.git[*ix])
             .map(|(ix, width)| if fit.branch_cut && Some(ix) == branch { widths.branch_least } else { *width })
             .sum();
-        if fit.git.iter().any(|kept| *kept) { sum + widths.git_gap + git } else { sum }
+        let mut sum = dir.unwrap_or(0.) + if git_kept { git } else { 0. };
+        if dir.is_some() && git_kept {
+            sum += widths.git_gap;
+        }
+        sum += fit.conversation_max.unwrap_or(widths.conversation);
+        if let Some((full, short)) = widths.tasks {
+            sum += if fit.tasks_short { short } else { full };
+        }
+        let segments = line_segments(dir.is_some(), git_kept, widths.tasks.is_some()).len();
+        sum + widths.join * (segments - 1) as f32
     };
     let done = |fit: &mut LineFit| {
         let others = {
@@ -516,7 +523,9 @@ pub fn fit_line(view: Option<&GitView>, widths: &LineWidths, room: f32) -> LineF
             without.git = vec![false; without.git.len()];
             total(&without)
         };
-        fit.git_room = (room - others - widths.git_gap).max(0.);
+        // Adding the badges costs the gap after a directory, else a segment.
+        let adds = if dir_width(fit).is_some() { widths.git_gap } else { widths.join };
+        fit.git_room = (room - others - adds).max(0.);
         total(fit) <= room
     };
     if done(&mut fit) {
@@ -967,7 +976,8 @@ mod tests {
     }
 
     /// A row of six badges and the line's other parts, each 10 wide, a join
-    /// of 2 between breadcrumb items and a gap of 4 before the git row.
+    /// of 2 between segments and a gap of 4 between the directory and the
+    /// badges.
     fn line_view() -> GitView {
         let mut found = repo("/home/u/src/brindle", "ui");
         found.worktree = Some(Worktree { name: "fx".into(), path: "/home/u/src/brindle".into(), main: "/srv".into() });
@@ -1020,6 +1030,38 @@ mod tests {
         assert!(label.branch_cut && label.conversation_max.is_some_and(|max| (20. ..60.).contains(&max)), "{label:?}");
         let last = fit(30.);
         assert_eq!((last.dir, last.conversation_max), (DirFit::Gone, Some(20.)), "the directory last, the label at its least");
+    }
+
+    /// `agents-git-in-breadcrumb`, decision 3: the badges are the line's
+    /// first segment once the directory is gone, so a join comes after them,
+    /// where it was a gap before; the room the row may take follows.
+    #[test]
+    fn the_badges_are_the_first_segment_when_the_directory_is_gone() {
+        let view = line_view();
+        let widths = LineWidths { tasks: None, ..line_widths() };
+        // The branch cut to 5, the label's 43, and a join of 2 between.
+        let fit = fit_line(Some(&view), &widths, 50.);
+        assert_eq!((fit.dir, fit.branch_cut, fit.git.clone()), (DirFit::Gone, true, vec![false, true, false, false, false, false]));
+        assert_eq!(fit.conversation_max, Some(43.));
+        assert_eq!(fit.git_room, 5., "the room less the label and a join");
+        // With the directory shown, a gap of 4 is between it and the badges.
+        let shown = fit_line(Some(&view), &widths, 200.);
+        assert_eq!((shown.dir, shown.git_room), (DirFit::Full, 200. - 40. - 2. - 60. - 4.));
+    }
+
+    /// With no badges and no directory the line is the conversation alone,
+    /// with no join before it; each of the others adds one segment.
+    #[test]
+    fn a_line_without_badges_or_directory_has_no_join_before_the_conversation() {
+        let widths = LineWidths { dir: None, tasks: None, git: Vec::new(), ..line_widths() };
+        assert_eq!(fit_line(None, &widths, 60.).conversation_max, None, "the conversation alone fits its own width");
+        assert_eq!(fit_line(None, &widths, 59.).conversation_max, Some(59.));
+        let with_tasks = LineWidths { tasks: Some((30., 10.)), ..widths.clone() };
+        assert_eq!(fit_line(None, &with_tasks, 92.).tasks_short, false, "60 + a join of 2 + 30");
+        assert_eq!(fit_line(None, &with_tasks, 91.).tasks_short, true);
+        let with_dir = LineWidths { dir: Some((40., 20.)), ..widths };
+        assert_eq!(fit_line(None, &with_dir, 102.).dir, DirFit::Full, "40 + a join of 2 + 60");
+        assert_eq!(fit_line(None, &with_dir, 101.).dir, DirFit::Short);
     }
 
     /// No width takes the conversation button or the tasks button away: the
