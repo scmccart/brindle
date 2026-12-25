@@ -96,7 +96,7 @@ pub use attention::{PROMPT_PLACEHOLDER, QUESTION_PLACEHOLDER, QUEUED_UNTIL_ANSWE
 pub use sheet::{Direction, ZoneSheet, opened_line};
 pub use children::{LinePress, ShowStep, Shown, Step, ToolLine, Which, trim_marker_words};
 pub use background::{
-    BackgroundChoice, DockLine, Finished, STOP_TASK_PALETTE_TITLE, finished_key, WAITING_BADGE, conversation_tip, ellipsize, short_dir,
+    BackgroundChoice, DockLine, Finished, LinePart, STOP_TASK_PALETTE_TITLE, finished_key, WAITING_BADGE, conversation_tip, ellipsize, line_segments, line_stops, short_dir,
     stop_task_rows,
 };
 pub use asks::AskRow;

@@ -2208,10 +2208,25 @@ the profile's `env` sets it; left out, Codex keeps its own default.
 A saved change hides the button in the open zones at once; the agent stops
 predicting from the next session Brindle starts or continues.
 
-A zone in a git repository shows a row below the breadcrumb: the repository's
-name (below its top level), the branch, how far it is ahead of or behind its
-upstream, and how many files changed. Hover or focus it for a card with the
-details. The terminal server on the agent's host reads the state when the
+A zone in a git repository shows its git state in the first part of the line
+above the prompt input, right after the directory: the repository's name
+(below its top level), the branch, a linked worktree, how far it is ahead of
+or behind its upstream, the lines added and removed, and how many files
+changed. The line reads
+
+```
+~/src/brindle (main) (wt paste) (↑2) (+19 −4) (●3)  ›  Main conversation ⌄  ›  1 task ⌄
+```
+
+and in a narrow zone gives up the details first, then the directory's
+words, and then the directory itself, so the git state stays first:
+
+```
+…/brindle (main)  ›  Main conversation ⌄  ›  1 ⌄
+```
+
+Hover or focus the git state for a card with the details; tab reaches it
+first on the line, before the conversation and tasks menus. The terminal server on the agent's host reads the state when the
 zone opens or gains focus, and after the agent's tool calls, at most once
 every 5 seconds a directory. `no git`, `git error` and `git slow` say why
 there is nothing to show.

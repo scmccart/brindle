@@ -36,6 +36,17 @@ use crate::theme::ActiveTheme;
 
 type OnHover = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 
+/// Which edge of its trigger the card's lines up with (Radix's
+/// `HoverCardContent` `align`, without `center`, which nothing here uses).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HoverAlign {
+    /// The card begins where the trigger begins.
+    Start,
+    /// The card ends where the trigger ends.
+    #[default]
+    End,
+}
+
 /// A hover card: a trigger, and while `open` its card above it.
 #[derive(IntoElement)]
 pub struct HoverCard {
@@ -43,12 +54,20 @@ pub struct HoverCard {
     trigger: AnyElement,
     content: Option<AnyElement>,
     on_hover: Option<OnHover>,
+    align: HoverAlign,
 }
 
 impl HoverCard {
     /// A hover card of `trigger`, closed until [`HoverCard::open`].
     pub fn new(id: impl Into<ElementId>, trigger: impl IntoElement) -> Self {
-        Self { id: id.into(), trigger: trigger.into_any_element(), content: None, on_hover: None }
+        Self { id: id.into(), trigger: trigger.into_any_element(), content: None, on_hover: None, align: HoverAlign::End }
+    }
+
+    /// Which edge of the trigger the card lines up with (`align`); `End` by
+    /// default.
+    pub fn align(mut self, align: HoverAlign) -> Self {
+        self.align = align;
+        self
     }
 
     /// Open, showing `content` in the card.
@@ -70,10 +89,14 @@ impl RenderOnce for HoverCard {
         let style = popover_style(&cx.ui_theme());
         let id = self.id;
         let card_hover = self.on_hover.clone();
+        let align = self.align;
         let card = self.content.map(|content| {
             let card_id = ElementId::Name(format!("{id}-card").into());
             deferred(
-                div().absolute().bottom_full().right_0().pb_1().child(
+                div().absolute().bottom_full().pb_1().map(|d| match align {
+                    HoverAlign::Start => d.left_0(),
+                    HoverAlign::End => d.right_0(),
+                }).child(
                     div()
                         .id(card_id)
                         .debug_selector(|| "ui-hover-card".into())
@@ -238,6 +261,38 @@ mod tests {
         assert_eq!(hovers.borrow().last(), Some(&false), "away from it");
         reach.probe(cx, trigger.center());
         assert_eq!(hovers.borrow().last(), Some(&true), "over the trigger");
+    }
+
+    /// A card with its trigger near the window's left edge.
+    struct Aligned(HoverAlign);
+
+    impl Render for Aligned {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let trigger = div().debug_selector(|| "trigger".into()).w(px(80.)).h(px(24.)).child("trigger");
+            let card = HoverCard::new("card", trigger).align(self.0).open(div().h(px(60.)).child("the card"));
+            div().relative().w(px(600.)).h(px(400.)).child(div().absolute().top(px(300.)).left(px(20.)).child(card))
+        }
+    }
+
+    /// Radix's `align`: an end-aligned card (the default) ends where its
+    /// trigger ends, so it runs left of a trigger that is narrower than it;
+    /// a start-aligned one begins where the trigger begins.
+    #[test]
+    fn the_cards_edge_follows_its_align() {
+        for (align, at_start) in [(HoverAlign::End, false), (HoverAlign::Start, true)] {
+            let mut app = test_support::app();
+            let (_, cx) = app.add_window_view(move |_, _| Aligned(align));
+            cx.run_until_parked();
+            let card = cx.debug_bounds("ui-hover-card").expect("the card is drawn");
+            let trigger = cx.debug_bounds("trigger").expect("the trigger is drawn");
+            if at_start {
+                assert_eq!(card.left(), trigger.left(), "{align:?}: {card:?} {trigger:?}");
+            } else {
+                assert_eq!(card.right(), trigger.right(), "{align:?}: {card:?} {trigger:?}");
+                assert!(card.left() < trigger.left(), "the end-aligned card runs left of a narrow trigger");
+            }
+            assert!(card.bottom() <= trigger.top(), "{align:?}: above the trigger");
+        }
     }
 
     /// A closed card draws nothing: where the card would be, the pointer
