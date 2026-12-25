@@ -257,7 +257,7 @@ mod tests {
         rounds(&mut pacer, &mut now, 1, LINK);
         assert_eq!(pacer.window, 2 * START);
         rounds(&mut pacer, &mut now, 20, LINK);
-        assert_eq!(pacer.window, CEILING);
+        assert_eq!(pacer.window, 2 * 1024 * KIB, "what `ssh` has on its way");
         assert_eq!(pacer.room(u64::MAX, now), Some(MOST_PIECE));
     }
 

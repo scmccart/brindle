@@ -452,7 +452,7 @@ mod tests {
             asking.reads.start(read(zone, zone as SessionId, ReadPurpose::Thumbnail));
         }
         let turns = asking.turns(30);
-        assert!(turns.chunks(3).all(|round| round == &turns[..3]), "{turns:?}");
+        assert!(turns.chunks(3).all(|round| round == [1, 2, 3]), "{turns:?}");
     }
 
     /// The spec's "Three zones": together no more than one is on its way.
