@@ -249,6 +249,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("thumbnail-draws-its-picture-over-the-muted-square", Thumbnail, thumbnail_draws_its_picture),
         case!("image-view-draws-its-picture-over-its-background", ImageView, image_view_draws_its_picture),
         case!("text-paints-inside-its-box", Breadcrumb, text_paints_inside_its_box),
+        case!("breadcrumb-element-after-an-items-text-follows-it-and-a-slot-starts-the-trail", Breadcrumb, crumb_after_follows_the_text),
         case!("breadcrumb-menu-button-is-as-wide-as-its-measure-in-the-font-in-use", Breadcrumb, crumb_button_width_is_measured),
         case!("breadcrumb-menu-enter-space-down-open-it-and-escape-returns-focus", Breadcrumb, crumb_menu_keys),
         case!("breadcrumb-menu-items-start-further-in-by-their-depth", Breadcrumb, crumb_menu_indents_by_depth),
