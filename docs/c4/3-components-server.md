@@ -2,7 +2,7 @@
 
 Inside `brindle-remote` (`remote-agent/src/`): how its modules layer, then one diagram per role. [Index](README.md) · previous: [the app's components](3-components-app.md) · next: [deployment](4-deployment.md)
 
-`remote-agent/src/main.rs` dispatches on the first argument: `serve`, `hold`, `relay`, the management commands (`list`, `kill`, `status`, `stop`, `check`), the Windows-only `launch` and the Linux-only hidden `login-env`.
+`remote-agent/src/main.rs` dispatches on the first argument: `serve`, `hold`, `relay`, the management commands (`list`, `kill`, `status`, `stop`, `check`), the Windows-only `launch`, and the Linux-only hidden `scoped` and `login-env`.
 
 ## Layering
 

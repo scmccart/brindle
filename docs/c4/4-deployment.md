@@ -57,7 +57,7 @@ flowchart TB
     style holdscope fill:none,stroke:#888,stroke-dasharray:5 5
 ```
 
-- **Scopes:** each role runs in a scope named `brindle-<role>-<hex>`. With no user manager, no `systemd-run`, or `BRINDLE_NO_SCOPE=1`, a role starts directly instead: a double fork and `setsid`.
+- **Scopes:** each role runs in a scope named `brindle-<role>-<hex>`. The core's and the holders' have `OOMPolicy=continue` where systemd takes it (253 and later), so a program that the kernel kills for want of memory ends alone. With no user manager, no `systemd-run`, or `BRINDLE_NO_SCOPE=1`, a role starts directly instead: a double fork and `setsid`.
 - **Server directory:** `$BRINDLE_SERVER_DIR`, else `$XDG_RUNTIME_DIR/brindle`, else `~/.cache/brindle/run`, mode 0700. Peers are checked with `SO_PEERCRED`.
 - **Other directories:** `BRINDLE_CONFIG` names the config file, `BRINDLE_STATE_DIR` the state directory and `BRINDLE_CACHE_DIR` the cache.
 - **Helper:** `BRINDLE_SERVER_HELPER`, else `BRINDLE_REMOTE_AGENT`, else `brindle-remote-linux-x86_64` or `brindle-remote` beside the executable, in that order.

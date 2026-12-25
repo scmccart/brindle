@@ -170,6 +170,35 @@ pub(super) enum Content {
     Agent(Box<Agent>),
 }
 
+/// How a session's program ended, as its `EXIT` tells the client: a tab
+/// closes on an exit, and stays to say that its session was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProgramEnd {
+    /// It exited with `code` (`None` for a signal).
+    Exited { code: Option<i32> },
+    /// Its holder ended, and it with it.
+    Lost,
+}
+
+impl ProgramEnd {
+    /// Its exit code, if it exited with one.
+    pub(super) fn code(self) -> Option<i32> {
+        match self {
+            Self::Exited { code } => code,
+            Self::Lost => None,
+        }
+    }
+
+    /// The `EXIT` of `session`.
+    fn exit(self, session: SessionId) -> ToClient {
+        let lost = match self {
+            Self::Exited { .. } => None,
+            Self::Lost => Some(LOST.into()),
+        };
+        ToClient::Exit(Exit { session, code: self.code(), lost })
+    }
+}
+
 /// Where a session's program is in its life (`types R1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Life {
@@ -187,12 +216,11 @@ pub(super) enum Life {
     Running { pid: NonZeroU32 },
     /// Its holder was told to hang it up; its `EXITED` follows.
     HungUp { pid: NonZeroU32 },
-    /// Its program exited (`code` is `None` for a signal or a lost
-    /// holder), and the exit is kept until its owner hears of it: an owner
-    /// away, or a client still waiting for its replay. `pid` is what its
-    /// program's was, for that replay.
+    /// Its program ended, and how is kept until its owner hears of it: an
+    /// owner away, or a client still waiting for its replay. `pid` is what
+    /// its program's was, for that replay.
     ExitedAwaitingOwner {
-        code: Option<i32>,
+        end: ProgramEnd,
         pid: Option<NonZeroU32>,
     },
     /// An agent session whose agent exited with `code` (`None` for a
@@ -302,10 +330,10 @@ impl Life {
         let _told = self.hang_up();
     }
 
-    /// Its program exited with `code`: the exit is kept for its owner.
-    fn exited(&mut self, code: Option<i32>) {
+    /// Its program ended as `end` says, which is kept for its owner.
+    fn exited(&mut self, end: ProgramEnd) {
         *self = Self::ExitedAwaitingOwner {
-            code,
+            end,
             pid: self.pid(),
         };
     }
@@ -594,7 +622,7 @@ impl Session {
         let pid = NonZeroU32::new(held.pid);
         let life = match (held.exit, pid) {
             (Some(exit), pid) => Life::ExitedAwaitingOwner {
-                code: exit.code,
+                end: ProgramEnd::Exited { code: exit.code },
                 pid,
             },
             (None, Some(pid)) => Life::Running { pid },
@@ -1092,12 +1120,12 @@ impl<L: EventLoop> Core<L> {
                 }
             }
             LostFate::KeepExit => {
-                if let Life::ExitedAwaitingOwner { code, .. } = session.life
+                if let Life::ExitedAwaitingOwner { end, .. } = session.life
                     && session.agent().is_some_and(|agent| !agent.has_ended())
                 {
                     // Its stderr tail won't come now: the exit is stepped
                     // without it, and a replay waiting for it is sent.
-                    self.agent_exited(id, code);
+                    self.agent_exited(id, end.code());
                     self.send_pending_replay(id);
                 }
             }
@@ -1111,11 +1139,27 @@ impl<L: EventLoop> Core<L> {
                 match policy::after_loss(&session.ownership, &session.life, continuable) {
                     AfterLoss::Keep => session.life = Life::AgentEnded { code: None },
                     AfterLoss::ReportLost => self.report_lost(id),
-                    AfterLoss::Exited => self.session_exited(holder, id, None),
+                    AfterLoss::LostAway => self.lost_away(id),
                 }
             }
             LostFate::ReportLost => self.report_lost(id),
-            LostFate::Exited => self.session_exited(holder, id, None),
+            LostFate::LostAway => self.lost_away(id),
+        }
+    }
+
+    /// A session lost with its holder while it has no client: an owner that
+    /// may come back is told then ([`policy::exit_fate`]), and with none
+    /// the session is gone.
+    fn lost_away(&mut self, id: SessionId) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        log!("session {id}: lost with its holder");
+        match policy::exit_fate(&session.ownership, &session.life) {
+            ExitFate::KeepForOwner => session.life.exited(ProgramEnd::Lost),
+            ExitFate::Report => {
+                self.sessions.remove(&id);
+            }
         }
     }
 
@@ -1134,14 +1178,7 @@ impl<L: EventLoop> Core<L> {
         if self.sessions.remove(&id).is_none() {
             return;
         }
-        self.send_client(
-            client,
-            ToClient::Exit(Exit {
-                session: id,
-                code: None,
-                lost: Some(LOST.into()),
-            }),
-        );
+        self.send_client(client, ProgramEnd::Lost.exit(id));
     }
 
     pub(super) fn session_output(&mut self, holder: Token, id: SessionId, bytes: Vec<u8>) {
@@ -1309,8 +1346,7 @@ impl<L: EventLoop> Core<L> {
         }
     }
 
-    /// The program exited (`code` is `None` for a signal, or a lost holder):
-    /// the client gets `EXIT` and the session is gone. An adopted or
+    /// The program exited (`code` is `None` for a signal): the client gets `EXIT` and the session is gone. An adopted or
     /// lingering session whose owner may still come back keeps its exit for
     /// the owner. An agent session whose conversation can be continued is
     /// kept ([`policy::end_fate`]).
@@ -1364,7 +1400,7 @@ impl<L: EventLoop> Core<L> {
                 log!("session {id}: kept for its agent's conversation");
                 return session.life = Life::AgentEnded { code };
             }
-            EndFate::KeepForOwner => return session.life.exited(code),
+            EndFate::KeepForOwner => return session.life.exited(ProgramEnd::Exited { code }),
             EndFate::Report => {}
         }
         self.end_reported(id, code);
@@ -1379,7 +1415,7 @@ impl<L: EventLoop> Core<L> {
         // A client still waiting for its replay gets it now, then the
         // `EXIT`: the replay answers its `ATTACH`.
         if session.pending_replay.is_some() {
-            session.life.exited(code);
+            session.life.exited(ProgramEnd::Exited { code });
             return self.send_waiting_replay(id);
         }
         let Some(session) = self.sessions.remove(&id) else {
@@ -1419,11 +1455,11 @@ impl<L: EventLoop> Core<L> {
             };
             match (&session.life, session.kind()) {
                 // A terminal's screen went with its emulator: its exit
-                // alone.
-                (Life::ExitedAwaitingOwner { code, .. }, SessionKind::Terminal) => {
-                    let code = *code;
+                // alone, or its loss.
+                (Life::ExitedAwaitingOwner { end, .. }, SessionKind::Terminal) => {
+                    let end = *end;
                     self.sessions.remove(&id);
-                    self.send_client(client, ToClient::Exit(Exit { session: id, code, lost: None }));
+                    self.send_client(client, end.exit(id));
                 }
                 // An agent's log ends with the exit, and its replay with
                 // the session's `EXIT` (decision 7).
@@ -2079,8 +2115,8 @@ impl<L: EventLoop> Core<L> {
         let PendingReplay { req, size, page } = pending;
         let pid = session.life.pid().map_or(0, NonZeroU32::get);
         // An ended agent session stays: its replay ends with the exit.
-        let exited = match session.life {
-            Life::ExitedAwaitingOwner { code, .. } => Some(code),
+        let ended = match session.life {
+            Life::ExitedAwaitingOwner { end, .. } => Some(end),
             Life::Starting { .. }
             | Life::Restarting { .. }
             | Life::Running { .. }
@@ -2128,9 +2164,9 @@ impl<L: EventLoop> Core<L> {
             client,
             ToClient::ReplayEnd(client::SessionRef { session: id }),
         );
-        if let Some(code) = exited {
+        if let Some(end) = ended {
             self.sessions.remove(&id);
-            return self.send_client(client, ToClient::Exit(Exit { session: id, code, lost: None }));
+            return self.send_client(client, end.exit(id));
         }
         // An agent session has no size: an `ATTACH`'s is ignored.
         if resizes
@@ -2320,7 +2356,7 @@ mod tests {
         let session = adopted(exited, now);
         assert_eq!(
             session.life,
-            Life::ExitedAwaitingOwner { code: Some(3), pid: Some(pid(42)) }
+            Life::ExitedAwaitingOwner { end: ProgramEnd::Exited { code: Some(3) }, pid: Some(pid(42)) }
         );
         assert!(!session.life.is_listed());
 
@@ -2331,7 +2367,10 @@ mod tests {
         );
         // An exited one needs none.
         let exited = HeldSession { pid: 0, exit: Some(h1::ExitStatus { code: None }), ..held(false) };
-        assert_eq!(adopted(exited, now).life, Life::ExitedAwaitingOwner { code: None, pid: None });
+        assert_eq!(
+            adopted(exited, now).life,
+            Life::ExitedAwaitingOwner { end: ProgramEnd::Exited { code: None }, pid: None }
+        );
     }
 
     #[test]
@@ -2382,7 +2421,7 @@ mod tests {
             (Life::Running { pid: pid(9) }, Some(pid(9)), false, true, false, true, true),
             (Life::HungUp { pid: pid(9) }, Some(pid(9)), false, true, true, false, true),
             (
-                Life::ExitedAwaitingOwner { code: Some(0), pid: Some(pid(9)) },
+                Life::ExitedAwaitingOwner { end: ProgramEnd::Exited { code: Some(0) }, pid: Some(pid(9)) },
                 Some(pid(9)),
                 false,
                 false,
@@ -2466,15 +2505,29 @@ mod tests {
         assert_eq!(running, Life::HungUp { pid: pid(9) });
         assert!(!running.hang_up());
 
-        let mut exited = Life::ExitedAwaitingOwner { code: None, pid: None };
+        let mut exited = Life::ExitedAwaitingOwner { end: ProgramEnd::Exited { code: None }, pid: None };
         assert!(!exited.hang_up());
 
-        // An exit keeps the pid its program had.
-        running.exited(Some(1));
-        assert_eq!(running, Life::ExitedAwaitingOwner { code: Some(1), pid: Some(pid(9)) });
+        // An end keeps the pid its program had.
+        let end = ProgramEnd::Exited { code: Some(1) };
+        running.exited(end);
+        assert_eq!(running, Life::ExitedAwaitingOwner { end, pid: Some(pid(9)) });
         let mut starting = Life::starting(terminal(Policy::Kill));
-        starting.exited(None);
-        assert_eq!(starting, Life::ExitedAwaitingOwner { code: None, pid: None });
+        starting.exited(ProgramEnd::Lost);
+        assert_eq!(starting, Life::ExitedAwaitingOwner { end: ProgramEnd::Lost, pid: None });
+    }
+
+    /// A signal and a lost holder both have no code, and only the loss says
+    /// so in the `EXIT`.
+    #[test]
+    fn an_exit_says_lost_only_for_a_lost_holder() {
+        let exit = |end: ProgramEnd| match end.exit(4) {
+            ToClient::Exit(exit) => (exit.session, exit.code, exit.lost),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(exit(ProgramEnd::Exited { code: Some(3) }), (4, Some(3), None));
+        assert_eq!(exit(ProgramEnd::Exited { code: None }), (4, None, None));
+        assert_eq!(exit(ProgramEnd::Lost), (4, None, Some(LOST.to_string())));
     }
 
     #[test]
