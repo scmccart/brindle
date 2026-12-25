@@ -458,17 +458,18 @@ impl ChatModel {
     }
 
     /// Whether a stop (escape, the stop button, `agent_cancel`) has a turn
-    /// to stop: Brindle's, or the agent's own while it runs and isn't
-    /// stopping already (OpenSpec change `agents-form-elicitation`,
-    /// decision 14).
+    /// to stop: Brindle's, or the agent's own (OpenSpec change
+    /// `agents-form-elicitation`, decision 14), also while it is stopping,
+    /// since a second stop ends one the agent never ends (OpenSpec change
+    /// `agents-stop-own-turn`).
     pub fn cancel(&self) -> bool {
         let turn = match self.session.turn() {
             TurnState::Working | TurnState::Blocked => true,
             TurnState::Idle | TurnState::Cancelling | TurnState::Ended { .. } | TurnState::Failed { .. } => false,
         };
         let agent_turn = match self.session.agent_turn() {
-            AgentTurn::Running => true,
-            AgentTurn::Idle | AgentTurn::Stopping => false,
+            AgentTurn::Running | AgentTurn::Stopping => true,
+            AgentTurn::Idle => false,
         };
         (turn || agent_turn) && self.can_send()
     }

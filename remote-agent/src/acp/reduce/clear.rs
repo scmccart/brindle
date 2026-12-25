@@ -196,6 +196,8 @@ impl Step<'_> {
             self.emit(Event::Cleared { through, listed: self.s.lists });
             self.s.process.book.forget_through(through);
         }
+        // `Cleared` ended the agent's own turn; an empty log has none.
+        self.end_agent_turn();
         self.s.anchors.clear();
         // The old conversation's subagents: the clear took their records,
         // and their logs and ids go (`agents-air-background-work`).

@@ -621,7 +621,8 @@ mod tests {
 
         zone.feed(&[agent_turn(AgentTurn::Running), agent_turn(AgentTurn::Stopping)]);
         assert_eq!(zone.model.working_row(), Some(WorkingRow::Stopping));
-        assert!(!zone.model.cancel());
+        // The agent may never end it (`agents-stop-own-turn`).
+        assert!(zone.model.cancel(), "it can be stopped again");
         let absorbed = zone.feed(&[agent_turn(AgentTurn::Idle)]);
         assert_eq!(absorbed.notice, None);
         assert_eq!(zone.model.shown_status(), Some(State::Idle));

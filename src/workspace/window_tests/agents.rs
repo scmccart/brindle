@@ -5311,6 +5311,10 @@ fn a_key_after_the_person_closed_the_picture_is_the_conversations() {
     f.calls(0);
     f.w.keys("escape");
     assert_eq!(f.calls(0), [Call::DropRead(2), Call::ReadSent(1, 0)], "the view's read makes way for the thumbnail's");
+    // Held on, it stops nothing (`agents-stop-own-turn`, decision 6).
+    f.w.keys("escape");
+    assert_eq!(f.calls(0), [], "the same press");
+    f.w.cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("escape").expect("a keystroke") });
     f.w.keys("escape");
     assert_eq!(f.calls(0), [Call::Cancel]);
 }
