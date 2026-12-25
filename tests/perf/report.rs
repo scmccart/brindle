@@ -19,9 +19,11 @@ pub struct LatencyResult {
     pub paint: Percentiles,
     pub frame: Percentiles,
     /// Whether the agent's reply was still streaming when the bench ended
-    /// (`agent-latency-trickle`, OpenSpec change `agents-absorb-cost`): a
-    /// run whose stream ended first measured part of the bench beside an
-    /// idle zone. Absent from the other cases.
+    /// (`agent-latency-trickle`, OpenSpec change `agents-absorb-cost`), or
+    /// the prompt's attachments were still being sent
+    /// (`remote-latency-upload`, `remotes-pace-transfers`): a run whose
+    /// stream ended first measured part of the bench beside an idle zone.
+    /// Absent from the other cases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_outlasted: Option<bool>,
     /// How long, in milliseconds, opening a trimmed user message's whole

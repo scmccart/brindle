@@ -1,8 +1,9 @@
 //! Opt-in performance suite: keystroke latency (`--latency-bench`) and
 //! vtebench throughput, in a local shell tab, a Markdown reply streamed
 //! into an agent zone by the fake ACP agent, a long agent conversation
-//! attached again, a command's output streamed into a tool call's row, and
-//! a shell's key echo beside an agent zone that is idle or streaming.
+//! attached again, a command's output streamed into a tool call's row, a
+//! shell's key echo beside an agent zone that is idle or streaming, and a
+//! remote shell's while attachments are sent over a slow link.
 //! It reports numbers and never fails on them.
 //!
 //! ```sh
@@ -40,6 +41,7 @@ mod common;
 mod agent;
 mod cases;
 mod report;
+mod slow_link;
 mod vtebench;
 
 use std::cell::OnceCell;
@@ -114,6 +116,8 @@ fn cases() -> Vec<Case> {
         Case { name: "agent-latency-trickle", run: agent::latency_trickle },
         Case { name: "agent-latency-table", run: agent::latency_table },
         Case { name: "agent-user-paste", run: agent::user_paste },
+        Case { name: "remote-latency-upload", run: slow_link::latency_upload },
+        Case { name: "remote-latency-upload-idle", run: slow_link::latency_idle },
     ]
 }
 
@@ -144,6 +148,12 @@ fn environment(bin: &std::path::Path, display: &str) -> Vec<(String, String)> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The slow remote's link, which the stand-in `ssh` runs.
+    if let [option, command] = args.as_slice()
+        && option == slow_link::OPTION
+    {
+        std::process::exit(slow_link::run(command));
+    }
     if std::env::var("BRINDLE_PERF").as_deref() != Ok("1") {
         println!("perf: skipped (set BRINDLE_PERF=1 to run; it opens Brindle windows)");
         return;
@@ -358,6 +368,7 @@ fn self_test() -> i32 {
         ("agent subagents", agent::self_test_subagents),
         ("agent latency", agent::self_test_latency),
         ("agent user paste", agent::self_test_paste),
+        ("slow link", slow_link::self_test),
         ("fake agent lookup", common::fake_agent::self_test),
     ];
     let mut failed = 0;
