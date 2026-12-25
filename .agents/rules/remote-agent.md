@@ -23,7 +23,7 @@ You are editing the `brindle-remote` helper, which holds the user's running prog
 - ACP is decoded only in `src/acp/`: no other file names `agent_client_protocol_schema`, so the core's shell reaches ACP through `acp::reduce` and never decodes it itself (`ports R3`). Transcript events are built and encoded with `brindle-transcript`, never redefined here.
 - One module per ACP version (`ports R14`): `acp/v1/` alone names `agent_client_protocol_schema::v1` and v1's method and field names; the session's `Dialect` is matched only in `acp/dialect.rs`; the reducer (`acp/reduce/`), `acp/rpc.rs` and the checkpoint (`acp/checkpoint/`) read `acp/forms.rs` and `acp/envelope.rs`, never a version. A version's error codes are read only in its module; the shared code matches `forms::Failure` from `Dialect::failure`. A new message is a form in `forms.rs`, a `Dialect` method, and that version's decoder or encoder.
 
-If the app needs something from here, move it to `brindle-remote-protocol`, `brindle-term-core` or `brindle-transcript`: the app never depends on this crate.
+If the app needs something from here, move it to `brindle-remote-protocol`, `brindle-term-core`, `brindle-transcript`, or `brindle-pictures`: the app never depends on this crate.
 
 - Keep dependencies within or down the helper's bands (`ports R15`: `server` → `acp`/`agent_files`/`usage`/`conpty`/`liveness` → `pty`, and `server/core` and `server/holder` never name each other).
 

@@ -1,0 +1,773 @@
+//! Images decoded within limits (OpenSpec changes `agents-sent-files`, design
+//! decision 9, and `agents-small-thumbnails`, decisions 5 and 9): bytes that
+//! may be anyone's in, pixels out. Brindle draws with it, and a remote's
+//! server makes small pictures with it in a program of its own, so that both
+//! refuse the same images and give the same pixels. Pure as a crate (fcis
+//! R4), and slow: a caller does it off its loop or its UI thread.
+//!
+//! The bytes were made to look like an image by a program that may mean
+//! harm, so:
+//!
+//! - Only PNG, JPEG, GIF, and WebP are decoded, by what the bytes say, and
+//!   only when that is what the caller was told they are.
+//! - What decoding takes is worked out from the bytes and refused past
+//!   [`MEMORY`] before a decoder is asked for a pixel: the output, and what
+//!   each decoder is known to hold beside it. A header that says one size and
+//!   data that says another are refused, not believed.
+//! - Only the first frame of an animation is decoded.
+//! - A decoder's panic is a picture that can't be drawn.
+//!
+//! No other crate names `image`; what they need of it is re-exported here.
+
+// Types R2 and railway R3, R5: bytes from outside never panic it.
+#![cfg_attr(not(test), warn(clippy::wildcard_enum_match_arm, clippy::unwrap_used, clippy::expect_used))]
+
+use std::io::Cursor;
+
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::codecs::{gif::GifDecoder, jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder};
+use image::metadata::Orientation;
+use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageError, ImageFormat, Limits};
+pub use image::{Frame, RgbaImage};
+
+/// The types of image that are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+/// What an image is said to be, by whoever read its header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub kind: Kind,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The most pixels an image has that is drawn: 50 megapixels.
+pub const MAX_PIXELS: u64 = 50_000_000;
+
+/// The most memory a decoder takes, its output included. Scaling that down
+/// happens after the decoder's own is gone, and takes at most 128 MiB more (4,096
+/// pixels each way, of 8 bytes).
+pub const MEMORY: u64 = 256 * 1024 * 1024;
+
+/// What of [`MEMORY`] a PNG's colour profile and other extra data may take.
+const EXTRAS: u64 = 16 * 1024 * 1024;
+
+/// Why a picture can't be drawn. The person reads one thing for all of them;
+/// the log has which.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Undrawable {
+    /// It isn't what it was said to be.
+    Another,
+    /// Decoding it would take more than [`MEMORY`].
+    TooLarge,
+    /// Its bytes are cut short, or wrong.
+    Damaged(String),
+    /// Its decoder failed in a way it shouldn't.
+    Panicked,
+}
+
+/// `width` by `height` with no edge over `edge`, its proportions kept: never
+/// larger, and never without a pixel.
+pub fn scaled(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    if longest <= edge {
+        return (width, height);
+    }
+    let fit = |side: u32| u32::try_from((u64::from(side) * u64::from(edge) + u64::from(longest) / 2) / u64::from(longest)).unwrap_or(edge).max(1);
+    (fit(width), fit(height))
+}
+
+/// Decodes `bytes` as the image `header` says it is, and scales it so that no
+/// edge is over `edge` pixels; one that is smaller stays as it is.
+pub fn draw(bytes: &[u8], header: Header, edge: u32) -> Result<RgbaImage, Undrawable> {
+    guarded(|| decode(bytes, header, edge)).map(DynamicImage::into_rgba8)
+}
+
+/// `image` as a PNG, which keeps every pixel: drawn again, it is `image`.
+pub fn png(image: &RgbaImage) -> Result<Vec<u8>, Undrawable> {
+    let mut bytes = Vec::new();
+    let encoder = PngEncoder::new_with_quality(&mut bytes, CompressionType::Best, FilterType::Adaptive);
+    let (width, height) = image.dimensions();
+    let opaque = image.pixels().all(|pixel| pixel.0[3] == u8::MAX);
+    let written = match opaque {
+        true => {
+            let colours: Vec<u8> = image.pixels().flat_map(|pixel| [pixel.0[0], pixel.0[1], pixel.0[2]]).collect();
+            encoder.write_image(&colours, width, height, ExtendedColorType::Rgb8)
+        }
+        false => encoder.write_image(image.as_raw(), width, height, ExtendedColorType::Rgba8),
+    };
+    written.map_err(failed)?;
+    Ok(bytes)
+}
+
+/// `decode`'s answer, or that it panicked. Nothing of a decoder is used after
+/// it did.
+fn guarded<T>(decode: impl FnOnce() -> Result<T, Undrawable>) -> Result<T, Undrawable> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).unwrap_or(Err(Undrawable::Panicked))
+}
+
+fn failed(error: ImageError) -> Undrawable {
+    match error {
+        ImageError::Limits(_) => Undrawable::TooLarge,
+        ImageError::Decoding(_) | ImageError::Encoding(_) | ImageError::Parameter(_) | ImageError::Unsupported(_) | ImageError::IoError(_) => {
+            Undrawable::Damaged(error.to_string())
+        }
+    }
+}
+
+/// The type that the first bytes say it is.
+fn kind(bytes: &[u8]) -> Option<Kind> {
+    let kinds = [(ImageFormat::Png, Kind::Png), (ImageFormat::Jpeg, Kind::Jpeg), (ImageFormat::Gif, Kind::Gif), (ImageFormat::WebP, Kind::Webp)];
+    let said = image::guess_format(bytes).ok()?;
+    kinds.into_iter().find(|(format, _)| *format == said).map(|(_, kind)| kind)
+}
+
+fn decode(bytes: &[u8], header: Header, edge: u32) -> Result<DynamicImage, Undrawable> {
+    let Header { width, height, .. } = header;
+    if kind(bytes) != Some(header.kind) {
+        return Err(Undrawable::Another);
+    }
+    let input = Cursor::new(bytes);
+    match header.kind {
+        Kind::Png => {
+            // Two rows are held beside the output, of at most 8 bytes a pixel.
+            let rows = u64::from(width) * 8 * 2;
+            let mut limits = Limits::default();
+            limits.max_alloc = Some(EXTRAS + rows);
+            pixels(PngDecoder::with_limits(input, limits).map_err(failed)?, header, EXTRAS + rows, true, edge)
+        }
+        Kind::Jpeg => {
+            let held = jpeg_held(bytes).ok_or_else(|| Undrawable::Damaged("no scan".into()))?;
+            pixels(JpegDecoder::new(input).map_err(failed)?, header, held, true, edge)
+        }
+        // Its one more buffer, the first frame's, is counted against what is
+        // left when it is known.
+        Kind::Gif => pixels(GifDecoder::new(input).map_err(failed)?, header, 0, false, edge),
+        Kind::Webp => {
+            let held = webp_held(bytes, width, height)?;
+            // Its reader takes the length a chunk claims before it reads one,
+            // so which way up it is, is asked only of one that is all there.
+            pixels(WebPDecoder::new(input).map_err(failed)?, header, held.bytes, held.whole, edge)
+        }
+    }
+}
+
+/// The first frame of `decoder`, which holds `held` bytes beside its output,
+/// scaled and the right way up.
+fn pixels(mut decoder: impl ImageDecoder, header: Header, held: u64, turned: bool, edge: u32) -> Result<DynamicImage, Undrawable> {
+    let (width, height) = decoder.dimensions();
+    if (width, height) != (header.width, header.height) || u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(Undrawable::Another);
+    }
+    let left = MEMORY.checked_sub(decoder.total_bytes().saturating_add(held)).ok_or(Undrawable::TooLarge)?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    limits.max_alloc = Some(left);
+    decoder.set_limits(limits).map_err(failed)?;
+    let orientation = if turned { decoder.orientation().unwrap_or(Orientation::NoTransforms) } else { Orientation::NoTransforms };
+    let mut image = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    let (small_width, small_height) = scaled(width, height, edge);
+    if (small_width, small_height) != (width, height) {
+        image = image.thumbnail_exact(small_width, small_height);
+    }
+    image.apply_orientation(orientation);
+    Ok(image)
+}
+
+/// What a JPEG's decoder holds beside its output: every coefficient of the
+/// image, at two bytes each, when its colours or its detail come in more than
+/// one scan. None when no scan follows its frame.
+fn jpeg_held(bytes: &[u8]) -> Option<u64> {
+    let be16 = |at: usize| Some(u64::from(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?])));
+    let mut frame = None;
+    let mut at = 2;
+    loop {
+        if *bytes.get(at)? != 0xff {
+            return None;
+        }
+        let marker = *bytes.get(at + 1)?;
+        match marker {
+            0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                let (height, width, colours) = (be16(at + 5)?, be16(at + 7)?, usize::from(*bytes.get(at + 9)?));
+                let sampling: Option<Vec<(u64, u64)>> = (0..colours)
+                    .map(|colour| bytes.get(at + 11 + 3 * colour).map(|both| (u64::from(both >> 4), u64::from(both & 15))))
+                    .collect();
+                let sampling = sampling?;
+                let across = sampling.iter().map(|(across, _)| *across).max()?.max(1);
+                let down = sampling.iter().map(|(_, down)| *down).max()?.max(1);
+                let units = width.div_ceil(8 * across) * height.div_ceil(8 * down);
+                let blocks: u64 = sampling.iter().map(|(across, down)| units * across * down).sum();
+                frame = Some((blocks * 64 * 2, colours, !matches!(marker, 0xc0 | 0xc1)));
+                at += 2 + be16(at + 2)? as usize;
+            }
+            // The first scan.
+            0xda => {
+                let (all, colours, progressive) = frame?;
+                let in_scan = usize::from(*bytes.get(at + 4)?);
+                return Some(if progressive || in_scan < colours { all } else { 0 });
+            }
+            0xff => at += 1,
+            0x01 | 0xd0..=0xd7 => at += 2,
+            _ => at += 2 + be16(at + 2)? as usize,
+        }
+    }
+}
+
+/// What the code tables of a lossless WebP take at most, for each byte of its
+/// data (`image-webp` 0.2.5, `lossless/decoder`). It builds every table of a
+/// picture before it draws a pixel, up to 65,536 groups of five, whatever the
+/// picture's size, so nothing in the header bounds them but the length. For
+/// each bit of data, a table takes at most:
+///
+/// - 93 bytes, when all its symbols have one length: 2,048 of 11 bits each are
+///   said in 66 bits, and take 2 KiB for the first 10 bits and 4 for the rest.
+/// - 43 bytes, when they don't: 2 KiB for the 51 bits that any such table
+///   starts with, then at most 4 bytes for each of the 32 entries of 6
+///   symbols, which 3 bits say.
+/// - 21 bytes for the table's own place in its group, of the 4 bits that the
+///   smallest is said in; with a larger one that is 2.
+///
+/// The first was measured: 672 KB of such data take 440 MB.
+const TABLES: u64 = 96 * 8;
+
+/// What a lossless WebP's decoder holds for `data` beside its pixels.
+fn tables(data: &[u8]) -> u64 {
+    data.len() as u64 * TABLES
+}
+
+/// What the transparency of a lossy WebP, `data`, takes as [`tables`]: it is
+/// lossless data after a byte that says so, or the plain values.
+fn alpha_tables(data: &[u8]) -> u64 {
+    match data.first() {
+        Some(says) if says & 3 == 1 => tables(data),
+        Some(_) | None => 0,
+    }
+}
+
+struct WebpHeld {
+    bytes: u64,
+    /// Whether each chunk ends inside the file.
+    whole: bool,
+}
+
+/// What a WebP's decoder holds beside its output, for an image of `width` by
+/// `height`: by the kind of data its chunks hold. A chunk of data whose own
+/// size is another than the image's or its frame's is refused: its decoder
+/// takes memory by it. So a lossless one of more than about 340 KiB is over
+/// [`MEMORY`], whatever it shows.
+fn webp_held(bytes: &[u8], width: u32, height: u32) -> Result<WebpHeld, Undrawable> {
+    let pixels = u64::from(width) * u64::from(height);
+    let mut held = WebpHeld { bytes: 0, whole: true };
+    // The decoder's tables go once a picture is read, and only one of the
+    // chunks of a kind is read.
+    let mut most_tables = 0;
+    let mut alpha = false;
+    let mut animated = false;
+    let mut at = 12;
+    while let Some(chunk) = Chunk::at(bytes, at) {
+        held.whole &= chunk.whole;
+        match chunk.kind {
+            b"ANMF" => {
+                animated = true;
+                let le24 = |at: usize| Some(u32::from_le_bytes([*chunk.data.get(at)?, *chunk.data.get(at + 1)?, *chunk.data.get(at + 2)?, 0]));
+                let size = le24(6).zip(le24(9)).map(|(width, height)| (width + 1, height + 1));
+                let mut inner = 16;
+                while let Some(part) = Chunk::at(chunk.data, inner) {
+                    if part.kind == b"VP8 " && part.lossy_size() != size {
+                        return Err(Undrawable::Another);
+                    }
+                    most_tables = most_tables.max(match part.kind {
+                        b"VP8L" => tables(part.data),
+                        b"ALPH" => alpha_tables(part.data),
+                        _ => 0,
+                    });
+                    inner = part.next;
+                }
+            }
+            b"VP8 " if chunk.lossy_size() != Some((width, height)) => return Err(Undrawable::Another),
+            // Planes of 1.5 bytes a pixel, in blocks of 16.
+            b"VP8 " => held.bytes = held.bytes.max(u64::from(width).next_multiple_of(16) * u64::from(height).next_multiple_of(16) * 3 / 2),
+            // Its own picture, and a byte a pixel for the small pictures that
+            // say how to turn it into the shown one.
+            b"VP8L" => {
+                held.bytes = held.bytes.max(pixels * 5);
+                most_tables = most_tables.max(tables(chunk.data));
+            }
+            b"ALPH" => {
+                alpha = true;
+                most_tables = most_tables.max(alpha_tables(chunk.data));
+            }
+            _ => {}
+        }
+        at = chunk.next;
+    }
+    if alpha {
+        // Its own picture, the small ones, and one byte a pixel of it.
+        held.bytes += pixels * 6;
+    }
+    if animated {
+        // The canvas, and the frame: its planes, its alpha, and its colours.
+        held.bytes += pixels * 4 + pixels * 12;
+    }
+    held.bytes = held.bytes.saturating_add(most_tables);
+    Ok(held)
+}
+
+/// A chunk of a WebP file.
+struct Chunk<'a> {
+    kind: &'a [u8],
+    /// Its bytes, as far as they are there.
+    data: &'a [u8],
+    whole: bool,
+    /// Where the next one starts.
+    next: usize,
+}
+
+impl<'a> Chunk<'a> {
+    fn at(bytes: &'a [u8], at: usize) -> Option<Self> {
+        let header = bytes.get(at..at.checked_add(8)?)?;
+        let size = u32::from_le_bytes(header[4..].try_into().ok()?) as usize;
+        let rest = &bytes[at + 8..];
+        let data = &rest[..size.min(rest.len())];
+        Some(Self { kind: &header[..4], data, whole: size <= rest.len(), next: (at + 8).checked_add(size.checked_add(size % 2)?)? })
+    }
+
+    /// The size that lossy data says it has.
+    fn lossy_size(&self) -> Option<(u32, u32)> {
+        let le16 = |at: usize| Some(u32::from(u16::from_le_bytes([*self.data.get(at)?, *self.data.get(at + 1)?]) & 0x3fff));
+        Some((le16(6)?, le16(8)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::codecs::gif::GifEncoder;
+    use image::{ImageBuffer, Rgba};
+
+    /// Brindle's edges, of a thumbnail and of the image view.
+    const THUMBNAIL_EDGE: u32 = 264;
+    const IMAGE_EDGE: u32 = 4096;
+
+    const RED: Rgba<u8> = Rgba([200, 10, 20, 255]);
+    const BLUE: Rgba<u8> = Rgba([10, 20, 200, 255]);
+
+    fn encoded(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let image = DynamicImage::ImageRgba8(RgbaImage::from_pixel(width, height, RED));
+        // A JPEG has no alpha.
+        let image = if format == ImageFormat::Jpeg { DynamicImage::ImageRgb8(image.into_rgb8()) } else { image };
+        image.write_to(&mut Cursor::new(&mut bytes), format).unwrap();
+        bytes
+    }
+
+    /// What `bytes` say they are, of `width` by `height`.
+    fn said(bytes: &[u8], width: u32, height: u32) -> Header {
+        Header { kind: kind(bytes).expect("a type"), width, height }
+    }
+
+    /// The size drawn, and the first pixel.
+    fn drawn(bytes: &[u8], header: Header, edge: u32) -> Result<((u32, u32), [u8; 4]), Undrawable> {
+        draw(bytes, header, edge).map(|image| (image.dimensions(), image.get_pixel(0, 0).0))
+    }
+
+    const FORMATS: [ImageFormat; 4] = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Gif, ImageFormat::WebP];
+
+    #[test]
+    fn each_type_is_drawn_and_scaled_to_the_edge() {
+        for format in FORMATS {
+            let bytes = encoded(format, 600, 300);
+            let ((width, height), pixel) = drawn(&bytes, said(&bytes, 600, 300), THUMBNAIL_EDGE).unwrap();
+            assert_eq!((width, height), (264, 132), "{format:?}");
+            assert!(pixel.iter().zip(RED.0).all(|(is, was)| is.abs_diff(was) < 12), "{format:?}: {pixel:?}");
+            // Whole, it keeps its own size: never enlarged.
+            assert_eq!(drawn(&bytes, said(&bytes, 600, 300), IMAGE_EDGE).unwrap().0, (600, 300), "{format:?}");
+        }
+        let line = encoded(ImageFormat::Png, 5000, 1);
+        assert_eq!(drawn(&line, said(&line, 5000, 1), THUMBNAIL_EDGE).unwrap().0, (264, 1));
+        assert_eq!(drawn(&line, said(&line, 5000, 1), IMAGE_EDGE).unwrap().0, (4096, 1), "what a graphics card takes");
+    }
+
+    #[test]
+    fn a_picture_keeps_its_proportions_and_is_never_enlarged() {
+        assert_eq!(scaled(600, 300, 264), (264, 132));
+        assert_eq!(scaled(300, 600, 264), (132, 264));
+        assert_eq!(scaled(100, 264, 264), (100, 264));
+        assert_eq!(scaled(1, 1, 264), (1, 1));
+        assert_eq!(scaled(50_000_000, 1, 264), (264, 1));
+        assert_eq!(scaled(u32::MAX, u32::MAX, 4096), (4096, 4096));
+    }
+
+    /// `bytes` drawn small, sent as a PNG, and drawn again as Brindle does:
+    /// the pixels it would have drawn from the image itself.
+    fn drawn_twice(bytes: &[u8], width: u32, height: u32, what: &str) -> RgbaImage {
+        let small = draw(bytes, said(bytes, width, height), THUMBNAIL_EDGE).unwrap();
+        let sent = png(&small).unwrap();
+        let (width, height) = small.dimensions();
+        assert!(width <= THUMBNAIL_EDGE && height <= THUMBNAIL_EDGE, "{what}");
+        let again = draw(&sent, said(&sent, width, height), THUMBNAIL_EDGE).unwrap();
+        assert!(again == small, "{what}: another picture");
+        small
+    }
+
+    /// `width` by `height` of colours that differ from pixel to pixel, `seen`
+    /// saying how opaque each is.
+    fn colours(width: u32, height: u32, seen: impl Fn(u32, u32) -> u8) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| Rgba([(x * 7 + y) as u8, (y * 5) as u8, (x / 3 + y) as u8, seen(x, y)]))
+    }
+
+    fn written(image: impl Into<DynamicImage>, format: ImageFormat) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image.into().write_to(&mut Cursor::new(&mut bytes), format).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_small_picture_drawn_again_is_the_image_drawn_small() {
+        for (width, height) in [(700, 401), (100, 60)] {
+            let opaque = colours(width, height, |_, _| 255);
+            let clear = colours(width, height, |x, y| (x + y) as u8);
+            for format in FORMATS {
+                let bytes = match format == ImageFormat::Jpeg {
+                    true => written(DynamicImage::from(opaque.clone()).into_rgb8(), format),
+                    false => written(opaque.clone(), format),
+                };
+                let small = drawn_twice(&bytes, width, height, &format!("{format:?}"));
+                assert_eq!(small.dimensions(), scaled(width, height, THUMBNAIL_EDGE));
+            }
+            for format in [ImageFormat::Png, ImageFormat::WebP] {
+                let small = drawn_twice(&written(clear.clone(), format), width, height, "transparent");
+                assert!(small.pixels().any(|pixel| pixel.0[3] < 200), "its transparency is kept");
+            }
+            let deep: ImageBuffer<Rgba<u16>, Vec<u16>> =
+                ImageBuffer::from_fn(width, height, |x, y| Rgba([(x * 91) as u16, (y * 163) as u16, (x * y) as u16, 60_000]));
+            drawn_twice(&written(deep, ImageFormat::Png), width, height, "16 bits a channel");
+            let grey = DynamicImage::from(clear.clone()).into_luma_alpha8();
+            drawn_twice(&written(grey, ImageFormat::Png), width, height, "grey");
+            let turned = on_its_side(&written(DynamicImage::from(opaque).into_rgb8(), ImageFormat::Jpeg));
+            let small = drawn_twice(&turned, width, height, "turned");
+            let (across, down) = scaled(width, height, THUMBNAIL_EDGE);
+            assert_eq!(small.dimensions(), (down, across));
+        }
+        let moving = animated(&[RED, BLUE], 400, 300);
+        let small = drawn_twice(&moving, 400, 300, "animated");
+        assert!(small.pixels().all(|pixel| pixel.0[0] > 150 && pixel.0[2] < 60), "its first frame");
+    }
+
+    fn animated(frames: &[Rgba<u8>], width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = GifEncoder::new(&mut bytes);
+        for colour in frames {
+            encoder.encode_frame(Frame::new(RgbaImage::from_pixel(width, height, *colour))).unwrap();
+        }
+        drop(encoder);
+        bytes
+    }
+
+    /// The spec's first frame of an animated one.
+    #[test]
+    fn an_animation_shows_its_first_frame() {
+        let bytes = animated(&[RED, BLUE, BLUE], 20, 10);
+        let ((width, height), pixel) = drawn(&bytes, said(&bytes, 20, 10), THUMBNAIL_EDGE).unwrap();
+        assert_eq!((width, height), (20, 10));
+        assert!(pixel[0] > 150 && pixel[2] < 60, "red: {pixel:?}");
+    }
+
+    /// The spec's "Damaged bytes": wherever a picture is cut, and whatever
+    /// byte of it is another, it is drawn or it isn't, and nothing else
+    /// happens.
+    #[test]
+    fn damaged_bytes_never_do_more_than_fail() {
+        for format in FORMATS {
+            let whole = encoded(format, 40, 30);
+            let header = said(&whole, 40, 30);
+            for cut in 0..whole.len().min(300) {
+                draw(&whole[..cut], header, THUMBNAIL_EDGE).ok();
+            }
+            let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+            for _ in 0..3000 {
+                let mut bytes = whole.clone();
+                for _ in 0..3 {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    let at = (seed >> 8) as usize % bytes.len();
+                    bytes[at] = seed as u8;
+                }
+                draw(&bytes, header, THUMBNAIL_EDGE).ok();
+            }
+        }
+        let png = encoded(ImageFormat::Png, 40, 30);
+        let cut = draw(&png[..png.len() / 2], said(&png, 40, 30), THUMBNAIL_EDGE);
+        assert!(matches!(cut, Err(Undrawable::Damaged(_))), "{cut:?}");
+        assert!(matches!(draw(&[], said(&png, 40, 30), THUMBNAIL_EDGE), Err(Undrawable::Another)));
+    }
+
+    #[test]
+    fn a_decoders_panic_is_a_picture_that_cant_be_drawn() {
+        assert_eq!(guarded::<()>(|| panic!("a decoder's bug")), Err(Undrawable::Panicked));
+        assert_eq!(guarded(|| Ok(1)), Ok(1));
+    }
+
+    /// What was said of it is checked against the bytes, whoever is wrong.
+    #[test]
+    fn a_picture_that_is_another_than_was_said_is_refused() {
+        let png = encoded(ImageFormat::Png, 40, 30);
+        let png_of = |width, height| Header { kind: Kind::Png, width, height };
+        for said in [Header { kind: Kind::Jpeg, ..png_of(40, 30) }, png_of(30, 40), png_of(1, 1), png_of(0, 0), png_of(u32::MAX, u32::MAX)] {
+            assert_eq!(drawn(&png, said, THUMBNAIL_EDGE), Err(Undrawable::Another), "{said:?}");
+        }
+        for other in [&b"#!/bin/sh\n"[..], b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"BM\0\0\0\0", b"II\x2a\0\x08\0\0\0", b"qoif", b"P6 1 1 255 aaa"] {
+            assert_eq!(drawn(other, png_of(40, 30), THUMBNAIL_EDGE), Err(Undrawable::Another));
+        }
+    }
+
+    /// A PNG's header of `width` by `height`, 16 bits a channel with alpha,
+    /// and little after it.
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut chunk = b"IHDR".to_vec();
+        chunk.extend_from_slice(&width.to_be_bytes());
+        chunk.extend_from_slice(&height.to_be_bytes());
+        chunk.extend_from_slice(&[16, 6, 0, 0, 0]);
+        let crc = chunk.iter().fold(!0u32, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 })
+        });
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0d".to_vec();
+        bytes.extend_from_slice(&chunk);
+        bytes.extend_from_slice(&(!crc).to_be_bytes());
+        bytes.extend_from_slice(b"\0\0\0\0IDAT\x35\xaf\x06\x1e");
+        bytes
+    }
+
+    /// Headers that claim a lot are refused for it, before any pixel's memory
+    /// is taken: each of these would be 400 MB or more, and is refused as too
+    /// large and not as cut short.
+    #[test]
+    fn a_header_that_claims_too_much_is_refused_before_decoding() {
+        for (width, height) in [(50_000_000, 1), (1, 50_000_000), (7_000, 7_000)] {
+            let bytes = png_header(width, height);
+            assert_eq!(drawn(&bytes, said(&bytes, width, height), THUMBNAIL_EDGE), Err(Undrawable::TooLarge), "{width} by {height}");
+        }
+        let bytes = png_header(60_000, 60_000);
+        assert!(drawn(&bytes, said(&bytes, 60_000, 60_000), THUMBNAIL_EDGE).is_err(), "more than anyone may say");
+    }
+
+    fn jpeg_header(frame: u8, side: u16, sampling: u8, in_scan: u8) -> Vec<u8> {
+        let mut bytes = vec![0xff, 0xd8, 0xff, frame, 0, 17, 8];
+        bytes.extend_from_slice(&side.to_be_bytes());
+        bytes.extend_from_slice(&side.to_be_bytes());
+        bytes.extend_from_slice(&[3, 1, sampling, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        bytes.extend_from_slice(&[0xff, 0xda, 0, 6 + 2 * in_scan, in_scan]);
+        bytes.extend((1..=in_scan).flat_map(|colour| [colour, 0]));
+        bytes.extend_from_slice(&[0, 63, 0]);
+        bytes
+    }
+
+    /// A JPEG in several scans holds all of its coefficients at once, which
+    /// no limit of the decoder's own counts.
+    #[test]
+    fn a_jpeg_in_scans_is_counted_whole() {
+        assert_eq!(jpeg_held(&jpeg_header(0xc0, 800, 0x11, 3)), Some(0), "one scan: a row at a time");
+        assert_eq!(jpeg_held(&jpeg_header(0xc0, 800, 0x11, 1)), Some(800 * 800 * 3 * 2));
+        assert_eq!(jpeg_held(&jpeg_header(0xc2, 800, 0x11, 3)), Some(800 * 800 * 3 * 2));
+        assert_eq!(jpeg_held(&jpeg_header(0xc2, 800, 0x22, 3)), Some(800 * 800 * 3), "a quarter of the colour");
+        assert_eq!(jpeg_held(&jpeg_header(0xc2, 800, 0x22, 3)[..12]), None);
+        let bytes = jpeg_header(0xc2, 7000, 0x11, 3);
+        assert_eq!(drawn(&bytes, said(&bytes, 7000, 7000), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
+        let real = encoded(ImageFormat::Jpeg, 64, 64);
+        assert_eq!(jpeg_held(&real), Some(0));
+    }
+
+    fn riff(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut bytes = b"RIFF\0\0\0\0WEBP".to_vec();
+        for (kind, data) in chunks {
+            bytes.extend_from_slice(*kind);
+            bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(data);
+            bytes.extend(std::iter::repeat_n(0, data.len() % 2));
+        }
+        let length = bytes.len() as u32 - 8;
+        bytes[4..8].copy_from_slice(&length.to_le_bytes());
+        bytes
+    }
+
+    fn canvas(side: u32, flags: u8) -> [u8; 10] {
+        let [a, b, c, _] = (side - 1).to_le_bytes();
+        [flags, 0, 0, 0, a, b, c, a, b, c]
+    }
+
+    /// Lossy data that says it is `side` by `side`.
+    fn lossy(side: u16) -> Vec<u8> {
+        let mut data = b"\x10\0\0\x9d\x01\x2a".to_vec();
+        data.extend_from_slice(&side.to_le_bytes());
+        data.extend_from_slice(&side.to_le_bytes());
+        data.extend_from_slice(&[0; 16]);
+        data
+    }
+
+    /// A small canvas over data that says it is enormous, for which the
+    /// decoder would take 400 MB: still, and in an animation's frame.
+    #[test]
+    fn a_webp_whose_data_is_larger_than_its_canvas_is_refused() {
+        let still = riff(&[(b"VP8X", &canvas(10, 0)), (b"VP8 ", &lossy(16383))]);
+        assert_eq!(drawn(&still, said(&still, 10, 10), THUMBNAIL_EDGE), Err(Undrawable::Another));
+        let mut frame = vec![0, 0, 0, 0, 0, 0, 9, 0, 0, 9, 0, 0, 0, 0, 0, 0];
+        frame.extend_from_slice(b"VP8 ");
+        let data = lossy(16383);
+        frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&data);
+        let moving = riff(&[(b"VP8X", &canvas(10, 2)), (b"ANIM", &[0; 6]), (b"ANMF", &frame)]);
+        assert_eq!(drawn(&moving, said(&moving, 10, 10), THUMBNAIL_EDGE), Err(Undrawable::Another));
+    }
+
+    /// What each kind of WebP holds is counted, and one whose chunk claims
+    /// more than the file has isn't asked for its extra data.
+    #[test]
+    fn a_webp_is_counted_by_its_kind() {
+        let held = |bytes: &[u8], side: u32| webp_held(bytes, side, side).map(|held| (held.bytes, held.whole));
+        let megapixel = 1024 * 1024;
+        assert_eq!(held(&riff(&[(b"VP8 ", &lossy(1024))]), 1024), Ok((megapixel * 3 / 2, true)));
+        assert_eq!(held(&riff(&[(b"VP8L", &[0x2f])]), 1024), Ok((megapixel * 5 + TABLES, true)));
+        let alpha = riff(&[(b"VP8X", &canvas(1024, 16)), (b"ALPH", &[1]), (b"VP8 ", &lossy(1024))]);
+        assert_eq!(held(&alpha, 1024), Ok((megapixel * 15 / 2 + TABLES, true)));
+        let mut claims = encoded(ImageFormat::WebP, 16, 16);
+        claims.extend_from_slice(b"EXIF\xff\xff\xff\xff");
+        assert!(matches!(held(&claims, 16), Ok((_, false))));
+        assert!(drawn(&claims, said(&claims, 16, 16), THUMBNAIL_EDGE).is_ok(), "the picture itself is whole");
+        let large = riff(&[(b"VP8X", &canvas(7000, 2)), (b"ANIM", &[0; 6]), (b"ANMF", &[0; 32])]);
+        assert_eq!(drawn(&large, said(&large, 7000, 7000), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
+    }
+
+    /// Bits as lossless WebP data has them, the lowest first.
+    #[derive(Default)]
+    struct Bits {
+        bytes: Vec<u8>,
+        used: usize,
+    }
+
+    impl Bits {
+        fn put(&mut self, value: u64, count: usize) {
+            for bit in 0..count {
+                if self.used.is_multiple_of(8) {
+                    self.bytes.push(0);
+                }
+                if let Some(last) = self.bytes.last_mut() {
+                    *last |= (((value >> bit) & 1) as u8) << (self.used % 8);
+                }
+                self.used += 1;
+            }
+        }
+
+        /// A code of one symbol, which takes no table.
+        fn single(&mut self, symbol: u64) {
+            self.put(0b101, 3);
+            self.put(symbol, 8);
+        }
+
+        /// The code that takes the most for its bits: 2,048 symbols of 11
+        /// bits each, said in 66 bits.
+        fn flat(&mut self) {
+            self.put(0, 1);
+            self.put(11, 4);
+            self.put(0, 3 * 14);
+            self.put(1, 3);
+            self.put(1, 1);
+            self.put(5, 3);
+            self.put(2046, 12);
+        }
+    }
+
+    /// Lossless data of 16 by 16 pixels whose `groups` of code tables take
+    /// as much as they can.
+    fn full_of_tables(groups: u32) -> Vec<u8> {
+        let mut bits = Bits::default();
+        bits.put(0x2f, 8);
+        bits.put(15, 14);
+        bits.put(15, 14);
+        bits.put(0, 4);
+        // No transform; a cache of 2,048 colours; a picture of which group
+        // each 4 by 4 pixels take, all of it the last one.
+        bits.put(0, 1);
+        bits.put(1 | (11 << 1), 5);
+        bits.put(1, 1);
+        bits.put(0, 3);
+        bits.put(0, 1);
+        bits.single(u64::from(groups - 1) & 0xff);
+        bits.single(u64::from(groups - 1) >> 8);
+        for _ in 0..3 {
+            bits.put(1, 4);
+        }
+        for _ in 0..groups {
+            bits.flat();
+            for _ in 0..4 {
+                bits.put(1, 4);
+            }
+        }
+        for _ in 0..256 {
+            bits.put(0, 11);
+        }
+        bits.bytes
+    }
+
+    /// Lossless data that is small and takes a lot: at 672 KB these tables
+    /// were measured to take 440 MB. It is refused before a decoder sees it,
+    /// wherever in the file it is, and one whose tables fit is drawn.
+    #[test]
+    fn a_lossless_webp_is_counted_with_the_code_tables_it_may_hold() {
+        let full = full_of_tables(65_536);
+        assert!(full.len() < 700_000);
+        let still = riff(&[(b"VP8L", &full)]);
+        assert_eq!(drawn(&still, said(&still, 16, 16), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
+        // The transparency of a lossy picture is lossless data of its own.
+        let mut alpha = vec![1];
+        alpha.extend_from_slice(&full);
+        let transparent = riff(&[(b"VP8X", &canvas(16, 16)), (b"ALPH", &alpha), (b"VP8 ", &lossy(16))]);
+        assert_eq!(drawn(&transparent, said(&transparent, 16, 16), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
+        let mut frame = vec![0, 0, 0, 0, 0, 0, 15, 0, 0, 15, 0, 0, 0, 0, 0, 0];
+        frame.extend_from_slice(&riff(&[(b"VP8L", &full)])[12..]);
+        let moving = riff(&[(b"VP8X", &canvas(16, 2)), (b"ANIM", &[0; 6]), (b"ANMF", &frame)]);
+        assert_eq!(drawn(&moving, said(&moving, 16, 16), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
+        // Its name says nothing: transparency as it is, is not lossless.
+        alpha[0] = 0;
+        assert!(webp_held(&riff(&[(b"ALPH", &alpha)]), 16, 16).is_ok_and(|held| held.bytes < 10_000));
+
+        let fits = riff(&[(b"VP8L", &full_of_tables(20_000))]);
+        assert_eq!(drawn(&fits, said(&fits, 16, 16), THUMBNAIL_EDGE).map(|drawn| drawn.0), Ok((16, 16)));
+    }
+
+    /// A GIF's first frame may say it is larger than the screen: it is
+    /// counted against what is left, before it is taken.
+    #[test]
+    fn a_gifs_frame_is_bounded_whatever_it_says() {
+        let mut bytes = b"GIF89a\x0a\0\x0a\0\x80\0\0\0\0\0\xff\xff\xff".to_vec();
+        bytes.extend_from_slice(b"\x2c\0\0\0\0\xff\xff\xff\xff\0\x02\x02\x4c\x01\0\x3b");
+        let result = drawn(&bytes, said(&bytes, 10, 10), THUMBNAIL_EDGE);
+        assert!(matches!(result, Err(Undrawable::TooLarge | Undrawable::Damaged(_))), "{result:?}");
+    }
+
+    /// A photo that its camera marked as lying on its side is stood up, as
+    /// the user's own attachments are.
+    #[test]
+    fn a_photo_on_its_side_is_stood_up() {
+        let bytes = on_its_side(&encoded(ImageFormat::Jpeg, 60, 30));
+        assert_eq!(drawn(&bytes, said(&bytes, 60, 30), THUMBNAIL_EDGE).unwrap().0, (30, 60));
+    }
+
+    /// The JPEG `plain`, marked as a camera on its side does.
+    fn on_its_side(plain: &[u8]) -> Vec<u8> {
+        let exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let mut bytes = plain[..2].to_vec();
+        bytes.extend_from_slice(&[0xff, 0xe1]);
+        bytes.extend_from_slice(&(exif.len() as u16 + 2).to_be_bytes());
+        bytes.extend_from_slice(exif);
+        bytes.extend_from_slice(&plain[2..]);
+        bytes
+    }
+}

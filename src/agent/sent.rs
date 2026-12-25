@@ -552,11 +552,9 @@ mod tests {
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        image::RgbaImage::from_pixel(width, height, image::Rgba([1, 2, 3, 255]))
-            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
-            .unwrap();
-        bytes
+        let mut image = brindle_pictures::RgbaImage::new(width, height);
+        image.pixels_mut().for_each(|pixel| pixel.0 = [1, 2, 3, 255]);
+        brindle_pictures::png(&image).unwrap()
     }
 
     /// A thumbnail is read and decoded, one that is damaged is an icon and

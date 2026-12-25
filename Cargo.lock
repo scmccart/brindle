@@ -781,6 +781,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "base64 0.22.1",
+ "brindle-pictures",
  "brindle-remote-protocol",
  "brindle-term-core",
  "brindle-transcript",
@@ -793,7 +794,6 @@ dependencies = [
  "getrandom 0.3.4",
  "gpui",
  "gpui_platform",
- "image",
  "libc",
  "log",
  "onig",
@@ -825,10 +825,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "brindle-pictures"
+version = "0.4.0"
+dependencies = [
+ "image",
+]
+
+[[package]]
 name = "brindle-remote-agent"
 version = "0.4.0"
 dependencies = [
  "agent-client-protocol-schema",
+ "brindle-pictures",
  "brindle-remote-protocol",
  "brindle-term-core",
  "brindle-transcript",

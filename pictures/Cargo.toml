@@ -1,0 +1,12 @@
+[package]
+name = "brindle-pictures"
+version = "0.4.0"
+edition = "2024"
+description = "Images decoded within limits, which Brindle and its remote server share"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Already in the lockfile through gpui, at this version, and only the four
+# formats that are drawn (OpenSpec change `agents-sent-files`, decision 9).
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }

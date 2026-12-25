@@ -7,9 +7,9 @@ license = "MIT OR Apache-2.0"
 default-run = "brindle"
 
 [workspace]
-members = [".", "remote-agent", "remote-protocol", "term-core", "transcript", "ui"]
+members = [".", "pictures", "remote-agent", "remote-protocol", "term-core", "transcript", "ui"]
 # Every member, so plain `cargo build` also builds the `brindle-remote` helper.
-default-members = [".", "remote-agent", "remote-protocol", "term-core", "transcript", "ui"]
+default-members = [".", "pictures", "remote-agent", "remote-protocol", "term-core", "transcript", "ui"]
 
 [dependencies]
 gpui = "0.3.0"
@@ -28,6 +28,7 @@ log = "0.4"
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.145"
+brindle-pictures = { path = "pictures" }
 brindle-remote-protocol = { path = "remote-protocol" }
 brindle-term-core = { path = "term-core" }
 brindle-transcript = { path = "transcript" }
@@ -44,10 +45,6 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 # the lockfile through gpui, whose features apply. `usvg` and `tiny-skia`
 # come through its re-exports.
 resvg = { version = "0.49", default-features = false }
-# Pictures an agent sent, decoded within limits (`src/agent/pictures.rs`,
-# OpenSpec change `agents-sent-files`, decision 9): already in the lockfile
-# through gpui, at this version, and only the four formats that are drawn.
-image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 # Syntax highlighting for agent zones (OpenSpec change
 # `agents-code-highlighting`, design decision 1): bat's grammars for `syntect`,
 # parsed on the Oniguruma regex engine (C, built by `onig_sys` through `cc`),
