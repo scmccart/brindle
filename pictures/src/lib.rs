@@ -183,9 +183,15 @@ fn pixels(mut decoder: impl ImageDecoder, header: Header, held: u64, turned: boo
 
 /// What a JPEG's decoder holds beside its output: every coefficient of the
 /// image, at two bytes each, when its colours or its detail come in more than
-/// one scan. None when no scan follows its frame.
+/// one scan. None when no scan follows its frame, and when its headers aren't
+/// strictly well formed: the decoder (`zune-jpeg` 0.5.15) is lenient, and
+/// this walk must see the frame and the scan that it does. It skips zeros
+/// after a marker's 0xff, and takes a length after markers that have none, so
+/// only the markers that ordinary files have before their scan are walked
+/// over, each with its length, and one frame.
 fn jpeg_held(bytes: &[u8]) -> Option<u64> {
     let be16 = |at: usize| Some(u64::from(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?])));
+    let length = |at: usize| be16(at + 2).filter(|length| *length >= 2);
     let mut frame = None;
     let mut at = 2;
     loop {
@@ -194,8 +200,11 @@ fn jpeg_held(bytes: &[u8]) -> Option<u64> {
         }
         let marker = *bytes.get(at + 1)?;
         match marker {
-            0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+            0xc0..=0xc2 if frame.is_none() => {
                 let (height, width, colours) = (be16(at + 5)?, be16(at + 7)?, usize::from(*bytes.get(at + 9)?));
+                if length(at)? != 8 + 3 * colours as u64 {
+                    return None;
+                }
                 let sampling: Option<Vec<(u64, u64)>> = (0..colours)
                     .map(|colour| bytes.get(at + 11 + 3 * colour).map(|both| (u64::from(both >> 4), u64::from(both & 15))))
                     .collect();
@@ -204,18 +213,23 @@ fn jpeg_held(bytes: &[u8]) -> Option<u64> {
                 let down = sampling.iter().map(|(_, down)| *down).max()?.max(1);
                 let units = width.div_ceil(8 * across) * height.div_ceil(8 * down);
                 let blocks: u64 = sampling.iter().map(|(across, down)| units * across * down).sum();
-                frame = Some((blocks * 64 * 2, colours, !matches!(marker, 0xc0 | 0xc1)));
-                at += 2 + be16(at + 2)? as usize;
+                frame = Some((blocks * 64 * 2, colours, marker == 0xc2));
+                at += 2 + length(at)? as usize;
             }
             // The first scan.
             0xda => {
                 let (all, colours, progressive) = frame?;
                 let in_scan = usize::from(*bytes.get(at + 4)?);
-                return Some(if progressive || in_scan < colours { all } else { 0 });
+                if length(at)? != 6 + 2 * in_scan as u64 {
+                    return None;
+                }
+                return Some(if progressive || in_scan != colours { all } else { 0 });
             }
+            // One of any number of fill bytes.
             0xff => at += 1,
-            0x01 | 0xd0..=0xd7 => at += 2,
-            _ => at += 2 + be16(at + 2)? as usize,
+            // Tables, the restart interval, application data, and comments.
+            0xc4 | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => at += 2 + length(at)? as usize,
+            _ => return None,
         }
     }
 }
@@ -262,6 +276,11 @@ struct WebpHeld {
 /// size is another than the image's or its frame's is refused: its decoder
 /// takes memory by it. So a lossless one of more than about 340 KiB is over
 /// [`MEMORY`], whatever it shows.
+///
+/// The decoder (`image-webp` 0.2.5) is lenient about where image data is and
+/// what it is called, so any layout but the ordinary ones is refused: whole
+/// image data beside no animation's frames in a file that says it is still,
+/// and in one that says it moves only whole frames ([`frame_tables`]).
 fn webp_held(bytes: &[u8], width: u32, height: u32) -> Result<WebpHeld, Undrawable> {
     let pixels = u64::from(width) * u64::from(height);
     let mut held = WebpHeld { bytes: 0, whole: true };
@@ -269,28 +288,15 @@ fn webp_held(bytes: &[u8], width: u32, height: u32) -> Result<WebpHeld, Undrawab
     // chunks of a kind is read.
     let mut most_tables = 0;
     let mut alpha = false;
-    let mut animated = false;
     let mut at = 12;
+    // The first chunk's flags say whether it moves.
+    let animated = Chunk::at(bytes, at).is_some_and(|first| first.kind == b"VP8X" && first.data.first().is_some_and(|flags| flags & 2 != 0));
     while let Some(chunk) = Chunk::at(bytes, at) {
         held.whole &= chunk.whole;
         match chunk.kind {
-            b"ANMF" => {
-                animated = true;
-                let le24 = |at: usize| Some(u32::from_le_bytes([*chunk.data.get(at)?, *chunk.data.get(at + 1)?, *chunk.data.get(at + 2)?, 0]));
-                let size = le24(6).zip(le24(9)).map(|(width, height)| (width + 1, height + 1));
-                let mut inner = 16;
-                while let Some(part) = Chunk::at(chunk.data, inner) {
-                    if part.kind == b"VP8 " && part.lossy_size() != size {
-                        return Err(Undrawable::Another);
-                    }
-                    most_tables = most_tables.max(match part.kind {
-                        b"VP8L" => tables(part.data),
-                        b"ALPH" => alpha_tables(part.data),
-                        _ => 0,
-                    });
-                    inner = part.next;
-                }
-            }
+            b"VP8 " | b"VP8L" | b"ALPH" if animated || !chunk.whole => return Err(Undrawable::Another),
+            b"ANMF" if !animated || !chunk.whole => return Err(Undrawable::Another),
+            b"ANMF" => most_tables = most_tables.max(frame_tables(chunk.data, width, height).ok_or(Undrawable::Another)?),
             b"VP8 " if chunk.lossy_size() != Some((width, height)) => return Err(Undrawable::Another),
             // Planes of 1.5 bytes a pixel, in blocks of 16.
             b"VP8 " => held.bytes = held.bytes.max(u64::from(width).next_multiple_of(16) * u64::from(height).next_multiple_of(16) * 3 / 2),
@@ -318,6 +324,37 @@ fn webp_held(bytes: &[u8], width: u32, height: u32) -> Result<WebpHeld, Undrawab
     }
     held.bytes = held.bytes.saturating_add(most_tables);
     Ok(held)
+}
+
+/// What the code tables of an animation's `frame` take at most. None when it
+/// isn't laid out as every encoder does: inside the canvas of `width` by
+/// `height`, with one image of the frame's own size in it, lossless, or lossy
+/// with or without its transparency right before it, and every part whole.
+fn frame_tables(frame: &[u8], width: u32, height: u32) -> Option<u64> {
+    let le24 = |at: usize| Some(u32::from_le_bytes([*frame.get(at)?, *frame.get(at + 1)?, *frame.get(at + 2)?, 0]));
+    let (left, top) = (le24(0)? * 2, le24(3)? * 2);
+    let size = (le24(6)? + 1, le24(9)? + 1);
+    if left + size.0 > width || top + size.1 > height {
+        return None;
+    }
+    let part = |at: usize| Chunk::at(frame, at).filter(|part| part.whole);
+    let is_lossy = |part: &Chunk<'_>| part.kind == b"VP8 " && part.lossy_size() == Some(size);
+    let first = part(16)?;
+    let (tables, mut at) = match first.kind {
+        b"VP8L" => (tables(first.data), first.next),
+        b"VP8 " if is_lossy(&first) => (0, first.next),
+        b"ALPH" => {
+            let image = part(first.next).filter(is_lossy)?;
+            (alpha_tables(first.data), image.next)
+        }
+        _ => return None,
+    };
+    // What may follow, for a reader that knows it, is no image.
+    while Chunk::at(frame, at).is_some() {
+        let other = part(at).filter(|part| !matches!(part.kind, b"VP8 " | b"VP8L" | b"ALPH" | b"ANMF"))?;
+        at = other.next;
+    }
+    Some(tables)
 }
 
 /// A chunk of a WebP file.
@@ -585,6 +622,58 @@ mod tests {
         assert_eq!(jpeg_held(&real), Some(0));
     }
 
+    /// Where the count and the decoder could walk a header differently, it is
+    /// refused. The decoder skips zeros after a marker's first byte, so it
+    /// finds the frame in scans that a walk by lengths steps over; and it
+    /// takes a length after markers that have none.
+    #[test]
+    fn a_jpeg_that_could_be_read_in_two_ways_is_refused() {
+        let decoy = jpeg_header(0xc0, 800, 0x11, 3);
+        let real = &jpeg_header(0xc2, 800, 0x11, 3)[2..];
+        assert_eq!(jpeg_held(&decoy), Some(0));
+        let with = |before: &[u8]| [&decoy[..2], before, &decoy[2..]].concat();
+        // Its marker and first length byte, 0xc200, read as a length lead to
+        // the decoy.
+        let hidden = |marker: &[u8]| {
+            let mut bytes = [&decoy[..2], marker].concat();
+            let walked = bytes.len() - 3 + 2 + 0xc200;
+            bytes.extend_from_slice(&real[2..]);
+            bytes.resize(walked, 0);
+            bytes.extend_from_slice(&decoy[2..]);
+            bytes
+        };
+        for (what, bytes) in [
+            ("a zero before the frame's marker", hidden(&[0xff, 0, 0xc2])),
+            ("fill bytes and a zero", hidden(&[0xff, 0xff, 0xff, 0, 0, 0xc2])),
+            ("a restart marker", with(&[0xff, 0xd0, 0, 4, 0, 0])),
+            ("a marker without a length", with(&[0xff, 0x01, 0, 4, 0, 0])),
+            ("another start", with(&[0xff, 0xd8, 0, 4, 0, 0])),
+            ("the end", with(&[0xff, 0xd9])),
+            ("a reserved marker", with(&[0xff, 0x02, 0, 4, 0, 0])),
+            ("arithmetic coding", with(&[0xff, 0xcc, 0, 4, 0, 0])),
+            ("a length of 1", with(&[0xff, 0xfe, 0, 1])),
+            ("a length of 0", with(&[0xff, 0xe0, 0, 0])),
+            ("a second frame", [&decoy[..2], &real[..19], &decoy[2..]].concat()),
+            ("a frame that isn't as long as its colours", {
+                let mut bytes = decoy.clone();
+                bytes[5] = 20;
+                bytes
+            }),
+            ("a scan that isn't as long as its colours", {
+                let mut bytes = decoy.clone();
+                bytes[24] = 20;
+                bytes
+            }),
+        ] {
+            assert_eq!(jpeg_held(&bytes), None, "{what}");
+            let drawn = drawn(&bytes, said(&bytes, 800, 800), THUMBNAIL_EDGE);
+            assert!(matches!(drawn, Err(Undrawable::Damaged(_))), "{what}: {drawn:?}");
+        }
+        // What cameras and editors do write: fill bytes, application data,
+        // and a comment.
+        assert_eq!(jpeg_held(&with(&[0xff, 0xff, 0xff, 0xe1, 0, 4, 0, 0, 0xff, 0xfe, 0, 2, 0xff, 0xed, 0, 3, 7])), Some(0));
+    }
+
     fn riff(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut bytes = b"RIFF\0\0\0\0WEBP".to_vec();
         for (kind, data) in chunks {
@@ -627,6 +716,60 @@ mod tests {
         assert_eq!(drawn(&moving, said(&moving, 10, 10), THUMBNAIL_EDGE), Err(Undrawable::Another));
     }
 
+    /// An animation's frame of 10 by 10 pixels that holds `parts`, each with
+    /// the length it claims.
+    fn frame_of(parts: &[(&[u8; 4], &[u8], u32)]) -> Vec<u8> {
+        let mut frame = vec![0, 0, 0, 0, 0, 0, 9, 0, 0, 9, 0, 0, 0, 0, 0, 0];
+        for (kind, data, claims) in parts {
+            frame.extend_from_slice(*kind);
+            frame.extend_from_slice(&claims.to_le_bytes());
+            frame.extend_from_slice(data);
+            frame.extend(std::iter::repeat_n(0, data.len() % 2));
+        }
+        frame
+    }
+
+    /// Where the count and the decoder could read a file differently, it is
+    /// refused: the decoder takes what comes after a frame's transparency for
+    /// lossy data whatever its name is, the frame of an image that says it
+    /// has none, and a part as long as it claims.
+    #[test]
+    fn a_webp_that_could_be_read_in_two_ways_is_refused() {
+        let (small, huge) = (lossy(10), lossy(16383));
+        let part = |kind: &'static [u8; 4], data: &'static [u8]| (kind, data, data.len() as u32);
+        let of = |kind: &'static [u8; 4], data: &'_ [u8]| -> Vec<u8> { frame_of(&[(kind, data, data.len() as u32)]) };
+        let (small, huge): (&'static [u8], &'static [u8]) = (small.leak(), huge.leak());
+        let moving = |flags: u8, frame: &[u8]| riff(&[(b"VP8X", &canvas(10, flags)), (b"ANIM", &[0; 6]), (b"ANMF", frame)]);
+        let plain = part(b"ALPH", &[0; 101]);
+        let refused = [
+            ("a huge part under another name", moving(2, &frame_of(&[plain, part(b"junk", huge)]))),
+            ("a small one under another name", moving(2, &frame_of(&[plain, part(b"junk", small)]))),
+            ("a huge part after the transparency", moving(2, &frame_of(&[plain, part(b"VP8 ", huge)]))),
+            ("transparency alone", moving(2, &frame_of(&[plain]))),
+            ("lossless data after transparency", moving(2, &frame_of(&[plain, part(b"VP8L", &[0x2f, 0, 0, 0, 0])]))),
+            ("another part first", moving(2, &frame_of(&[part(b"junk", &[0; 4]), part(b"VP8 ", small)]))),
+            ("two images", moving(2, &frame_of(&[part(b"VP8 ", small), part(b"VP8 ", small)]))),
+            ("a part longer than its frame", moving(2, &frame_of(&[(b"VP8L", &[0x2f, 9, 0x40, 2, 0], 600_000)]))),
+            ("a frame of an image that says it has none", moving(0, &of(b"VP8 ", small))),
+            ("a frame larger than the canvas", {
+                let mut frame = of(b"VP8 ", huge);
+                frame[6..12].copy_from_slice(&[0xfe, 0x3f, 0, 0xfe, 0x3f, 0]);
+                moving(2, &frame)
+            }),
+            ("a frame beside an image", riff(&[(b"VP8X", &canvas(10, 2)), (b"ANIM", &[0; 6]), (b"ANMF", &of(b"VP8 ", small)), (b"VP8 ", small)])),
+            ("an image that is cut short", {
+                let mut bytes = riff(&[(b"VP8X", &canvas(10, 0)), (b"VP8L", &[0x2f, 9, 0x40, 2, 0])]);
+                let claims = bytes.len() - 6 - 4;
+                bytes[claims..claims + 4].copy_from_slice(&600_000u32.to_le_bytes());
+                bytes
+            }),
+        ];
+        for (what, bytes) in refused {
+            let drawn = drawn(&bytes, said(&bytes, 10, 10), THUMBNAIL_EDGE);
+            assert_eq!(drawn, Err(Undrawable::Another), "{what}");
+        }
+    }
+
     /// What each kind of WebP holds is counted, and one whose chunk claims
     /// more than the file has isn't asked for its extra data.
     #[test]
@@ -641,7 +784,8 @@ mod tests {
         claims.extend_from_slice(b"EXIF\xff\xff\xff\xff");
         assert!(matches!(held(&claims, 16), Ok((_, false))));
         assert!(drawn(&claims, said(&claims, 16, 16), THUMBNAIL_EDGE).is_ok(), "the picture itself is whole");
-        let large = riff(&[(b"VP8X", &canvas(7000, 2)), (b"ANIM", &[0; 6]), (b"ANMF", &[0; 32])]);
+        let frame = frame_of(&[(b"VP8L", &[0x2f], 1)]);
+        let large = riff(&[(b"VP8X", &canvas(7000, 2)), (b"ANIM", &[0; 6]), (b"ANMF", &frame)]);
         assert_eq!(drawn(&large, said(&large, 7000, 7000), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
     }
 
