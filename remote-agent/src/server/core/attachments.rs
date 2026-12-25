@@ -235,12 +235,26 @@ struct Sending {
     failed: Option<UploadRefusal>,
 }
 
+/// The upload whose pieces a connection asked to have acknowledged
+/// (OpenSpec change `remotes-pace-transfers`, decision 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    number: u64,
+    /// The bytes of its pieces that came, whatever became of them.
+    arrived: u64,
+}
+
 /// Every connection's untaken uploads, by connection `C` and the number the
 /// client gave each, and the one upload each connection is sending.
 #[derive(Debug)]
 pub struct Uploads<C> {
     held: BTreeMap<(C, u64), Upload>,
     sending: BTreeMap<C, Sending>,
+    /// Apart from `sending`, since the pieces on their way when an upload
+    /// is abandoned (its session detached or over) are acknowledged too:
+    /// the client counts each of them until then. At most one a
+    /// connection, until its end, the next begin, or the connection's.
+    asked: BTreeMap<C, Asked>,
 }
 
 impl<C> Default for Uploads<C> {
@@ -248,6 +262,7 @@ impl<C> Default for Uploads<C> {
         Self {
             held: BTreeMap::new(),
             sending: BTreeMap::new(),
+            asked: BTreeMap::new(),
         }
     }
 }
@@ -372,6 +387,21 @@ impl<C: Ord + Copy> Uploads<C> {
         );
     }
 
+    /// `client` asked, with upload `number`'s begin, that each of its pieces
+    /// is acknowledged.
+    pub fn acknowledge(&mut self, client: C, number: u64) {
+        self.asked.insert(client, Asked { number, arrived: 0 });
+    }
+
+    /// A piece of `len` bytes of `client`'s upload `number` came: how much
+    /// of the upload has, when that is to be acknowledged. It is so for a
+    /// failed or abandoned upload too.
+    pub fn arrived(&mut self, client: C, number: u64, len: usize) -> Option<u64> {
+        let asked = self.asked.get_mut(&client).filter(|asked| asked.number == number)?;
+        asked.arrived = asked.arrived.saturating_add(len as u64);
+        Some(asked.arrived)
+    }
+
     /// A piece of `client`'s upload `number` (of `session`): appended,
     /// failing the upload (past its length, not its type, not text), or
     /// dropped.
@@ -442,6 +472,9 @@ impl<C: Ord + Copy> Uploads<C> {
         session: u32,
         number: u64,
     ) -> Result<AttachmentId, (Option<AttachmentId>, UploadRefusal)> {
+        if self.asked.get(&client).is_some_and(|asked| asked.number == number) {
+            self.asked.remove(&client);
+        }
         let current = self
             .sending
             .get(&client)
@@ -522,6 +555,9 @@ impl<C: Ord + Copy> Uploads<C> {
         let mut gone: Vec<Upload> = gone.into_values().collect();
         if self.sending.get(&client).is_some_and(|sending| of(&sending.upload)) {
             gone.extend(self.sending.remove(&client).map(|sending| sending.upload));
+        }
+        if session.is_none() {
+            self.asked.remove(&client);
         }
         gone
     }
@@ -1007,6 +1043,40 @@ mod tests {
         assert_eq!(uploads.end(1, 5, 7), Err((Some(id), refusal.clone())));
         assert_eq!(refusal.to_string(), "upload 7 got more than its 8 bytes");
         assert_eq!(uploads.of_session(5).count(), 0, "nothing of it is referenced");
+    }
+
+    /// `remotes-pace-transfers` 3.1: each piece of an upload that asked is
+    /// counted, a failed one's and an abandoned one's too, since the client
+    /// waits for each; and no other upload's.
+    #[test]
+    fn every_piece_of_an_upload_that_asked_is_acknowledged_whatever_became_of_it() {
+        let mut uploads = Uploads::default();
+        uploads.begin(1, 7, image(5, 1, 8));
+        assert_eq!(uploads.arrived(1, 7, 8), None, "it didn't ask");
+        uploads.end(1, 5, 7).unwrap_err();
+
+        uploads.begin(1, 8, image(5, 2, 8));
+        uploads.acknowledge(1, 8);
+        assert_eq!(uploads.arrived(1, 8, 8), Some(8));
+        uploads.piece(1, 5, 8, &PNG[..8]);
+        assert_eq!(uploads.arrived(1, 8, 3), Some(11), "past its length");
+        assert_eq!(uploads.piece(1, 5, 8, b"123"), Piece::Failed { id: AttachmentId(2) });
+        assert_eq!(uploads.arrived(1, 8, 1), Some(12), "after it failed");
+        assert_eq!((uploads.arrived(1, 7, 1), uploads.arrived(2, 8, 1)), (None, None), "no other's");
+        uploads.end(1, 5, 8).unwrap_err();
+        assert_eq!(uploads.arrived(1, 8, 1), None, "after its end");
+
+        // The session is detached, or ends, with pieces on their way.
+        for detached in [true, false] {
+            uploads.begin(1, 9, image(5, 3, 8));
+            uploads.acknowledge(1, 9);
+            let gone = if detached { uploads.drop_client(1, Some(5)) } else { uploads.drop_session(5) };
+            assert_eq!(gone.len(), 1);
+            assert_eq!(uploads.arrived(1, 9, 4), Some(4), "{detached}");
+            assert_eq!(uploads.piece(1, 5, 9, &PNG[..4]), Piece::Dropped { known: false });
+        }
+        uploads.drop_client(1, None);
+        assert_eq!(uploads.arrived(1, 9, 4), None, "its connection is gone");
     }
 
     /// Task 2.1: an end with too few bytes is incomplete, and its file goes.

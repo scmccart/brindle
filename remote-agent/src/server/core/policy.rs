@@ -1336,6 +1336,15 @@ pub(super) fn offers_send_now(protocol: u32) -> bool {
 }
 
 /// Whether a connection that negotiated `protocol` is told the core takes
+/// paced transfers (`WELCOME`'s `paced`, OpenSpec change
+/// `remotes-pace-transfers`, decision 8): the acknowledgements of an upload
+/// that asks for them, and a read's length. Only on [`AGENT_PROTOCOL`] and
+/// later.
+pub(super) fn offers_paced(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
+}
+
+/// Whether a connection that negotiated `protocol` is told the core takes
 /// `AGENT_REWIND`, `AGENT_FORK`, `AGENT_ARCHIVE` and `AGENT_RENAME`
 /// (`WELCOME`'s `manage`, OpenSpec change `agents-air-session-management`,
 /// decision 13): only on [`AGENT_PROTOCOL`] and later.
@@ -3513,6 +3522,7 @@ mod tests {
         assert!(!offers_usage(4, false), "a core with no ledger offers none");
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_send_now).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(offers_paced).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_manage).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_background).collect::<Vec<_>>(), [false, false, false, true]);
     }
@@ -3570,6 +3580,7 @@ mod tests {
                     kind: client::UploadKind::Png,
                     name: "n".into(),
                     bytes: 8,
+                    acks: false,
                 }),
                 AgentRequest::UploadBegin,
                 Some(5),
@@ -3602,6 +3613,7 @@ mod tests {
                     store: client::KeptStore::Sent,
                     id: 1,
                     offset: 0,
+                    length: None,
                 }),
                 AgentRequest::ReadAttachment,
                 Some(5),

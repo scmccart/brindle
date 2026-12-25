@@ -217,6 +217,7 @@ impl<L: EventLoop> Core<L> {
                 git: policy::offers_git(protocol),
                 home: policy::home_said(protocol, home, platform::pty::PATH_STYLE),
                 send_now: policy::offers_send_now(protocol),
+                paced: policy::offers_paced(protocol),
             }),
         );
         let ClientOptions {
@@ -645,6 +646,7 @@ pub(super) fn unsendable(message: &ToClient, failure: &io::Error) -> ToClient {
         ToClient::AgentForked(m) => (Some(m.req), Some(m.session)),
         ToClient::Quota(m) => (Some(m.req), None),
         ToClient::Git(m) => (m.req, None),
+        ToClient::AgentUploadGot(m) => (None, Some(m.session)),
     };
     error(req, session, unsendable_text(message, failure))
 }
@@ -672,6 +674,7 @@ fn unsendable_text(message: &ToClient, failure: &io::Error) -> String {
         ToClient::AgentForked(_) => "forked conversation",
         ToClient::Quota(_) => "agents' limits",
         ToClient::Git(_) => "git state",
+        ToClient::AgentUploadGot(_) => "upload's progress",
     };
     format!("the terminal server couldn't send its {what}: {failure}")
 }

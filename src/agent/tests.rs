@@ -1457,6 +1457,51 @@ fn a_growing_message_is_drawn_once_per_frame() {
     });
 }
 
+/// `remotes-pace-transfers` 5.1: an opened attachment is one read, told what
+/// was taken of it; its row closed, opened again, or left for a sheet, the
+/// read is dropped before anything else is asked for, and a piece of it that
+/// comes all the same is nothing.
+#[test]
+fn a_closed_attachments_read_is_dropped_before_it_is_read_again() {
+    use crate::agent::transcript::{Attachment, AttachmentId};
+    use crate::server::agent::AttachmentChunk;
+    use gpui::TestAppContext;
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    let kept = |id| Attachment::Text { id: AttachmentId(id), name: "log".into(), bytes: 6, at: None };
+    let message = Entry::User { text: "why?".into(), attachments: vec![kept(5), kept(6)], point: None, steered: false };
+    zone.feed(&[ready(), added(1, message)]);
+    settle(&cx);
+    zone.take_calls();
+    let press = |zone: &Zone, index: usize, cx: &mut TestAppContext| zone.agent.update(cx, |agent, cx| agent.press_row(EntryId(1), index, cx));
+    let piece = |zone: &mut Zone, request: RequestId, offset: u64, data: &[u8], cx: &TestAppContext| {
+        zone.sink.attachment(request, AttachmentChunk { id: 5, offset, total: 6, data: data.to_vec() });
+        settle(cx);
+    };
+    press(&zone, 0, &mut cx);
+    let first = zone.last_request();
+    assert_eq!(zone.take_calls(), [Call::ReadAttachment(5, 6)]);
+    piece(&mut zone, first, 0, b"abc", &cx);
+    assert_eq!(zone.take_calls(), [Call::ReadTaken(first, 3)]);
+    press(&zone, 0, &mut cx);
+    assert_eq!(zone.take_calls(), [Call::DropRead(first)], "closed");
+    press(&zone, 0, &mut cx);
+    let second = zone.last_request();
+    assert_eq!(zone.take_calls(), [Call::ReadAttachment(5, 6)], "from its first byte");
+    piece(&mut zone, first, 3, b"def", &cx);
+    piece(&mut zone, second, 0, b"abc", &cx);
+    piece(&mut zone, second, 3, b"def", &cx);
+    zone.agent.read_with(&cx, |agent, _| {
+        let state = agent.model().row_state(EntryId(1), 0);
+        assert!(matches!(state, model::AttachedState::Text { text, .. } if text.as_ref() as &str == "abcdef"), "{state:?}");
+    });
+    zone.take_calls();
+    press(&zone, 1, &mut cx);
+    let third = zone.last_request();
+    zone.agent.update(&mut cx, |agent, cx| agent.close_sheet(cx));
+    assert_eq!(zone.take_calls(), [Call::ReadAttachment(6, 6), Call::DropRead(third)]);
+}
+
 /// `agents-prompt-images` 4.3 and 6.3: a prompt with a draft uploads each
 /// kept attachment in turn, the next once the last is kept, its progress
 /// shown as the connection takes its pieces, then sends the prompt naming

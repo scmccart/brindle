@@ -132,7 +132,7 @@ fn a_first_prompt_waits_for_a_held_session_and_goes_once() {
     steps.extend(["expect session/prompt".into(), says("Hello!"), stop("end_turn")]);
     let request = core.agent_request(&core.agent_script(&steps));
     let setup =
-        Setup { first: Some("one"), agent: None, profile: FAKE_PROFILE.into(), respawns: false, fault: None, hold: Some(hold()) };
+        Setup { first: Some("one"), agent: None, profile: FAKE_PROFILE.into(), respawns: false, fault: None, hold: Some(hold()), connection: None };
     let mut real = Real::start(core, files, request, setup);
     let dump = real.until(&["state=ready"]);
     // Read after the dump: the session hadn't run when the zone showed it.
@@ -454,7 +454,7 @@ const SINK_PANIC: &str = "brindle-test-agent-panic";
 #[test]
 fn a_sink_failing_on_an_event_breaks_the_zone_and_leaves_the_session_running() {
     let setup =
-        Setup { first: Some("hi"), agent: None, profile: FAKE_PROFILE.into(), respawns: false, fault: Some(SINK_PANIC), hold: None };
+        Setup { first: Some("hi"), agent: None, profile: FAKE_PROFILE.into(), respawns: false, fault: Some(SINK_PANIC), hold: None, connection: None };
     let Some(mut real) = Real::set_up("broken", setup, |files| {
         let mut steps = ready_script(files);
         steps.extend(["expect session/prompt".into(), says(SINK_PANIC), stop("end_turn"), wait_file(&files.gate("never"))]);

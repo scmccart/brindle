@@ -5253,6 +5253,7 @@ fn a_key_meant_for_the_picture_does_nothing_once_a_request_closed_it() {
     f.calls(0);
     f.feed(0, &[added(3, allow_request("Run a command"))]);
     assert!(!f.w.dump().contains("--- image-view"), "the request is not hidden: {}", f.w.dump());
+    assert_eq!(f.calls(0), [Call::DropRead(2), Call::ReadSent(1, 0)], "the view's read makes way for the thumbnail's");
     let prompt = |f: &mut FakeAgents| {
         f.w.ws.read_with(f.w.cx, |ws, cx| {
             let view = ws.active_tab()?.zones()?.read(cx).active_content()?.agent_view().cloned()?;
@@ -5309,7 +5310,7 @@ fn a_key_after_the_person_closed_the_picture_is_the_conversations() {
     f.w.press("1/sent:2.0");
     f.calls(0);
     f.w.keys("escape");
-    assert_eq!(f.calls(0), []);
+    assert_eq!(f.calls(0), [Call::DropRead(2), Call::ReadSent(1, 0)], "the view's read makes way for the thumbnail's");
     // Held on, it stops nothing (`agents-stop-own-turn`, decision 6).
     f.w.keys("escape");
     assert_eq!(f.calls(0), [], "the same press");

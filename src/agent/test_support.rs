@@ -75,11 +75,15 @@ pub enum Call {
     Upload(UploadKind, String, Vec<u8>),
     /// A stop of the upload with this request's id.
     StopUpload(RequestId),
-    /// A read of a kept attachment, from an offset.
+    /// A read of a kept attachment, to a byte.
     ReadAttachment(u64, u64),
     /// A read of the copy of a sent file, from an offset (OpenSpec change
     /// `agents-sent-files`).
     ReadSent(u64, u64),
+    /// What a read gave was taken up to a byte, and a read isn't wanted any
+    /// more (OpenSpec change `remotes-pace-transfers`).
+    ReadTaken(RequestId, u64),
+    DropRead(RequestId),
     /// `AGENT_FIND_FILES` (OpenSpec change `agents-file-mentions`).
     FindFiles(String),
     Resend,
@@ -195,12 +199,20 @@ impl Requests for FakeRequests {
         self.calls.borrow_mut().push(Call::StopUpload(request));
     }
 
-    fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
-        self.record(Call::ReadAttachment(id, offset))
+    fn read_attachment(&self, id: u64, until: u64) -> Result<RequestId, NotSent> {
+        self.record(Call::ReadAttachment(id, until))
     }
 
-    fn read_sent(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
+    fn read_sent(&self, id: u64, offset: u64, _purpose: crate::server::agent::ReadPurpose) -> Result<RequestId, NotSent> {
         self.record(Call::ReadSent(id, offset))
+    }
+
+    fn read_taken(&self, request: RequestId, upto: u64) {
+        self.calls.borrow_mut().push(Call::ReadTaken(request, upto));
+    }
+
+    fn drop_read(&self, request: RequestId) {
+        self.calls.borrow_mut().push(Call::DropRead(request));
     }
 
     fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {

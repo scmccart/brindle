@@ -83,6 +83,8 @@ mod option_defaults;
 mod option_restore;
 #[path = "agents/option_restore_fresh.rs"]
 mod option_restore_fresh;
+#[path = "agents/paced_transfers.rs"]
+mod paced_transfers;
 #[path = "agents/plans.rs"]
 mod plans;
 #[path = "agents/process_lifecycle.rs"]

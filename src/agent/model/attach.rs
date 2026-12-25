@@ -861,9 +861,19 @@ pub fn stays_attached_notice(name: &str) -> String {
 /// What opening or closing a row asks of the shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowPress {
-    /// Read the kept attachment `id` from `offset` (`AGENT_READ_ATTACHMENT`).
-    Read { id: u64, offset: u64 },
+    /// Read the kept attachment `id` to byte `until`
+    /// (`AGENT_READ_ATTACHMENT`).
+    Read { id: u64, until: u64 },
     Nothing,
+}
+
+/// What a piece of a read does ([`ChatModel::attachment_piece`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadGoes {
+    /// It was taken up to byte `upto`, and more is to come.
+    On { upto: u64 },
+    /// It was the last that is wanted, or none is.
+    Over,
 }
 
 /// A draft attachment's identity in the zone (`types R3`): the prompt
@@ -1220,7 +1230,9 @@ impl ChatModel {
         self.ledger.sent(request, super::Sent::Upload);
     }
 
-    /// The connection took `sent` bytes of upload `request`'s pieces.
+    /// `sent` bytes of upload `request` went: a remote's server has them, or
+    /// this machine's connection took them (OpenSpec change
+    /// `remotes-pace-transfers`, decision 6).
     pub fn upload_progress(&mut self, request: RequestId, sent: u64) {
         if let Some(sending) = self.outbox.sending_mut()
             && sending.current == Some(request)
@@ -1288,7 +1300,7 @@ impl ChatModel {
     }
 
     /// A press on the row of user entry `entry`'s kept attachment `index`:
-    /// a closed (or gone) row asks for its first piece and shows it
+    /// a closed (or gone) row asks for what it shows of it and shows it
     /// loading; an open or loading one closes, dropping its bytes. One row
     /// is open in a zone at a time (OpenSpec change `agents-ui-ai-elements`,
     /// gap G15): opening one closes any other.
@@ -1304,7 +1316,7 @@ impl ChatModel {
             self.list.close_rows();
             self.list.set_row(entry, index, AttachedState::Loading { got: 0, total });
             self.set_sheet(ZoneSheet::Attachment { entry, index });
-            RowPress::Read { id, offset: 0 }
+            RowPress::Read { id, until: self.shown_of(entry, index, total) }
         }
     }
 
@@ -1445,6 +1457,25 @@ impl ChatModel {
         }
     }
 
+    /// How many of the `kept` bytes of user entry `entry`'s attachment
+    /// `index` its open row takes: an image whole, a text's first
+    /// [`TEXT_VIEW`].
+    fn shown_of(&self, entry: EntryId, index: usize, kept: u64) -> u64 {
+        match self.image_at(entry, index) {
+            Some(_) => kept,
+            None => kept.min(TEXT_VIEW),
+        }
+    }
+
+    /// The type of user entry `entry`'s attachment `index`, when it is an
+    /// image.
+    fn image_at(&self, entry: EntryId, index: usize) -> Option<ImageType> {
+        match self.held(entry)?.attachments().get(index)? {
+            Attachment::Image { kind, .. } => Some(*kind),
+            Attachment::Text { .. } | Attachment::Link { .. } => None,
+        }
+    }
+
     /// A read's refusal for the row it was sent for: gone while the row
     /// still waits for it; dropped when the row was closed meanwhile.
     pub(super) fn row_refused(&mut self, entry: EntryId, index: usize) {
@@ -1460,42 +1491,51 @@ impl ChatModel {
     }
 
     /// The row read `request` is on its way for: its user entry and
-    /// attachment index, which the next piece's read is recorded under.
-    pub fn read_row(&self, request: RequestId) -> Option<(EntryId, usize)> {
+    /// attachment index.
+    fn read_row(&self, request: RequestId) -> Option<(EntryId, usize)> {
         match self.ledger.get(request) {
             Some(super::Sent::Read { entry, index }) => Some((*entry, *index)),
             Some(_) | None => None,
         }
     }
 
-    /// `ATTACHMENT` answering the read `request`: `data`, the piece of a
-    /// kept file of `total` bytes from `offset`. The row grows while it
+    /// The reads whose rows don't wait for them any more, taken out: the
+    /// server is to be asked for nothing more of them (OpenSpec change
+    /// `remotes-pace-transfers`, decision 4).
+    pub fn unwanted_reads(&mut self) -> Vec<RequestId> {
+        let list = &self.list;
+        let waits = |entry: &EntryId, index: &usize| matches!(list.row_state(*entry, *index), AttachedState::Loading { .. });
+        self.ledger.take_where(|sent| matches!(sent, super::Sent::Read { entry, index } if !waits(entry, index)))
+    }
+
+    /// `ATTACHMENT` answering the read `request`: `data`, the next piece of
+    /// a kept file of `total` bytes, from `offset`. The row grows while it
     /// waits for it, and is shown once whole (a text: once it has
-    /// [`TEXT_VIEW`]); the next piece is asked for until then. An answer
-    /// for a row closed meanwhile, or out of place, is dropped.
-    pub fn attachment_piece(&mut self, request: RequestId, offset: u64, total: u64, data: &[u8]) -> RowPress {
-        let Some(super::Sent::Read { entry, index }) = self.ledger.take(request) else {
-            return RowPress::Nothing;
-        };
-        let Some((id, kept)) = self.kept_id(entry, index) else {
-            return RowPress::Nothing;
-        };
-        let image = match self.held(entry).and_then(|held| held.attachments().get(index)) {
-            Some(Attachment::Image { kind, .. }) => Some(*kind),
-            Some(Attachment::Text { .. } | Attachment::Link { .. }) | None => None,
+    /// [`TEXT_VIEW`]), which ends the read. So does a piece for a row closed
+    /// meanwhile, or out of place, which is dropped.
+    pub fn attachment_piece(&mut self, request: RequestId, offset: u64, total: u64, data: &[u8]) -> ReadGoes {
+        let Some((entry, index)) = self.read_row(request) else { return ReadGoes::Over };
+        let goes = self.row_piece(entry, index, offset, total, data);
+        if goes == ReadGoes::Over {
+            self.ledger.take(request);
+        }
+        goes
+    }
+
+    fn row_piece(&mut self, entry: EntryId, index: usize, offset: u64, total: u64, data: &[u8]) -> ReadGoes {
+        let Some((_, kept)) = self.kept_id(entry, index) else {
+            return ReadGoes::Over;
         };
         if !matches!(self.row_state(entry, index), AttachedState::Loading { .. }) {
             self.list.drop_fetched(entry, index);
-            return RowPress::Nothing;
+            return ReadGoes::Over;
         }
         self.list.mark_changed(entry);
         // What the row takes, bounded by the attachment's recorded size and
-        // the protocol's limit, never by what an answer claims: an image
-        // whole, a text's first [`TEXT_VIEW`].
-        let (cap, fits) = match image {
-            Some(_) => (kept, kept <= IMAGE_LIMIT as u64),
-            None => (kept.min(TEXT_VIEW), kept <= UPLOAD_LIMIT as u64),
-        };
+        // the protocol's limit, never by what an answer claims.
+        let image = self.image_at(entry, index);
+        let cap = self.shown_of(entry, index, kept);
+        let fits = kept <= if image.is_some() { IMAGE_LIMIT } else { UPLOAD_LIMIT } as u64;
         let got = self.list.fetched_len(entry, index);
         let past_kept = got.saturating_add(data.len() as u64) > kept;
         let short = data.is_empty() && got < cap;
@@ -1503,13 +1543,13 @@ impl ChatModel {
             // Out of step with what is kept: the row says so, and asks no
             // further.
             self.list.set_row(entry, index, AttachedState::Gone(UNREADABLE_ANSWER.into()));
-            return RowPress::Nothing;
+            return ReadGoes::Over;
         }
         let take = data.len().min(cap.saturating_sub(got) as usize);
         let got = self.list.fetch(entry, index, &data[..take]);
         if got < cap {
             self.list.set_row(entry, index, AttachedState::Loading { got, total: kept });
-            return RowPress::Read { id, offset: got };
+            return ReadGoes::On { upto: got };
         }
         let bytes = self.list.take_fetched(entry, index);
         let state = match image {
@@ -1518,7 +1558,7 @@ impl ChatModel {
             None => AttachedState::Text { text: text_start(&bytes), total: kept },
         };
         self.list.set_row(entry, index, state);
-        RowPress::Nothing
+        ReadGoes::Over
     }
 }
 
@@ -2043,12 +2083,12 @@ mod tests {
         let closed = ["text why?", "attached 0 cargo test closed", "attached 1 a.rs closed", "attached 2 shot.png closed"];
         assert_eq!(drawn(&zone), closed);
 
-        assert_eq!(zone.model.press_row(EntryId(1), 0), RowPress::Read { id: 5, offset: 0 });
+        assert_eq!(zone.model.press_row(EntryId(1), 0), RowPress::Read { id: 5, until: 3 });
         zone.model.sent(3, Sent::Read { entry: EntryId(1), index: 0 });
         let splices = zone.model.draw(Due::All);
         assert!(!splices.is_empty(), "the row is drawn again");
         assert_eq!(drawn(&zone)[1], "attached 0 cargo test loading");
-        assert_eq!(zone.model.attachment_piece(3, 0, 3, b"ok\n"), RowPress::Nothing);
+        assert_eq!(zone.model.attachment_piece(3, 0, 3, b"ok\n"), ReadGoes::Over);
         zone.model.draw(Due::All);
         assert_eq!(drawn(&zone)[1], "attached 0 cargo test shown");
 
@@ -2057,7 +2097,7 @@ mod tests {
         assert_eq!(drawn(&zone).len(), 4);
     }
 
-    /// Task 4.4: a row opens loading and asks for its first piece, shows
+    /// Task 4.4: a row opens loading and asks for its bytes, shows
     /// its text when it comes, says when it is gone, and drops it on
     /// closing; an answer after the row closed is dropped.
     #[test]
@@ -2068,19 +2108,22 @@ mod tests {
         let entry = EntryId(1);
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
         assert_eq!(zone.model.press_row(entry, 1), RowPress::Nothing, "a link has no text to open");
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 });
-        zone.model.sent(9, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, until: 3 });
+        zone.model.sent(9,Sent::Read { entry, index: 0 });
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 0, total: 3 });
         zone.model.attachment_piece(9, 0, 3, b"ok\n");
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Text { text: "ok\n".into(), total: 3 });
         assert_eq!(zone.model.press_row(entry, 0), RowPress::Nothing);
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed, "closed, its text dropped");
 
-        // Closed before the answer: the answer is dropped.
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 });
+        // Closed before the answer: its read is dropped, once, and so is an
+        // answer that comes all the same.
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, until: 3 });
         zone.model.sent(10, Sent::Read { entry, index: 0 });
+        assert!(zone.model.unwanted_reads().is_empty(), "its row waits for it");
         zone.model.press_row(entry, 0);
-        assert_eq!(zone.model.attachment_piece(10, 0, 3, b"late\n"), RowPress::Nothing);
+        assert_eq!((zone.model.unwanted_reads(), zone.model.unwanted_reads()), (vec![10], vec![]));
+        assert_eq!(zone.model.attachment_piece(10, 0, 3, b"late\n"), ReadGoes::Over);
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
 
         // Gone from the server.
@@ -2088,7 +2131,7 @@ mod tests {
         zone.model.sent(11, Sent::Read { entry, index: 0 });
         zone.model.replied(11, Err(ReplyError::Failed("session 8: attachment 5 is no longer kept".into())));
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Gone(NO_LONGER_KEPT.into()));
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 }, "a gone row asks again");
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, until: 3 }, "a gone row asks again");
     }
 
     /// Gap G15 (task 2.6): one row is open in a zone; a press on another
@@ -2104,7 +2147,7 @@ mod tests {
         zone.model.sent(1, Sent::Read { entry: first, index: 0 });
         zone.model.attachment_piece(1, 0, 3, b"ok\n");
         assert_eq!(zone.model.open_row(), Some((first, 0)));
-        assert_eq!(zone.model.press_row(second, 0), RowPress::Read { id: 6, offset: 0 });
+        assert_eq!(zone.model.press_row(second, 0), RowPress::Read { id: 6, until: 3 });
         assert_eq!(zone.model.open_row(), Some((second, 0)));
         assert_eq!(*zone.model.row_state(first, 0), AttachedState::Closed, "the first closed, its text dropped");
         assert_eq!(zone.model.press_row(second, 0), RowPress::Nothing);
@@ -2205,24 +2248,25 @@ assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's 
         assert_eq!(zone.model.sheet_message(Which::Main, message), None);
     }
 
-    /// Task 4.4: an image row fetches piece by piece, loading with what
-    /// arrived, and is shown once whole; bytes that aren't its type are
-    /// undrawable; a row closed while loading drops the next piece.
+    /// Task 4.4: an image row fetches piece by piece under one read, loading
+    /// with what arrived, and is shown once whole; bytes that aren't its
+    /// type are undrawable; a row closed while loading drops the next piece.
     #[test]
     fn an_image_row_loads_piece_by_piece_and_shows_once_whole() {
         let mut zone = Zone::ready();
         let shot = png(10);
         zone.feed(&[added(1, user_with("look", vec![kept_image(6, "shot.png", 10), kept_image(7, "lie.png", 4)]))]);
         let entry = EntryId(1);
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 6, offset: 0 });
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 6, until: 10 });
         zone.model.sent(1, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(1, 0, 10, &shot[..6]), RowPress::Read { id: 6, offset: 6 });
+        assert_eq!(zone.model.attachment_piece(1, 0, 10, &shot[..6]), ReadGoes::On { upto: 6 });
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 6, total: 10 });
-        zone.model.sent(2, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(2, 6, 10, &shot[6..]), RowPress::Nothing);
+        assert!(zone.model.reads(1) && zone.model.unwanted_reads().is_empty());
+        assert_eq!(zone.model.attachment_piece(1, 6, 10, &shot[6..]), ReadGoes::Over);
+        assert!(!zone.model.reads(1));
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Image(Bytes::new(shot.clone())));
 
-        assert_eq!(zone.model.press_row(entry, 1), RowPress::Read { id: 7, offset: 0 });
+        assert_eq!(zone.model.press_row(entry, 1), RowPress::Read { id: 7, until: 4 });
         zone.model.sent(3, Sent::Read { entry, index: 1 });
         zone.model.attachment_piece(3, 0, 4, b"oops");
         assert_eq!(*zone.model.row_state(entry, 1), AttachedState::Undrawable);
@@ -2231,12 +2275,11 @@ assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's 
         // Closed while loading: the next piece's answer is dropped. Opening
         // row 1 closed row 0 (one open row a zone).
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 6, offset: 0 });
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 6, until: 10 });
         zone.model.sent(4, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(4, 0, 10, &shot[..6]), RowPress::Read { id: 6, offset: 6 });
-        zone.model.sent(5, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(4, 0, 10, &shot[..6]), ReadGoes::On { upto: 6 });
         zone.model.press_row(entry, 0);
-        assert_eq!(zone.model.attachment_piece(5, 6, 10, &shot[6..]), RowPress::Nothing);
+        assert_eq!(zone.model.attachment_piece(4, 6, 10, &shot[6..]), ReadGoes::Over);
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
     }
 
@@ -2248,17 +2291,16 @@ assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's 
         let total = 3 * MIB as u64;
         zone.feed(&[added(1, user_with("why?", vec![kept(5, "log", total)]))]);
         let entry = EntryId(1);
-        zone.model.press_row(entry, 0);
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, until: TEXT_VIEW }, "no more is asked for");
         // A piece of 200 KiB, then one that passes the view, ending in a
         // character cut in two.
         let mut first = vec![b'a'; 200 * 1024];
         first[0] = b'#';
         zone.model.sent(1, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(1, 0, total, &first), RowPress::Read { id: 5, offset: 200 * 1024 });
+        assert_eq!(zone.model.attachment_piece(1, 0, total, &first), ReadGoes::On { upto: 200 * 1024 });
         let mut second = vec![b'b'; 56 * 1024 - 1];
         second.extend_from_slice("é".as_bytes());
-        zone.model.sent(2, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(2, 200 * 1024, total, &second), RowPress::Nothing);
+        assert_eq!(zone.model.attachment_piece(1, 200 * 1024, total, &second), ReadGoes::Over);
         let AttachedState::Text { text, total: whole } = zone.model.row_state(entry, 0) else { panic!("shown") };
         assert_eq!(*whole, total);
         assert_eq!(text.len(), 256 * 1024 - 1, "the cut character is left out");
@@ -2275,9 +2317,9 @@ assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's 
         let entry = EntryId(1);
         zone.model.press_row(entry, 0);
         zone.model.sent(1, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(99, 0, 6, b"abc"), RowPress::Nothing);
+        assert_eq!(zone.model.attachment_piece(99, 0, 6, b"abc"), ReadGoes::Over);
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 0, total: 6 });
-        assert_eq!(zone.model.attachment_piece(1, 3, 6, b"abc"), RowPress::Nothing);
+        assert_eq!(zone.model.attachment_piece(1, 3, 6, b"abc"), ReadGoes::Over);
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Gone(UNREADABLE_ANSWER.into()));
     }
 
@@ -2296,7 +2338,7 @@ assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's 
         // A claimed total of 1 TiB: nothing is kept, nothing more asked.
         zone.model.press_row(entry, 0);
         zone.model.sent(1, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(1, 0, 1 << 40, &png(6)), RowPress::Nothing);
+        assert_eq!(zone.model.attachment_piece(1, 0, 1 << 40, &png(6)), ReadGoes::Over);
         assert_eq!(*zone.model.row_state(entry, 0), gone);
         assert!(zone.model.list.nothing_fetched(), "nothing buffered");
 
@@ -2304,23 +2346,22 @@ assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's 
         // buffering past the recorded 10 bytes.
         zone.model.press_row(entry, 0);
         zone.model.sent(2, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(2, 0, 10, &png(8)), RowPress::Read { id: 6, offset: 8 });
-        zone.model.sent(3, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(3, 8, 10, &[0; 1024]), RowPress::Nothing);
+        assert_eq!(zone.model.attachment_piece(2, 0, 10, &png(8)), ReadGoes::On { upto: 8 });
+        assert_eq!(zone.model.attachment_piece(2, 8, 10, &[0; 1024]), ReadGoes::Over);
         assert_eq!(*zone.model.row_state(entry, 0), gone);
         assert!(zone.model.list.nothing_fetched(), "its buffer dropped");
 
         // An empty piece before the end: not left loading.
         zone.model.press_row(entry, 0);
         zone.model.sent(4, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(4, 0, 10, &[]), RowPress::Nothing);
+        assert_eq!(zone.model.attachment_piece(4, 0, 10, &[]), ReadGoes::Over);
         assert_eq!(*zone.model.row_state(entry, 0), gone);
 
         // A text that keeps coming is taken only to its view: the buffer
         // holds 256 KiB however much a piece carries.
         zone.model.press_row(entry, 1);
         zone.model.sent(5, Sent::Read { entry, index: 1 });
-        assert_eq!(zone.model.attachment_piece(5, 0, 3 * MIB as u64, &vec![b'x'; MIB]), RowPress::Nothing);
+        assert_eq!(zone.model.attachment_piece(5, 0, 3 * MIB as u64, &vec![b'x'; MIB]), ReadGoes::Over);
         let AttachedState::Text { text, total } = zone.model.row_state(entry, 1) else { panic!("shown") };
         assert_eq!((text.len() as u64, *total), (TEXT_VIEW, 3 * MIB as u64));
     }
@@ -2339,12 +2380,12 @@ assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's 
         for (request, total) in [(1, 9), (2, 11)] {
             zone.model.press_row(entry, 0);
             zone.model.sent(request, Sent::Read { entry, index: 0 });
-            assert_eq!(zone.model.attachment_piece(request, 0, total, &png(4)), RowPress::Nothing, "total {total}");
+            assert_eq!(zone.model.attachment_piece(request, 0, total, &png(4)), ReadGoes::Over, "total {total}");
             assert_eq!(*zone.model.row_state(entry, 0), gone, "total {total}");
         }
         zone.model.press_row(entry, 1);
         zone.model.sent(3, Sent::Read { entry, index: 1 });
-        assert_eq!(zone.model.attachment_piece(3, 0, huge, &png(1024)), RowPress::Nothing);
+        assert_eq!(zone.model.attachment_piece(3, 0, huge, &png(1024)), ReadGoes::Over);
         assert_eq!(*zone.model.row_state(entry, 1), gone);
         assert!(zone.model.list.nothing_fetched());
     }

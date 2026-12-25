@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 use super::connection::{Abandon, Budget, Running, Sink};
 use super::{AttachRequest, Connection, Foreground, Host, LocalServer, SessionSink, SpawnRequest};
 use crate::server::{HostHome, SessionKey};
-use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, StartFailure};
+use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, ReadPurpose, StartFailure};
 use crate::server::budget::{Delivery, Offer};
 use brindle_remote_protocol::{RequestId, SessionId};
 
@@ -428,17 +428,35 @@ impl Session {
         })
     }
 
-    /// Reads a piece of a kept attachment from `offset`
-    /// (`AGENT_READ_ATTACHMENT`), as [`Session::prompt`]; the piece reaches
-    /// the sink in place of a reply.
-    pub fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
-        self.running(|running| running.read_attachment(id, offset))
+    /// Reads a kept attachment to byte `until` ([`Running::read_attachment`]),
+    /// as [`Session::prompt`]; its pieces reach the sink in place of a reply.
+    pub fn read_attachment(&self, id: u64, until: u64) -> Result<RequestId, NotSent> {
+        self.running(|running| running.read_attachment(id, until))
     }
 
-    /// Reads a piece of the core's copy of a file the agent sent, as
-    /// [`Session::read_attachment`], but never on the next link.
-    pub fn read_sent(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
-        self.running(|running| running.read_sent(id, offset))
+    /// Reads the core's copy of a file the agent sent from `offset`
+    /// ([`Running::read_sent`]), as [`Session::read_attachment`], but never
+    /// on the next link.
+    pub fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose) -> Result<RequestId, NotSent> {
+        self.running(|running| running.read_sent(id, offset, purpose))
+    }
+
+    /// Read `req` was taken up to byte `upto` ([`Running::read_taken`]);
+    /// nothing once the session no longer runs.
+    pub fn read_taken(&self, req: RequestId, upto: u64) -> Result<(), NotSent> {
+        self.running(|running| {
+            running.read_taken(req, upto);
+            Ok(())
+        })
+    }
+
+    /// Read `req` isn't wanted any more ([`Running::drop_read`]); nothing
+    /// once the session no longer runs, whose reads went with it.
+    pub fn drop_read(&self, req: RequestId) -> Result<(), NotSent> {
+        self.running(|running| {
+            running.drop_read(req);
+            Ok(())
+        })
     }
 
     /// Searches the session's directory for files matching `query`
@@ -934,6 +952,7 @@ mod tests {
                 git: false,
                 home: None,
                 send_now: false,
+                paced: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -994,6 +1013,8 @@ mod tests {
                 git: false,
                 home: None,
                 send_now: false,
+                // A local link is never paced, whatever its core takes.
+                paced: protocol >= 4,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1152,6 +1173,7 @@ mod tests {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
@@ -2180,6 +2202,7 @@ mod tests {
             kind: client::UploadKind::Text,
             name: "cargo test".into(),
             bytes: 3,
+            acks: false,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentUploadBegin(begin));
         let piece = client::AgentUploadChunk { session: AGENT, upload, data: b"ok\n".to_vec() };
@@ -2198,22 +2221,24 @@ mod tests {
         let held: Vec<Entry> = agent.feed.shared.lock().transcript().entries().map(|(_, entry)| entry.clone()).collect();
         assert_eq!(held, [Entry::User { text: "why?".into(), attachments: vec![kept, link], point: None, steered: false }]);
 
-        let read = agent.session.read_attachment(1, 0).unwrap();
+        // A local core is asked for a whole piece, with a number of the
+        // piece's own; the zone gets it under the read's.
+        let read = agent.session.read_attachment(1, 3).unwrap();
         let store = client::KeptStore::Attachments;
-        let asked = client::AgentReadAttachment { req: read, session: AGENT, store, id: 1, offset: 0 };
+        let asked = client::AgentReadAttachment { req: read + 1, session: AGENT, store, id: 1, offset: 0, length: None };
         assert_eq!(recv(&agent.core), ToCore::AgentReadAttachment(asked));
         let piece = AgentEvent::Attachment { request: read, offset: 0, total: 3, data: b"ok\n".to_vec() };
         assert_eq!(next_life(&mut agent.feed), piece);
-        let gone = agent.session.read_attachment(9, 0).unwrap();
+        let gone = agent.session.read_attachment(9, 3).unwrap();
         recv(&agent.core);
         let refused = AgentEvent::Reply { request: gone, outcome: Err(ReplyError::Failed("attachment 9 is no longer kept".into())) };
         assert_eq!(next_life(&mut agent.feed), refused);
 
         // `agents-sent-files`, decision 5: a sent file's copy, of the store
         // that numbers its own.
-        let read = agent.session.read_sent(1, 0).unwrap();
+        let read = agent.session.read_sent(1, 0, ReadPurpose::Shown).unwrap();
         let store = client::KeptStore::Sent;
-        let asked = client::AgentReadAttachment { req: read, session: AGENT, store, id: 1, offset: 0 };
+        let asked = client::AgentReadAttachment { req: read + 1, session: AGENT, store, id: 1, offset: 0, length: None };
         assert_eq!(recv(&agent.core), ToCore::AgentReadAttachment(asked));
         let piece = AgentEvent::Attachment { request: read, offset: 0, total: 3, data: b"ok\n".to_vec() };
         assert_eq!(next_life(&mut agent.feed), piece);
@@ -2223,7 +2248,8 @@ mod tests {
     /// 1 MiB less a header) goes out through the connection as the begin,
     /// a full piece, the rest, then the end, in that order and whole; the
     /// zone sees the bytes sent after each piece and the end's `OK` as the
-    /// reply.
+    /// reply. A local link asks for no acknowledgement, though its core
+    /// takes paced transfers (`remotes-pace-transfers`, decision 6).
     #[test]
     fn a_text_past_one_piece_goes_out_as_two_pieces_then_the_end() {
         let mut agent = agent_session_with("agent-two-pieces", None, move |message, stream| match message {
@@ -2236,7 +2262,7 @@ mod tests {
         let text: Vec<u8> = (0..total).map(|at| b'0' + (at % 10) as u8).collect();
         let upload = agent.session.upload(client::UploadKind::Text, "make", text.clone().into()).unwrap();
         let ToCore::AgentUploadBegin(begin) = recv(&agent.core) else { panic!("no begin first") };
-        assert_eq!((begin.upload, begin.bytes), (upload, total as u64));
+        assert_eq!((begin.upload, begin.bytes, begin.acks), (upload, total as u64, false));
         let mut sent = Vec::new();
         for (piece, want) in [client::MAX_PIECE, 5].into_iter().enumerate() {
             let ToCore::AgentUploadChunk(chunk) = recv(&agent.core) else { panic!("piece {piece} isn't next") };
