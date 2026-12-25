@@ -36,11 +36,13 @@ mod endpoint_env;
 #[cfg(test)]
 pub(crate) mod fake_core;
 mod link;
+mod pace;
 #[cfg(windows)]
 mod pipe;
 /// The tests' real terminal server, dialled with this client (`RealCore`).
 #[cfg(test)]
 pub(crate) mod real_core;
+mod reads;
 mod relay;
 mod session;
 #[cfg(unix)]
@@ -1397,6 +1399,7 @@ mod tests {
                 git: false,
                 home: None,
                 send_now: false,
+                paced: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             let mut got = Vec::new();

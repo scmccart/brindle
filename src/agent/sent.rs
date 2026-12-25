@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui::{Context, RenderImage, Task};
 
 use super::model::downloads::{self as names, OriginalNow, Target};
-use super::model::pictures::{CopyName, IMAGE_EDGE, THUMBNAIL_EDGE};
+use super::model::pictures::{CopyName, IMAGE_EDGE, Pieces, THUMBNAIL_EDGE};
 use super::model::sent::{Looked, SentAt, SentWork, ShownBy};
 use super::model::{Due, UNDRAWABLE, Which};
 use super::pictures::{self, DecodeLine};
@@ -76,9 +76,9 @@ enum Piece {
     Next(Option<Download>),
 }
 
-/// Writes piece `data`, the last one when it `ends` the download, which
-/// gives it its name: the download to go on with, or its path.
-fn write(piece: Piece, data: &[u8], ends: bool) -> Result<(Option<Download>, Option<String>), String> {
+/// Writes `pieces`, the last ones when they `end` the download, which gives
+/// it its name: the download to go on with, or its path.
+fn write(piece: Piece, pieces: &Pieces, ends: bool) -> Result<(Option<Download>, Option<String>), String> {
     let written = || -> std::io::Result<(Option<Download>, Option<String>)> {
         let mut download = match piece {
             Piece::First { dir: Some(dir), target, from } => Download::begin(&dir, &spot(&target), from)?,
@@ -87,7 +87,9 @@ fn write(piece: Piece, data: &[u8], ends: bool) -> Result<(Option<Download>, Opt
             // Never one that starts in the middle of the file.
             Piece::Next(None) => return Err(std::io::ErrorKind::BrokenPipe.into()),
         };
-        download.write(data)?;
+        for data in &pieces.0 {
+            download.write(data)?;
+        }
         match ends {
             true => Ok((None, Some(download.finish()?))),
             false => Ok((Some(download), None)),
@@ -136,11 +138,12 @@ impl Agent {
             worked = true;
             match work {
                 SentWork::Look { at, original, target } => self.look_at_sent(at, original, target, cx),
-                SentWork::Read { id, offset } => {
-                    let asked = self.through(|requests| requests.read_sent(id.0, offset));
+                SentWork::Read { id, offset, purpose } => {
+                    let asked = self.through(|requests| requests.read_sent(id.0, offset, purpose));
                     self.model.sent_asked(asked);
                 }
-                SentWork::Write { at, target, remote, starts, ends, piece } => {
+                SentWork::Drop(request) => self.drop_read(request),
+                SentWork::Write { at, target, remote, starts, ends, pieces } => {
                     let held = self.sent.download.take();
                     let step = match starts {
                         true => {
@@ -149,7 +152,7 @@ impl Agent {
                         }
                         false => Piece::Next(held),
                     };
-                    let written = cx.background_executor().spawn(async move { write(step, &piece, ends) });
+                    let written = cx.background_executor().spawn(async move { write(step, &pieces, ends) });
                     self.sent.writing = Some(cx.spawn(async move |this, cx| {
                         let written = written.await;
                         this.update(cx, |this, cx| {
@@ -157,7 +160,9 @@ impl Agent {
                                 this.sent.download = download;
                                 path
                             });
-                            this.model.sent_written(&at, written);
+                            if let Some((request, upto)) = this.model.sent_written(&at, written) {
+                                this.read_taken(request, upto);
+                            }
                             this.drive_sent(cx);
                         })
                         .ok();
@@ -463,7 +468,7 @@ mod tests {
         press(&zone, &original, 0, &mut cx);
         assert_eq!(zone.take_calls(), [Call::ReadSent(1, 0)]);
         answer(&mut zone, 0, 4, b"se", &cx);
-        assert_eq!(zone.take_calls(), [Call::ReadSent(1, 2)]);
+        assert_eq!(zone.take_calls(), [Call::ReadTaken(1, 2)], "written, so more may come");
         assert!(names(&send_folder(&dir)).iter().all(|name| name.ends_with(".part")), "nothing has its name yet");
         answer(&mut zone, 2, 4, b"nt", &cx);
         let first = shown(&zone, 1, &cx);
@@ -519,7 +524,7 @@ mod tests {
         press(&zone, &gone, 0, &mut cx);
         assert_eq!(zone.take_calls(), [Call::ReadSent(1, 0)]);
         answer(&mut zone, 0, 4, b"se", &cx);
-        assert_eq!(zone.take_calls(), [Call::ReadSent(1, 2)]);
+        assert_eq!(zone.take_calls(), [Call::ReadTaken(1, 2)]);
         let request = zone.last_request();
         zone.sink.reply(request, Err(ReplyError::Unanswered("the connection was lost".into())));
         settle(&cx);

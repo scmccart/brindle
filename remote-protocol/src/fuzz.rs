@@ -537,6 +537,20 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         // The binary messages read their numbers from any text.
         cases.push((client::MSG_AGENT_UPLOAD_CHUNK, value.to_string()));
         cases.push((client::MSG_ATTACHMENT, value.to_string()));
+        cases.push((client::MSG_AGENT_UPLOAD_GOT, value.to_string()));
+        // Paced transfers (`remotes-pace-transfers`).
+        cases.push((
+            client::MSG_AGENT_UPLOAD_BEGIN,
+            format!(r#"{{"req":1,"session":1,"upload":1,"kind":"text","name":"a","bytes":1,"acks":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_READ_ATTACHMENT,
+            format!(r#"{{"req":1,"session":1,"id":1,"length":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"paced":{value}}}"#),
+        ));
         cases.push((
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","attachments_dir":{value},"attachments_keep_days":{value}}}"#),

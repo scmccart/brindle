@@ -481,6 +481,26 @@ impl RealCore {
         Connection::start(self.endpoint.clone(), token, connected).unwrap()
     }
 
+    /// Reaches the server as a remote's: through `brindle-remote relay`, a
+    /// process of its own, which starts the core if none is listening. Such
+    /// a link is paced (OpenSpec change `remotes-pace-transfers`). A relay
+    /// runs on Linux alone.
+    #[cfg(target_os = "linux")]
+    pub fn connect_by_relay(&self, token: &str) -> Arc<Connection> {
+        struct Relay(Endpoint);
+        impl super::relay::Dial for Relay {
+            fn name(&self) -> String {
+                "the test's relay".into()
+            }
+            fn launch(&self) -> anyhow::Result<super::link::Link> {
+                let mut command = std::process::Command::new(&self.0.helper);
+                command.arg("relay").env("BRINDLE_SERVER_DIR", &self.0.dir).envs(self.0.role_env.iter().cloned());
+                Ok(super::relay::start(command, wait::limit(CORE_START_LIMIT))?)
+            }
+        }
+        Connection::relay(Arc::new(Relay(self.endpoint.clone())), token, Default::default()).unwrap()
+    }
+
     /// Dials the server as [`RealCore::connect`] does, past `WELCOME`,
     /// starting no threads.
     pub fn dial(&self, token: &str, offer: VersionRange) -> Connected {

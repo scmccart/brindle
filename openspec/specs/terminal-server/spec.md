@@ -793,3 +793,14 @@ When a session's holder ends while the session's client is away and may still re
 #### Scenario: Holder lost while the link is down
 - **WHEN** a remote tab's link is down, the holder of its session is killed, and the link comes back within the reconnect grace
 - **THEN** the tab stays open on its last screen, with a line saying that its session was lost because its holder ended
+
+### Requirement: The core says whether it takes paced transfers
+When a client connects with client protocol 4, the core SHALL say in its answer whether it acknowledges the pieces of an upload and takes a length on a read. A client SHALL ask for either only of a core that said so, and a core speaking an older protocol SHALL say nothing of them.
+
+#### Scenario: A core of this release
+- **WHEN** a client that speaks protocols 1 to 4 connects to a core of this release
+- **THEN** the core's answer says that it takes paced transfers
+
+#### Scenario: Protocol 3
+- **WHEN** a client and a core agree on client protocol 3
+- **THEN** the core's answer says nothing of paced transfers

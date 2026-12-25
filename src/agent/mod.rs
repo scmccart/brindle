@@ -99,6 +99,7 @@ use crate::notify::osc::{Notice, Source};
 use crate::agent_options::RememberedValue;
 use brindle_remote_protocol::client::{KeptOption, OptionValue, PromptAttachment, QuotaReader, Reply, StartingOption, UploadKind};
 use brindle_remote_protocol::{RequestId, SessionId};
+use crate::server::agent::ReadPurpose;
 use crate::server::homes::{HostHomes, home_of};
 use crate::server::{AgentStart, Host, HostHome, SessionKey, Unsupported};
 use crate::settings::Settings;
@@ -125,15 +126,22 @@ pub trait Requests {
     fn upload(&self, kind: UploadKind, name: &str, bytes: Arc<[u8]>) -> Result<RequestId, NotSent>;
     /// Stops upload `request`: nothing of it is kept, and no reply comes.
     fn stop_upload(&self, request: RequestId);
-    /// Reads a piece of a kept attachment from `offset`
-    /// (`AGENT_READ_ATTACHMENT`): it comes as [`AgentEvent::Attachment`]
-    /// in place of a reply.
-    fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent>;
-    /// Reads a piece of the server's copy `id` of a file the agent sent, as
-    /// [`Requests::read_attachment`] does an attachment's (OpenSpec change
-    /// `agents-sent-files`, decision 5). Never held for the next link
-    /// ([`NotSent::LinkDown`]).
-    fn read_sent(&self, id: u64, offset: u64) -> Result<RequestId, NotSent>;
+    /// Reads a kept attachment to byte `until` (`AGENT_READ_ATTACHMENT`):
+    /// its pieces come in order as [`AgentEvent::Attachment`]s, in place of
+    /// a reply, each under this request (OpenSpec change
+    /// `remotes-pace-transfers`, decision 4).
+    fn read_attachment(&self, id: u64, until: u64) -> Result<RequestId, NotSent>;
+    /// Reads the server's copy `id` of a file the agent sent from `offset`
+    /// to its end, as [`Requests::read_attachment`] does an attachment
+    /// (OpenSpec change `agents-sent-files`, decision 5). Never held for the
+    /// next link ([`NotSent::LinkDown`]).
+    fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose) -> Result<RequestId, NotSent>;
+    /// What read `request` gave was taken up to byte `upto`: a zone that
+    /// says nothing is given no more after a while.
+    fn read_taken(&self, request: RequestId, upto: u64);
+    /// Read `request` isn't wanted any more: nothing more of it comes. One
+    /// that is over is nothing.
+    fn drop_read(&self, request: RequestId);
     /// Searches the session's directory for files matching `query`
     /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`): they
     /// come as [`AgentEvent::Files`] in place of a reply. Never sent while
@@ -305,12 +313,21 @@ impl Requests for crate::server::AgentLink {
         crate::server::AgentLink::stop_upload(self, request).ok();
     }
 
-    fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
-        crate::server::AgentLink::read_attachment(self, id, offset)
+    fn read_attachment(&self, id: u64, until: u64) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::read_attachment(self, id, until)
     }
 
-    fn read_sent(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
-        crate::server::AgentLink::read_sent(self, id, offset)
+    fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::read_sent(self, id, offset, purpose)
+    }
+
+    fn read_taken(&self, request: RequestId, upto: u64) {
+        // The reads of a session that no longer runs are over.
+        crate::server::AgentLink::read_taken(self, request, upto).ok();
+    }
+
+    fn drop_read(&self, request: RequestId) {
+        crate::server::AgentLink::drop_read(self, request).ok();
     }
 
     fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {
@@ -1619,7 +1636,9 @@ impl Agent {
                     // (`agents-git-status`, decision 5).
                     this.git_follow_dir(cx);
                     // A piece of a sent file's copy came, or the link did
-                    // (`agents-sent-files`).
+                    // (`agents-sent-files`); an entry that left may have
+                    // closed a row that was read.
+                    this.drop_unwanted_reads();
                     this.drive_sent(cx);
                     // What the update's changes marked, drawn once.
                     this.draw(cx);
@@ -1742,13 +1761,14 @@ impl Agent {
             }
             AgentEvent::Attachment { request, offset, total, data } => {
                 if self.model.reads_sent(request) {
-                    self.model.sent_piece(request, offset, total, data);
+                    if let Some(upto) = self.model.sent_piece(request, offset, total, data) {
+                        self.read_taken(request, upto);
+                    }
                     return;
                 }
-                let row = self.model.read_row(request);
-                let next = self.model.attachment_piece(request, offset, total, &data);
-                if let (model::RowPress::Read { id, offset }, Some((entry, index))) = (next, row) {
-                    self.send(Sent::Read { entry, index }, |requests| requests.read_attachment(id, offset), cx);
+                match self.model.attachment_piece(request, offset, total, &data) {
+                    model::ReadGoes::On { upto } => self.read_taken(request, upto),
+                    model::ReadGoes::Over => self.drop_read(request),
                 }
                 self.emit_splices(Due::All, cx);
                 cx.notify();
@@ -2487,17 +2507,42 @@ impl Agent {
     /// A press on user entry `entry`'s attachment row `index`: its text
     /// asked for when the row opens.
     pub fn press_row(&mut self, entry: EntryId, index: usize, cx: &mut Context<Self>) {
-        if let model::RowPress::Read { id, offset } = self.model.press_row(entry, index) {
-            self.send(Sent::Read { entry, index }, |requests| requests.read_attachment(id, offset), cx);
+        let press = self.model.press_row(entry, index);
+        // Those of the row it closed, before the same one is read again.
+        self.drop_unwanted_reads();
+        if let model::RowPress::Read { id, until } = press {
+            self.send(Sent::Read { entry, index }, |requests| requests.read_attachment(id, until), cx);
         }
         self.emit_splices(Due::All, cx);
         cx.notify();
+    }
+
+    /// The zone took what read `request` gave it up to byte `upto`.
+    fn read_taken(&self, request: RequestId, upto: u64) {
+        if let Some(requests) = self.requests() {
+            requests.read_taken(request, upto);
+        }
+    }
+
+    /// Nothing of read `request` is wanted any more.
+    fn drop_read(&self, request: RequestId) {
+        if let Some(requests) = self.requests() {
+            requests.drop_read(request);
+        }
+    }
+
+    /// Drops the reads of attachments whose rows were closed meanwhile.
+    fn drop_unwanted_reads(&mut self) {
+        for request in self.model.unwanted_reads() {
+            self.drop_read(request);
+        }
     }
 
     /// Opens a tool call's or a relayed text's sheet in the zone's one
     /// sheet (OpenSpec change `agents-ui-reference-gaps`, decision 5).
     pub fn open_sheet(&mut self, sheet: model::ZoneSheet, cx: &mut Context<Self>) {
         if self.model.open_sheet(sheet) {
+            self.drop_unwanted_reads();
             self.emit_splices(Due::All, cx);
             cx.notify();
         }
@@ -2506,6 +2551,7 @@ impl Agent {
     /// Closes the zone's sheet, whichever it shows.
     pub fn close_sheet(&mut self, cx: &mut Context<Self>) {
         self.model.close_sheet();
+        self.drop_unwanted_reads();
         self.emit_splices(Due::All, cx);
         cx.notify();
     }

@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
-use self::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent};
+use self::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, ReadPurpose};
 use crate::config::RemoteTarget;
 
 /// The debug-only fault switch (`process R20`) that delays a session's
@@ -110,18 +110,30 @@ impl AgentLink {
         self.0.stop_upload(req)
     }
 
-    /// Reads a piece of the kept attachment `id` from `offset`
-    /// (`AGENT_READ_ATTACHMENT`), as [`AgentLink::prompt`]: it comes as
-    /// `AgentEvent::Attachment` in place of a reply.
-    pub fn read_attachment(&self, id: u64, offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
-        self.0.read_attachment(id, offset)
+    /// Reads the kept attachment `id` to byte `until`
+    /// (`AGENT_READ_ATTACHMENT`), as [`AgentLink::prompt`]: its pieces come
+    /// in order as `AgentEvent::Attachment` in place of a reply, all under
+    /// this one request.
+    pub fn read_attachment(&self, id: u64, until: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.read_attachment(id, until)
     }
 
-    /// Reads a piece of the server's copy `id` of a file the agent sent from
-    /// `offset`: as [`AgentLink::read_attachment`], but never on the next
+    /// Reads the server's copy `id` of a file the agent sent from `offset`
+    /// to its end: as [`AgentLink::read_attachment`], but never on the next
     /// link.
-    pub fn read_sent(&self, id: u64, offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
-        self.0.read_sent(id, offset)
+    pub fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.read_sent(id, offset, purpose)
+    }
+
+    /// What read `req` gave was taken up to byte `upto`: more comes as it
+    /// is.
+    pub fn read_taken(&self, req: brindle_remote_protocol::RequestId, upto: u64) -> Result<(), NotSent> {
+        self.0.read_taken(req, upto)
+    }
+
+    /// Read `req` isn't wanted any more: nothing more of it comes.
+    pub fn drop_read(&self, req: brindle_remote_protocol::RequestId) -> Result<(), NotSent> {
+        self.0.drop_read(req)
     }
 
     /// Searches the session's directory for files matching `query`
@@ -385,11 +397,19 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn read_attachment(&self, _id: u64, _offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn read_attachment(&self, _id: u64, _until: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn read_sent(&self, _id: u64, _offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn read_sent(&self, _id: u64, _offset: u64, _purpose: ReadPurpose) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn read_taken(&self, _req: brindle_remote_protocol::RequestId, _upto: u64) -> Result<(), NotSent> {
+        match *self {}
+    }
+
+    pub fn drop_read(&self, _req: brindle_remote_protocol::RequestId) -> Result<(), NotSent> {
         match *self {}
     }
 

@@ -117,12 +117,14 @@ use parking_lot::{Condvar, Mutex};
 
 use super::endpoint_env::{self, EndpointEnv, Fallback};
 use super::link::{Link, Wire};
+use super::pace::Lane;
+use super::reads::{Answer, ReadRequest, Reads};
 use super::relay::{self, Dial, Timings};
 use super::upload::{Answered, Stopped, UploadRequest, Uploads, Written};
 use super::{Connected, Endpoint, Refused, SessionSink};
 use crate::server::agent::{
     AgentRestartRequest, AgentSpawnRequest, AttachmentChunk, ConversationPage, ForkedConversation, FoundFiles, LINK_DOWN,
-    NotSent, ReplyError, StartFailure, agent_start,
+    NotSent, ReadPurpose, ReplyError, StartFailure, agent_start,
 };
 use crate::server::budget::{Delivery, InputBudget, Offer};
 use brindle_remote_protocol::client::{
@@ -159,7 +161,7 @@ pub type Budget = Arc<Mutex<InputBudget>>;
 struct Outgoing {
     message: ToCore,
     backlog: Option<(Budget, usize)>,
-    /// A piece of this upload: once the writer is done with it, the
+    /// A piece of this upload: once the writer is done with it, an unpaced
     /// upload's next piece goes ([`Connection::upload_written`]).
     upload: Option<RequestId>,
 }
@@ -631,8 +633,12 @@ struct State {
     /// What was last reported ([`Connection::report`]).
     reported: Option<LinkState>,
     /// The agent uploads on this connection, one at a time (OpenSpec
-    /// change `agents-prompt-images`).
+    /// change `agents-prompt-images`), and the reads of kept files (OpenSpec
+    /// change `remotes-pace-transfers`). Each zone's upload or read is one
+    /// of the requests too, until it is over. What goes next is asked of
+    /// both after anything that may let more go ([`Connection::pump`]).
     uploads: Uploads,
+    reads: Reads,
 }
 
 /// The client protocol a link's `WELCOME` agreed on, the optional requests
@@ -669,6 +675,10 @@ struct Negotiated {
     /// `WELCOME.git`: the core reads a directory's git state and takes
     /// `GIT_STATUS` (OpenSpec change `agents-git-status`, decision 4).
     git: bool,
+    /// `WELCOME.paced`: the core acknowledges an upload's pieces and takes a
+    /// read's length (OpenSpec change `remotes-pace-transfers`, decision 6).
+    /// Only a relay's link makes use of it.
+    paced: bool,
     /// `WELCOME.home` of a remote endpoint, checked ([`Negotiated::remote`]):
     /// what `~` stands for there (OpenSpec change
     /// `agents-remote-home-paths`, decision 2). `None` when it wasn't said,
@@ -689,6 +699,7 @@ impl Negotiated {
             background: welcome.background,
             quota: welcome.quota,
             git: welcome.git,
+            paced: welcome.paced,
             home: None,
         }
     }
@@ -722,6 +733,7 @@ impl Negotiated {
             background: false,
             quota: false,
             git: false,
+            paced: false,
             home: None,
         }
     }
@@ -1020,6 +1032,9 @@ impl State {
         let new_tabs: Vec<RequestId> =
             self.requests.iter().filter(|(_, pending)| !pending.is_attach()).map(|(&req, _)| req).collect();
         let failed: Vec<Pending> = new_tabs.into_iter().filter_map(|req| self.requests.remove(&req)).collect();
+        // The uploads and reads that waited for the link are among them.
+        self.uploads.link_lost();
+        self.reads.drop_all();
         // This attempt answered them: only a later tab hurries the next.
         self.hurry = false;
         let first = !self.link.has_been_up();
@@ -1115,8 +1130,11 @@ impl State {
         self.list = None;
         self.link = self.link.down();
         // The core abandons an upload with its link; their requests never
-        // cross a link ([`Carry::Never`]), so they fail below.
+        // cross a link ([`Carry::Never`]), so they fail below. So do the
+        // reads of sent files; one of the user's own attachments goes on
+        // over the next link, its request never being marked written.
         self.uploads.link_lost();
+        self.reads.link_lost();
         let lost: Vec<RequestId> = self
             .requests
             .iter()
@@ -1559,15 +1577,123 @@ impl Connection {
         self.queue(Outgoing { message, backlog: None, upload: None });
     }
 
-    /// Sends a piece of upload `req`: the next goes once the writer is done
-    /// with it.
+    /// Sends a piece of upload `req`: on an unpaced lane the next goes once
+    /// the writer is done with it.
     fn send_piece(&self, req: RequestId, message: ToCore) {
         self.queue(Outgoing { message, backlog: None, upload: Some(req) });
     }
 
+    /// Queues what may go of the uploads and reads now (OpenSpec change
+    /// `remotes-pace-transfers`): called after anything that may let more go,
+    /// a link that came up, an answer, or a zone that asks, takes, or drops.
+    /// Under the state lock, so nothing goes twice or out of order, and it
+    /// never waits.
+    fn pump(&self, state: &mut State) {
+        let now = Instant::now();
+        while let Some(message) = state.uploads.next(now) {
+            let piece = if let ToCore::AgentUploadChunk(chunk) = &message { Some(chunk.upload) } else { None };
+            self.queue(Outgoing { message, backlog: None, upload: piece });
+        }
+        while let Some(message) = state.reads.next(now, || self.req()) {
+            self.send(message);
+        }
+    }
+
+    /// The zone of `session` is let go: its uploads are stopped, and what it
+    /// read isn't wanted any more.
+    fn abandon_transfers(&self, state: &mut State, session: SessionId) {
+        for req in state.uploads.of_session(session) {
+            self.stop_upload(state, req);
+        }
+        for req in state.reads.of_session(session) {
+            self.drop_read(state, req);
+        }
+        self.pump(state);
+    }
+
+    /// `session` is over, its zone still there: its transfers are given up
+    /// as a closed zone's are, and those that nothing will answer now are
+    /// given back, for [`Connection::tell_over`]. Its zone no longer says
+    /// what it takes, so a read that waited for that would wait for ever.
+    fn end_transfers(&self, state: &mut State, session: SessionId) -> Vec<(RequestId, Sink)> {
+        let requests = state.uploads.of_session(session).into_iter().chain(state.reads.of_session(session));
+        let all: Vec<(RequestId, Sink)> = requests.filter_map(|req| Some((req, agent_sink(state, req)?.1))).collect();
+        self.abandon_transfers(state, session);
+        all.into_iter().filter(|(req, _)| !state.requests.contains_key(req)).collect()
+    }
+
+    /// Tells the zone of `session` that the transfers `over` failed, for
+    /// `why`. Called without the state lock.
+    fn tell_over(&self, session: SessionId, over: Vec<(RequestId, Sink)>, why: &str) {
+        for (req, sink) in over {
+            reply_to(session, &sink, req, Err(ReplyError::Failed(why.to_string())));
+        }
+    }
+
+    /// Stops upload `req`: its end goes now, and its request waits for the
+    /// end's answer; one that waited its turn goes with its request.
+    fn stop_upload(&self, state: &mut State, req: RequestId) {
+        match state.uploads.stop(req) {
+            Stopped::End(end) => self.send(end),
+            Stopped::Dropped => {
+                state.requests.remove(&req);
+            }
+            Stopped::Nothing => {}
+        }
+    }
+
+    /// Nobody wants read `req` any more: its request goes at once, and no
+    /// answer is told.
+    fn drop_read(&self, state: &mut State, req: RequestId) {
+        state.reads.drop(req);
+        state.requests.remove(&req);
+    }
+
+    /// The core has `got` bytes of an upload that asked to be told, as its
+    /// `AGENT_UPLOAD_GOT` that came at `at` says: more of it goes, and the
+    /// zone is told.
+    fn upload_got(&self, ack: client::AgentUploadGot, at: Instant) {
+        let told = {
+            let mut state = self.state.lock();
+            let Some(got) = state.uploads.got(ack.upload, ack.got, at) else {
+                log::debug!("terminal server: an acknowledgement of upload {}, of which no piece is on its way, dropped", ack.upload);
+                return;
+            };
+            self.pump(&mut state);
+            agent_sink(&state, ack.upload).map(|(session, sink)| (session, sink, got))
+        };
+        if let Some((session, sink, got)) = told {
+            self.deliver(session, &sink, |sink| sink.upload_progress(ack.upload, got));
+        }
+    }
+
+    /// An `ERROR` for `req` that came at `at`: true when it was a read's,
+    /// which is then over; its zone is told, unless it dropped the read.
+    fn read_refused(&self, req: RequestId, message: &str, at: Instant) -> bool {
+        let told = {
+            let mut state = self.state.lock();
+            let answer = state.reads.refused(req, at);
+            self.pump(&mut state);
+            match answer {
+                Answer::NotARead => return false,
+                Answer::Unwanted => return true,
+                Answer::For { req, last: _ } => {
+                    let told = agent_sink(&state, req).map(|(session, sink)| (req, session, sink));
+                    state.requests.remove(&req);
+                    told
+                }
+            }
+        };
+        if let Some((req, session, sink)) = told {
+            self.deliver(session, &sink, |sink| sink.reply(req, Err(ReplyError::Failed(message.to_string()))));
+        }
+        true
+    }
+
     /// The writer is done with a piece of upload `req` (`agents-prompt-images`,
-    /// decision 6): the next piece, or the end, goes, and the zone is told
-    /// how much went. Nothing once the upload was stopped or lost.
+    /// decision 6): on an unpaced lane the next piece, or the end, goes, and
+    /// the zone is told how much went. Nothing once the upload was stopped
+    /// or lost.
     fn upload_written(&self, req: RequestId) {
         let told = {
             let mut state = self.state.lock();
@@ -1582,10 +1708,7 @@ impl Connection {
                 }
                 Written::Nothing => return,
             };
-            match state.requests.get(&req).map(|pending| &pending.waiting) {
-                Some(Waiting::Agent { session, sink, .. }) => Some((*session, sink.clone(), sent)),
-                Some(Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_) | Waiting::Done(_)) | None => None,
-            }
+            agent_sink(&state, req).map(|(session, sink)| (session, sink, sent))
         };
         if let Some((session, sink, sent)) = told {
             self.deliver(session, &sink, |sink| sink.upload_progress(req, sent));
@@ -1604,6 +1727,10 @@ impl Connection {
             }
             Answered::Pump { message, piece: false } => {
                 self.send(message);
+                true
+            }
+            Answered::Paced => {
+                self.pump(&mut state);
                 true
             }
             Answered::Done { next } => {
@@ -1656,12 +1783,16 @@ impl Connection {
     }
 
     /// Stops showing `session`, the one with `key` ([`State::forget`]);
-    /// says whether it was shown. With `closing`, the `CLOSE` the caller
-    /// sends next is counted under the same lock, so the connection is never
-    /// out of use in between.
+    /// says whether it was shown. Its transfers are given up, their ends
+    /// going before what the caller sends. With `closing`, the `CLOSE` the
+    /// caller sends next is counted under the same lock, so the connection
+    /// is never out of use in between.
     fn forget(&self, session: SessionId, key: Option<&SessionKey>, closing: bool) -> bool {
         let mut state = self.state.lock();
         let shown = state.forget(session, key).is_some();
+        if shown {
+            self.abandon_transfers(&mut state, session);
+        }
         if shown && closing {
             state.closing(session, Instant::now());
         }
@@ -2122,8 +2253,9 @@ impl Connection {
     /// A link is up. After a loss, `LIST` goes out first, to tell which
     /// sessions the core no longer has, and so it does on the first link
     /// when a recorded attach or a listing hook waits for one; then the
-    /// writer gets the link.
+    /// writer gets the link, and the uploads and reads their lanes.
     fn up(&self, wire: Arc<dyn Wire>, host: Option<RelayHost>, protocol: Negotiated) -> Result<()> {
+        let paced = protocol.paced;
         let list = {
             let mut state = self.state.lock();
             if let Some(reason) = &state.ended {
@@ -2147,16 +2279,28 @@ impl Connection {
         if slot.closed {
             bail!("the connection ended");
         }
+        let paced = paced && host.is_some();
         let endpoint = host.as_ref().map(|host| Arc::new(EndpointEnv::from_host(host)));
         slot.link = Some(Current { wire, endpoint });
         drop(slot);
         self.slot_ready.notify_all();
+        // Last, so a link that couldn't be used has no lanes: a file goes by
+        // the lanes of the link it goes out on, or waits. A local link is
+        // never paced (OpenSpec change `remotes-pace-transfers`, decision 6).
+        let mut state = self.state.lock();
+        if let Some(begin) = state.uploads.link_up(Lane::new(paced)) {
+            self.send(begin);
+        }
+        state.reads.link_up(Lane::new(paced));
+        self.pump(&mut state);
         Ok(())
     }
 
     /// Reads one link until its stream ends, saying how. On a relay,
     /// `liveness`'s stamp is held while each frame is handled and then
-    /// touched.
+    /// touched. When a frame came is taken before it is handled, so what a
+    /// pacer measures leaves that work out (but not the work on the frames
+    /// before it).
     fn read(&self, reader: &mut impl BufRead, liveness: Option<(&Stamp, Duration)>) -> Ending {
         loop {
             let frame = match Frame::read_from_or_eof(reader) {
@@ -2164,6 +2308,7 @@ impl Connection {
                 Ok(None) => return Ending::Closed,
                 Err(error) => return Ending::Failed(error),
             };
+            let at = Instant::now();
             if let Some((stamp, _)) = liveness {
                 stamp.hold();
             }
@@ -2179,7 +2324,7 @@ impl Connection {
                 }
             } else {
                 match ToClient::decode(&frame) {
-                    Ok(message) => self.handle(message),
+                    Ok(message) => self.handle(message, at),
                     Err(error) => log::warn!("terminal server: {error}"),
                 }
             }
@@ -2189,7 +2334,8 @@ impl Connection {
         }
     }
 
-    fn handle(&self, message: ToClient) {
+    /// Handles `message`, which came at `at`.
+    fn handle(&self, message: ToClient, at: Instant) {
         match message {
             ToClient::Data(Data { session, bytes }) => {
                 if let Some(sink) = self.sink(session) {
@@ -2213,8 +2359,12 @@ impl Connection {
                 }
             }
             ToClient::Error(error) => {
-                // A refused begin or end ends its upload; the next begins.
                 if let Some(req) = error.req {
+                    if self.read_refused(req, &error.message, at) {
+                        return;
+                    }
+                    // A refused begin or end ends its upload; the next
+                    // begins.
                     self.upload_answered(req, false);
                 }
                 let pending = error.req.and_then(|req| {
@@ -2365,13 +2515,19 @@ impl Connection {
                 }
             }
             ToClient::Exit(exit) => {
-                // Its session and window go with it.
-                let shown = self.state.lock().sessions.remove(&exit.session);
+                // Its session and window go with it, and its transfers.
+                let (shown, over) = {
+                    let mut state = self.state.lock();
+                    let shown = state.sessions.remove(&exit.session);
+                    let over = if shown.is_some() { self.end_transfers(&mut state, exit.session) } else { Vec::new() };
+                    (shown, over)
+                };
                 if let Some(Shown { sink, .. }) = shown {
                     self.deliver(exit.session, &sink, |sink| match exit.lost {
                         Some(reason) => sink.lost(&format!("the terminal server lost it: {reason}")),
                         None => sink.exited(exit.code),
                     });
+                    self.tell_over(exit.session, over, SESSION_ENDED);
                 }
             }
             ToClient::ReplayStart(start) => {
@@ -2413,11 +2569,16 @@ impl Connection {
                     // Only a lost link's sessions can be missing: on a link
                     // that stayed up, every session shown here is listed.
                     let lost = if listing.after_loss { state.keep_listed(&listed) } else { Vec::new() };
+                    let lost: Vec<_> = lost
+                        .into_iter()
+                        .map(|(session, sink)| (session, sink, self.end_transfers(&mut state, session)))
+                        .collect();
                     let decided = carried_attaches(&mut state.requests, &listed, &name);
                     (lost, decided, std::mem::take(&mut state.on_listing))
                 };
-                for (session, sink) in lost {
+                for (session, sink, over) in lost {
                     self.deliver(session, &sink, |sink| sink.lost(NO_LONGER_LISTED));
+                    self.tell_over(session, over, NO_LONGER_LISTED);
                 }
                 for (pending, reason) in decided.gone {
                     pending.waiting.fail(reason);
@@ -2506,31 +2667,35 @@ impl Connection {
                 let page = ConversationPage { conversations: listed.conversations, next: listed.next, index: listed.index };
                 self.deliver(session, &sink, |sink| sink.conversations(req, page));
             }
+            // A piece of a file that a zone reads: it goes to the zone under
+            // the zone's own request, which ends with the last.
             ToClient::Attachment(piece) => {
-                let (req, session) = (piece.req, piece.session);
-                let waiting = {
+                let told = {
                     let mut state = self.state.lock();
-                    match state.requests.get(&req).map(|pending| &pending.waiting) {
-                        Some(Waiting::Agent { session: asked, .. }) if *asked == session => {
-                            state.requests.remove(&req).map(|pending| pending.waiting)
+                    let answer = state.reads.answered(piece.req, at, piece.offset, piece.total, piece.data.len());
+                    self.pump(&mut state);
+                    match answer {
+                        Answer::For { req, last } => {
+                            let told = agent_sink(&state, req).map(|(session, sink)| (req, session, sink));
+                            if last {
+                                state.requests.remove(&req);
+                            }
+                            told
                         }
-                        Some(
-                            Waiting::Agent { .. }
-                            | Waiting::Spawn { .. }
-                            | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
-                            | Waiting::Done(_),
-                        )
-                        | None => None,
+                        // Dropped meanwhile.
+                        Answer::Unwanted => None,
+                        Answer::NotARead => {
+                            log::debug!("terminal server: an attachment for session {} answering no read, dropped", piece.session);
+                            None
+                        }
                     }
                 };
-                let Some(Waiting::Agent { sink, .. }) = waiting else {
-                    log::debug!("terminal server: an attachment for session {session} answering no read, dropped");
-                    return;
-                };
-                let chunk = AttachmentChunk { id: piece.id, offset: piece.offset, total: piece.total, data: piece.data };
-                self.deliver(session, &sink, |sink| sink.attachment(req, chunk));
+                if let Some((req, session, sink)) = told {
+                    let chunk = AttachmentChunk { id: piece.id, offset: piece.offset, total: piece.total, data: piece.data };
+                    self.deliver(session, &sink, |sink| sink.attachment(req, chunk));
+                }
             }
+            ToClient::AgentUploadGot(ack) => self.upload_got(ack, at),
             ToClient::AgentFiles(found) => {
                 let (req, session) = (found.req, found.session);
                 let waiting = {
@@ -2687,6 +2852,7 @@ impl Connection {
             if let Some(key) = key
                 && state.forget(session, key.as_ref()).is_some()
             {
+                self.abandon_transfers(&mut state, session);
                 // Under the state lock, as a handle's messages are.
                 self.send(ToCore::Detach(Detach { session, layout: None }));
             }
@@ -2697,12 +2863,15 @@ impl Connection {
     }
 
     /// Tells the tab of an entry another session displaced from its id
-    /// `session` that its session is lost.
+    /// `session` that its session is lost, with its transfers. Called before
+    /// the other's zone has its session, so none of them is the other's.
     fn displaced_lost(&self, session: SessionId, displaced: Option<Shown>) {
         if let Some(Shown { sink, key, .. }) = displaced {
             let key = key.as_ref().map_or("none", SessionKey::as_str);
             log::warn!("session {session} (key {key}) is lost: the terminal server gave its id to another session");
+            let over = self.end_transfers(&mut self.state.lock(), session);
             self.deliver(session, &sink, |sink| sink.lost(NO_LONGER_LISTED));
+            self.tell_over(session, over, NO_LONGER_LISTED);
         }
     }
 
@@ -2916,8 +3085,10 @@ impl Connection {
             let mut state = self.state.lock();
             state.ended.get_or_insert_with(|| reason.to_string());
             self.report(&mut state, LinkState::Ended(reason.to_string()));
-            // No listing will come.
+            // No listing will come, and nothing of a file.
             state.on_listing.clear();
+            state.uploads.link_lost();
+            state.reads.drop_all();
             (std::mem::take(&mut state.sessions), std::mem::take(&mut state.requests), state.on_end.take())
         };
         self.wake.notify_all();
@@ -3034,7 +3205,6 @@ impl Connection {
             | ToCore::AgentSetOption(client::AgentSetOption { req, .. })
             | ToCore::AgentUploadBegin(client::AgentUploadBegin { req, .. })
             | ToCore::AgentUploadEnd(client::AgentUploadEnd { req, .. })
-            | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. })
             | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. })
             | ToCore::FindDirs(client::FindDirs { req, .. })
             | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. })
@@ -3065,8 +3235,9 @@ impl Connection {
             | ToCore::Reparent(_)
             | ToCore::SetLayout(_)
             | ToCore::AgentCancel(_)
-            // A piece is answered by its upload's end.
-            | ToCore::AgentUploadChunk(_) => None,
+            // The pieces of files, which [`Connection::piece_goes`] knows.
+            | ToCore::AgentUploadChunk(_)
+            | ToCore::AgentReadAttachment(_) => None,
         };
         loop {
             let current = {
@@ -3101,6 +3272,9 @@ impl Connection {
             if let Some(req) = request
                 && !self.mark_written(req, true)
             {
+                return true;
+            }
+            if !self.piece_goes(message, true) {
                 return true;
             }
             // Given up while no link was up ([`State::give_up_closes`]).
@@ -3148,6 +3322,7 @@ impl Connection {
                     if let Some(req) = request {
                         self.mark_written(req, false);
                     }
+                    self.piece_goes(message, false);
                     self.drop_link(&current.wire);
                 }
             }
@@ -3187,6 +3362,26 @@ impl Connection {
         agent_start(protocol, &self.name())
     }
 
+    /// Whether `message`, when it is a piece of an upload or a read's
+    /// question for one, still goes out: not once its link went down, or it
+    /// would go out on the next one, uncounted. A read's zone's request is
+    /// marked written or not, unless it crosses links ([`Carry::NextLink`]):
+    /// then a link that goes down leaves it. Any other message goes.
+    fn piece_goes(&self, message: &ToCore, written: bool) -> bool {
+        if let ToCore::AgentUploadChunk(chunk) = message {
+            return self.state.lock().requests.contains_key(&chunk.upload);
+        }
+        let ToCore::AgentReadAttachment(read) = message else { return true };
+        let mut state = self.state.lock();
+        let Some(wanted) = state.reads.goes(read.req) else { return false };
+        if let Some(pending) = wanted.and_then(|req| state.requests.get_mut(&req))
+            && let Waiting::Agent { carry: Carry::Never, .. } = &pending.waiting
+        {
+            pending.mark_written(written);
+        }
+        true
+    }
+
     /// Marks a request written or not; false when nobody waits for it. The
     /// listing the reader waits for isn't a request, and goes out.
     fn mark_written(&self, req: RequestId, written: bool) -> bool {
@@ -3201,6 +3396,21 @@ impl Connection {
             }
             None => false,
         }
+    }
+}
+
+/// The session and sink that request `req` of an agent zone is for, while it
+/// waits.
+fn agent_sink(state: &State, req: RequestId) -> Option<(SessionId, Sink)> {
+    match state.requests.get(&req).map(|pending| &pending.waiting) {
+        Some(Waiting::Agent { session, sink, .. }) => Some((*session, sink.clone())),
+        Some(
+            Waiting::Spawn { .. }
+            | Waiting::Attach { .. }
+            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
+            | Waiting::Done(_),
+        )
+        | None => None,
     }
 }
 
@@ -3322,6 +3532,9 @@ fn encode(message: &ToCore, endpoint: Option<&EndpointEnv>) -> io::Result<(Frame
 /// Why a session shown here is lost when the core no longer has it: a
 /// reconnect's listing lacks it with its key, or another session took its id.
 const NO_LONGER_LISTED: &str = "the terminal server no longer has this session";
+
+/// Why a file's transfer is over when its session exited.
+const SESSION_ENDED: &str = "the session ended";
 
 /// What a relay's loss writes into each of its terminals: one dim line,
 /// with the first line of why (`railway R8`), through the notice line's
@@ -3714,9 +3927,10 @@ impl Running {
 
     /// Keeps `bytes` of `kind`, named `name`, for the session's next prompt
     /// (OpenSpec change `agents-prompt-images`, decision 6): its begin, its
-    /// pieces as the writer takes each ([`SessionSink::upload_progress`]
-    /// says how far), then its end, one upload at a time on the connection
-    /// ([`upload`]). Its number is the request's id, the connection's
+    /// pieces as the writer takes each, or on a paced link as the core
+    /// acknowledges them ([`SessionSink::upload_progress`] says how far),
+    /// then its end, one upload at a time on the connection ([`upload`]).
+    /// While the link is down it waits for the next. Its number is the request's id, the connection's
     /// alone, as an upload's must be; the end's `OK` or `ERROR` (or the
     /// begin's `ERROR`) comes back as any agent request's. It never crosses
     /// a link: one that goes down fails it.
@@ -3737,42 +3951,78 @@ impl Running {
     /// the core answers as incomplete, keeping nothing; one still waiting
     /// its turn is dropped with its request.
     pub fn stop_upload(&self, req: RequestId) {
+        self.conn.stop_upload(&mut self.conn.state.lock(), req);
+    }
+
+    /// Reads the kept attachment `id` a user entry or the queue slot names,
+    /// to byte `until` (OpenSpec change `remotes-pace-transfers`, decision
+    /// 4): its pieces reach the sink in order under this one request
+    /// ([`SessionSink::attachment`]), in place of a reply, and a refusal
+    /// ends it as one. The zone says what it took ([`Running::read_taken`])
+    /// or that it doesn't want the rest ([`Running::drop_read`]). It waits
+    /// for the next link while there is none, and goes on over it when its
+    /// own goes down.
+    pub fn read_attachment(&self, id: u64, until: u64) -> Result<RequestId, NotSent> {
         let mut state = self.conn.state.lock();
-        match state.uploads.stop(req) {
-            Stopped::End(end) => self.conn.send(end),
-            Stopped::Dropped => {
-                state.requests.remove(&req);
-            }
-            Stopped::Nothing => {}
+        let read = |req, session| ReadRequest {
+            req,
+            session,
+            store: client::KeptStore::Attachments,
+            id,
+            from: 0,
+            until: Some(until),
+            purpose: ReadPurpose::Shown,
+        };
+        self.start_read(&mut state, Carry::NextLink, read)
+    }
+
+    /// Reads the core's copy `id` of a file the agent sent, from `offset` to
+    /// its end: as [`Running::read_attachment`], of the other store
+    /// (OpenSpec change `agents-sent-files`, decision 5), `purpose` saying
+    /// how urgent it is among all zones' on the connection. Never held for
+    /// the next link ([`NotSent::LinkDown`], [`Carry::Never`]): a download
+    /// says that the link is down, and is tried again by the person.
+    pub fn read_sent(&self, id: u64, offset: u64, purpose: ReadPurpose) -> Result<RequestId, NotSent> {
+        let mut state = self.conn.state.lock();
+        if !state.shows(self.id, self.key.as_ref()) {
+            return Err(NotSent::Gone);
         }
-    }
-
-    /// Asks for a piece of the kept attachment `id` a user entry or the
-    /// queue slot names, from `offset` (`AGENT_READ_ATTACHMENT`): its
-    /// `ATTACHMENT` reaches the sink ([`SessionSink::attachment`]) in place
-    /// of a reply, an `ERROR` as one.
-    pub fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
-        let (session, store) = (self.id, client::KeptStore::Attachments);
-        self.agent_request(|req| ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset }))
-    }
-
-    /// Asks for a piece of the core's copy `id` of a file the agent sent,
-    /// from `offset`: as [`Running::read_attachment`], of the other store
-    /// (OpenSpec change `agents-sent-files`, decision 5). Never held for the
-    /// next link ([`NotSent::LinkDown`], [`Carry::Never`]): a download says
-    /// that the link is down, and is tried again by the person.
-    pub fn read_sent(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
-        let (session, store) = (self.id, client::KeptStore::Sent);
-        let mut state = self.conn.state.lock();
-        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
         match state.link {
             LinkPhase::Up(_) => {}
             LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
         }
-        let req = self.conn.req();
-        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
-        self.conn.send(ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset }));
+        let read = |req, session| ReadRequest { req, session, store: client::KeptStore::Sent, id, from: offset, until: None, purpose };
+        self.start_read(&mut state, Carry::Never, read)
+    }
+
+    fn start_read(&self, state: &mut State, carry: Carry, read: impl FnOnce(RequestId, SessionId) -> ReadRequest) -> Result<RequestId, NotSent> {
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        let (req, session) = (self.conn.req(), self.id);
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry, git: None }));
+        state.reads.start(read(req, session));
+        self.conn.pump(state);
         Ok(req)
+    }
+
+    /// The zone took what read `req` gave it up to byte `upto` of the copy:
+    /// more is asked for as it does.
+    pub fn read_taken(&self, req: RequestId, upto: u64) {
+        let mut state = self.conn.state.lock();
+        if state.reads.is_of(req, self.id) {
+            state.reads.taken(req, upto);
+            self.conn.pump(&mut state);
+        }
+    }
+
+    /// The zone doesn't want read `req` any more: nothing more is asked for
+    /// and nothing more comes. One that is over, or another session's, is
+    /// left as it is.
+    pub fn drop_read(&self, req: RequestId) {
+        let mut state = self.conn.state.lock();
+        if state.reads.is_of(req, self.id) {
+            self.conn.drop_read(&mut state, req);
+            self.conn.pump(&mut state);
+        }
     }
 
     /// Sends the held prompt again (`AGENT_RESEND`).
@@ -4439,6 +4689,7 @@ pub(super) mod fake {
             git: false,
             home: None,
             send_now: false,
+            paced: false,
         }
     }
 
@@ -4590,6 +4841,12 @@ pub(super) mod fake {
         }
         fn reply(&mut self, request: RequestId, outcome: std::result::Result<(), ReplyError>) {
             self.0.send(format!("reply {request} {outcome:?}")).ok();
+        }
+        fn attachment(&mut self, request: RequestId, piece: AttachmentChunk) {
+            self.0.send(format!("piece {request} {}+{} of {}", piece.offset, piece.data.len(), piece.total)).ok();
+        }
+        fn upload_progress(&mut self, request: RequestId, sent: u64) {
+            self.0.send(format!("progress {request} {sent}")).ok();
         }
         fn files(&mut self, request: RequestId, found: FoundFiles) {
             self.0.send(format!("files {request} {:?} {:?} {}", found.query, found.paths, found.partial)).ok();
@@ -5222,6 +5479,529 @@ mod tests {
         assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
     }
 
+    const PAGE: usize = 4096;
+
+    /// A link to a relay whose core takes paced transfers, when `paced`, or
+    /// one from before them. It starts terminals, answers an upload's begin
+    /// and end, and leaves the rest to the test.
+    fn file_link(paced: bool) -> (Link, fake::Far) {
+        let welcome = client::Welcome { protocol: 4, paced, ..fake::welcome() };
+        fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| match message {
+            ToCore::AgentUploadBegin(begin) => out.send(ToClient::Ok(Request { req: begin.req })),
+            ToCore::AgentUploadEnd(end) => out.send(ToClient::Ok(Request { req: end.req })),
+            _ => fake::spawning(message, out),
+        })
+    }
+
+    /// The core has `got` bytes of `upload`.
+    fn acknowledge(far: &fake::Far, upload: RequestId, got: usize) {
+        far.out.send(ToClient::AgentUploadGot(client::AgentUploadGot { session: 1, upload, got: got as u64 }));
+    }
+
+    /// Answers `read` as a core does that keeps `total` bytes.
+    fn answer_read(far: &fake::Far, read: &client::AgentReadAttachment, total: u64) {
+        let len = read.most().min(total.saturating_sub(read.offset)) as usize;
+        let piece = client::AttachmentPiece { req: read.req, session: read.session, id: read.id, offset: read.offset, total, data: vec![7; len] };
+        far.out.send(ToClient::Attachment(piece));
+    }
+
+    /// Everything the client sends in answer to what the far end sent
+    /// before: once the first round trip is over the client has read that,
+    /// and once the second is, the far end has read what it sent for it.
+    fn sent_for_it(connection: &Connection, far: &fake::Far) -> Vec<ToCore> {
+        let mut sent = settled(connection, far);
+        sent.extend(settled(connection, far));
+        sent
+    }
+
+    /// Everything the client sends on a link that comes up, once a `first`
+    /// message did: what waited for the link goes after the link is there,
+    /// so a round trip alone may be over before.
+    fn sent_on_a_new_link(connection: &Connection, far: &fake::Far, first: impl Fn(&ToCore) -> bool) -> Vec<ToCore> {
+        let mut sent = vec![far.next()];
+        while !sent.last().is_some_and(&first) {
+            sent.push(far.next());
+        }
+        sent.extend(sent_for_it(connection, far));
+        sent
+    }
+
+    /// The lengths of an upload's pieces in `sent`, and whether its end is.
+    fn pieces(sent: &[ToCore]) -> (Vec<usize>, bool) {
+        let lengths = sent.iter().filter_map(|message| if let ToCore::AgentUploadChunk(chunk) = message { Some(chunk.data.len()) } else { None });
+        (lengths.collect(), sent.iter().any(|message| matches!(message, ToCore::AgentUploadEnd(_))))
+    }
+
+    /// The reads in `sent`.
+    fn asked(sent: Vec<ToCore>) -> Vec<client::AgentReadAttachment> {
+        sent.into_iter().filter_map(|message| if let ToCore::AgentReadAttachment(read) = message { Some(read) } else { None }).collect()
+    }
+
+    fn upload(running: &Running, bytes: usize) -> RequestId {
+        running.upload(client::UploadKind::Png, "shot.png", vec![7; bytes].into()).unwrap()
+    }
+
+    /// `remotes-pace-transfers` 4.1: on a paced link an upload asks for
+    /// acknowledgements, no more of it goes than the window holds, however
+    /// often the writer is done, and more goes as they come, which is what
+    /// the zone is told.
+    #[test]
+    fn nothing_past_the_window_goes_out_while_nothing_is_acknowledged() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = file_link(true);
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        let req = upload(&running, 40 * PAGE);
+        let ToCore::AgentUploadBegin(begin) = far.next() else { panic!("no begin") };
+        assert!(begin.acks);
+        let sent = sent_for_it(&connection, &far);
+        assert_eq!(pieces(&sent), (vec![PAGE; 4], false));
+        assert_eq!(pieces(&sent_for_it(&connection, &far)), (vec![], false), "nor later");
+        told_nothing_more(&tab);
+
+        acknowledge(&far, req, PAGE);
+        assert_eq!(pieces(&sent_for_it(&connection, &far)).0.len(), 1, "one came, one goes");
+        assert_eq!(seen(&tab), format!("progress {req} {PAGE}"));
+        let mut had = 5 * PAGE;
+        let ended = loop {
+            acknowledge(&far, req, had);
+            let (more, ended) = pieces(&sent_for_it(&connection, &far));
+            assert_eq!(seen(&tab), format!("progress {req} {had}"));
+            had += more.iter().sum::<usize>();
+            if ended {
+                break had;
+            }
+            assert!(!more.is_empty(), "it stopped at {had}");
+        };
+        assert_eq!(ended, 40 * PAGE, "all of it, once");
+        assert_eq!(seen(&tab), format!("reply {req} Ok(())"));
+        assert!(connection.state.lock().requests.is_empty());
+    }
+
+    /// A stop's end goes out with the window full, and what is on its way
+    /// counts until it is acknowledged, for the next upload too.
+    #[test]
+    fn a_stops_end_goes_out_at_once_and_its_pieces_still_count() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = file_link(true);
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        let first = upload(&running, 40 * PAGE);
+        let second = upload(&running, 40 * PAGE);
+        assert_eq!(pieces(&sent_for_it(&connection, &far)).0.len(), 4);
+        running.stop_upload(first);
+        assert!(matches!(far.next(), ToCore::AgentUploadEnd(end) if end.upload == first));
+        assert_eq!(seen(&tab), format!("reply {first} Ok(())"));
+        assert!(matches!(far.next(), ToCore::AgentUploadBegin(begin) if begin.upload == second));
+        // The end was answered, so the core had every piece before it.
+        assert_eq!(pieces(&sent_for_it(&connection, &far)), (vec![PAGE; 4], false));
+        assert_eq!(connection.state.lock().uploads.on_way(), 4 * PAGE);
+    }
+
+    /// The spec's "Lost during an upload": the upload fails, none of its
+    /// pieces goes out on the next link or fills its window, though nobody
+    /// acknowledged them; and one asked for while the link is down waits for
+    /// it. (That a grown window isn't kept is `upload.rs`'s test: how far
+    /// one grows here depends on the machine.)
+    #[test]
+    fn a_new_link_starts_from_a_small_window_with_none_of_the_old_pieces() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = file_link(true);
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        let lost = upload(&running, 1 << 20);
+        assert_eq!(pieces(&sent_for_it(&connection, &far)), (vec![PAGE; 4], false));
+        far.out.cut();
+        eventually("the upload failed with its link", || seen(&tab).starts_with(&format!("reply {lost} Err(")));
+        let waits = upload(&running, 40 * PAGE);
+        let (link, far) = file_link(true);
+        plan.link(link);
+        let sent = sent_on_a_new_link(&connection, &far, |message| matches!(message, ToCore::AgentUploadBegin(_)));
+        assert_eq!(pieces(&sent), (vec![PAGE; 4], false));
+        assert!(sent.iter().all(|message| !matches!(message, ToCore::AgentUploadChunk(chunk) if chunk.upload != waits)));
+        assert!(sent.iter().any(|message| matches!(message, ToCore::AgentUploadBegin(begin) if begin.upload == waits && begin.acks)));
+    }
+
+    /// The spec's "A server that doesn't": a relay whose core says nothing
+    /// of paced transfers gets what it always did, whole pieces, one after
+    /// another as they are written, and one read at a time with no length.
+    #[test]
+    fn a_core_that_takes_no_paced_transfers_gets_files_as_before() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = file_link(false);
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        let bytes = client::MAX_PIECE + 5;
+        let req = upload(&running, bytes);
+        assert!(matches!(far.next(), ToCore::AgentUploadBegin(begin) if !begin.acks));
+        // Each goes as the writer is done with the last, not in answer to
+        // the far end.
+        let sent = [far.next(), far.next(), far.next()];
+        assert_eq!(pieces(&sent), (vec![client::MAX_PIECE, 5], true));
+        assert_eq!(seen(&tab), format!("progress {req} {}", client::MAX_PIECE));
+        assert_eq!(seen(&tab), format!("progress {req} {bytes}"));
+        assert_eq!(seen(&tab), format!("reply {req} Ok(())"));
+
+        let req = running.read_sent(3, 0, ReadPurpose::Download).unwrap();
+        let reads = asked(sent_for_it(&connection, &far));
+        assert_eq!(reads.iter().map(|read| (read.offset, read.length)).collect::<Vec<_>>(), [(0, None)]);
+        answer_read(&far, &reads[0], bytes as u64);
+        assert_eq!(asked(sent_for_it(&connection, &far)), [], "it isn't written yet");
+        assert_eq!(seen(&tab), format!("piece {req} 0+{} of {bytes}", client::MAX_PIECE));
+        running.read_taken(req, client::MAX_PIECE as u64);
+        let reads = asked(sent_for_it(&connection, &far));
+        assert_eq!(reads.iter().map(|read| (read.offset, read.length)).collect::<Vec<_>>(), [(client::MAX_PIECE as u64, None)]);
+        answer_read(&far, &reads[0], bytes as u64);
+        assert_eq!(seen(&tab), format!("piece {req} {}+5 of {bytes}", client::MAX_PIECE));
+        assert!(connection.state.lock().requests.is_empty(), "it is over");
+    }
+
+    /// A read on a paced link: several pieces at once, each with a length,
+    /// which come to the zone in order under its one request; a refusal of
+    /// one is the read's, told once; and a dropped read asks for nothing
+    /// more and tells nothing.
+    #[test]
+    fn a_paced_read_comes_in_order_under_one_request() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = file_link(true);
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        let total = 30 * PAGE as u64;
+        let req = running.read_sent(3, 0, ReadPurpose::Shown).unwrap();
+        let mut reads = std::collections::VecDeque::from(asked(sent_for_it(&connection, &far)));
+        assert_eq!(reads.len(), 4);
+        let mut came = 0;
+        while let Some(read) = reads.pop_front() {
+            assert!(read.length.is_some() && read.offset == came, "{read:?}");
+            answer_read(&far, &read, total);
+            let len = read.most();
+            assert_eq!(seen(&tab), format!("piece {req} {came}+{len} of {total}"));
+            came += len;
+            reads.extend(asked(sent_for_it(&connection, &far)));
+        }
+        assert_eq!(came, total);
+        assert!(connection.state.lock().requests.is_empty(), "it is over");
+
+        let refused = running.read_sent(4, 0, ReadPurpose::Shown).unwrap();
+        for read in asked(sent_for_it(&connection, &far)) {
+            let message = "session 11: sent file 4 is no longer kept".to_string();
+            far.out.send(ToClient::Error(client::ErrorMessage { req: Some(read.req), session: Some(read.session), message }));
+        }
+        assert_eq!(seen(&tab), format!("reply {refused} Err(Failed(\"session 11: sent file 4 is no longer kept\"))"));
+
+        let dropped = running.read_sent(5, 0, ReadPurpose::Thumbnail).unwrap();
+        let reads = asked(sent_for_it(&connection, &far));
+        running.drop_read(dropped);
+        for read in &reads {
+            answer_read(&far, read, total);
+        }
+        assert_eq!(asked(sent_for_it(&connection, &far)), []);
+        told_nothing_more(&tab);
+        let state = connection.state.lock();
+        assert!(state.requests.is_empty() && state.reads.on_way() == 0);
+    }
+
+    /// A link that goes down: a sent file's read fails, as it did, and the
+    /// user's own attachment goes on from what arrived on the next, whose
+    /// core may take no paced transfers.
+    #[test]
+    fn a_kept_attachments_read_goes_on_over_the_next_link() {
+        for paced in [true, false] {
+            let (connection, plan) = relay("A8");
+            let (link, far) = file_link(true);
+            plan.link(link);
+            let (sink, tab) = fake::sink();
+            let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+            far.next();
+            let total = 6 * PAGE as u64;
+            let kept = running.read_attachment(1, total).unwrap();
+            let reads = asked(sent_for_it(&connection, &far));
+            answer_read(&far, &reads[0], total);
+            assert_eq!(seen(&tab), format!("piece {kept} 0+{PAGE} of {total}"));
+            running.read_taken(kept, PAGE as u64);
+            let sent = running.read_sent(2, 0, ReadPurpose::Download).unwrap();
+            settled(&connection, &far);
+            far.out.cut();
+            eventually("the sent file's read failed with its link", || seen(&tab).starts_with(&format!("reply {sent} Err(")));
+            let (link, far) = file_link(paced);
+            plan.link(link);
+            let mut came = PAGE as u64;
+            let mut sent = sent_on_a_new_link(&connection, &far, |message| matches!(message, ToCore::AgentReadAttachment(_)));
+            while came < total {
+                let reads = asked(std::mem::take(&mut sent));
+                assert!(!reads.is_empty(), "{paced}: it stopped at {came}");
+                for read in reads {
+                    assert_eq!((read.offset, read.store, read.id), (came, client::KeptStore::Attachments, 1), "{paced}");
+                    answer_read(&far, &read, total);
+                    let len = read.most().min(total - came);
+                    eventually("the next piece", || seen(&tab) == format!("piece {kept} {came}+{len} of {total}"));
+                    came += len;
+                }
+                sent = sent_for_it(&connection, &far);
+            }
+            assert!(connection.state.lock().requests.is_empty(), "{paced}");
+        }
+    }
+
+    /// A zone closed, detached, or broken in the middle of both: the upload
+    /// is ended before the session is, nothing more of either goes, and
+    /// nothing stays counted.
+    #[test]
+    fn a_closed_zones_transfers_are_given_up() {
+        let close = |_: &Connection, running: &Running| running.close();
+        let detach = |_: &Connection, running: &Running| running.detach(None);
+        let breaks = |connection: &Connection, running: &Running| {
+            let sink = connection.sink(running.id()).expect("shown");
+            connection.break_session(running.id(), &sink, "it can't be followed");
+        };
+        let ways: [fn(&Connection, &Running); 3] = [close, detach, breaks];
+        for let_go in ways {
+            let (connection, plan) = relay("A8");
+            let (link, far) = file_link(true);
+            plan.link(link);
+            let (sink, tab) = fake::sink();
+            let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+            far.next();
+            let sending = upload(&running, 40 * PAGE);
+            let waiting = upload(&running, PAGE);
+            let read = running.read_sent(3, 0, ReadPurpose::Shown).unwrap();
+            let sent = sent_for_it(&connection, &far);
+            assert_eq!(pieces(&sent).0.len(), 4);
+            let_go(&connection, &running);
+            assert!(!connection.state.lock().requests.contains_key(&read));
+            assert!(matches!(far.next(), ToCore::AgentUploadEnd(end) if end.upload == sending));
+            assert!(matches!(far.next(), ToCore::Close(_) | ToCore::Detach(_)));
+            acknowledge(&far, sending, 4 * PAGE);
+            for read in asked(sent) {
+                answer_read(&far, &read, 40 * PAGE as u64);
+            }
+            assert!(sent_for_it(&connection, &far).iter().all(|message| !matches!(message, ToCore::AgentUploadBegin(_) | ToCore::AgentUploadChunk(_) | ToCore::AgentReadAttachment(_))));
+            let state = connection.state.lock();
+            assert_eq!((state.uploads.on_way(), state.reads.on_way(), state.requests.contains_key(&waiting)), (0, 0, false));
+            drop(state);
+            drop(tab);
+        }
+    }
+
+    /// Answers `reads` and what follows them until no more is asked for, as
+    /// a zone that takes nothing leaves it.
+    fn fall_behind(connection: &Connection, far: &fake::Far, mut reads: Vec<client::AgentReadAttachment>, total: u64) {
+        while !reads.is_empty() {
+            for read in &reads {
+                answer_read(far, read, total);
+            }
+            reads = asked(sent_for_it(connection, far));
+        }
+    }
+
+    /// The next thing `tab` is told that isn't a piece of a read, an
+    /// upload's progress, or the line about a lost link.
+    fn seen_past_files(tab: &mpsc::Receiver<String>) -> String {
+        loop {
+            let event = seen(tab);
+            if !["piece ", "progress ", "output "].iter().any(|kind| event.starts_with(kind)) {
+                return event;
+            }
+        }
+    }
+
+    const LONG: u64 = 50 << 20;
+
+    /// A session that exits while its zone is behind with a read: nobody
+    /// says any more what was taken, so the read is over with the session,
+    /// as is an upload that waited its turn, and their zone is told. The
+    /// upload on its way is ended. Nothing keeps the connection in use.
+    #[test]
+    fn an_exited_sessions_transfers_are_over_and_its_zone_is_told() {
+        for paced in [false, true] {
+            let (connection, plan) = relay("A8");
+            let (link, far) = file_link(paced);
+            plan.link(link);
+            let (sink, tab) = fake::sink();
+            let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+            far.next();
+            let read = running.read_sent(3, 0, ReadPurpose::Download).unwrap();
+            fall_behind(&connection, &far, asked(sent_for_it(&connection, &far)), LONG);
+            assert!(connection.state.lock().requests.contains_key(&read), "{paced}: it waits for the zone");
+            // Asked to be told of one that nobody acknowledges.
+            let sending = paced.then(|| upload(&running, 40 * PAGE));
+            let waiting = paced.then(|| upload(&running, PAGE));
+            sent_for_it(&connection, &far);
+
+            far.out.send(ToClient::Exit(client::Exit { session: running.id(), code: Some(0), lost: None }));
+            assert_eq!(seen_past_files(&tab), "exited Some(0)", "{paced}");
+            let over = |req| format!("reply {req} Err(Failed({SESSION_ENDED:?}))");
+            for req in waiting.into_iter().chain([read]) {
+                assert_eq!(seen_past_files(&tab), over(req), "{paced}");
+            }
+            if let Some(sending) = sending {
+                assert!(matches!(far.next(), ToCore::AgentUploadEnd(end) if end.upload == sending));
+                assert_eq!(seen_past_files(&tab), format!("reply {sending} Ok(())"));
+            }
+            running.close();
+            assert!(!connection.state.lock().in_use(), "{paced}");
+        }
+    }
+
+    /// The same for a session that a core no longer has once the link is
+    /// back: only a read of the user's own attachment crosses links.
+    #[test]
+    fn a_missing_sessions_read_is_over_and_its_zone_is_told() {
+        for paced in [false, true] {
+            let (connection, plan) = relay("A8");
+            let (link, far) = file_link(paced);
+            plan.link(link);
+            let (sink, tab) = fake::sink();
+            let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+            far.next();
+            let read = running.read_attachment(1, LONG).unwrap();
+            fall_behind(&connection, &far, asked(sent_for_it(&connection, &far)), LONG);
+            far.out.cut();
+            let welcome = client::Welcome { protocol: 4, paced, ..fake::welcome() };
+            let (link, _far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| {
+                if let ToCore::List(list) = message {
+                    out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: Vec::new() }));
+                }
+            });
+            plan.link(link);
+            assert_eq!(seen_past_files(&tab), format!("lost {NO_LONGER_LISTED}"), "{paced}");
+            assert_eq!(seen_past_files(&tab), format!("reply {read} Err(Failed({NO_LONGER_LISTED:?}))"), "{paced}");
+            assert!(!connection.state.lock().in_use(), "{paced}");
+        }
+    }
+
+    /// And for one whose id the core gave to another session, which the read
+    /// isn't handed on to.
+    #[test]
+    fn a_displaced_sessions_read_is_over_and_its_zone_is_told() {
+        let (connection, plan) = relay("A8");
+        let welcome = client::Welcome { protocol: 4, ..fake::welcome() };
+        let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| {
+            if let ToCore::Spawn(spawn) = message {
+                out.send(ToClient::Spawned(client::Spawned { req: spawn.req, session: 7, pid: 1, key: format!("k{}", spawn.req) }));
+            }
+        });
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let old = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        let read = old.read_sent(3, 0, ReadPurpose::Download).unwrap();
+        fall_behind(&connection, &far, asked(sent_for_it(&connection, &far)), LONG);
+        let (sink, _other) = fake::sink();
+        let new = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        assert_eq!(seen_past_files(&tab), format!("lost {NO_LONGER_LISTED}"));
+        assert_eq!(seen_past_files(&tab), format!("reply {read} Err(Failed({NO_LONGER_LISTED:?}))"));
+        new.detach(None);
+        assert!(!connection.state.lock().in_use());
+    }
+
+    /// A refusal makes room: with the window full of the refused read's
+    /// pieces, another's is asked for at once.
+    #[test]
+    fn a_refused_read_makes_room_for_the_next() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = file_link(true);
+        plan.link(link);
+        let (sink, _tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        running.read_sent(3, 0, ReadPurpose::Thumbnail).unwrap();
+        let reads = asked(sent_for_it(&connection, &far));
+        assert_eq!(reads.len(), 4);
+        running.read_sent(4, 0, ReadPurpose::Thumbnail).unwrap();
+        assert_eq!(asked(sent_for_it(&connection, &far)), [], "it waits for room");
+        let refusal = client::ErrorMessage { req: Some(reads[0].req), session: Some(running.id()), message: "it is no longer kept".into() };
+        far.out.send(ToClient::Error(refusal));
+        let next = asked(sent_for_it(&connection, &far));
+        assert_eq!(next.iter().map(|read| read.id).collect::<Vec<_>>(), [4]);
+    }
+
+    /// An attempt to connect that a core refuses answers the upload and the
+    /// read that waited for it. Neither is left for the next link, where an
+    /// upload that never begins would hold up every later one.
+    #[test]
+    fn a_refused_reconnect_leaves_no_transfer_for_the_next_link() {
+        let (dial, plan) = fake::dialer("A8");
+        let connection = Connection::relay_with(dial, "tok", super::super::BRINDLE_PROTOCOLS, fake::quick(), true, None).unwrap();
+        let (link, far) = file_link(true);
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        let lost = upload(&running, PAGE * 40);
+        sent_for_it(&connection, &far);
+        far.out.cut();
+        assert!(seen_past_files(&tab).starts_with(&format!("reply {lost} Err(")));
+        let waits = [upload(&running, PAGE), upload(&running, PAGE), running.read_attachment(1, LONG).unwrap()];
+        plan.link(fake::refusing("no shared protocol"));
+        let mut told: Vec<String> = waits.iter().map(|_| seen_past_files(&tab)).collect();
+        told.sort();
+        let mut failed: Vec<String> = waits.iter().map(|req| format!("reply {req} Err(")).collect();
+        failed.sort();
+        assert!(told.iter().zip(&failed).all(|(told, failed)| told.starts_with(failed)), "{told:?}");
+
+        let next = upload(&running, PAGE);
+        let (link, far) = file_link(true);
+        plan.link(link);
+        let sent = sent_on_a_new_link(&connection, &far, |message| matches!(message, ToCore::AgentUploadBegin(_)));
+        assert!(sent.iter().any(|message| matches!(message, ToCore::AgentUploadBegin(begin) if begin.upload == next)));
+        assert_eq!((pieces(&sent), asked(sent)), ((vec![PAGE], true), vec![]));
+        assert_eq!(seen_past_files(&tab), format!("reply {next} Ok(())"));
+    }
+
+    /// Pieces, and questions for them, that still wait for the writer when
+    /// the link goes don't go out on the next one, where nothing counts
+    /// them. The writer is held up here by a terminal's input that the far
+    /// end doesn't read, more than the pipe takes.
+    #[test]
+    fn what_was_queued_for_a_lost_link_goes_out_on_no_other() {
+        let (connection, plan) = relay("A8");
+        let (gate, opened) = mpsc::channel::<()>();
+        let welcome = client::Welcome { protocol: 4, paced: true, ..fake::welcome() };
+        let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, move |message, out| match message {
+            ToCore::AgentUploadBegin(begin) => out.send(ToClient::Ok(Request { req: begin.req })),
+            ToCore::Data(_) => drop(opened.recv()),
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        let sending = upload(&running, 1 << 20);
+        assert_eq!(pieces(&sent_for_it(&connection, &far)).0.len(), 4);
+        for _ in 0..2 {
+            assert_eq!(running.input(&vec![b'x'; 1 << 20]), Delivery::Queued);
+        }
+        let read = running.read_sent(3, 0, ReadPurpose::Shown).unwrap();
+        acknowledge(&far, sending, 4 * PAGE);
+        eventually("more pieces are queued", || seen(&tab) == format!("progress {sending} {}", 4 * PAGE));
+        assert!(connection.state.lock().uploads.on_way() > 0);
+        far.out.cut();
+        for _ in 0..2 {
+            let event = seen_past_files(&tab);
+            assert!([sending, read].iter().any(|req| event.starts_with(&format!("reply {req} Err("))), "{event}");
+        }
+        drop(gate);
+
+        let next = upload(&running, PAGE);
+        let (link, far) = file_link(true);
+        plan.link(link);
+        let sent = sent_on_a_new_link(&connection, &far, |message| matches!(message, ToCore::AgentUploadBegin(_)));
+        let mut chunks = sent.iter().filter_map(|message| if let ToCore::AgentUploadChunk(chunk) = message { Some(chunk.upload) } else { None });
+        assert!(chunks.all(|upload| upload == next), "a piece of the lost upload");
+        assert_eq!(asked(sent), [], "a question of the lost read");
+    }
+
     /// `agents-remote-home-paths` 3.2: the home directory a remote's core
     /// says is the connection's and its sessions', and stays known once the
     /// link is down. A core that says none, or something that isn't a full
@@ -5601,9 +6381,12 @@ mod tests {
             git: false,
             home: None,
             send_now: false,
+            paced: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
+        let paced = client::Welcome { paced: true, ..welcome(false) };
+        assert_eq!(Negotiated::of(&paced), Negotiated { paced: true, ..Negotiated::on(4) });
         let ledger = client::Welcome { usage: true, ..welcome(false) };
         assert_eq!(Negotiated::of(&ledger), Negotiated { usage: true, ..Negotiated::on(4) });
         let manages = client::Welcome { manage: true, ..welcome(false) };

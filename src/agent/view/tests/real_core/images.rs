@@ -195,6 +195,40 @@ fn a_waiting_prompts_image_goes_at_the_turns_end_or_goes_away_with_it() {
     real.stop();
 }
 
+/// `remotes-pace-transfers` 5.2: over a relay, whose link is paced, an image
+/// of 3 MiB goes to the agent and is read back byte for byte the same, in
+/// pieces that the core acknowledged and answered.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_image_goes_and_comes_back_whole_over_a_paced_link() {
+    let Some(core) = RealCore::new("image-relay") else { return };
+    let files = Files { work: core.work().to_path_buf() };
+    let mut steps = imaging(&files);
+    steps.extend(["expect session/prompt".into(), says("Done."), stop("end_turn")]);
+    let request = core.agent_request(&core.agent_script(&steps));
+    let connection = Some(core.connect_by_relay("zone-by-relay"));
+    let zone = Setup { first: None, agent: None, profile: FAKE_PROFILE.into(), respawns: false, fault: None, hold: None, connection };
+    let mut real = Real::start(core, files, request, zone);
+    real.until_running();
+    real.until(&[READY]);
+    let shot = png(3 << 20, 9);
+    real.drop_file("shot.png", &shot);
+    real.cx.simulate_input("what is it?");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&[DONE, ENDED]);
+    let sent = summaries(&real.files.prompts());
+    assert_eq!(of(&sent[0], "image")[0]["hash"], hash(&shot).as_str());
+
+    let entry = EntryId(1);
+    real.agent.update(real.cx, |agent, cx| agent.press_row(entry, 0, cx));
+    real.until(&["state=shown"]);
+    real.agent.read_with(real.cx, |agent, _| {
+        let crate::agent::model::AttachedState::Image(bytes) = agent.model().row_state(entry, 0) else { panic!("no image") };
+        assert!(bytes.0[..] == shot[..], "it came back another");
+    });
+    real.stop();
+}
+
 /// The roles' attachments directory in `core`'s cache.
 fn real_cache(core: &RealCore) -> PathBuf {
     core.cache().join("attachments")
