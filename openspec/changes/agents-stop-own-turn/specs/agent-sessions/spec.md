@@ -7,7 +7,40 @@ A cancel while the agent's own turn runs SHALL hold a waiting prompt, send `sess
 - **WHEN** the agent runs a turn of its own, with no prompt out, and the client cancels
 - **THEN** the agent receives `session/cancel`, the agent's own turn is stopping, and it ends when the agent reports itself idle, with no stop reason
 
+### Requirement: Prompts while the agent starts
+A prompt sent while the agent starts, from its spawn until it is ready (its conversation opened, the option values set, a restart after a login included), SHALL wait in the queue slot, and attached clients SHALL be told. The server SHALL send it as the first turn as soon as the agent is ready and no turn of the agent's own runs. While it waits, a further prompt SHALL be refused with an error saying a prompt is already queued.
+
+#### Scenario: Prompt while launching
+- **WHEN** a client sends a prompt before the agent has answered `initialize`, and the agent then answers `initialize` and `session/new`
+- **THEN** the client is told the prompt is waiting, the agent receives `session/prompt` only after answering `session/new`, and the client is then told the slot is empty and sees it as a user message
+
+#### Scenario: Second prompt while the agent starts
+- **WHEN** a prompt is waiting while the agent starts, and a client sends another
+- **THEN** it gets an error saying a prompt is already queued, and the waiting prompt is unchanged
+
+#### Scenario: Waiting across a restart
+- **WHEN** a prompt is waiting while the agent starts, the core is killed with SIGKILL before the agent answers `session/new`, a new core adopts the session, and the agent then answers
+- **THEN** the agent receives the prompt once, after its answer to `session/new`
+
+#### Scenario: The agent works by itself before it is ready
+- **WHEN** a continued agent starts a turn of its own while its option values are set back, with a prompt waiting
+- **THEN** the agent receives the prompt once that turn has ended, and the agent's own turn is idle after the prompt's turn
+
 ## ADDED Requirements
+
+### Requirement: Cancelling the agent's own turn while the agent starts
+A cancel SHALL stop the agent's own turn as soon as the conversation it runs in is named, also before the agent is ready. The start SHALL go on. A cancel with no turn running while the agent starts SHALL change nothing.
+
+#### Scenario: While option values are set back
+- **WHEN** a continued agent runs a turn of its own, hasn't answered the option value set before it is ready, and the client cancels twice
+- **THEN** the agent receives `session/cancel` twice, and its own turn has ended while it still starts
+
+### Requirement: The server's log tells turns and stops
+For each agent session the server SHALL log when a prompt's turn and the agent's own turn start, how each ends, and each stop: whether a turn ran and whose, whether it was stopping already, and what the agent was sent. An agent started again SHALL be logged with its reason. These lines SHALL hold nothing of the conversation and none of the agent's words.
+
+#### Scenario: A turn that never ends
+- **WHEN** the agent runs a turn of its own that it never ends, and the client cancels twice
+- **THEN** the log has the turn's start, a stop with `session/cancel` sent, a second with it sent again, and the turn's end without the agent's word
 
 ### Requirement: A second cancel ends the agent's own turn
 A cancel while the agent's own turn is stopping and no turn of a prompt runs SHALL do what the first did, `session/cancel` included, and SHALL end the agent's own turn at once, without the agent's word. A message that the turn was being stopped for SHALL then be sent. What the agent reports later SHALL count as it does while the agent's own turn is idle.
