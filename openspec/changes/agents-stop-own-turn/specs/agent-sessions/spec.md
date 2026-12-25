@@ -52,3 +52,7 @@ A cancel while the agent's own turn is stopping and no turn of a prompt runs SHA
 #### Scenario: A prompt sent while it stops
 - **WHEN** the agent's own turn is stopping, the client sends `next`, and then cancels
 - **THEN** the agent's own turn ends, and `next` is held because the user stopped the turn
+
+#### Scenario: The agent asks while it stops
+- **WHEN** the agent's own turn is stopping, the agent then asks for a permission or by a form, and the client cancels
+- **THEN** the request is answered `cancelled` or `cancel`, and the agent's own turn ends, both with that one cancel

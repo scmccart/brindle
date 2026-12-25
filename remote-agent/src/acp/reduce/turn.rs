@@ -26,8 +26,9 @@ pub enum StopOf {
     Prompt,
     /// The agent's own turn.
     Own,
-    /// The agent's own turn, and a turn blocked on a request beside it.
-    Both,
+    /// A request waiting on the person with no prompt out, as one that
+    /// outlived its turn.
+    Request,
     Login,
     /// No turn ran.
     Nothing,
@@ -363,9 +364,10 @@ impl Step<'_> {
             | TurnState::Failed { .. } => false,
         };
         let of = match (prompts, own) {
-            (true, true) => StopOf::Both,
-            (true, false) => StopOf::Prompt,
-            (false, true) => StopOf::Own,
+            // A request of its own turn's waits, or none does.
+            (true | false, true) => StopOf::Own,
+            (true, false) if self.prompt_awaited() || *self.s.transcript.turn() == TurnState::Working => StopOf::Prompt,
+            (true, false) => StopOf::Request,
             (false, false) => {
                 let of = if *self.s.transcript.turn() == TurnState::Cancelling {
                     StopOf::Prompt
@@ -400,12 +402,18 @@ impl Step<'_> {
             self.turn(TurnState::Cancelling);
             self.mark(Moment::Permission);
         } else {
-            self.s.process.run = None;
-            self.turn(TurnState::Ended {
-                stop: StopReason::Cancelled,
-            });
-            self.mark(Moment::TurnEnded);
+            self.end_unprompted();
         }
+    }
+
+    /// The turn's state ends cancelled with the stop itself, no prompt's
+    /// answer being out to end it.
+    fn end_unprompted(&mut self) {
+        self.s.process.run = None;
+        self.turn(TurnState::Ended {
+            stop: StopReason::Cancelled,
+        });
+        self.mark(Moment::TurnEnded);
     }
 
     /// `AGENT_CANCEL`, the person's stop: [`Self::cancel`], but a stop while
@@ -414,8 +422,7 @@ impl Step<'_> {
     /// turn, only the agent's word that it is idle, which may never come. The
     /// agent is asked once more, and what it says later counts as ever.
     pub(super) fn stop(&mut self) {
-        // A turn of Brindle's beside it, blocked on a request, goes first.
-        let again = self.s.transcript.agent_turn() == AgentTurn::Stopping && !self.running();
+        let again = self.s.transcript.agent_turn() == AgentTurn::Stopping && !self.prompt_awaited();
         let session = self.s.conversation_id().filter(|_| again).map(str::to_owned);
         let Some(session) = session else {
             return self.cancel();
@@ -429,6 +436,11 @@ impl Step<'_> {
         }
         self.write_cancel(&session);
         self.agent_turn(AgentTurn::Idle);
+        // Blocked on a request that came while it was stopping, which the
+        // cancel answered.
+        if self.running() {
+            self.end_unprompted();
+        }
         self.send_waiting();
     }
 
@@ -1393,13 +1405,15 @@ mod tests {
                                "requestedSchema": {"type": "object", "properties": {"b": {"type": "boolean"}}}}})
             .to_string(),
         );
+        assert_eq!(*agent.turn_state(), TurnState::Blocked);
         let sent = agent.sent.len();
-        while agent.s.transcript.agent_turn() != AgentTurn::Idle {
-            let before = agent.sent.len();
-            agent.cmd(Command::Cancel);
-            assert!(agent.sent.len() > before, "each stop reaches the agent");
-        }
+        // One stop ends both the wait and the turn.
+        let out = agent.cmd(Command::Cancel);
+        assert_eq!(moved(&out.events), ["replied", "agent turn idle", "turn ended"]);
+        assert_eq!(out.stop, Some(Stopped { of: StopOf::Own, did: StopDid::AskedAgain }));
         let lines = agent.sent_since(sent);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0]["method"], json!("session/cancel"));
         assert_eq!(lines[1]["result"]["action"], json!("cancel"));
         assert!(moved(&agent.feed(&idle()).events).is_empty(), "idle already");
         assert_eq!(moved(&agent.feed(&active()).events), ["agent turn running"]);
@@ -1436,6 +1450,7 @@ mod tests {
         );
         let sent = agent.sent.len();
         let out = agent.cmd(Command::Cancel);
+        assert_eq!(out.stop, Some(Stopped { of: StopOf::Own, did: StopDid::Asked }), "no prompt's turn");
         assert_eq!(moved(&out.events), ["replied", "agent turn stopping", "turn ended"]);
         let lines = agent.sent_since(sent);
         assert_eq!(lines[0]["method"], json!("session/cancel"));
