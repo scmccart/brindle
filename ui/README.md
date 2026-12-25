@@ -735,8 +735,11 @@ rule, not a convenience.
     at every width, a press has no `href`, and an item's text truncates
     rather than wrapping (see the deviations). The
     owner composes a tooltip around it. `Breadcrumb::badge(item, badge)`
-    puts a `Badge` after an item's text (G26, a Brindle addition). No
-    focus.
+    puts a `Badge` after an item's text (G26, a Brindle addition), and
+    `Breadcrumb::after(item, element)` any element there, with
+    `BreadcrumbItem::Slot` an item holding nothing else (G26 widened, as
+    shadcn's `BreadcrumbItem` is an `li` of any children;
+    `agents-git-in-breadcrumb`). No focus.
   - `Spinner` (`components/spinner.rs`, shadcn's Spinner): a small spinner, lucide
     `loader-circle` turned a twelfth of a turn per `step` (of
     `SPINNER_STEPS`), at `rems(0.5)` by default. It asks for no animation
@@ -981,7 +984,8 @@ rule, not a convenience.
     from `brindle_ui::table`: the top-level `Table` is Response's.
   - `HoverCard` and `HoverCardState` (`components/hover_card.rs`,
     shadcn's Hover Card): the card, drawn above its trigger and
-    end-aligned (`side="top"`, `align="end"`, 4px away) on the popover's
+    end-aligned by default (`side="top"`, `align="end"`, 4px away;
+    `HoverCard::align(HoverAlign::Start)` is Radix's `align="start"`) on the popover's
     colours, `w-64 p-4 shadow-md`, while the owner says it is open, with an
     `on_hover` callback for the pointer over the trigger or the card; and
     the timing, a pure model of Radix's open and close delays
@@ -1845,7 +1849,12 @@ forces it), an *approved gap* (naming the change and gap id), or a
   approved by the user 2026-12-13): shadcn's Breadcrumb has no badge, so
   an item whose conversation waits for an answer and isn't shown carries a
   destructive `Badge` reading `waiting` after its text
-  (`Breadcrumb::badge`).
+  (`Breadcrumb::badge`). `agents-git-in-breadcrumb` (2026-12-25) widened
+  the slot after an item's text from a `Badge` to the owner's element
+  (`Breadcrumb::after`, `BreadcrumbItem::Slot`) so the agent zone's git
+  badges (G35) can follow the directory inside its item, as shadcn's
+  `BreadcrumbItem` takes any children; built as a widening of this gap and
+  flagged to the user in that change's design for confirmation.
 - **G34, a selectable list of `Item`s** (`remotes-named`, approved by the
   user 2026-12-18): shadcn has no selectable list (no listbox) at the pinned
   reference, and the settings dialog's Remotes section lists each remote's
@@ -2200,6 +2209,12 @@ the additions listed for it.
 - `Breadcrumb::badge` (G26): a `Badge` after an item's text, inside the
   item (a destructive `waiting` on the trail's conversation that waits,
   `agents-air-background-work`).
+- `Breadcrumb::after` (G26): any element after an item's text, inside the
+  item, the slot of `Breadcrumb::badge` widened (the git badges after the
+  zone's directory, `agents-git-in-breadcrumb`).
+- `BreadcrumbItem::Slot` (G26): an item that holds nothing but what
+  `Breadcrumb::after` gives it (the badges first in the line once the
+  directory is gone, `agents-git-in-breadcrumb`).
 - `MenuItem::indent` (G40): an item nested under another, its text
   starting 0.75rem in for each level (the conversation menu's subagents,
   `agents-breadcrumb-menus`).

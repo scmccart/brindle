@@ -157,7 +157,7 @@ pub use field::{
     checkbox_key, field_set_semantics, label_text,
 };
 pub use context::{CONTEXT_TITLE, COST, ContextLimit, ContextUsage, ContextValues};
-pub use hover_card::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, HoverCard, HoverCardState, Pointer as HoverPointer};
+pub use hover_card::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, HoverAlign, HoverCard, HoverCardState, Pointer as HoverPointer};
 pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
 pub use input::Input;
 pub use input_group::{InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText, InputGroupTextarea, input_group_button};

@@ -19,6 +19,15 @@
 //! waits for an answer with a destructive `waiting` badge (OpenSpec change
 //! `agents-air-background-work`, approved 2026-12-13).
 //!
+//! Brindle addition (G26): `Breadcrumb::after`, any element after an item's
+//! text, inside its `BreadcrumbItem` (shadcn's is an `li` holding any
+//! children), the slot of `Breadcrumb::badge` widened from a badge by
+//! `agents-git-in-breadcrumb`.
+//!
+//! Brindle addition (G26): `BreadcrumbItem::Slot`, an item with no text of
+//! its own, for an element alone. An agent zone puts its git badges in both,
+//! after the directory.
+//!
 //! Brindle addition (G41): `BreadcrumbItem::Menu`, an item that is a
 //! [`DropdownMenu`] the owner holds, its trigger a button and a stop of the
 //! page; `Breadcrumb::one_line`, the list as one row that never wraps, its
@@ -29,7 +38,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
+    AnyElement, App, ElementId, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
@@ -52,6 +61,9 @@ pub enum BreadcrumbItem {
     Ellipsis,
     /// Brindle addition (G41): a dropdown the owner holds, as an item.
     Menu(Entity<DropdownMenu>),
+    /// Brindle addition (G26): an item with no content of its own, holding
+    /// only what [`Breadcrumb::after`] gives it.
+    Slot,
 }
 
 impl BreadcrumbItem {
@@ -72,6 +84,8 @@ pub struct Breadcrumb {
     /// The badges after items' texts (G26), by the item's place in
     /// `items`.
     badges: Vec<(usize, Badge)>,
+    /// The owner's elements after items' texts (G26), by the item's place.
+    after: Vec<(usize, AnyElement)>,
     /// The list as one row that never wraps (G41).
     one_line: bool,
     /// A text item's greatest width (G41), by the item's place.
@@ -113,6 +127,7 @@ impl Breadcrumb {
             id: id.into(),
             items: items.into_iter().collect(),
             badges: Vec::new(),
+            after: Vec::new(),
             one_line: false,
             caps: Vec::new(),
             tooltips: Vec::new(),
@@ -138,6 +153,14 @@ impl Breadcrumb {
     /// (a text item, cut with an ellipsis).
     pub fn cap(mut self, item: usize, width: Pixels) -> Self {
         self.caps.push((item, width));
+        self
+    }
+
+    /// Brindle addition (G26): `element` after the text of the item at
+    /// `item`, inside it, a gap from the text as a badge is (after the
+    /// item's `badge`, if it has one).
+    pub fn after(mut self, item: usize, element: impl IntoElement) -> Self {
+        self.after.push((item, element.into_any_element()));
         self
     }
 
@@ -168,6 +191,7 @@ impl RenderOnce for Breadcrumb {
         let (muted, foreground) = (t.muted_foreground, t.foreground);
         let mut children = Vec::with_capacity(self.items.len() * 2);
         let mut badges = self.badges;
+        let mut after = self.after;
         for (ix, item) in self.items.into_iter().enumerate() {
             let badge = badges.iter().position(|(at, _)| *at == ix).map(|at| badges.swap_remove(at).1);
             if ix > 0 {
@@ -185,7 +209,7 @@ impl RenderOnce for Breadcrumb {
             // `inline-flex items-center gap-1.5`.
             let cell = div().debug_selector(move || selector.clone()).flex().items_center().gap_1p5().min_w_0();
             let cap = self.caps.iter().find(|(at, _)| *at == ix).map(|(_, width)| *width);
-            let content = match item {
+            let content: Option<AnyElement> = match item {
                 // An item's text is one line with an ellipsis, not shadcn's
                 // `wrap-break-word` (user, 2026-12-09): GPUI keeps one text
                 // layout per element, and wrapping `min-w-0` text measured
@@ -199,12 +223,13 @@ impl RenderOnce for Breadcrumb {
                         .text_color(foreground)
                         .child(text);
                     match self.tooltips.iter().find(|(at, _)| *at == ix) {
-                        Some((_, tip)) => page.id(("breadcrumb-page", ix)).tooltip_for(tip.clone(), None).into_any_element(),
-                        None => page.into_any_element(),
+                        Some((_, tip)) => Some(page.id(("breadcrumb-page", ix)).tooltip_for(tip.clone(), None).into_any_element()),
+                        None => Some(page.into_any_element()),
                     }
                 }
-                BreadcrumbItem::Menu(menu) => div().flex_none().child(menu).into_any_element(),
-                BreadcrumbItem::Link(text, on_press) => div()
+                BreadcrumbItem::Menu(menu) => Some(div().flex_none().child(menu).into_any_element()),
+                BreadcrumbItem::Slot => None,
+                BreadcrumbItem::Link(text, on_press) => Some(div()
                     .id(("breadcrumb-link", ix))
                     .semantics(&breadcrumb_link_semantics(&text))
                     .min_w_0()
@@ -220,20 +245,23 @@ impl RenderOnce for Breadcrumb {
                         }
                     })
                     .child(text)
-                    .into_any_element(),
-                BreadcrumbItem::Ellipsis => div()
-                    .size(rems(1.25))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(IconElement::new(Icon::Ellipsis).size(rems(1.)))
-                    .into_any_element(),
+                    .into_any_element()),
+                BreadcrumbItem::Ellipsis => Some(
+                    div()
+                        .size(rems(1.25))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(IconElement::new(Icon::Ellipsis).size(rems(1.)))
+                        .into_any_element(),
+                ),
             };
+            let trailing = after.iter().position(|(at, _)| *at == ix).map(|at| after.swap_remove(at).1);
             let badge = badge.map(|badge| {
                 let selector = format!("breadcrumb-badge-{ix}");
                 div().debug_selector(move || selector.clone()).flex().flex_none().child(badge)
             });
-            children.push(cell.child(content).children(badge).into_any_element());
+            children.push(cell.children(content).children(badge).children(trailing).into_any_element());
         }
         // `Breadcrumb` is a `nav`, a block around the list: GPUI's flex
         // column sizes a flex-wrap row of `min-w-0` items placed straight in
@@ -332,6 +360,45 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(pressed.get(), 1);
         assert!(cx.update(|window, _| elsewhere.is_focused(window)), "the press moved focus");
+    }
+
+    struct Followed {
+        slot: bool,
+    }
+
+    impl Render for Followed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let first = if self.slot { BreadcrumbItem::Slot } else { BreadcrumbItem::page("~/src/api") };
+            let row = div().debug_selector(|| "after".into()).w(px(50.)).h(px(16.));
+            div().w(px(400.)).child(Breadcrumb::new("trail", [first, BreadcrumbItem::page("Main conversation")]).after(0, row))
+        }
+    }
+
+    /// An element given with `after` sits after its item's text, inside the
+    /// item and before the next separator, a gap from the text.
+    #[test]
+    fn an_element_follows_its_items_text() {
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(|_, _| Followed { slot: false });
+        cx.run_until_parked();
+        let bounds = |cx: &mut gpui::VisualTestContext, name: &'static str| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
+        let (item, after, separator) = (bounds(cx, "breadcrumb-item-0"), bounds(cx, "after"), bounds(cx, "breadcrumb-separator-0"));
+        assert!(item.left() < after.left() && after.right() <= item.right(), "{item:?} {after:?}");
+        assert!(after.right() <= separator.left(), "{after:?} {separator:?}");
+        assert!(after.left() - item.left() > px(30.), "after the text: {item:?} {after:?}");
+    }
+
+    /// A slot holds only its element: no text, so no gap before it, and the
+    /// item is as wide as the element.
+    #[test]
+    fn a_slot_holds_only_its_element() {
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(|_, _| Followed { slot: true });
+        cx.run_until_parked();
+        let item = cx.debug_bounds("breadcrumb-item-0").expect("the slot");
+        let after = cx.debug_bounds("after").expect("the element");
+        assert_eq!((item.left(), item.size.width), (after.left(), after.size.width), "{item:?} {after:?}");
+        assert!(cx.debug_bounds("breadcrumb-separator-0").is_some(), "a separator follows the slot");
     }
 
     struct Badged;
