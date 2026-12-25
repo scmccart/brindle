@@ -1057,8 +1057,8 @@ mod tests {
         assert_eq!(fit_line(None, &widths, 60.).conversation_max, None, "the conversation alone fits its own width");
         assert_eq!(fit_line(None, &widths, 59.).conversation_max, Some(59.));
         let with_tasks = LineWidths { tasks: Some((30., 10.)), ..widths.clone() };
-        assert_eq!(fit_line(None, &with_tasks, 92.).tasks_short, false, "60 + a join of 2 + 30");
-        assert_eq!(fit_line(None, &with_tasks, 91.).tasks_short, true);
+        assert!(!fit_line(None, &with_tasks, 92.).tasks_short, "60 + a join of 2 + 30");
+        assert!(fit_line(None, &with_tasks, 91.).tasks_short);
         let with_dir = LineWidths { dir: Some((40., 20.)), ..widths };
         assert_eq!(fit_line(None, &with_dir, 102.).dir, DirFit::Full, "40 + a join of 2 + 60");
         assert_eq!(fit_line(None, &with_dir, 101.).dir, DirFit::Short);

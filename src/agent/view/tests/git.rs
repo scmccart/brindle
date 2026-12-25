@@ -705,6 +705,23 @@ fn a_zone_without_a_repository_starts_with_its_directory_then_its_conversation()
     assert!(cx_bounds(&mut f, "breadcrumb-separator-1").is_none(), "one separator");
 }
 
+/// A muted state (`no git`) and a stale repository take the same place as a
+/// repository's badges: after the directory, in its item, before the
+/// separator.
+#[test]
+fn a_muted_or_stale_state_sits_where_the_badges_do() {
+    let mut f = line_with_everything();
+    // A slow read keeps the repository the line had, marked stale.
+    for (state, tone) in [(GitState::TimedOut, model::RowTone::Stale), (GitState::NoGit, model::RowTone::Muted)] {
+        answer(&mut f, false, BRINDLE, state);
+        assert_eq!(shown(&mut f).expect("a row").tone, tone);
+        fit_at(&mut f, 1200.);
+        let (item, git, first) =
+            (bounds_of(&mut f, "breadcrumb-item-0"), bounds_of(&mut f, "agent-git"), bounds_of(&mut f, "breadcrumb-separator-0"));
+        assert!(item.left() < git.left() && git.right() <= first.left(), "after the directory, before the separator: {item:?} {git:?} {first:?}");
+    }
+}
+
 /// A zone with no directory of its own starts with its conversation, and
 /// with a repository that its conversation's directory gives, with the
 /// badges alone before the separator.
