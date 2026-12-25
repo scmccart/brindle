@@ -549,6 +549,26 @@ mod tests {
         assert!(matches!(uploads.link_up(Lane::Unpaced), Some(ToCore::AgentUploadBegin(begin)) if begin.upload == 4 && !begin.acks));
     }
 
+    /// What a link's window grew to says nothing of the next link.
+    #[test]
+    fn a_new_link_starts_from_a_small_window() {
+        let (mut uploads, mut now) = (paced(), Instant::now());
+        uploads.begin(request(1, &[7; 1 << 20])).unwrap();
+        uploads.answered(1, true);
+        let mut had = 0;
+        for _ in 0..4 {
+            had += goes(&mut uploads, now).0.iter().sum::<usize>() as u64;
+            now += LINK;
+            uploads.got(1, had, now);
+        }
+        assert!(goes(&mut uploads, now).0.iter().sum::<usize>() > 100_000, "the window grew");
+        uploads.link_lost();
+        uploads.begin(request(2, &[7; 1 << 20]));
+        assert!(uploads.link_up(Lane::new(true)).is_some());
+        uploads.answered(2, true);
+        assert_eq!(goes(&mut uploads, now), (vec![4096; 4], false));
+    }
+
     /// A lost link takes every upload with it; the next begins at once on
     /// the next one.
     #[test]

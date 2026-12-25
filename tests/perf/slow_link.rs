@@ -117,12 +117,13 @@ fn stand_in(link: &Path, home: &Path) -> String {
 }
 
 /// The config: the suite's settings, and a shell and the fake agent `agent`
-/// playing `script`, both on the remote `far`.
+/// playing `script`, both on the remote `far`. The split asks for no
+/// directory.
 fn config(agent: &Path, script: &Path) -> String {
     format!(
         "{}\n[remotes.far]\ntype = \"ssh\"\nhost = \"far\"\n\
          \n[[profiles]]\nname = \"Far\"\ncommand = \"bash\"\nargs = [\"--norc\", \"--noprofile\"]\nremote = \"far\"\n\
-         \n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\nremote = \"far\"\n",
+         \n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\nremote = \"far\"\nask_cwd = false\n",
         crate::cases::CONFIG,
         agent.display(),
         script.display()

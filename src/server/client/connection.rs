@@ -5491,6 +5491,18 @@ mod tests {
         sent
     }
 
+    /// Everything the client sends on a link that comes up, once a `first`
+    /// message did: what waited for the link goes after the link is there,
+    /// so a round trip alone may be over before.
+    fn sent_on_a_new_link(connection: &Connection, far: &fake::Far, first: impl Fn(&ToCore) -> bool) -> Vec<ToCore> {
+        let mut sent = vec![far.next()];
+        while !sent.last().is_some_and(&first) {
+            sent.push(far.next());
+        }
+        sent.extend(sent_for_it(connection, far));
+        sent
+    }
+
     /// The lengths of an upload's pieces in `sent`, and whether its end is.
     fn pieces(sent: &[ToCore]) -> (Vec<usize>, bool) {
         let lengths = sent.iter().filter_map(|message| if let ToCore::AgentUploadChunk(chunk) = message { Some(chunk.data.len()) } else { None });
@@ -5568,8 +5580,10 @@ mod tests {
     }
 
     /// The spec's "Lost during an upload": the upload fails, none of its
-    /// queued pieces goes out on the next link, which starts from a small
-    /// window; and one asked for while the link is down waits for it.
+    /// pieces goes out on the next link or fills its window, though nobody
+    /// acknowledged them; and one asked for while the link is down waits for
+    /// it. (That a grown window isn't kept is `upload.rs`'s test: how far
+    /// one grows here depends on the machine.)
     #[test]
     fn a_new_link_starts_from_a_small_window_with_none_of_the_old_pieces() {
         let (connection, plan) = relay("A8");
@@ -5579,18 +5593,13 @@ mod tests {
         let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         far.next();
         let lost = upload(&running, 1 << 20);
-        let mut had = 0;
-        for _ in 0..5 {
-            had += pieces(&sent_for_it(&connection, &far)).0.iter().sum::<usize>();
-            acknowledge(&far, lost, had);
-        }
-        assert!(pieces(&sent_for_it(&connection, &far)).0.iter().sum::<usize>() > 4 * PAGE, "the window grew");
+        assert_eq!(pieces(&sent_for_it(&connection, &far)), (vec![PAGE; 4], false));
         far.out.cut();
         eventually("the upload failed with its link", || seen(&tab).starts_with(&format!("reply {lost} Err(")));
         let waits = upload(&running, 40 * PAGE);
         let (link, far) = file_link(true);
         plan.link(link);
-        let sent = sent_for_it(&connection, &far);
+        let sent = sent_on_a_new_link(&connection, &far, |message| matches!(message, ToCore::AgentUploadBegin(_)));
         assert_eq!(pieces(&sent), (vec![PAGE; 4], false));
         assert!(sent.iter().all(|message| !matches!(message, ToCore::AgentUploadChunk(chunk) if chunk.upload != waits)));
         assert!(sent.iter().any(|message| matches!(message, ToCore::AgentUploadBegin(begin) if begin.upload == waits && begin.acks)));
@@ -5610,7 +5619,10 @@ mod tests {
         let bytes = client::MAX_PIECE + 5;
         let req = upload(&running, bytes);
         assert!(matches!(far.next(), ToCore::AgentUploadBegin(begin) if !begin.acks));
-        assert_eq!(pieces(&sent_for_it(&connection, &far)), (vec![client::MAX_PIECE, 5], true));
+        // Each goes as the writer is done with the last, not in answer to
+        // the far end.
+        let sent = [far.next(), far.next(), far.next()];
+        assert_eq!(pieces(&sent), (vec![client::MAX_PIECE, 5], true));
         assert_eq!(seen(&tab), format!("progress {req} {}", client::MAX_PIECE));
         assert_eq!(seen(&tab), format!("progress {req} {bytes}"));
         assert_eq!(seen(&tab), format!("reply {req} Ok(())"));
@@ -5701,8 +5713,9 @@ mod tests {
             let (link, far) = file_link(paced);
             plan.link(link);
             let mut came = PAGE as u64;
+            let mut sent = sent_on_a_new_link(&connection, &far, |message| matches!(message, ToCore::AgentReadAttachment(_)));
             while came < total {
-                let reads = asked(sent_for_it(&connection, &far));
+                let reads = asked(std::mem::take(&mut sent));
                 assert!(!reads.is_empty(), "{paced}: it stopped at {came}");
                 for read in reads {
                     assert_eq!((read.offset, read.store, read.id), (came, client::KeptStore::Attachments, 1), "{paced}");
@@ -5711,6 +5724,7 @@ mod tests {
                     eventually("the next piece", || seen(&tab) == format!("piece {kept} {came}+{len} of {total}"));
                     came += len;
                 }
+                sent = sent_for_it(&connection, &far);
             }
             assert!(connection.state.lock().requests.is_empty(), "{paced}");
         }
