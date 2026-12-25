@@ -50,13 +50,27 @@ pub struct Header {
 /// The most pixels an image has that is drawn: 50 megapixels.
 pub const MAX_PIXELS: u64 = 50_000_000;
 
-/// The most memory a decoder takes, its output included. Scaling that down
-/// happens after the decoder's own is gone, and takes at most 128 MiB more (4,096
-/// pixels each way, of 8 bytes).
+/// The most memory a decoder is counted to take, its output included. The
+/// count leaves out the decoders' small buffers and a GIF's own copy of its
+/// frame, so the most that was ever measured is a quarter more: 319 MiB.
+/// Scaling that down happens after the decoder's own is gone, and takes at most
+/// 128 MiB more (4,096 pixels each way, of 8 bytes).
 pub const MEMORY: u64 = 256 * 1024 * 1024;
 
-/// What of [`MEMORY`] a PNG's colour profile and other extra data may take.
-const EXTRAS: u64 = 16 * 1024 * 1024;
+/// What of [`MEMORY`] a PNG's extra data may take, which is only which way up
+/// it is.
+const EXTRAS: u64 = 4 * 1024 * 1024;
+
+/// The most scans a JPEG has that is drawn. Each is a pass over the whole
+/// picture, and may be 11 bytes long. A progressive photo has about 10, one
+/// whose script was searched for or written by hand a few dozen at most, and
+/// one that isn't progressive has one for each colour. The decoder has this
+/// limit itself for progressive ones, and none for the others. The slowest
+/// file that was made within it, 47 MB of whole scans of 45 megapixels, takes
+/// 2.6 s.
+const SCANS: usize = 100;
+
+const TOO_MANY_SCANS: &str = "more scans than any encoder writes";
 
 /// Why a picture can't be drawn. The person reads one thing for all of them;
 /// the log has which.
@@ -136,15 +150,20 @@ fn decode(bytes: &[u8], header: Header, edge: u32) -> Result<DynamicImage, Undra
     let input = Cursor::new(bytes);
     match header.kind {
         Kind::Png => {
-            // Two rows are held beside the output, of at most 8 bytes a pixel.
-            let rows = u64::from(width) * 8 * 2;
+            let held = png_held(width, height)?;
+            let (needed, data) = png_needed(bytes).ok_or_else(|| Undrawable::Damaged("no image data after a whole header".into()))?;
             let mut limits = Limits::default();
-            limits.max_alloc = Some(EXTRAS + rows);
-            pixels(PngDecoder::with_limits(input, limits).map_err(failed)?, header, EXTRAS + rows, true, edge)
+            limits.max_alloc = Some(held);
+            let input = Joined(std::io::Read::chain(&needed[..], &bytes[data..]));
+            pixels(PngDecoder::with_limits(input, limits).map_err(failed)?, header, held, true, edge)
         }
         Kind::Jpeg => {
             let jpeg = Jpeg::read(bytes).ok_or_else(|| Undrawable::Damaged("no scan after a well-formed header".into()))?;
-            let input = Joined(std::io::Read::chain(&jpeg.header[..], &bytes[jpeg.scan..]));
+            let rest = &bytes[jpeg.scan..jpeg.end];
+            if scans(rest) > SCANS {
+                return Err(Undrawable::Damaged(TOO_MANY_SCANS.into()));
+            }
+            let input = Joined(std::io::Read::chain(&jpeg.header[..], rest));
             pixels(JpegDecoder::new(input).map_err(failed)?, header, jpeg.held, true, edge)
         }
         // Its one more buffer, the first frame's, is counted against what is
@@ -182,13 +201,56 @@ fn pixels(mut decoder: impl ImageDecoder, header: Header, held: u64, turned: boo
     Ok(image)
 }
 
+/// What a PNG's decoder holds beside its output, for one that is said to be
+/// `width` by `height`: too large when that and the least that its output
+/// takes, a byte a pixel, are. Asked before there is a decoder, since a
+/// decoder is made with what it may hold.
+fn png_held(width: u32, height: u32) -> Result<u64, Undrawable> {
+    // Two rows, of at most 8 bytes a pixel.
+    let held = EXTRAS + u64::from(width) * 8 * 2;
+    match (u64::from(width) * u64::from(height)).saturating_add(held) <= MEMORY {
+        true => Ok(held),
+        false => Err(Undrawable::TooLarge),
+    }
+}
+
+/// A PNG's header with only the chunks that its pixels depend on, or which
+/// way up it is, and where in the file its first image data is: the rest from
+/// there on is given as it is. None when there is none.
+///
+/// The decoder unpacks a colour profile as it comes, and keeps texts, though
+/// neither changes a pixel here. A chunk whose name starts with a capital is
+/// one a decoder must know, so it is told of each, and refuses the others.
+fn png_needed(bytes: &[u8]) -> Option<(Vec<u8>, usize)> {
+    let mut kept = bytes.get(..8)?.to_vec();
+    let mut at = 8;
+    loop {
+        let [a, b, c, d, kind @ ..] = *bytes.get(at..)?.first_chunk::<8>()?;
+        let length = u32::from_be_bytes([a, b, c, d]) as usize;
+        if kind == *b"IDAT" {
+            return Some((kept, at));
+        }
+        // Its length, its name, its data, and its checksum.
+        let next = at.checked_add(length)?.checked_add(12)?;
+        let chunk = bytes.get(at..next)?;
+        // One copy of it is read, one kept, and one looked at.
+        if kind[0].is_ascii_uppercase() || kind == *b"tRNS" || (kind == *b"eXIf" && length as u64 <= EXTRAS / 4) {
+            kept.extend_from_slice(chunk);
+        }
+        at = next;
+    }
+}
+
 /// A JPEG's header as its decoder is given it.
 struct Jpeg {
     /// Its start and the segments the decoder needs, each whole.
     header: Vec<u8>,
     /// Where the first scan's marker is in the file: the rest from there on is
-    /// given as it is.
+    /// given as it is, up to `end`.
     scan: usize,
+    /// Where the picture ends: after the marker that says so, or with the
+    /// file.
+    end: usize,
     /// What the decoder holds beside its output: every coefficient of the
     /// image, at two bytes each, when its colours or its detail come in more
     /// than one scan.
@@ -242,7 +304,7 @@ impl Jpeg {
                         return None;
                     }
                     let held = if progressive || in_scan != colours { all } else { 0 };
-                    return Some(Self { header, scan: at, held });
+                    return Some(Self { header, scan: at, end: Self::end(bytes, at), held });
                 }
                 // Tables: read to their length, and an error when the last one
                 // ends elsewhere.
@@ -267,6 +329,26 @@ impl Jpeg {
         }
     }
 
+    /// Where the picture ends whose first scan starts at `at`. The decoder is
+    /// given nothing after it, so wherever this says it is, what is counted in
+    /// the rest is all that it sees.
+    fn end(bytes: &[u8], mut at: usize) -> usize {
+        while let Some([first, marker]) = bytes.get(at..).and_then(|rest| rest.first_chunk::<2>()) {
+            at += match (first, marker) {
+                (0xff, 0xd9) => return at + 2,
+                // A scan's own byte of that value, and what restarts it.
+                (0xff, 0 | 0xd0..=0xd7) => 2,
+                // Fill bytes, and a scan's others.
+                (0xff, 0xff) | (0..=0xfe, _) => 1,
+                (0xff, _) => match bytes.get(at + 2..at + 4) {
+                    Some(length) => 2 + usize::from(u16::from_be_bytes([length[0], length[1]])),
+                    None => return bytes.len(),
+                },
+            };
+        }
+        bytes.len()
+    }
+
     /// The bytes of all coefficients of the frame that `data` describes.
     fn coefficients(data: &[u8]) -> Option<u64> {
         let be16 = |at: usize| Some(u64::from(u16::from_be_bytes([*data.get(at)?, *data.get(at + 1)?])));
@@ -283,8 +365,15 @@ impl Jpeg {
     }
 }
 
+/// The most scans that a decoder can find in `rest`, a JPEG from its first
+/// one on: every place that has their marker, whatever it is part of. In a
+/// scan's own data 0xff is followed by a zero or a restart.
+fn scans(rest: &[u8]) -> usize {
+    rest.windows(2).filter(|pair| *pair == [0xff, 0xda]).count()
+}
+
 /// A header and what follows it in another place, read as one file. The JPEG
-/// decoder reads it to its end and never goes back.
+/// and PNG decoders read it to its end and never go back.
 struct Joined<'a>(std::io::Chain<&'a [u8], &'a [u8]>);
 
 impl std::io::Read for Joined<'_> {
@@ -638,9 +727,10 @@ mod tests {
     fn a_picture_that_is_another_than_was_said_is_refused() {
         let png = encoded(ImageFormat::Png, 40, 30);
         let png_of = |width, height| Header { kind: Kind::Png, width, height };
-        for said in [Header { kind: Kind::Jpeg, ..png_of(40, 30) }, png_of(30, 40), png_of(1, 1), png_of(0, 0), png_of(u32::MAX, u32::MAX)] {
+        for said in [Header { kind: Kind::Jpeg, ..png_of(40, 30) }, png_of(30, 40), png_of(1, 1), png_of(0, 0)] {
             assert_eq!(drawn(&png, said, THUMBNAIL_EDGE), Err(Undrawable::Another), "{said:?}");
         }
+        assert_eq!(drawn(&png, png_of(u32::MAX, u32::MAX), THUMBNAIL_EDGE), Err(Undrawable::TooLarge), "before it is compared");
         for other in [&b"#!/bin/sh\n"[..], b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"BM\0\0\0\0", b"II\x2a\0\x08\0\0\0", b"qoif", b"P6 1 1 255 aaa"] {
             assert_eq!(drawn(other, png_of(40, 30), THUMBNAIL_EDGE), Err(Undrawable::Another));
         }
@@ -649,18 +739,16 @@ mod tests {
     /// A PNG's header of `width` by `height`, 16 bits a channel with alpha,
     /// and little after it.
     fn png_header(width: u32, height: u32) -> Vec<u8> {
-        let mut chunk = b"IHDR".to_vec();
-        chunk.extend_from_slice(&width.to_be_bytes());
-        chunk.extend_from_slice(&height.to_be_bytes());
-        chunk.extend_from_slice(&[16, 6, 0, 0, 0]);
-        let crc = chunk.iter().fold(!0u32, |crc, byte| {
+        let header = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[16, 6, 0, 0, 0]].concat();
+        [b"\x89PNG\r\n\x1a\n".to_vec(), png_chunk(b"IHDR", &header), png_chunk(b"IDAT", &[])].concat()
+    }
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let checked = [&kind[..], data].concat();
+        let crc = checked.iter().fold(!0u32, |crc, byte| {
             (0..8).fold(crc ^ u32::from(*byte), |crc, _| if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 })
         });
-        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0d".to_vec();
-        bytes.extend_from_slice(&chunk);
-        bytes.extend_from_slice(&(!crc).to_be_bytes());
-        bytes.extend_from_slice(b"\0\0\0\0IDAT\x35\xaf\x06\x1e");
-        bytes
+        [&(data.len() as u32).to_be_bytes()[..], &checked, &(!crc).to_be_bytes()].concat()
     }
 
     /// Headers that claim a lot are refused for it, before any pixel's memory
@@ -704,6 +792,99 @@ mod tests {
         assert_eq!(drawn(&bytes, said(&bytes, 7000, 7000), THUMBNAIL_EDGE), Err(Undrawable::TooLarge));
         let real = encoded(ImageFormat::Jpeg, 64, 64);
         assert_eq!(jpeg_held(&real), Some(0));
+    }
+
+    /// A JPEG of 64 by 8 pixels in three colours: `scans` of the first
+    /// `in_scan` of them, each with `between` after it. A block is a bit for
+    /// its shade and, but in a progressive one, a bit for no detail.
+    fn in_scans(frame: u8, in_scan: u8, scans: usize, between: &[u8]) -> Vec<u8> {
+        let segment = |marker: u8, data: &[u8]| [&[0xff, marker][..], &(data.len() as u16 + 2).to_be_bytes(), data].concat();
+        let codes = |table: u8| segment(0xc4, &[&[table, 1][..], &[0; 16]].concat());
+        let quantities = segment(0xdb, &[&[0][..], &[1; 64]].concat());
+        let size = segment(frame, &[8, 0, 8, 0, 64, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        let mut bytes = [&[0xff, 0xd8][..], &quantities, &codes(0), &codes(0x10), &size].concat();
+        for _ in 0..scans {
+            let colours: Vec<u8> = (1..=in_scan).flat_map(|colour| [colour, 0]).collect();
+            let (last, bits) = if frame == 0xc2 { (0, 1) } else { (63, 2) };
+            bytes.extend(segment(0xda, &[&[in_scan][..], &colours, &[0, last, 0]].concat()));
+            bytes.extend(vec![0; usize::from(in_scan) * bits]);
+            bytes.extend_from_slice(between);
+        }
+        bytes.extend_from_slice(&[0xff, 0xd9]);
+        bytes
+    }
+
+    /// Each scan costs a pass over the picture and may be 11 bytes long, so a
+    /// megabyte of them took 11 s, and nothing in the decoder ends it unless
+    /// the file is progressive.
+    #[test]
+    fn a_jpeg_of_more_scans_than_any_encoder_writes_is_refused() {
+        let comment = &[0xff, 0xfe, 0, 2][..];
+        // One that a search for the end would take for it.
+        let end = &[0xff, 0xfe, 0, 4, 0xff, 0xd9][..];
+        for (what, frame, in_scan, between) in [
+            ("a colour at a time", 0xc0, 1, &b""[..]),
+            ("a colour at a time, after comments", 0xc0, 1, comment),
+            ("every colour in the first scan", 0xc0, 3, comment),
+            ("a comment that holds an end", 0xc0, 3, end),
+            ("progressive", 0xc2, 3, b""),
+        ] {
+            let most = in_scans(frame, in_scan, SCANS, between);
+            assert_eq!(drawn(&most, said(&most, 64, 8), THUMBNAIL_EDGE).map(|drawn| drawn.0), Ok((64, 8)), "{what}");
+            let more = in_scans(frame, in_scan, SCANS + 1, between);
+            let refused = drawn(&more, said(&more, 64, 8), THUMBNAIL_EDGE);
+            assert_eq!(refused, Err(Undrawable::Damaged(TOO_MANY_SCANS.into())), "{what}");
+        }
+    }
+
+    /// What follows a photo's end, a film as some phones write or a second
+    /// picture, isn't the photo's: neither counted nor given to the decoder.
+    #[test]
+    fn what_follows_a_jpegs_end_is_left_out() {
+        let photo = written(DynamicImage::from(colours(40, 30, |_, _| 255)).into_rgb8(), ImageFormat::Jpeg);
+        let plain = draw(&photo, said(&photo, 40, 30), THUMBNAIL_EDGE).unwrap();
+        let film = [&photo[..], &[0xff, 0xda].repeat(SCANS * 2)].concat();
+        assert_eq!(Jpeg::read(&film).map(|jpeg| jpeg.end), Some(photo.len()));
+        assert!(draw(&film, said(&film, 40, 30), THUMBNAIL_EDGE).as_ref() == Ok(&plain));
+        // Cut short, it goes on to the end of the file.
+        let cut = &photo[..photo.len() - 9];
+        assert_eq!(Jpeg::read(cut).map(|jpeg| jpeg.end), Some(cut.len()));
+    }
+
+    /// A profile or a text may unpack to a thousand times its size, and no
+    /// pixel depends on it: the decoder is never given one.
+    #[test]
+    fn a_pngs_extra_data_is_never_unpacked() {
+        let picture = colours(40, 30, |x, _| x as u8);
+        let plain = written(picture.clone(), ImageFormat::Png);
+        let text = [&b"key\0"[..], &vec![b'a'; EXTRAS as usize]].concat();
+        let up = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x01\0\0\0\0\0\0";
+        // The size's chunk is the first, of 13 bytes.
+        let with = |chunks: &[(&[u8; 4], &[u8])]| {
+            let chunks: Vec<u8> = chunks.iter().flat_map(|(kind, data)| png_chunk(kind, data)).collect();
+            [&plain[..33], &chunks, &plain[33..]].concat()
+        };
+        let extras: [(&[u8; 4], &[u8]); 7] =
+            [(b"iCCP", b"p\0\0"), (b"tEXt", &text), (b"zTXt", b"k\0\0"), (b"iTXt", b"k\0\0\0\0\0"), (b"gAMA", &[0; 4]), (b"acTL", &[1; 8]), (b"raNd", &text)];
+        let bytes = with(&extras);
+        assert_eq!(png_needed(&bytes), png_needed(&plain).map(|(kept, data)| (kept, data + bytes.len() - plain.len())));
+        assert!(draw(&bytes, said(&bytes, 40, 30), THUMBNAIL_EDGE) == Ok(picture));
+        // What pixels do depend on, and which way up it is.
+        let needed = with(&[(b"tRNS", &[0; 6]), (b"eXIf", up)]);
+        assert_eq!(png_needed(&needed).map(|(kept, _)| kept.len()), Some(33 + 12 + 6 + 12 + up.len()));
+        let too_long = with(&[(b"eXIf", &text)]);
+        assert_eq!(png_needed(&too_long).map(|(kept, _)| kept.len()), Some(33));
+        // A chunk no decoder knows but must, and none of the picture's data.
+        assert!(matches!(drawn(&with(&[(b"CgBI", &[0; 4])]), said(&plain, 40, 30), THUMBNAIL_EDGE), Err(Undrawable::Damaged(_))));
+        assert_eq!(png_needed(&plain[..40]), None);
+    }
+
+    /// Two rows of a picture this wide are 800 MB, which was also what its
+    /// extra data might take before its size was looked at.
+    #[test]
+    fn a_pngs_size_is_known_before_it_has_a_decoder() {
+        assert_eq!(png_held(50_000_000, 1), Err(Undrawable::TooLarge));
+        assert_eq!(png_held(7_000, 7_000), Ok(EXTRAS + 7_000 * 16));
     }
 
     /// Where the count and the decoder could walk a header differently, it is
