@@ -143,8 +143,9 @@ fn decode(bytes: &[u8], header: Header, edge: u32) -> Result<DynamicImage, Undra
             pixels(PngDecoder::with_limits(input, limits).map_err(failed)?, header, EXTRAS + rows, true, edge)
         }
         Kind::Jpeg => {
-            let held = jpeg_held(bytes).ok_or_else(|| Undrawable::Damaged("no scan".into()))?;
-            pixels(JpegDecoder::new(input).map_err(failed)?, header, held, true, edge)
+            let jpeg = Jpeg::read(bytes).ok_or_else(|| Undrawable::Damaged("no scan after a well-formed header".into()))?;
+            let input = Joined(std::io::Read::chain(&jpeg.header[..], &bytes[jpeg.scan..]));
+            pixels(JpegDecoder::new(input).map_err(failed)?, header, jpeg.held, true, edge)
         }
         // Its one more buffer, the first frame's, is counted against what is
         // left when it is known.
@@ -181,56 +182,130 @@ fn pixels(mut decoder: impl ImageDecoder, header: Header, held: u64, turned: boo
     Ok(image)
 }
 
-/// What a JPEG's decoder holds beside its output: every coefficient of the
-/// image, at two bytes each, when its colours or its detail come in more than
-/// one scan. None when no scan follows its frame, and when its headers aren't
-/// strictly well formed: the decoder (`zune-jpeg` 0.5.15) is lenient, and
-/// this walk must see the frame and the scan that it does. It skips zeros
-/// after a marker's 0xff, and takes a length after markers that have none, so
-/// only the markers that ordinary files have before their scan are walked
-/// over, each with its length, and one frame.
-fn jpeg_held(bytes: &[u8]) -> Option<u64> {
-    let be16 = |at: usize| Some(u64::from(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?])));
-    let length = |at: usize| be16(at + 2).filter(|length| *length >= 2);
-    let mut frame = None;
-    let mut at = 2;
-    loop {
-        if *bytes.get(at)? != 0xff {
+/// A JPEG's header as its decoder is given it.
+struct Jpeg {
+    /// Its start and the segments the decoder needs, each whole.
+    header: Vec<u8>,
+    /// Where the first scan's marker is in the file: the rest from there on is
+    /// given as it is.
+    scan: usize,
+    /// What the decoder holds beside its output: every coefficient of the
+    /// image, at two bytes each, when its colours or its detail come in more
+    /// than one scan.
+    held: u64,
+}
+
+impl Jpeg {
+    /// None when no scan follows its frame, and when its header isn't
+    /// strictly well formed.
+    ///
+    /// The decoder (`zune-jpeg` 0.5.15) is lenient, and `held` is worth
+    /// something only for the frame and the scan that it finds. It skips
+    /// zeros after a marker's 0xff, takes a length after markers that have
+    /// none, and reads a byte more than some application segments have. So it
+    /// never sees the file's own header, but one of only the segments that it
+    /// needs, without what is between them. What follows says of each kind
+    /// that is kept why the decoder reads exactly what it is, or fails; a kind
+    /// is added only once that was read in its source.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let mut header = bytes.get(..2)?.to_vec();
+        let mut frame = None;
+        let mut at = 2;
+        loop {
+            if *bytes.get(at)? != 0xff {
+                return None;
+            }
+            let marker = *bytes.get(at + 1)?;
+            // One of any number of fill bytes.
+            if marker == 0xff {
+                at += 1;
+                continue;
+            }
+            // Everything else that belongs before a scan has a length.
+            if !matches!(marker, 0xc0..=0xc2 | 0xc4 | 0xda | 0xdb | 0xdd | 0xe0..=0xef | 0xfe) {
+                return None;
+            }
+            let length = usize::from(u16::from_be_bytes([*bytes.get(at + 2)?, *bytes.get(at + 3)?]));
+            let segment = bytes.get(at..at + 2 + length)?;
+            let data = segment.get(4..)?;
+            let is_kept = match marker {
+                // The frame: another length than its colours have is an error.
+                0xc0..=0xc2 if frame.is_none() => {
+                    frame = Some((Self::coefficients(data)?, *data.get(5)?, marker == 0xc2));
+                    true
+                }
+                0xc0..=0xc2 => return None,
+                // The first scan, the same.
+                0xda => {
+                    let ((all, colours, progressive), in_scan) = (frame?, *data.first()?);
+                    if data.len() != 4 + 2 * usize::from(in_scan) {
+                        return None;
+                    }
+                    let held = if progressive || in_scan != colours { all } else { 0 };
+                    return Some(Self { header, scan: at, held });
+                }
+                // Tables: read to their length, and an error when the last one
+                // ends elsewhere.
+                0xc4 | 0xdb => true,
+                // The restart interval: an error of any length but its own.
+                0xdd => true,
+                // A frame of a film, which may leave its tables out: the five
+                // bytes are read, and then the rest of the length, from 7 on.
+                0xe0 => data.starts_with(b"AVI1\0"),
+                // Which way up it is: the six bytes, and the rest.
+                0xe1 => data.len() > 6 && data.starts_with(b"Exif\0\0"),
+                // What its colours are: twelve bytes, or an error when there
+                // are fewer, and the rest.
+                0xee => data.starts_with(b"Adobe"),
+                // Other applications' data, and comments.
+                _ => false,
+            };
+            if is_kept {
+                header.extend_from_slice(segment);
+            }
+            at += segment.len();
+        }
+    }
+
+    /// The bytes of all coefficients of the frame that `data` describes.
+    fn coefficients(data: &[u8]) -> Option<u64> {
+        let be16 = |at: usize| Some(u64::from(u16::from_be_bytes([*data.get(at)?, *data.get(at + 1)?])));
+        let (height, width, colours) = (be16(1)?, be16(3)?, usize::from(*data.get(5)?));
+        if data.len() != 6 + 3 * colours {
             return None;
         }
-        let marker = *bytes.get(at + 1)?;
-        match marker {
-            0xc0..=0xc2 if frame.is_none() => {
-                let (height, width, colours) = (be16(at + 5)?, be16(at + 7)?, usize::from(*bytes.get(at + 9)?));
-                if length(at)? != 8 + 3 * colours as u64 {
-                    return None;
-                }
-                let sampling: Option<Vec<(u64, u64)>> = (0..colours)
-                    .map(|colour| bytes.get(at + 11 + 3 * colour).map(|both| (u64::from(both >> 4), u64::from(both & 15))))
-                    .collect();
-                let sampling = sampling?;
-                let across = sampling.iter().map(|(across, _)| *across).max()?.max(1);
-                let down = sampling.iter().map(|(_, down)| *down).max()?.max(1);
-                let units = width.div_ceil(8 * across) * height.div_ceil(8 * down);
-                let blocks: u64 = sampling.iter().map(|(across, down)| units * across * down).sum();
-                frame = Some((blocks * 64 * 2, colours, marker == 0xc2));
-                at += 2 + length(at)? as usize;
-            }
-            // The first scan.
-            0xda => {
-                let (all, colours, progressive) = frame?;
-                let in_scan = usize::from(*bytes.get(at + 4)?);
-                if length(at)? != 6 + 2 * in_scan as u64 {
-                    return None;
-                }
-                return Some(if progressive || in_scan != colours { all } else { 0 });
-            }
-            // One of any number of fill bytes.
-            0xff => at += 1,
-            // Tables, the restart interval, application data, and comments.
-            0xc4 | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => at += 2 + length(at)? as usize,
-            _ => return None,
-        }
+        let sampling: Vec<(u64, u64)> = data[6..].as_chunks::<3>().0.iter().map(|[_, both, _]| (u64::from(both >> 4), u64::from(both & 15))).collect();
+        let across = sampling.iter().map(|(across, _)| *across).max()?.max(1);
+        let down = sampling.iter().map(|(_, down)| *down).max()?.max(1);
+        let units = width.div_ceil(8 * across) * height.div_ceil(8 * down);
+        let blocks: u64 = sampling.iter().map(|(across, down)| units * across * down).sum();
+        Some(blocks * 64 * 2)
+    }
+}
+
+/// A header and what follows it in another place, read as one file. The JPEG
+/// decoder reads it to its end and never goes back.
+struct Joined<'a>(std::io::Chain<&'a [u8], &'a [u8]>);
+
+impl std::io::Read for Joined<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(into)
+    }
+}
+
+impl std::io::BufRead for Joined<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.0.fill_buf()
+    }
+
+    fn consume(&mut self, bytes: usize) {
+        self.0.consume(bytes);
+    }
+}
+
+impl std::io::Seek for Joined<'_> {
+    fn seek(&mut self, _to: std::io::SeekFrom) -> std::io::Result<u64> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -289,8 +364,13 @@ fn webp_held(bytes: &[u8], width: u32, height: u32) -> Result<WebpHeld, Undrawab
     let mut most_tables = 0;
     let mut alpha = false;
     let mut at = 12;
-    // The first chunk's flags say whether it moves.
-    let animated = Chunk::at(bytes, at).is_some_and(|first| first.kind == b"VP8X" && first.data.first().is_some_and(|flags| flags & 2 != 0));
+    // The first chunk's flags say whether it moves. They are read whatever
+    // length that chunk says it has.
+    let animated = match Chunk::at(bytes, at) {
+        Some(first) if first.kind == b"VP8X" && first.data.len() == 10 => first.data[0] & 2 != 0,
+        Some(first) if first.kind == b"VP8X" => return Err(Undrawable::Another),
+        Some(_) | None => false,
+    };
     while let Some(chunk) = Chunk::at(bytes, at) {
         held.whole &= chunk.whole;
         match chunk.kind {
@@ -596,6 +676,10 @@ mod tests {
         assert!(drawn(&bytes, said(&bytes, 60_000, 60_000), THUMBNAIL_EDGE).is_err(), "more than anyone may say");
     }
 
+    fn jpeg_held(bytes: &[u8]) -> Option<u64> {
+        Jpeg::read(bytes).map(|jpeg| jpeg.held)
+    }
+
     fn jpeg_header(frame: u8, side: u16, sampling: u8, in_scan: u8) -> Vec<u8> {
         let mut bytes = vec![0xff, 0xd8, 0xff, frame, 0, 17, 8];
         bytes.extend_from_slice(&side.to_be_bytes());
@@ -672,6 +756,32 @@ mod tests {
         // What cameras and editors do write: fill bytes, application data,
         // and a comment.
         assert_eq!(jpeg_held(&with(&[0xff, 0xff, 0xff, 0xe1, 0, 4, 0, 0, 0xff, 0xfe, 0, 2, 0xff, 0xed, 0, 3, 7])), Some(0));
+    }
+
+    /// The decoder reads an application segment of some lengths a byte
+    /// further than it is, and then finds markers in what follows. Nothing in
+    /// a segment that is only walked over reaches it: whatever such segments
+    /// hold and however long they are, a photo is drawn as it is without.
+    #[test]
+    fn what_a_jpegs_other_segments_hold_never_reaches_the_decoder() {
+        let photo = written(DynamicImage::from(colours(40, 30, |_, _| 255)).into_rgb8(), ImageFormat::Jpeg);
+        let header = said(&photo, 40, 30);
+        let plain = draw(&photo, header, THUMBNAIL_EDGE).unwrap();
+        // A frame and its scan that take 294 MB, inside a comment.
+        let hidden = &jpeg_header(0xc2, 7000, 0x11, 3)[2..];
+        let comment = [&[0xff, 0xfe][..], &(hidden.len() as u16 + 2).to_be_bytes(), hidden].concat();
+        for marker in (0xe0..=0xef).chain([0xfe]) {
+            for length in 2..=40u16 {
+                for start in [&b""[..], b"AVI1\0", b"JFIF\0", b"Exif\0\0", b"ICC_PROFILE\0\x01\x01", b"MPF\0", b"Photoshop 3.0\0"] {
+                    let mut data = start.to_vec();
+                    data.resize(usize::from(length) - 2, 0xff);
+                    let segment = [&[0xff, marker][..], &length.to_be_bytes(), &data].concat();
+                    let bytes = [&photo[..2], &segment, &comment, &photo[2..]].concat();
+                    let drawn = draw(&bytes, header, THUMBNAIL_EDGE);
+                    assert!(drawn.as_ref() == Ok(&plain), "{marker:#x} of {length}, {start:?}: {:?}", drawn.err());
+                }
+            }
+        }
     }
 
     fn riff(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
@@ -751,6 +861,7 @@ mod tests {
             ("two images", moving(2, &frame_of(&[part(b"VP8 ", small), part(b"VP8 ", small)]))),
             ("a part longer than its frame", moving(2, &frame_of(&[(b"VP8L", &[0x2f, 9, 0x40, 2, 0], 600_000)]))),
             ("a frame of an image that says it has none", moving(0, &of(b"VP8 ", small))),
+            ("a first chunk of another length", riff(&[(b"VP8X", &canvas(10, 0)[..4]), (b"VP8 ", small)])),
             ("a frame larger than the canvas", {
                 let mut frame = of(b"VP8 ", huge);
                 frame[6..12].copy_from_slice(&[0xfe, 0x3f, 0, 0xfe, 0x3f, 0]);
