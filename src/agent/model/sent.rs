@@ -12,8 +12,9 @@
 //!
 //! It also decides what is done about the server's copies (OpenSpec change
 //! `agents-sent-files`, decisions 7 and 8): what a press shows, which copy is
-//! read next (the open image's, then the one downloading, then a
-//! thumbnail's, one piece at a time), and where the image view moves. The
+//! read (the open image's, then the one downloading, then a thumbnail's, one
+//! at a time, whose pieces the connection asks for: OpenSpec change
+//! `remotes-pace-transfers`, decision 4), and where the image view moves. The
 //! entity takes what there is to do ([`ChatModel::sent_work`]) and says how it
 //! went; nothing here reads, writes, or decodes.
 
@@ -24,6 +25,7 @@ use brindle_term_core::shell_integration::PathStyle;
 
 use crate::agent::transcript::{Entry, EntryId, Original, SentFile, SentFiles, SentId, SentState, ThreadId};
 use crate::directory_palette;
+use crate::server::agent::ReadPurpose;
 
 use super::downloads::{self, OriginalNow, Source, Target};
 use super::pictures::{CopyName, ImageState, OpenImage, Pieces, Progress, Shot, Thumbnail, Thumbnails, shots};
@@ -311,12 +313,15 @@ pub enum SentWork {
     /// Look at the original, on this machine, and for a download that is
     /// already there; [`ChatModel::sent_looked`] is told.
     Look { at: SentAt, original: Option<Original>, target: Option<Target> },
-    /// Ask the server for a piece of a copy ([`ChatModel::sent_asked`]).
-    Read { id: SentId, offset: u64 },
-    /// Add a piece to the download, starting it with the first (`starts`) and
+    /// Read a copy from `offset` to its end ([`ChatModel::sent_asked`]).
+    Read { id: SentId, offset: u64, purpose: ReadPurpose },
+    /// The read that went out as this request isn't wanted any more, for
+    /// now or for good.
+    Drop(RequestId),
+    /// Add pieces to the download, starting it with the first (`starts`) and
     /// giving it its name after the last (`ends`);
     /// [`ChatModel::sent_written`] is told.
-    Write { at: SentAt, target: Target, remote: bool, starts: bool, ends: bool, piece: Vec<u8> },
+    Write { at: SentAt, target: Target, remote: bool, starts: bool, ends: bool, pieces: Pieces },
     /// Give the download that is being written up, leaving nothing of it.
     Abandon,
     /// Show the file at `path` in its folder; `download` when it is one.
@@ -346,11 +351,29 @@ enum Step {
     Looking,
     /// Behind another download.
     Waiting(Fetch),
-    /// `writing` while a piece is: the next is asked for after it, so the
-    /// connection is no faster than the disk.
-    Downloading { fetch: Fetch, progress: Progress, writing: bool },
+    Downloading { fetch: Fetch, progress: Progress, disk: Disk },
     /// The file manager was asked: `note` once it showed it.
     Opening { note: Option<Note> },
+}
+
+/// How far a download is on the disk. The connection asks for no more than
+/// the disk is behind by a few MiB, since it is told what was written
+/// ([`ChatModel::sent_written`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Disk {
+    /// The bytes that were written.
+    written: u64,
+    /// The bytes that are being written, one lot at a time; `None` while
+    /// nothing is.
+    writing: Option<u64>,
+    /// What came since.
+    waiting: Pieces,
+}
+
+impl Disk {
+    fn is_idle(&self) -> bool {
+        self.writing.is_none() && self.waiting.0.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -360,12 +383,38 @@ struct Showing {
     step: Step,
 }
 
-/// Who a piece that is on its way is for.
+/// Who a read is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Reader {
     Image(CopyName),
     Download(SentAt),
     Thumbnail(SentId),
+}
+
+impl Reader {
+    fn purpose(&self) -> ReadPurpose {
+        match self {
+            Self::Image(_) => ReadPurpose::Shown,
+            Self::Download(_) => ReadPurpose::Download,
+            Self::Thumbnail(_) => ReadPurpose::Thumbnail,
+        }
+    }
+}
+
+/// A read, for `reader` from byte `at` of copy `id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Wanted {
+    reader: Reader,
+    id: SentId,
+    at: u64,
+}
+
+/// The read on its way: `wanted.at` is where its next piece starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Reading {
+    wanted: Wanted,
+    /// Once it went.
+    request: Option<RequestId>,
 }
 
 /// What the zone knows and does of the server's copies.
@@ -384,8 +433,8 @@ pub(super) struct SentModel {
     /// another one closes it ([`ChatModel::asking`]).
     seen_waiting: BTreeSet<(Option<ThreadId>, EntryId)>,
     thumbnails: Thumbnails,
-    /// The one read on its way; its request once it went.
-    reading: Option<(Reader, Option<RequestId>)>,
+    /// The one read on its way.
+    reading: Option<Reading>,
     /// A thumbnail's read couldn't go: none is tried until the link is back
     /// or the view changes.
     held: bool,
@@ -488,7 +537,7 @@ impl SentModel {
         }
         self.showing.clear();
         self.notes.0.clear();
-        self.reading = None;
+        self.drop_reading();
         self.held = false;
         self.thumbnails.lost();
     }
@@ -503,38 +552,74 @@ impl SentModel {
         self.image = None;
     }
 
-    /// The next piece to ask for, `online` when a thumbnail's may be: the
-    /// open image's, then a download's, which is one at a time, then a
-    /// thumbnail's. None while one is on its way.
+    /// What there is to do about reads: the one that is wanted goes out,
+    /// once another that was on its way is dropped. None while the one on
+    /// its way is the one wanted.
     fn next_read(&mut self, online: bool) -> Option<SentWork> {
+        let wanted = self.wanted_read(online);
         if self.reading.is_some() {
-            return None;
+            let same = self.reading.as_ref().map(|reading| &reading.wanted) == wanted.as_ref();
+            return if same { None } else { self.reading.take()?.request.map(SentWork::Drop) };
         }
-        if let Some((copy, (id, offset))) = self.image.as_ref().and_then(|image| Some((image.shot.copy.clone(), image.next()?))) {
-            self.reading = Some((Reader::Image(copy), None));
-            return Some(SentWork::Read { id, offset });
+        let wanted = wanted?;
+        let work = SentWork::Read { id: wanted.id, offset: wanted.at, purpose: wanted.reader.purpose() };
+        self.reading = Some(Reading { wanted, request: None });
+        Some(work)
+    }
+
+    /// The read that is wanted now, from where it is: the open image's, then
+    /// a download's, which is one at a time, then a thumbnail's, a new one
+    /// only when one may go (`online`).
+    fn wanted_read(&mut self, online: bool) -> Option<Wanted> {
+        if let Some((copy, (id, at))) = self.image.as_ref().and_then(|image| Some((image.shot.copy.clone(), image.next()?))) {
+            return Some(Wanted { reader: Reader::Image(copy), id, at });
         }
         if !self.showing.iter().any(|showing| matches!(showing.step, Step::Downloading { .. }))
             && let Some(showing) = self.showing.iter_mut().find(|showing| matches!(showing.step, Step::Waiting(_)))
             && let Step::Waiting(fetch) = &showing.step
         {
-            showing.step = Step::Downloading { fetch: fetch.clone(), progress: Progress::default(), writing: false };
+            showing.step = Step::Downloading { fetch: fetch.clone(), progress: Progress::default(), disk: Disk::default() };
         }
+        let on_its_way = self.reading.as_ref().map(|reading| &reading.wanted.reader);
         for showing in &self.showing {
-            if let Step::Downloading { fetch, progress, writing } = &showing.step {
-                let work = (!writing).then_some(SentWork::Read { id: fetch.copy, offset: progress.got });
-                if work.is_some() {
-                    self.reading = Some((Reader::Download(showing.file.0.clone()), None));
-                }
-                return work;
+            if let Step::Downloading { fetch, progress, disk } = &showing.step {
+                let reader = Reader::Download(showing.file.0.clone());
+                // One that was dropped for an image starts again only once
+                // the disk has all that came of it.
+                let goes = !progress.is_whole() && (disk.is_idle() || on_its_way == Some(&reader));
+                return goes.then_some(Wanted { reader, id: fetch.copy, at: progress.got });
             }
         }
-        if !online || self.held {
+        // One on its way while the link is down is answered with its loss.
+        let (id, at) = if online && !self.held {
+            self.thumbnails.next()?
+        } else if matches!(on_its_way, Some(Reader::Thumbnail(_))) {
+            self.thumbnails.reading()?
+        } else {
             return None;
+        };
+        Some(Wanted { reader: Reader::Thumbnail(id), id, at })
+    }
+
+    /// The read on its way isn't wanted any more.
+    fn drop_reading(&mut self) {
+        let request = self.reading.take().and_then(|reading| reading.request);
+        self.work.extend(request.map(SentWork::Drop));
+    }
+
+    /// What came of the download for `at` goes to the disk, unless
+    /// something of it is being written.
+    fn write_on(&mut self, at: &SentAt) {
+        let Some(Showing { step: Step::Downloading { fetch, progress, disk }, .. }) = self.showing(at) else { return };
+        if disk.writing.is_some() || disk.waiting.0.is_empty() {
+            return;
         }
-        let (id, offset) = self.thumbnails.next()?;
-        self.reading = Some((Reader::Thumbnail(id), None));
-        Some(SentWork::Read { id, offset })
+        let pieces = std::mem::take(&mut disk.waiting);
+        let bytes = pieces.0.iter().map(|piece| piece.len() as u64).sum();
+        disk.writing = Some(bytes);
+        let (starts, ends) = (disk.written == 0, progress.is_whole());
+        let (target, remote) = (fetch.target.clone(), fetch.remote);
+        self.work.push_back(SentWork::Write { at: at.clone(), target, remote, starts, ends, pieces });
     }
 
     /// The open image, while it is `copy`.
@@ -553,13 +638,11 @@ impl SentModel {
                 }
             }
             Reader::Download(at) => {
-                let Some(Showing { step: Step::Downloading { fetch, progress, writing }, .. }) = self.showing(&at) else { return };
+                let Some(Showing { step: Step::Downloading { progress, disk, .. }, .. }) = self.showing(&at) else { return };
                 match progress.take(offset, total, data.len()) {
-                    Ok(ends) => {
-                        *writing = true;
-                        let (target, remote) = (fetch.target.clone(), fetch.remote);
-                        let work = SentWork::Write { at: at.clone(), target, remote, starts: offset == 0, ends, piece: data };
-                        self.work.push_back(work);
+                    Ok(_) => {
+                        disk.waiting.0.push(data);
+                        self.write_on(&at);
                         self.redraw(&at);
                     }
                     Err(super::pictures::OutOfStep) => self.fail(&at, super::attach::UNREADABLE_ANSWER),
@@ -722,16 +805,22 @@ impl ChatModel {
     }
 
     /// The download for `at` was written on: `Some` path once it is whole
-    /// and has its name.
-    pub fn sent_written(&mut self, at: &SentAt, written: Result<Option<String>, String>) {
-        let Some(Showing { step: Step::Downloading { fetch, writing, .. }, .. }) = self.sent.showing(at) else { return };
-        *writing = false;
-        let target = fetch.target.clone();
+    /// and has its name. The read it is written from, and up to where, so
+    /// that more of it comes.
+    pub fn sent_written(&mut self, at: &SentAt, written: Result<Option<String>, String>) -> Option<(RequestId, u64)> {
+        let Some(Showing { step: Step::Downloading { fetch, disk, .. }, .. }) = self.sent.showing(at) else { return None };
+        disk.written += disk.writing.take().unwrap_or_default();
+        let (target, upto) = (fetch.target.clone(), disk.written);
         match written {
-            Ok(None) => {}
+            Ok(None) => {
+                self.sent.write_on(at);
+                let reading = self.sent.reading.as_ref().filter(|reading| reading.wanted.reader == Reader::Download(at.clone()))?;
+                return Some((reading.request?, upto));
+            }
             Ok(Some(path)) => self.sent.open(at, path.clone(), Some(target), Some(Note::Downloaded(path))),
             Err(why) => self.sent.fail(at, why),
         }
+        None
     }
 
     /// The file manager showed `at`, or why it didn't.
@@ -757,8 +846,8 @@ impl ChatModel {
     pub fn sent_asked(&mut self, asked: Result<RequestId, NotSent>) {
         let why = match asked {
             Ok(request) => {
-                if let Some((_, own)) = &mut self.sent.reading {
-                    *own = Some(request);
+                if let Some(reading) = &mut self.sent.reading {
+                    reading.request = Some(request);
                 }
                 return;
             }
@@ -766,43 +855,54 @@ impl ChatModel {
             Err(NotSent::Gone | NotSent::NotOffered) => super::prompt::UNSENT,
             Err(NotSent::LinkDown) => super::LINK_DOWN,
         };
-        if let Some((reader, _)) = self.sent.reading.take() {
-            self.sent.read_failed(reader, why.to_string(), false, false);
+        if let Some(reading) = self.sent.reading.take() {
+            self.sent.read_failed(reading.wanted.reader, why.to_string(), false, false);
         }
     }
 
     /// Whether `request` is the read of a sent file's copy.
     pub fn reads_sent(&self, request: RequestId) -> bool {
-        self.sent.reading.as_ref().is_some_and(|(_, own)| *own == Some(request))
+        self.sent.reading.as_ref().is_some_and(|reading| reading.request == Some(request))
     }
 
-    /// A piece of a copy came for `request`, one [`ChatModel::reads_sent`]
-    /// knows.
-    pub fn sent_piece(&mut self, request: RequestId, offset: u64, total: u64, data: Vec<u8>) {
-        if self.reads_sent(request)
-            && let Some((reader, _)) = self.sent.reading.take()
-        {
-            self.sent.piece(reader, offset, total, data);
+    /// The next piece of a copy came for `request`, one
+    /// [`ChatModel::reads_sent`] knows: up to where it was taken, when more
+    /// is to come and nothing else says so. A download's is taken once it is
+    /// written ([`ChatModel::sent_written`]).
+    pub fn sent_piece(&mut self, request: RequestId, offset: u64, total: u64, data: Vec<u8>) -> Option<u64> {
+        let reading = self.sent.reading.as_mut().filter(|reading| reading.request == Some(request))?;
+        let after = offset.saturating_add(data.len() as u64);
+        reading.wanted.at = after;
+        let reader = reading.wanted.reader.clone();
+        let last = after >= total;
+        if last {
+            self.sent.reading = None;
         }
+        let taken = match reader {
+            Reader::Image(_) | Reader::Thumbnail(_) => (!last).then_some(after),
+            Reader::Download(_) => None,
+        };
+        self.sent.piece(reader, offset, total, data);
+        taken
     }
 
     /// The read `request` was refused, or lost with the link.
     pub fn sent_refused(&mut self, request: RequestId, why: &ReplyError) {
         if self.reads_sent(request)
-            && let Some((reader, _)) = self.sent.reading.take()
+            && let Some(reading) = self.sent.reading.take()
         {
             // The server's own words are the session's; any other are about
             // the link, and the read may do better on the next one.
             let servers = super::queue::without_session(why.text()) != why.text();
-            self.sent.read_failed(reader, refused(why), gone(why), gone(why) || servers);
+            self.sent.read_failed(reading.wanted.reader, refused(why), gone(why), gone(why) || servers);
         }
     }
 
     /// The session ended, or can't be followed: a read on its way may never
     /// be answered, and what it was for doesn't wait for it.
     pub(super) fn sent_unanswered(&mut self) {
-        if let Some((reader, _)) = self.sent.reading.take() {
-            self.sent.read_failed(reader, super::prompt::UNSENT.to_string(), false, false);
+        if let Some(reading) = self.sent.reading.take() {
+            self.sent.read_failed(reading.wanted.reader, super::prompt::UNSENT.to_string(), false, false);
         }
     }
 
@@ -1378,7 +1478,7 @@ mod tests {
     /// The next thing to do, a read answered as asked: its id and offset.
     fn read(zone: &mut Zone, request: u64) -> Option<(u64, u64)> {
         match zone.model.sent_work() {
-            Some(SentWork::Read { id, offset }) => {
+            Some(SentWork::Read { id, offset, purpose: _ }) => {
                 zone.model.sent_asked(Ok(request));
                 Some((id.0, offset))
             }
@@ -1432,8 +1532,8 @@ mod tests {
         assert_eq!((zone.model.sent_work(), row(&zone, 0).under), (None, None));
     }
 
-    /// The spec's "The original changed": its copy comes in pieces, one
-    /// written before the next is asked for, and then the download is shown.
+    /// The spec's "The original changed": its copy comes in pieces under one
+    /// read, which is told what was written, and then the download is shown.
     #[test]
     fn a_changed_original_is_downloaded_piece_by_piece() {
         let mut zone = zone_of(vec![vec![kept("/p/a.txt", 1, None)]]);
@@ -1443,17 +1543,31 @@ mod tests {
         assert!(zone.model.reads_sent(7) && !zone.model.reads_sent(8));
         zone.model.press_sent(at.clone(), &Place::Here, ShownBy::Row);
         assert_eq!(zone.model.sent_work(), None, "a second press while it runs is nothing");
-        zone.model.sent_piece(7, 0, 5, vec![1, 2, 3]);
+        assert_eq!(zone.model.sent_piece(7, 0, 5, vec![1, 2, 3]), None, "not taken until it is written");
         assert_eq!(row(&zone, 0).showing, Some(RowShowing::Downloading { got: 3, total: Some(5) }));
         assert_eq!(row(&zone, 0).description.as_deref(), Some("downloading\u{2026} 3 bytes of 5 bytes"));
         assert!(!zone.model.sent_splices().is_empty());
-        let Some(SentWork::Write { starts: true, ends: false, remote: false, piece, .. }) = zone.model.sent_work() else { panic!("a write") };
-        assert_eq!(piece, [1, 2, 3]);
-        assert_eq!(zone.model.sent_work(), None, "nothing is asked for while it is written");
-        zone.model.sent_written(&at, Ok(None));
-        assert_eq!(read(&mut zone, 8), Some((1, 3)));
-        zone.model.sent_piece(8, 3, 5, vec![4, 5]);
-        assert!(matches!(zone.model.sent_work(), Some(SentWork::Write { starts: false, ends: true, .. })));
+        let Some(SentWork::Write { starts: true, ends: false, remote: false, pieces, .. }) = zone.model.sent_work() else { panic!("a write") };
+        assert_eq!(pieces.0, [[1, 2, 3]]);
+        // One that can't follow it comes while it is written.
+        zone.model.sent_piece(7, 3, 6, vec![9]);
+        assert_eq!(row(&zone, 0).under.as_deref(), Some(super::super::UNREADABLE_ANSWER), "of another length");
+        assert_eq!((zone.model.sent_work(), zone.model.sent_work(), zone.model.sent_work()), (Some(SentWork::Abandon), Some(SentWork::Drop(7)), None));
+
+        let at = download(&mut zone, &Place::Here, 2, 0);
+        assert_eq!(read(&mut zone, 8), Some((1, 0)));
+        zone.model.sent_piece(8, 0, 5, vec![1, 2, 3]);
+        assert!(matches!(zone.model.sent_work(), Some(SentWork::Write { starts: true, .. })));
+        zone.model.sent_piece(8, 3, 5, vec![4]);
+        assert_eq!(zone.model.sent_work(), None, "one write at a time, and no other read");
+        assert_eq!(zone.model.sent_written(&at, Ok(None)), Some((8, 3)));
+        assert!(matches!(zone.model.sent_work(), Some(SentWork::Write { starts: false, ends: false, .. })));
+        zone.model.sent_piece(8, 4, 5, vec![5]);
+        assert!(!zone.model.reads_sent(8), "all of it came");
+        assert_eq!(zone.model.sent_work(), None, "it is still written");
+        assert_eq!(zone.model.sent_written(&at, Ok(None)), None);
+        let Some(SentWork::Write { starts: false, ends: true, pieces, .. }) = zone.model.sent_work() else { panic!("the last write") };
+        assert_eq!(pieces.0, [[5]]);
         zone.model.sent_written(&at, Ok(Some("/d/a.txt".into())));
         assert!(matches!(zone.model.sent_work(), Some(SentWork::Show { path, download: Some(_), .. }) if path == "/d/a.txt"));
         zone.model.sent_shown(&at, Ok(()));
@@ -1486,9 +1600,8 @@ mod tests {
         zone.model.sent_piece(7, 0, 5, vec![1]);
         zone.model.sent_work();
         zone.model.sent_written(&at, Ok(None));
-        read(&mut zone, 8);
         let why = ReplyError::Unanswered("the connection to A8 was lost".into());
-        zone.model.sent_refused(8, &why);
+        zone.model.sent_refused(7, &why);
         assert_eq!(zone.model.sent_work(), Some(SentWork::Abandon));
         let failed = row(&zone, 0);
         assert_eq!((failed.under.as_deref(), failed.error, failed.showing), (Some("the connection to A8 was lost"), true, Some(RowShowing::Failed)));
@@ -1498,13 +1611,10 @@ mod tests {
 
         let at = download(&mut zone, &Place::Here, 2, 0);
         assert_eq!(row(&zone, 0).showing, Some(RowShowing::Downloading { got: 0, total: None }));
-        assert_eq!(read(&mut zone, 9), Some((1, 0)), "from its start");
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(1), offset: 0, purpose: ReadPurpose::Download }), "from its start");
         // The link is down when it is asked for.
-        zone.model.sent_piece(9, 0, 5, vec![1]);
-        zone.model.sent_work();
-        zone.model.sent_written(&at, Ok(None));
-        assert!(matches!(zone.model.sent_work(), Some(SentWork::Read { offset: 1, .. })));
         zone.model.sent_asked(Err(NotSent::LinkDown));
+        assert_eq!(zone.model.sent_written(&at, Ok(None)), None, "nothing of it is written");
         assert_eq!(zone.model.sent_work(), Some(SentWork::Abandon));
         assert_eq!(row(&zone, 0).under.as_deref(), Some(super::super::LINK_DOWN));
         assert_eq!(zone.model.sent_work(), None);
@@ -1520,7 +1630,8 @@ mod tests {
         zone.model.sent_work();
         zone.model.sent_written(&at, Err("the disk is full".into()));
         assert_eq!(row(&zone, 0).under.as_deref(), Some("the disk is full"));
-        assert_eq!((zone.model.sent_work(), zone.model.sent_work()), (Some(SentWork::Abandon), None));
+        assert_eq!((zone.model.sent_work(), zone.model.sent_work()), (Some(SentWork::Abandon), Some(SentWork::Drop(7))));
+        assert_eq!(zone.model.sent_work(), None);
         download(&mut zone, &Place::Here, 2, 0);
         read(&mut zone, 8);
         zone.model.sent_piece(8, 1, 5, vec![1]);
@@ -1721,10 +1832,9 @@ mod tests {
         assert_eq!(facts.state, ImageFactState::Loading { got: 0, total: None });
         assert_eq!(facts.show.map(|at| (at.entry, at.index, at.path)), Some((EntryId(2), 1, "/p/b.png".to_string())));
         read(&mut zone, 5);
-        zone.model.sent_piece(5, 0, 4, vec![0, 0]);
+        assert_eq!(zone.model.sent_piece(5, 0, 4, vec![0, 0]), Some(2), "taken at once");
         assert_eq!(zone.model.image_facts(&place).map(|facts| facts.state), Some(ImageFactState::Loading { got: 2, total: Some(4) }));
-        read(&mut zone, 6);
-        zone.model.sent_refused(6, &ReplyError::Failed("the copy is no longer kept".into()));
+        zone.model.sent_refused(5, &ReplyError::Failed("the copy is no longer kept".into()));
         let facts = zone.model.image_facts(&place).expect("still open");
         assert!(matches!(facts.state, ImageFactState::Failed(_)), "{facts:?}");
         assert!(facts.show.is_some(), "Show in Folder stays");
@@ -1815,33 +1925,69 @@ mod tests {
         assert_eq!(line, "--- image-view entry=2 index=0 at=1 of=1 state=loading name=\"a.png\"\n");
     }
 
-    /// The open image's pieces go ahead of a download's, and those ahead of
-    /// thumbnails, a piece at a time.
+    /// The open image is read ahead of a download, and that ahead of
+    /// thumbnails, one read at a time: the one that waits is dropped, and
+    /// goes on later from where it was.
     #[test]
     fn the_open_image_is_read_first_then_a_download_then_thumbnails() {
         let mut zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW), kept("/p/b.txt", 2, None), kept("/p/c.png", 3, NOW)]]);
         let blocks = zone.model.blocks_of(Which::Main).len();
         zone.model.pictures_in_view(Which::Main, 0..blocks, Looked::Moved);
-        assert_eq!(read(&mut zone, 1), Some((1, 0)), "a thumbnail");
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(1), offset: 0, purpose: ReadPurpose::Thumbnail }));
+        zone.model.sent_asked(Ok(1));
+        assert_eq!((zone.model.sent_piece(1, 0, 9, vec![0]), zone.model.sent_work()), (Some(1), None), "more of it comes");
         let at = download(&mut zone, &Place::Here, 2, 1);
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Drop(1)));
+        assert_eq!(zone.model.sent_piece(1, 1, 9, vec![0]), None, "a late piece of it is nothing");
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(2), offset: 0, purpose: ReadPurpose::Download }));
+        zone.model.sent_asked(Ok(2));
+        zone.model.sent_piece(2, 0, 3, vec![7]);
+        let write = zone.model.sent_work();
+        assert!(matches!(write, Some(SentWork::Write { starts: true, .. })), "{write:?}");
         assert!(zone.model.open_image(EntryId(2), 2));
-        assert_eq!(zone.model.sent_work(), None, "one piece at a time");
-        zone.model.sent_piece(1, 0, 9, vec![0]);
-        assert_eq!(read(&mut zone, 2), Some((3, 0)), "the open image");
-        zone.model.sent_piece(2, 0, 2, vec![0]);
-        assert_eq!(read(&mut zone, 3), Some((3, 1)), "until it is here");
-        zone.model.sent_piece(3, 1, 2, vec![0]);
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Drop(2)));
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Read { id: SentId(3), offset: 0, purpose: ReadPurpose::Shown }));
+        zone.model.sent_asked(Ok(3));
+        assert_eq!(zone.model.sent_piece(3, 0, 2, vec![0]), Some(1));
+        assert_eq!(zone.model.sent_work(), None, "until it is here");
+        assert_eq!(zone.model.sent_piece(3, 1, 2, vec![0]), None, "that was the last");
         let Some(SentWork::Image { shot, pieces }) = zone.model.sent_work() else { panic!("to be decoded") };
         assert_eq!((shot.copy.id, pieces.0.concat()), (SentId(3), vec![0, 0]));
-        assert_eq!(read(&mut zone, 4), Some((2, 0)), "then the download");
-        zone.model.sent_piece(4, 0, 1, vec![0]);
-        zone.model.sent_work();
-        assert_eq!(zone.model.sent_work(), None, "no thumbnail between its pieces");
+        assert_eq!(zone.model.sent_work(), None, "what came of the download is still written");
+        assert_eq!(zone.model.sent_written(&at, Ok(None)), None, "its read was dropped");
+        assert_eq!(read(&mut zone, 4), Some((2, 1)), "then the download, from where it was");
+        zone.model.sent_piece(4, 1, 3, vec![8, 9]);
+        let Some(SentWork::Write { starts: false, ends: true, pieces, .. }) = zone.model.sent_work() else { panic!("the rest") };
+        assert_eq!(pieces.0, [[8, 9]]);
+        assert_eq!(zone.model.sent_work(), None, "no thumbnail before it is written");
         zone.model.sent_written(&at, Ok(Some("/d/b.txt".into())));
         zone.model.sent_work();
         assert_eq!(read(&mut zone, 5), Some((1, 1)), "the thumbnail goes on where it was");
         zone.model.image_decoded(&shot.copy, true);
         assert_eq!(zone.model.image().map(|image| image.state.clone()), Some(ImageState::Shown));
+    }
+
+    /// An image closed half read and opened again is read from its first
+    /// byte: the read on its way is of another place in it. And the spec's
+    /// "Scrolled past": a thumbnail that isn't wanted is dropped.
+    #[test]
+    fn a_read_that_isnt_wanted_any_more_is_dropped() {
+        let mut zone = zone_of(vec![vec![kept("/p/a.png", 1, NOW)]]);
+        zone.model.open_image(EntryId(2), 0);
+        assert_eq!(read(&mut zone, 1), Some((1, 0)));
+        zone.model.sent_piece(1, 0, 9, vec![0]);
+        zone.model.close_sheet();
+        zone.model.open_image(EntryId(2), 0);
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Drop(1)));
+        assert_eq!(read(&mut zone, 2), Some((1, 0)));
+        zone.model.close_sheet();
+        assert_eq!((zone.model.sent_work(), zone.model.sent_work()), (Some(SentWork::Drop(2)), None));
+
+        let blocks = zone.model.blocks_of(Which::Main).len();
+        zone.model.pictures_in_view(Which::Main, 0..blocks, Looked::Moved);
+        assert_eq!(read(&mut zone, 3), Some((1, 0)));
+        zone.model.pictures_in_view(Which::Main, 0..0, Looked::Moved);
+        assert_eq!((zone.model.sent_work(), zone.model.sent_work()), (Some(SentWork::Drop(3)), None));
     }
 
     /// The spec's "No longer kept" in the view, and one that can't be drawn;
@@ -1866,6 +2012,7 @@ mod tests {
         zone.model.open_image(EntryId(2), 0);
         read(&mut zone, 3);
         zone.model.step_image(Direction::Next);
+        assert_eq!(zone.model.sent_work(), Some(SentWork::Drop(3)));
         zone.model.sent_piece(3, 0, 1, vec![0]);
         assert_eq!(read(&mut zone, 4), Some((2, 0)), "the closed one's piece is dropped");
     }
@@ -1939,7 +2086,7 @@ mod tests {
             } else {
                 zone.feed(&[Event::Cleared { through: EntryId(2), listed: false }]);
             }
-            assert_eq!(zone.model.sent_work(), Some(SentWork::Abandon));
+            assert_eq!((zone.model.sent_work(), zone.model.sent_work()), (Some(SentWork::Abandon), Some(SentWork::Drop(7))));
             assert!(!zone.model.reads_sent(7));
             zone.model.sent_piece(7, 0, 1, vec![1]);
             zone.model.sent_written(&at, Ok(Some("/d/a.txt".into())));

@@ -200,6 +200,9 @@ struct Setup<'a> {
     /// set-up window the fault switch `BRINDLE_TEST_SESSION_START_DELAY`
     /// widens in a launched Brindle. `None`: no hold.
     hold: Option<std::time::Duration>,
+    /// The connection the session starts on, made as `core.connect` makes
+    /// one when `None`.
+    connection: Option<Arc<Connection>>,
 }
 
 /// What a script's agent records it was sent, and where its gates are:
@@ -314,7 +317,7 @@ impl Real {
         first: Option<&str>,
         agent: Option<&str>,
     ) -> Self {
-        let zone = Setup { first, agent, profile: FAKE_PROFILE.to_string(), respawns: false, fault: None, hold: None };
+        let zone = Setup { first, agent, profile: FAKE_PROFILE.to_string(), respawns: false, fault: None, hold: None, connection: None };
         Self::start(core, files, request, zone)
     }
 
@@ -330,7 +333,7 @@ impl Real {
             None => zone.profile.clone(),
         };
         set_config(&config, &mut app);
-        let connection = core.connect(&format!("zone-{}", std::process::id()), OFFER);
+        let connection = zone.connection.unwrap_or_else(|| core.connect(&format!("zone-{}", std::process::id()), OFFER));
         let (sink, feed) = Sink::with_fault(zone.fault.map(|marker| marker.as_bytes().to_vec()));
         let (kinds, ran) = (Kinds::default(), Arc::new(AtomicBool::new(false)));
         let answers = Answers::default();

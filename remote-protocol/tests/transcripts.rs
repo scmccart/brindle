@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Once;
 
@@ -81,7 +82,7 @@ forms!(kept_store_form, KEPT_STORE_FORMS, client::KeptStore, "client::KeptStore:
 forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     Welcome, Error, Spawned, Data, Exit, ReplayStart, ReplayEnd, Sessions, ServerStatus, Ok,
     Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles, Dirs, UsageLedger,
-    AgentForked, Quota, Git);
+    AgentForked, Quota, Git, AgentUploadGot);
 forms!(to_holder_form, TO_HOLDER_FORMS, holder::ToHolder, "holder::ToHolder::":
     Hello, Spawn, Input, Resize, Hangup, CheckpointBegin, CheckpointChunk, CheckpointEnd, Drain,
     Goodbye, Reparent, Pause, Resume, SetMeta, SpawnPipes, CheckpointAppend, SpawnRecord);
@@ -173,6 +174,35 @@ fn send_now_form(welcome: &client::Welcome) -> &'static str {
     }
 }
 const SEND_NOW_FORMS: &[&str] = &["client::Welcome.send_now=true", "client::Welcome.send_now=false"];
+
+/// The forms `remotes-pace-transfers` adds: whether a `WELCOME` takes paced
+/// transfers, an upload asks for acknowledgements, and a read has a length.
+fn paced_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.paced {
+        true => "client::Welcome.paced=true",
+        false => "client::Welcome.paced=false",
+    }
+}
+fn acks_form(begin: &client::AgentUploadBegin) -> &'static str {
+    match begin.acks {
+        true => "client::AgentUploadBegin.acks=true",
+        false => "client::AgentUploadBegin.acks=false",
+    }
+}
+fn length_form(read: &client::AgentReadAttachment) -> &'static str {
+    match read.length {
+        Some(_) => "client::AgentReadAttachment.length=Some",
+        None => "client::AgentReadAttachment.length=None",
+    }
+}
+const PACED_FORMS: &[&str] = &[
+    "client::Welcome.paced=true",
+    "client::Welcome.paced=false",
+    "client::AgentUploadBegin.acks=true",
+    "client::AgentUploadBegin.acks=false",
+    "client::AgentReadAttachment.length=Some",
+    "client::AgentReadAttachment.length=None",
+];
 
 /// Whether a `GIT_STATUS` names the command its reads run
 /// (`agents-git-status`, the `[agent] git_command` key).
@@ -625,6 +655,7 @@ fn expected_forms() -> Vec<&'static str> {
         GIT_FORMS,
         HOME_FORMS,
         SEND_NOW_FORMS,
+        PACED_FORMS,
         GIT_COMMAND_FORMS,
         GIT_STATE_FORMS,
         HEAD_FORMS,
@@ -725,9 +756,11 @@ impl Step {
                 }
                 if let client::ToCore::AgentUploadBegin(begin) = message {
                     forms.push(upload_kind_form(&begin.kind));
+                    forms.push(acks_form(begin));
                 }
                 if let client::ToCore::AgentReadAttachment(read) = message {
                     forms.push(kept_store_form(&read.store));
+                    forms.push(length_form(read));
                 }
                 if let client::ToCore::AgentDismissPlan(dismiss) = message {
                     forms.push(dismiss_form(dismiss));
@@ -800,6 +833,7 @@ impl Step {
                     forms.push(git_form(welcome));
                     forms.push(home_form(welcome));
                     forms.push(send_now_form(welcome));
+                    forms.push(paced_form(welcome));
                 }
                 if let client::ToClient::Git(git) = message {
                     forms.extend(git_answer_forms(git));
@@ -1249,6 +1283,7 @@ fn welcome_2() -> Step {
         git: false,
         home: None,
         send_now: false,
+        paced: false,
     }))
 }
 
@@ -1280,6 +1315,7 @@ fn welcome() -> Step {
         git: false,
         home: None,
         send_now: false,
+        paced: false,
     }))
 }
 
@@ -1573,6 +1609,7 @@ fn transcripts() -> Vec<Transcript> {
                         git: false,
                         home: None,
                         send_now: false,
+                        paced: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -2215,6 +2252,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(air_transcripts())
     .chain(clear_transcripts())
     .chain(send_now_transcripts())
+    .chain([paced_transcript()])
     .chain(reply_transcripts())
     .chain(usage_transcripts())
     .chain(billing_transcripts())
@@ -2721,6 +2759,7 @@ fn welcome_4_usage() -> Step {
         git: false,
         home: None,
         send_now: false,
+        paced: false,
     }))
 }
 
@@ -2874,6 +2913,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 usage(2, None),
                 error(Some(2), None, "USAGE needs client protocol 4"),
@@ -3096,6 +3136,7 @@ fn welcome_4_quota() -> Step {
         git: false,
         home: None,
         send_now: false,
+        paced: false,
     }))
 }
 
@@ -3162,6 +3203,7 @@ fn welcome_4_git() -> Step {
         git: true,
         home: None,
         send_now: false,
+        paced: false,
     }))
 }
 
@@ -3756,6 +3798,7 @@ fn reply_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 reply(2, 2, 1, client::Reply::Skip),
                 error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
@@ -3802,6 +3845,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 c(client::ToCore::SpawnAgent(client::SpawnAgent {
                     req: 1,
@@ -3868,6 +3912,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 clear(2, 2),
                 error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
@@ -3880,6 +3925,92 @@ fn clear_transcripts() -> Vec<Transcript> {
 fn welcome_4_send_now() -> Step {
     let Step::CoreToClient(client::ToClient::Welcome(welcome)) = welcome_4_git() else { unreachable!("a WELCOME") };
     s(client::ToClient::Welcome(client::Welcome { send_now: true, ..welcome }))
+}
+
+/// [`welcome_4_send_now`] from a core that takes paced transfers.
+fn welcome_4_paced() -> Step {
+    let Step::CoreToClient(client::ToClient::Welcome(welcome)) = welcome_4_send_now() else { unreachable!("a WELCOME") };
+    s(client::ToClient::Welcome(client::Welcome { paced: true, ..welcome }))
+}
+
+/// Added by `remotes-pace-transfers`, amending the released protocol 4 in
+/// place (its design decision 8).
+fn paced_transcript() -> Transcript {
+    const PIECE: usize = 16;
+    let image = png_bytes(PIECE * 2 + 5);
+    let begin = |req, bytes| {
+        c(client::ToCore::AgentUploadBegin(client::AgentUploadBegin {
+            req,
+            session: 1,
+            upload: req,
+            kind: client::UploadKind::Png,
+            name: "shot.png".into(),
+            bytes,
+            acks: true,
+        }))
+    };
+    let got = |upload, got| s(client::ToClient::AgentUploadGot(client::AgentUploadGot { session: 1, upload, got }));
+    let read = |req, offset, length| {
+        let (store, length) = (client::KeptStore::Attachments, NonZeroU64::new(length));
+        c(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session: 1, store, id: 1, offset, length }))
+    };
+    Transcript {
+        name: "client-agent-paced",
+        protocol: Protocol::Client4,
+        about: "Protocol 4 with paced transfers: a core that takes them says so in its WELCOME. An upload that asks for acknowledgements gets one for each piece, in order, saying how much has arrived; one past its stated length is acknowledged too, and its end says why it failed. The kept image is then read back by reads with a length, two of them on their way at once, the last one longer than what is left.",
+        steps: vec![
+            hello_4(TOKEN),
+            welcome_4_paced(),
+            c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                req: 1,
+                command: "fake-acp-agent".into(),
+                cwd: Some("~/src".into()),
+                policy: Policy::Detach,
+                profile: Some("Agent".into()),
+                ..Default::default()
+            })),
+            spawned(1, 1, 5000),
+            transcript(1, vec![conversation("resume_and_load"), ready()]),
+            begin(2, image.len() as u64),
+            ok(2),
+            chunk(1, 2, &image[..PIECE]),
+            chunk(1, 2, &image[PIECE..PIECE * 2]),
+            got(2, PIECE as u64),
+            got(2, PIECE as u64 * 2),
+            chunk(1, 2, &image[PIECE * 2..]),
+            end(3, 1, 2),
+            got(2, image.len() as u64),
+            ok(3),
+            begin(4, 8),
+            ok(4),
+            chunk(1, 4, &image[..PIECE]),
+            got(4, PIECE as u64),
+            chunk(1, 4, &image[PIECE..PIECE + 4]),
+            got(4, PIECE as u64 + 4),
+            end(5, 1, 4),
+            error(Some(5), Some(1), "session 1: upload 4 got more than its 8 bytes"),
+            prompt_with(6, 1, "what is wrong here?", vec![upload(2)]),
+            ok(6),
+            transcript(
+                1,
+                vec![
+                    added(
+                        1,
+                        json!({"type": "user", "text": "what is wrong here?", "attachments": [
+                            {"kind": "image", "id": 1, "name": "shot.png", "type": "png", "bytes": image.len()},
+                        ]}),
+                    ),
+                    turn(json!({"turn": "working"})),
+                ],
+            ),
+            read(7, 0, PIECE as u64),
+            read(8, PIECE as u64, PIECE as u64),
+            piece(7, 1, 1, 0, image.len(), &image[..PIECE]),
+            piece(8, 1, 1, PIECE as u64, image.len(), &image[PIECE..PIECE * 2]),
+            read(9, PIECE as u64 * 2, PIECE as u64),
+            piece(9, 1, 1, PIECE as u64 * 2, image.len(), &image[PIECE * 2..]),
+        ],
+    }
 }
 
 fn send_now(req: u64, session: u32) -> Step {
@@ -4001,6 +4132,7 @@ fn send_now_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 send_now(2, 2),
                 error(Some(2), Some(2), "AGENT_SEND_NOW needs client protocol 4"),
@@ -4026,6 +4158,7 @@ fn welcome_4_manage() -> Step {
         git: false,
         home: None,
         send_now: false,
+        paced: false,
     }))
 }
 
@@ -4113,6 +4246,7 @@ fn welcome_4_background() -> Step {
         git: false,
         home: None,
         send_now: false,
+        paced: false,
     }))
 }
 
@@ -4380,6 +4514,7 @@ fn background_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 watch(2, 2, Some(1)),
                 error(Some(2), Some(2), "AGENT_WATCH needs client protocol 4"),
@@ -4554,6 +4689,7 @@ fn manage_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 rewind(2, 2, 3),
                 error(Some(2), Some(2), "AGENT_REWIND needs client protocol 4"),
@@ -4722,6 +4858,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -4828,6 +4965,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -4970,6 +5108,7 @@ fn begin(req: u64, session: u32, kind: client::UploadKind, name: &str, bytes: us
         kind,
         name: name.into(),
         bytes: bytes as u64,
+        acks: false,
     }))
 }
 
@@ -5003,7 +5142,7 @@ fn read(req: u64, session: u32, id: u64, offset: u64) -> Step {
 }
 
 fn read_of(store: client::KeptStore, req: u64, session: u32, id: u64, offset: u64) -> Step {
-    c(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset }))
+    c(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset, length: None }))
 }
 
 fn piece(req: u64, session: u32, id: u64, offset: u64, total: usize, data: &[u8]) -> Step {
@@ -5137,6 +5276,7 @@ fn attachment_transcripts() -> Vec<Transcript> {
                     kind: client::UploadKind::Text,
                     name: "cargo test".into(),
                     bytes: 3,
+                    acks: false,
                 })),
                 error(Some(4), Some(1), "session 1: upload 2 is already on this connection"),
                 prompt_with(5, 1, "hi", vec![upload(7)]),
@@ -5253,6 +5393,7 @@ fn upload_transcript() -> Transcript {
             kind,
             name: "shot.png".into(),
             bytes,
+            acks: false,
         }))
     };
     Transcript {
@@ -5374,6 +5515,7 @@ fn welcome_4_files() -> Step {
         git: false,
         home: None,
         send_now: false,
+        paced: false,
     }))
 }
 
@@ -5471,6 +5613,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -5522,6 +5665,7 @@ fn welcome_4_dirs() -> Step {
         git: false,
         home: None,
         send_now: false,
+        paced: false,
     }))
 }
 
@@ -5593,6 +5737,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -5781,6 +5926,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -6059,6 +6205,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -6433,6 +6580,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -6508,6 +6656,7 @@ fn welcome_4() -> Step {
         git: false,
         home: None,
         send_now: false,
+        paced: false,
     }))
 }
 
@@ -6798,6 +6947,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -7327,6 +7477,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     git: false,
                     home: None,
                     send_now: false,
+                    paced: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

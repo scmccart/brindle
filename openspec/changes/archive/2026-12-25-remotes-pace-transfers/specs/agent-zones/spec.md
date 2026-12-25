@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Sending attachments shows progress and can be stopped
-While a prompt's attachments are being sent to the server, the prompt input SHALL show that it is sending and how much of them the server has, and SHALL start no second send before the prompt is accepted. Escape, or the prompt input's stop button, SHALL stop the send: nothing reaches the agent, the server keeps nothing of it, and the text and the attachments stay in the prompt input.
+While a prompt's attachments are being sent to the server, the prompt input SHALL show that it is sending and how much of them the server has (for a server that acknowledges nothing, such as this machine's, how much was written to it), and SHALL start no second send before the prompt is accepted. Escape, or the prompt input's stop button, SHALL stop the send: nothing reaches the agent, the server keeps nothing of it, and the text and the attachments stay in the prompt input.
 
 #### Scenario: Progress
 - **WHEN** the user sends a prompt with a 5 MiB image over a slow connection
