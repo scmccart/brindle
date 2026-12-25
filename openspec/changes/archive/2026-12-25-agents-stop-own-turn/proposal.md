@@ -11,7 +11,7 @@ If the agent never says so, nothing ends the state. Every later escape and press
 ## What Changes
 
 - **A second stop ends the agent's own turn.** While the row reads `Stopping…`, escape, the stop button, and `agent_cancel` send `session/cancel` once more, and the zone is idle at once, without the agent's word.
-- **The first stop is unchanged.**
+- **The first stop is unchanged,** and one press is one stop: a double click, or a key held down, isn't a second stop, and doesn't cancel a message sent with `Send now`.
 - What the agent says later counts as ever: a late idle changes nothing, and a new turn of its own shows as working.
 - **A stop of the agent's own turn works while the agent still starts,** which the server ignored.
 - **A prompt queued while the agent starts waits for the agent's own turn.** Sent beside it, it left the zone reading `Claude is working` for ever. A clear of an empty conversation could leave the same.
