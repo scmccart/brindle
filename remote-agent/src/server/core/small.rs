@@ -72,6 +72,8 @@ struct Making<C> {
     wanted: Wanted<C>,
     /// Its program was told to end: what comes of it is of nobody.
     ended: bool,
+    /// Its copy went meanwhile: what comes of it isn't kept.
+    copy_gone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +165,7 @@ impl<C: Copy + PartialEq> Pictures<C> {
         let wanted = self.waiting.remove(newest);
         let key = wanted.key;
         self.turn = Some(session);
-        self.making = Some(Making { wanted, ended: false });
+        self.making = Some(Making { wanted, ended: false, copy_gone: false });
         Some(key)
     }
 
@@ -182,7 +184,7 @@ impl<C: Copy + PartialEq> Pictures<C> {
     /// What was being made came to `small`: the reads that waited for it are
     /// answered, and when this host can't make any, all of them.
     pub fn made(&mut self, small: Small) -> Answers<C> {
-        let Some(Making { wanted, ended }) = self.making.take() else {
+        let Some(Making { wanted, ended, copy_gone }) = self.making.take() else {
             return Vec::new();
         };
         if ended {
@@ -195,7 +197,9 @@ impl<C: Copy + PartialEq> Pictures<C> {
                 self.clock += 1;
                 let kept = Kept { png, read: self.clock };
                 let answers = waits.iter().map(|wait| (key, *wait, kept.piece(wait.offset, wait.most))).collect();
-                self.keep(key, kept);
+                if !copy_gone {
+                    self.keep(key, kept);
+                }
                 answers
             }
             Small::Undrawable => refused(Answer::None(NoPicture::Undrawable)),
@@ -244,7 +248,11 @@ impl<C: Copy + PartialEq> Pictures<C> {
 
     /// Copy `copy` of `session` is gone, and what was made of it.
     pub fn copy_gone(&mut self, session: SessionId, copy: SentId) {
-        self.kept.retain(|key, _| (key.session, key.copy) != (session, copy));
+        let is_of = |key: &Key| (key.session, key.copy) == (session, copy);
+        self.kept.retain(|key, _| !is_of(key));
+        if let Some(making) = &mut self.making {
+            making.copy_gone |= is_of(&making.wanted.key);
+        }
     }
 
     /// The sessions that have pictures here, or wait for one.
@@ -433,6 +441,20 @@ mod tests {
         assert_eq!(pictures.sessions(), BTreeSet::from([1, 2]));
         assert_eq!(said(pictures.over(1)), [(2, Answer::Gone)]);
         assert_eq!((pictures.sessions(), pictures.next()), (BTreeSet::from([2]), None));
+    }
+
+    /// One whose copy goes while it is made is given to who waits for it, and
+    /// not kept: nothing would ever read it again.
+    #[test]
+    fn a_picture_whose_copy_went_meanwhile_isnt_kept() {
+        for (gone, kept) in [(1, false), (2, true)] {
+            let mut pictures = Pictures::default();
+            pictures.ask(key(1, 1), read(7, 1));
+            pictures.next();
+            pictures.copy_gone(1, SentId(gone));
+            assert_eq!(said(pictures.made(png(9))), [(1, whole(9))]);
+            assert_eq!(pictures.sessions().contains(&1), kept, "copy {gone} went");
+        }
     }
 
     #[test]
