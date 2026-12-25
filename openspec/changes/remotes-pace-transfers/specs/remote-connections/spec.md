@@ -66,11 +66,15 @@ While nothing arrives, Brindle SHALL send and ask for no more than the limit, ho
 - **THEN** the image loads on from there once Brindle has reconnected, and shows
 
 ### Requirement: A transfer waits for its zone
-When a zone takes what it reads slower than it arrives, such as a download to a slow disk, Brindle SHALL ask for no more of that read while more than 4 MiB waits for the zone, until less than 1 MiB does. Other zones' transfers SHALL go on meanwhile.
+When a zone takes what it reads slower than it arrives, such as a download to a slow disk, Brindle SHALL ask for no more of that read while more than 4 MiB waits for the zone, until less than 1 MiB does. Other zones' transfers SHALL go on meanwhile. A session's transfers SHALL end with it, so that none keeps its connection open.
 
 #### Scenario: A slow disk
 - **WHEN** a 40 MiB file is downloaded over a fast connection to a disk that is much slower
 - **THEN** no more than a few MiB of it wait in memory, and the download ends whole
+
+#### Scenario: The session ends while its zone is behind
+- **WHEN** an agent's session ends while a piece of its download is being written, and the user then closes its zone, the last on that remote
+- **THEN** the zone was told that the download failed, and the connection to the remote ends as any unused one does
 
 ### Requirement: Transfers with the local terminal server aren't paced
 Brindle SHALL NOT limit or measure transfers with the terminal server of the machine it runs on. A remote whose server doesn't take paced transfers SHALL be sent and asked for files as before.

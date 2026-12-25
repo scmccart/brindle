@@ -108,7 +108,7 @@ An upload's pieces are acknowledged: the core answers each with `AGENT_UPLOAD_GO
 
 - **What a trip says.** The shortest recent trip is the link's own delay. What a trip takes beyond that is time spent waiting in queues.
 - **The rule.** Once for each window's worth of arrivals: `window = window × (shortest + 40 ms) / trip`, by at most a factor of 2 up or down. It grows only when the window was what held the transfer back. If nothing waits, it grows. If pieces wait longer than 40 ms, it shrinks. It settles where they wait about 40 ms.
-- **Why 40 ms and not 100.** A key also waits for the piece in front of it, and the window overshoots for a moment when a transfer starts. With 60 ms the prototype's 90th percentile at 2 Mbit/s was 192 ms, with 40 ms it was 129. At 40 ms a download at 2 Mbit/s takes about a fifth longer than today (with 60 ms, a tenth). At 10 Mbit/s a transfer one way was at most 3 % slower in the prototype and is up to a tenth slower as built. At 100 Mbit/s an upload is 5 % to a tenth slower and a download faster.
+- **Why 40 ms and not 100.** A key also waits for the piece in front of it, and the window overshoots for a moment when a transfer starts. With 60 ms the prototype's 90th percentile at 2 Mbit/s was 192 ms, with 40 ms it was 129. At 40 ms a download at 2 Mbit/s takes about a fifth longer than today (with 60 ms, a tenth), and three zones reading there lose 27 % of their speed as built. At 10 Mbit/s a transfer one way was at most 3 % slower in the prototype and is up to a tenth slower as built. At 100 Mbit/s an upload is 5 % to a tenth slower and a download faster.
 - **Bounds.** It starts at 16 KiB, never goes under 8 KiB, and never over 2 MiB. More than 2 MiB can't be on its way over `ssh`, and would wait in the core and reach its marks. One piece is always allowed when nothing is on its way, so a transfer always goes on.
 - **Measuring the link's own delay again.** The shortest trip is kept for 10 s. Then the window goes to its floor until the pieces sent since have arrived, and their shortest trip is the new one. Otherwise a link that became slower would look like one long queue for ever. In the simulation this costs about 2 % of the speed at a 40 ms round trip.
 - **After a pause.** A window that nothing used for 10 s starts over at 16 KiB. The network may be another one by then, and a window of 2 MiB that was right for it would put 8 s in front of a key at 2 Mbit/s before the first answer says so. (Found while building.)
@@ -131,6 +131,7 @@ Today a zone asks for each piece itself. Now it asks the connection for a copy f
 - **Only what is shown.** An opened text shows its first 256 KiB, so its read ends there and not at the copy's end.
 - **A short answer,** which no core gives before a copy's end, leaves a gap. What was asked for after it is thrown away and asked for again. An answer that can't follow goes to the zone as it is, which fails the read with today's words.
 - **Not wanted any more.** The zone drops its read. `Reads` asks for nothing more of it. Answers still on their way are counted by the pacer and thrown away. A zone that is closed or detached drops its reads and stops its uploads first.
+- **The session is over** (it exited, a reconnect's list lacks it, or its id went to another). Its zone no longer says what it takes, so a read that waits for that would keep the connection in use for good. Its uploads and reads go with it, and the zone is told. (Found in review.)
 
 ### 5. Both directions
 
@@ -217,9 +218,9 @@ Nothing to migrate. Without `paced` on either side everything works as today, so
 
 ## Decisions for the user
 
-Decided on 2026-12-24: the user approved the change with every recommendation below.
+Decided on 2026-12-24: the user approved the change with every recommendation below. On the same day the user saw the numbers as built ("Measurements") and accepted them, with the largest loss among them: three zones reading at 2 Mbit/s get 27 % less through.
 
-1. **How long may typing wait behind a file?** Recommended: about 0.05 s usually and 0.1 s at most. Files then take at most a tenth longer than now from 10 Mbit/s up, somewhat more when files go both ways at once, and up to a fifth longer at 2 Mbit/s. Allowing 0.2 s would make that a tenth.
+1. **How long may typing wait behind a file?** Recommended: about 0.05 s usually and 0.1 s at most. Files going one way then take at most a tenth longer than before from 10 Mbit/s up, and about a fifth longer when they go both ways at once. At 2 Mbit/s one file takes up to a fifth longer, and three zones reading together over a third (27 % less speed). Allowing 0.2 s would make the wait for one file a tenth.
 2. **Should files give way to a terminal that prints a lot?** Recommended: yes. A download nearly pauses while a terminal floods the connection.
 3. **Should this be a setting?** Recommended: no. It measures the link by itself, and local agents aren't affected.
 4. **Should an upload's progress count what the server has?** Recommended: yes. Today, at 2 Mbit/s, it can say that everything was sent almost 10 s too early.
