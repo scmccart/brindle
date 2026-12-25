@@ -133,6 +133,7 @@ use brindle_transcript::{
 };
 
 use super::agent_files::{Reads, files_homes};
+use super::agent_log;
 use super::clients::error;
 use super::git;
 use super::policy::{self, AgentCheckpoint, CheckpointForm, FetchView, Stored};
@@ -1171,11 +1172,13 @@ impl<L: EventLoop> Core<L> {
         let stopping = self.stopping.is_some() || self.stepping_down.is_some();
         let session = self.sessions.get_mut(&id)?;
         let client = session.ownership.client();
-        let restart = session.agent()?.login_restart.take()?;
+        let agent = session.agent()?;
+        let restart = agent.login_restart.take()?;
+        let why = agent_log::restart_words(agent.acp().and_then(AgentSession::restarting));
         match client {
             Some(_) if !stopping => Some(restart),
             Some(_) | None => {
-                log!("session {id}: its restart after a login is dropped: no client to start it for");
+                log!("session {id}: its agent isn't started again {why}: no client to start it for");
                 None
             }
         }
@@ -1263,10 +1266,14 @@ impl<L: EventLoop> Core<L> {
         code: Option<i32>,
         pending: LoginRestart,
     ) {
+        // Read before the step, which forgets it: a login, a clear, or a
+        // start that its shared process refused.
+        let agent = self.sessions.get(&id).and_then(|session| session.agent_ref());
+        let why = agent_log::restart_words(agent.and_then(Agent::acp).and_then(AgentSession::restarting));
         match self.agent_step(id, Input::Restart) {
             Some(Ok(())) => {}
             Some(Err(refused)) => {
-                log!("session {id}: its restart after a login was refused ({refused})");
+                log!("session {id}: its agent isn't started again {why} ({refused})");
                 self.agent_exited(id, code);
                 return self.ended(id, code);
             }
@@ -1278,7 +1285,7 @@ impl<L: EventLoop> Core<L> {
         }
         let LoginRestart { restart, cwd } = pending;
         log!(
-            "session {id}: its agent starts again after its login ({:?})",
+            "session {id}: its agent starts again {why} ({:?})",
             restart.command
         );
         let command = (restart.command.clone(), restart.args.clone());
@@ -1616,7 +1623,13 @@ impl<L: EventLoop> Core<L> {
         // recounted: its events would give the ledger that session's title,
         // which may be older than the newest's.
         let stepped_with_total = matches!(input, Input::Spent(_));
-        let (reply, counted) = match guarded_step(id, acp, input, now) {
+        let before = agent_log::Before::of(acp, &input);
+        let stepped = guarded_step(id, acp, input, now);
+        let (Stepped::Clean(output) | Stepped::Faulted(output)) = &stepped;
+        for line in agent_log::step_lines(id, before, output) {
+            log!("{line}");
+        }
+        let (reply, counted) = match stepped {
             Stepped::Clean(output) => {
                 let counted = !stepped_with_total && recounts(&output);
                 (self.agent_apply(id, output, Delivery::Events, answers), counted)
@@ -1715,6 +1728,8 @@ impl<L: EventLoop> Core<L> {
             // The files of replayed calls of it (decision 9).
             look,
             instructions,
+            // Logged by the step (`agents-stop-own-turn`, decision 5).
+            stop: _,
         } = output;
         // So that a person can find out what the agent is told, and why it
         // refused (`agents-brindle-instructions`, decision 5).

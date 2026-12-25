@@ -23,6 +23,24 @@ No request of Brindle's is out for that turn, so nothing is left unanswered: the
 
 `ChatModel::cancel` is true while the agent's own turn is stopping. The stop button already shows then, and did nothing. A core from before this change ignores the message.
 
+### 3. A stop while the agent starts
+
+A continued agent's conversation is open while its option values are set back, and Claude can start a turn of its own then. The client already sends a stop for it, and the core dropped it. `cancel` and `stop` now need only a conversation to name (`conversation_id`), not a ready agent: the own turn is stopped and ended as in decision 1, and the start goes on.
+
+With no turn running there is nothing to stop, and the client sends nothing. Giving up a start that hangs would be new, with words of its own: it is asked for apart.
+
+### 4. A prompt queued during the start waits for the agent's own turn
+
+`become_ready` sent it whatever ran. The own turn's end then came while the prompt was out, where it counts as the prompt's and changes nothing, so the zone read `Claude is working` for ever after. It now goes through `send_waiting`, as at every other end.
+
+A clear of an empty log left the own turn in the same way, since no `Cleared` was emitted to end it. `cleared_into` now ends it.
+
+### 5. The core's log (`fcis R1`)
+
+The reducer says what a stop found and did (`Output::stop`). `server/core/agent_log.rs` turns that and the step's events into lines, purely, and the core logs them before it applies the step. A restart's line names the reducer's own reason (`Restart`), where every one read "after its login".
+
+*Rejected:* logging the ACP lines. They hold the conversation.
+
 ## Risks
 
 - [Escape pressed twice by habit] → the zone reads idle a moment before the agent does. The agent gets the interrupt before anything sent after it.

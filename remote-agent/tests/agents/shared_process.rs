@@ -722,6 +722,14 @@ fn a_joiner_the_agent_refuses_is_started_on_its_own() {
     });
     let pids: std::collections::BTreeSet<u32> = client.list().into_iter().map(|info| info.pid).collect();
     assert_eq!(pids.len(), 2, "two processes, the first {pid}");
+    // The log names the reason, no login (`agents-stop-own-turn`).
+    let again = format!("session {b}: its agent starts again ");
+    let whys: Vec<String> =
+        core_messages(&dir).iter().filter_map(|line| line.strip_prefix(&again).map(str::to_owned)).collect();
+    assert!(
+        matches!(whys.as_slice(), [why] if why.starts_with("in a process of its own, refused in a shared one (")),
+        "{whys:?}"
+    );
     client.prompt(a, "go").unwrap();
     client.prompt(b, "go").unwrap();
     assert_eq!(agent_says(&client.transcript_until(a, "has its turn", ended(1))), ["agent: first"]);

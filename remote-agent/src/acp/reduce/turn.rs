@@ -11,6 +11,40 @@ use super::lifecycle::{Ending, Phase};
 use super::text::bound;
 use super::{Answer, Moment, Refused, Step, attach, failures, queues_early};
 
+/// What a stop found and did, for the core's log (OpenSpec change
+/// `agents-stop-own-turn`, decision 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stopped {
+    pub of: StopOf,
+    pub did: StopDid,
+}
+
+/// What a stop was of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopOf {
+    /// A prompt's turn.
+    Prompt,
+    /// The agent's own turn.
+    Own,
+    /// The agent's own turn, and a turn blocked on a request beside it.
+    Both,
+    Login,
+    /// No turn ran.
+    Nothing,
+}
+
+/// What a stop had sent to the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopDid {
+    Asked,
+    /// Once more, and the agent's own turn is over without its word.
+    AskedAgain,
+    /// Nothing: a stop before it is under way, or there was none to make.
+    Already,
+    /// Nothing: no conversation is open to name.
+    NoSession,
+}
+
 impl Step<'_> {
     pub(super) fn prompted(&mut self, result: Answer<'_>) {
         match result {
@@ -317,12 +351,9 @@ impl Step<'_> {
         }
         if let Phase::LoggingIn { login, .. } = &self.s.phase {
             let login = login.clone();
+            self.out.stop = Some(Stopped { of: StopOf::Login, did: StopDid::Asked });
             return self.cancel_login(login);
         }
-        let Phase::Ready { session } = &self.s.phase else {
-            return;
-        };
-        let session = session.clone();
         let own = self.s.transcript.agent_turn() == AgentTurn::Running;
         let prompts = match self.s.transcript.turn() {
             TurnState::Working | TurnState::Blocked => true,
@@ -331,9 +362,30 @@ impl Step<'_> {
             | TurnState::Ended { .. }
             | TurnState::Failed { .. } => false,
         };
-        if !prompts && !own {
+        let of = match (prompts, own) {
+            (true, true) => StopOf::Both,
+            (true, false) => StopOf::Prompt,
+            (false, true) => StopOf::Own,
+            (false, false) => {
+                let of = if *self.s.transcript.turn() == TurnState::Cancelling {
+                    StopOf::Prompt
+                } else if self.s.transcript.agent_turn() == AgentTurn::Stopping {
+                    StopOf::Own
+                } else {
+                    StopOf::Nothing
+                };
+                self.out.stop = Some(Stopped { of, did: StopDid::Already });
+                return;
+            }
+        };
+        // Not only once ready: the agent's own turn can start while a
+        // continued conversation's values are set back (OpenSpec change
+        // `agents-stop-own-turn`, decision 3).
+        let Some(session) = self.s.conversation_id().map(str::to_owned) else {
+            self.out.stop = Some(Stopped { of, did: StopDid::NoSession });
             return;
-        }
+        };
+        self.out.stop = Some(Stopped { of, did: StopDid::Asked });
         if matches!(self.s.transcript.slot(), Slot::Waiting { .. }) {
             self.hold_unsent(HoldReason::Cancelled);
         }
@@ -364,13 +416,11 @@ impl Step<'_> {
     pub(super) fn stop(&mut self) {
         // A turn of Brindle's beside it, blocked on a request, goes first.
         let again = self.s.transcript.agent_turn() == AgentTurn::Stopping && !self.running();
-        let Phase::Ready { session } = &self.s.phase else {
+        let session = self.s.conversation_id().filter(|_| again).map(str::to_owned);
+        let Some(session) = session else {
             return self.cancel();
         };
-        if !again {
-            return self.cancel();
-        }
-        let session = session.clone();
+        self.out.stop = Some(Stopped { of: StopOf::Own, did: StopDid::AskedAgain });
         if self.s.rpc.stop_steer() {
             self.mark(Moment::QueueChanged);
         }
@@ -1174,11 +1224,14 @@ mod tests {
 
     #[test]
     fn a_cancel_with_no_turn_running_produces_nothing() {
+        // But for what the core's log says of it.
+        let stop = Some(Stopped { of: StopOf::Nothing, did: StopDid::Already });
+        let nothing = Output { stop, ..Output::default() };
         let mut agent = Agent::ready();
-        assert_eq!(agent.cmd(Command::Cancel), Output::default());
+        assert_eq!(agent.cmd(Command::Cancel), nothing);
         let id = agent.turn("one");
         agent.end(id, "end_turn");
-        assert_eq!(agent.cmd(Command::Cancel), Output::default());
+        assert_eq!(agent.cmd(Command::Cancel), nothing);
     }
 
     #[test]

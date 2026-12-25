@@ -153,6 +153,25 @@ fn a_second_stop_ends_an_own_turn_the_agent_never_ends() {
         &client.events(id),
         &["agent turn Running", "agent turn Stopping", "agent turn Idle", "user next"],
     );
+    // The core's log alone tells the story.
+    let said: Vec<String> = core_messages(&dir)
+        .iter()
+        .filter_map(|line| line.strip_prefix(&format!("session {id}: ")).map(str::to_owned))
+        .filter(|line| line.contains("turn") && !line.starts_with("pid "))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "a prompt's turn starts",
+            "the prompt's turn ended (end_turn)",
+            "its agent's own turn starts",
+            "a stop (agent ready): the agent's own turn; session/cancel sent",
+            "a stop (agent ready): the agent's own turn, stopping already; session/cancel sent again",
+            "its agent's own turn ended (without the agent's word)",
+            "a prompt's turn starts",
+            "the prompt's turn ended (end_turn)",
+        ]
+    );
 }
 
 #[test]

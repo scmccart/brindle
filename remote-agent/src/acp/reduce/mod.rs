@@ -132,6 +132,7 @@ pub(in crate::acp) use children::{Announced, Children, LogSize, ThreadLog, ended
 pub(in crate::acp) use messages::MessageCalls;
 pub(in crate::acp) use plans::keep_plan_file;
 pub use clear::{Clearing, Via};
+pub use turn::{StopDid, StopOf, Stopped};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
 pub(in crate::acp) use rewind::REWOUND;
 #[cfg(test)]
@@ -957,9 +958,8 @@ impl AgentSession {
         matches!(self.phase, Phase::LoggingIn { .. })
     }
 
-    /// Why it is hung up to start again, while it is (the core reads it
-    /// from [`Release::Restart`]).
-    #[cfg(test)]
+    /// Why it is hung up to start again, while it is (the core acts on
+    /// [`Release::Restart`]'s, and logs this one).
     pub fn restarting(&self) -> Option<Restart> {
         match &self.phase {
             Phase::Restarting { restart, .. } => Some(*restart),
@@ -1679,6 +1679,9 @@ pub struct Output {
     /// (OpenSpec change `agents-brindle-instructions`, decision 5): that a
     /// start in `stdin` carries them, or that the agent refused one.
     pub instructions: Option<String>,
+    /// The stop the step took, for the core's log (OpenSpec change
+    /// `agents-stop-own-turn`, decision 5).
+    pub stop: Option<Stopped>,
 }
 
 /// The answer to a client's rewind, fork, archive or rename `req`: what it
@@ -1725,6 +1728,7 @@ impl Output {
             tool,
             look,
             instructions,
+            stop,
         } = later;
         let mut both = self;
         both.events.extend(events);
@@ -1746,6 +1750,7 @@ impl Output {
             read: read.or(both.read),
             tool: tool.or(both.tool),
             instructions: instructions.or(both.instructions),
+            stop: stop.or(both.stop),
             ..both
         }
     }
@@ -7245,6 +7250,7 @@ mod tests {
             tool: Some(ToolAnswer::Over),
             look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(1), paths: Vec::new() }],
             instructions: Some("is given the text".into()),
+            stop: Some(Stopped { of: StopOf::Own, did: StopDid::Asked }),
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -7272,8 +7278,10 @@ mod tests {
             tool: None,
             look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(2), paths: Vec::new() }],
             instructions: None,
+            stop: None,
         };
         let both = earlier.clone().then(later);
+        assert_eq!(both.stop, earlier.stop);
         assert_eq!(both.instructions, earlier.instructions, "the earlier start's, the later having none");
         assert_eq!(both.look.iter().map(|look| look.entry.0).collect::<Vec<_>>(), [1, 2], "both outputs' files, in order");
         assert_eq!(both.tool, Some(ToolAnswer::Over), "the earlier answer, the later having none");
