@@ -347,7 +347,9 @@ indicator's `brindle-tray-*.scope`) when there is a systemd
 user manager, so logging out of a desktop that stops Brindle's app scope
 doesn't take the sessions with it. When the machine runs out of memory and
 the kernel kills a program in a session, that program ends alone, and the
-sessions go on (systemd 253 and later). `BRINDLE_NO_SCOPE=1` starts the
+sessions go on. `systemd-oomd` (on by default on some distributions), which
+ends a whole scope when memory runs short, and a systemd before 253 can still
+end all of a machine's sessions at once. `BRINDLE_NO_SCOPE=1` starts the
 roles without a scope.
 
 When a Brindle whose `brindle-remote` is newer than the running core (after a

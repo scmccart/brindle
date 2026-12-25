@@ -37,6 +37,33 @@ pub fn connect(dir: &Path, _busy: Duration) -> io::Result<Stream> {
 /// else ([`ready`]). The core detaches itself (double fork, `setsid`), so it
 /// is never Brindle's child and outlives it.
 pub fn start(endpoint: &Endpoint, limit: Duration) -> Result<Start> {
+    let decision = match endpoint.scope {
+        true => scope::current(),
+        false => scope::Decision::Plain("the endpoint uses no scope"),
+    };
+    start_as(endpoint, &decision, scope::ASK_LIMIT, limit)
+}
+
+/// [`start`] with the scope decided, and `ask_limit` for what is asked of
+/// systemd first ([`scope::asked_command`]), which `limit` doesn't count:
+/// the user manager is slow just when memory is short.
+///
+/// Brindle asks for itself, on a thread that waits for the core anyway,
+/// rather than through the helper's `scoped` role: the helper may be of an
+/// older build, which has none.
+fn start_as(endpoint: &Endpoint, decision: &scope::Decision, ask_limit: Duration, limit: Duration) -> Result<Start> {
+    let args = ["serve".into(), "--ready-fd".into(), "3".into()];
+    let (unit, helper) = (scope::new_unit_name("serve"), endpoint.helper.as_os_str());
+    let mut command = match decision {
+        scope::Decision::Plain(reason) => {
+            log::info!("starting the terminal server without a scope of its own: {reason}");
+            scope::command(decision, &unit, helper, &args)
+        }
+        scope::Decision::Scope(systemd_run) => {
+            let note = |line: &str| log::info!("starting the terminal server: {line}");
+            scope::asked_command(systemd_run.as_os_str(), &unit, helper, &args, ask_limit, note)
+        }
+    };
     let mut fds = [-1; 2];
     // SAFETY: `pipe2` fills both fds on success; they are owned below.
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -45,20 +72,6 @@ pub fn start(endpoint: &Endpoint, limit: Duration) -> Result<Start> {
     // SAFETY: freshly created and not owned elsewhere.
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
     let write_fd = write.as_raw_fd();
-    let decision = match endpoint.scope {
-        true => scope::current(),
-        false => scope::Decision::Plain("the endpoint uses no scope"),
-    };
-    if let scope::Decision::Plain(reason) = &decision {
-        log::info!("starting the terminal server without a scope of its own: {reason}");
-    }
-    let args = ["serve".into(), "--ready-fd".into(), "3".into()];
-    let mut command = scope::role_command(
-        &decision,
-        &scope::new_unit_name("serve"),
-        endpoint.helper.as_os_str(),
-        &args,
-    );
     command
         .envs(endpoint.role_env.iter().cloned())
         .stdin(Stdio::null())
@@ -352,6 +365,62 @@ mod tests {
         let started = start_script("refused", "echo 'serve: the directory is refused' >&2; exit 1");
         let Start::Exited { stderr, .. } = started else { panic!("{started:?}") };
         assert!(stderr.contains("the directory is refused"), "{stderr}");
+    }
+
+    /// Starts a helper that knows `serve` alone, as builds before the
+    /// `scoped` role do, in a scope of a stand-in `systemd-run`: a script
+    /// that writes down its arguments, runs `answer` when it is asked for
+    /// the property, and then runs the program. Gives the calls it had.
+    fn start_scoped(tag: &str, answer: &str, ask_limit: Duration) -> (Start, Vec<String>) {
+        let dir =
+            std::env::temp_dir().join(format!("brindle-scoped-start-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let (helper, systemd_run, calls) = (dir.join("brindle-remote"), dir.join("systemd-run"), dir.join("calls"));
+        crate::test_support::write_executable(
+            &helper,
+            "#!/bin/sh\n[ \"$1\" = serve ] || { echo 'usage: brindle-remote' >&2; exit 1; }\nprintf R >&3\n",
+        );
+        crate::test_support::write_executable(
+            &systemd_run,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *OOMPolicy*) {answer};; esac\n\
+                 while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+                calls.display()
+            ),
+        );
+        let endpoint = Endpoint::at(helper.clone(), dir.join("server"));
+        let started = start_as(&endpoint, &scope::Decision::Scope(systemd_run), ask_limit, LIMIT).unwrap();
+        let calls = std::fs::read_to_string(&calls).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).ok();
+        // The unit's name is new each time.
+        let words = |call: &str| {
+            let words = call.split(' ').filter(|word| !word.starts_with("--unit="));
+            words.collect::<Vec<_>>().join(" ").replace(&helper.display().to_string(), "HELPER")
+        };
+        (started, calls.lines().map(words).collect())
+    }
+
+    const ASKED: &str = "--user --scope --collect --quiet --property=OOMPolicy=continue -- true";
+
+    #[test]
+    fn an_older_helper_is_started_in_a_scope_that_outlives_an_oom_kill() {
+        let (started, calls) = start_scoped("older", ":", LIMIT);
+        assert_eq!(started, Start::Ready);
+        let role = "--user --scope --collect --quiet --property=OOMPolicy=continue -- HELPER serve --ready-fd 3";
+        assert_eq!(calls, [ASKED, role]);
+    }
+
+    /// A refusal, or no answer in time, costs the property and not the
+    /// scope. The late answer would be a yes.
+    #[test]
+    fn a_systemd_that_refuses_or_never_answers_still_gives_the_core_a_scope() {
+        let role = "--user --scope --collect --quiet -- HELPER serve --ready-fd 3";
+        let (started, calls) = start_scoped("refuses", "exit 1", LIMIT);
+        assert_eq!((started, calls), (Start::Ready, vec![ASKED.to_string(), role.to_string()]));
+        // What asks may be ended before it has written its call down.
+        let (started, calls) = start_scoped("late", "exec sleep 5", Duration::from_millis(100));
+        assert_eq!((started, calls.last().map(String::as_str)), (Start::Ready, Some(role)));
     }
 
     /// Runs `printf R >&3` with a new pipe's write end passed as fd 3, and

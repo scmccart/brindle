@@ -1,7 +1,7 @@
 # Proposal
 
 **Depends on:** nothing.
-**Next:** nothing depends on it.
+**Next:** `server-scope-per-session` (a proposal alone), for what this can't do about `systemd-oomd`.
 
 ## Why
 
@@ -35,7 +35,7 @@ None.
 
 - **`brindle-remote-protocol`:** `src/scope.rs`.
 - **`brindle-remote-agent`:** a hidden Linux role, `scoped`, `server/platform/unix/daemon.rs`, and the core's `sessions.rs`, `agents.rs`, and `policy.rs`.
-- **Brindle:** `src/server/client/unix.rs` starts the core through the role.
+- **Brindle:** `src/server/client/unix.rs` asks systemd before it starts the core, so an older helper still works.
 - No change to the wire's form (`EXIT` has its `lost`), a checkpoint, or the config.
 - **Tests:** `remote-agent/tests/core.rs`, among them the opt-in scopes test, and a window test.
 - **Docs:** `README.md`, `docs/code-map.md`, `docs/c4/`.

@@ -1346,8 +1346,7 @@ impl<L: EventLoop> Core<L> {
         }
     }
 
-    /// The program exited (`code` is `None` for a signal, or a lost holder):
-    /// the client gets `EXIT` and the session is gone. An adopted or
+    /// The program exited (`code` is `None` for a signal): the client gets `EXIT` and the session is gone. An adopted or
     /// lingering session whose owner may still come back keeps its exit for
     /// the owner. An agent session whose conversation can be continued is
     /// kept ([`policy::end_fate`]).

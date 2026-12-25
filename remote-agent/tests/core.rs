@@ -2205,39 +2205,53 @@ fn unit_of(pid: u32) -> String {
     cgroup.trim().rsplit('/').next().unwrap_or_default().to_string()
 }
 
-/// Runs the hidden `scoped` role on a `systemd-run` of the test's own, a
-/// script that writes down each call's arguments, runs `refusal`, and then
-/// runs the program as the real one does. Gives what the program printed
-/// and the calls. No systemd is reached.
+/// Writes a stand-in `systemd-run` into `dir`: a script that writes down
+/// each call's arguments, runs `answer` when it is given the property, and
+/// then runs the program as the real one does. Gives its path and its
+/// calls'. No systemd is reached.
 #[cfg(target_os = "linux")]
-fn scoped_with(tag: &str, refusal: &str) -> (String, Vec<String>) {
-    use std::process::Command;
-
-    let dir = TempDir::new(tag);
+fn stand_in(dir: &TempDir, answer: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let (fake, calls) = (dir.path.join("systemd-run"), dir.path.join("calls"));
     // A shell writes the script, so this process never has it open for
     // writing while another test forks, which would fail its exec.
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\n{refusal}\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *OOMPolicy*) {answer};; esac\n\
+         while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
         calls.display()
     );
-    let written = Command::new("/bin/sh")
+    let written = std::process::Command::new("/bin/sh")
         .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
         .arg(&fake)
         .arg(&script)
         .status()
         .unwrap();
     assert!(written.success());
-    let output = Command::new(BIN)
+    (fake, calls)
+}
+
+/// The calls a [`stand_in`] wrote down so far.
+#[cfg(target_os = "linux")]
+fn calls_in(calls: &std::path::Path) -> Vec<String> {
+    fs::read_to_string(calls).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+/// Runs the hidden `scoped` role on a [`stand_in`]: the program must run
+/// once, with its own arguments and exit status. Gives what the role wrote
+/// to its standard error, and the calls.
+#[cfg(target_os = "linux")]
+fn scoped_with(tag: &str, answer: &str) -> (String, Vec<String>) {
+    let dir = TempDir::new(tag);
+    let (fake, calls) = stand_in(&dir, answer);
+    let output = std::process::Command::new(BIN)
         .arg("scoped")
         .arg(&fake)
         .args(["brindle-hold-1", "/bin/sh", "-c", "echo \"ran $1\"; exit 7", "role", "a b"])
         .output()
         .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!((output.status.code(), &*stderr), (Some(7), ""), "the program's own end");
-    let calls = fs::read_to_string(calls).unwrap().lines().map(str::to_string).collect();
-    (String::from_utf8_lossy(&output.stdout).into_owned(), calls)
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(7), "the program's own end; {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ran a b\n", "the program ran once");
+    (stderr, calls_in(&calls))
 }
 
 /// A program killed for want of memory must not take the holder with it, so
@@ -2245,8 +2259,8 @@ fn scoped_with(tag: &str, refusal: &str) -> (String, Vec<String>) {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_role_starts_in_a_scope_that_outlives_an_oom_kill() {
-    let (printed, calls) = scoped_with("scoped-oom", "");
-    assert_eq!(printed, "ran a b\n", "the program ran once");
+    let (stderr, calls) = scoped_with("scoped-oom", ":");
+    assert_eq!(stderr, "");
     let flags = "--user --scope --collect --quiet";
     let [asked, started] = calls.as_slice() else { panic!("{calls:?}") };
     assert_eq!(*asked, format!("{flags} --unit=brindle-hold-1-ask --property=OOMPolicy=continue -- true"));
@@ -2256,19 +2270,68 @@ fn a_role_starts_in_a_scope_that_outlives_an_oom_kill() {
     );
 }
 
-/// A systemd before 253 refuses the property for a scope, and the role
-/// still starts, in its scope.
+/// A systemd before 253 refuses the property for a scope, and one short of
+/// memory may not answer: the role still starts, in its scope, and one line
+/// (a holder's goes to the core's log) says what the scope lacks. The late
+/// answer would be a yes.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_role_keeps_its_scope_where_systemd_refuses_the_oom_policy() {
-    let refusal = "case \"$*\" in *OOMPolicy*) echo 'Unknown assignment: OOMPolicy=continue' >&2; exit 1;; esac";
-    let (printed, calls) = scoped_with("scoped-old", refusal);
-    assert_eq!(printed, "ran a b\n", "the program ran once");
-    let [_, started] = calls.as_slice() else { panic!("{calls:?}") };
-    assert!(
-        started.starts_with("--user --scope --collect --quiet --unit=brindle-hold-1 -- /bin/sh -c "),
-        "{started}"
-    );
+fn a_role_keeps_its_scope_where_systemd_refuses_the_oom_policy_or_never_answers() {
+    let answers = [
+        ("echo 'Unknown assignment: OOMPolicy=continue' >&2; exit 1", "systemd refused OOMPolicy=continue"),
+        ("exec sleep 20", "systemd didn't answer within 2 s"),
+    ];
+    for (answer, why) in answers {
+        let (stderr, calls) = scoped_with("scoped-old", answer);
+        let started = calls.last().expect("no call");
+        assert!(
+            started.starts_with("--user --scope --collect --quiet --unit=brindle-hold-1 -- /bin/sh -c "),
+            "{started}"
+        );
+        assert_eq!(
+            stderr,
+            format!("brindle-remote: brindle-hold-1.scope doesn't outlive an out-of-memory kill in it: {why}\n")
+        );
+    }
+}
+
+/// The core starts its holders, and a holder a core, in scopes that outlive
+/// an out-of-memory kill. The roles find a [`stand_in`] first on their
+/// `PATH`, and a user manager's socket in a runtime directory of the
+/// test's own; what the real one makes of it is
+/// [`holders_and_restarted_cores_run_in_scopes_of_their_own`]'s.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_core_and_its_holders_ask_for_scopes_that_outlive_an_oom_kill() {
+    let mut dir = TempDir::new("scopes-asked");
+    let (fake, calls) = stand_in(&dir, ":");
+    let runtime = dir.path.join("runtime");
+    fs::create_dir_all(runtime.join("systemd")).unwrap();
+    fs::write(runtime.join("systemd/private"), "").unwrap();
+    let path = format!("{}:/usr/bin:/bin", fake.parent().unwrap().display());
+    let env = [
+        SUPERVISED,
+        ("BRINDLE_NO_SCOPE", "0"),
+        ("XDG_RUNTIME_DIR", runtime.to_str().unwrap()),
+        ("PATH", &path),
+    ];
+    start_core(&dir.path, &env).unwrap();
+    let mut client = TestClient::hello(&dir.path, "scopes-asked");
+    let (_, pid) = client.spawn(client_spawn("cat", &[]));
+    dir.track(parent(pid).unwrap());
+    kill_core_and_wait_for_another(&dir, &mut client);
+    dir.track(TestClient::hello(&dir.path, "scopes-asked").core_pid());
+
+    let calls = calls_in(&calls);
+    for role in ["hold", "serve"] {
+        let started: Vec<_> = calls.iter().filter(|call| call.ends_with(&format!(" {role} --ready-fd 3"))).collect();
+        let flags = format!("--user --scope --collect --quiet --unit=brindle-{role}-");
+        assert!(
+            !started.is_empty()
+                && started.iter().all(|call| call.starts_with(&flags) && call.contains(" --property=OOMPolicy=continue -- ")),
+            "{role}: {calls:#?}"
+        );
+    }
 }
 
 #[cfg(unix)]

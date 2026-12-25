@@ -11,15 +11,17 @@
 //! The programs of a holder's sessions share its scope, and by default
 //! systemd stops a scope when the kernel kills one process in it for want
 //! of memory, so the core and the holders ask for theirs to go on
-//! ([`role_command`], OpenSpec change `server-survives-oom`).
+//! ([`asked_command`], OpenSpec change `server-survives-oom`).
 
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, Read};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Set to `1` to start roles without a scope (tests, the e2e suite).
 pub const NO_SCOPE_ENV: &str = "BRINDLE_NO_SCOPE";
@@ -106,6 +108,10 @@ pub fn current() -> Decision {
 /// ([`exec_scoped`]), as [`role_command`] runs it.
 pub const SCOPED_ROLE: &str = "scoped";
 
+/// How long [`asked_command`]'s callers wait for systemd's answer. It takes
+/// some milliseconds, and longer when memory is short.
+pub const ASK_LIMIT: Duration = Duration::from_secs(2);
+
 /// What systemd does with a scope when the kernel kills a program in it for
 /// want of memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,10 +142,11 @@ pub fn command(decision: &Decision, unit: &str, program: &OsStr, args: &[OsStrin
     }
 }
 
-/// [`command`] for a role that holds sessions (the core or a holder) of
-/// `helper`, a `brindle-remote`: a kill for want of memory must end one
-/// program, not its scope. Whether systemd takes that is asked by the
-/// started process ([`exec_scoped`]), so the caller never waits for it.
+/// [`command`] for the core or a holder, whose scope is to outlive a kill
+/// for want of memory. The started process asks systemd for that
+/// ([`exec_scoped`]), so the caller, a role on its loop, never waits for
+/// it. `helper` is the caller's own image, since an older `brindle-remote`
+/// has no [`SCOPED_ROLE`].
 pub fn role_command(decision: &Decision, unit: &str, helper: &OsStr, args: &[OsString]) -> Command {
     match decision {
         Decision::Plain(_) => command(decision, unit, helper, args),
@@ -151,13 +158,35 @@ pub fn role_command(decision: &Decision, unit: &str, helper: &OsStr, args: &[OsS
     }
 }
 
-/// The [`SCOPED_ROLE`], given what [`role_command`] put after its name:
-/// becomes the program in the scope, which outlives a kill for want of
-/// memory where systemd takes that. Returns only when it can't.
+/// The command that runs `program args` in the scope `unit`, which outlives
+/// a kill for want of memory where systemd takes that. Asking waits up to
+/// `limit`. Any other answer than yes costs the property and never the
+/// scope, and `note` is told why in one line.
 ///
 /// It asks by running `true` in a scope with the property, since that asks
-/// both `systemd-run` and the manager, which may be of two versions. Any
-/// other answer than yes costs the property alone.
+/// both `systemd-run` and the manager, which may be of two versions.
+pub fn asked_command(
+    systemd_run: &OsStr,
+    unit: &str,
+    program: &OsStr,
+    args: &[OsString],
+    limit: Duration,
+    note: impl FnOnce(&str),
+) -> Command {
+    let why = match ask(systemd_run, unit, limit) {
+        Ok(Answer::Taken) => return in_scope(systemd_run, unit, OomPolicy::Continue, program, args),
+        Ok(Answer::Refused) => "systemd refused OOMPolicy=continue".to_string(),
+        Ok(Answer::Late) => format!("systemd didn't answer within {} s", limit.as_secs()),
+        Err(error) => format!("can't ask systemd: {error}"),
+    };
+    note(&format!("{unit}.scope doesn't outlive an out-of-memory kill in it: {why}"));
+    in_scope(systemd_run, unit, OomPolicy::Managers, program, args)
+}
+
+/// The [`SCOPED_ROLE`], given what [`role_command`] put after its name:
+/// becomes the program in the scope ([`asked_command`]). Returns only when
+/// it can't. What the scope lacks goes to standard error, which is the
+/// core's or the holder's log when one of them starts the role.
 pub fn exec_scoped(args: &[OsString]) -> io::Error {
     let [systemd_run, unit, program, args @ ..] = args else {
         return io::Error::new(io::ErrorKind::InvalidInput, "scoped takes SYSTEMD_RUN UNIT PROGRAM [ARGS]");
@@ -165,15 +194,58 @@ pub fn exec_scoped(args: &[OsString]) -> io::Error {
     let Some(unit) = unit.to_str() else {
         return io::Error::new(io::ErrorKind::InvalidInput, "the unit's name isn't UTF-8");
     };
-    let taken = ask(systemd_run, unit).status().is_ok_and(|status| status.success());
-    let oom = if taken { OomPolicy::Continue } else { OomPolicy::Managers };
-    let error = in_scope(systemd_run, unit, oom, program, args).exec();
+    let note = |line: &str| eprintln!("brindle-remote: {line}");
+    let error = asked_command(systemd_run, unit, program, args, ASK_LIMIT, note).exec();
     io::Error::new(error.kind(), format!("can't run {}: {error}", systemd_run.to_string_lossy()))
+}
+
+/// Whether a scope takes [`OomPolicy::Continue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Taken,
+    Refused,
+    /// None within the limit: what asked was ended.
+    Late,
+}
+
+/// Runs [`ask_command`] for at most `limit`. Its standard output, on which
+/// it writes nothing, is a socket whose end tells that it has ended.
+fn ask(systemd_run: &OsStr, unit: &str, limit: Duration) -> io::Result<Answer> {
+    let (output, end) = UnixStream::pair()?;
+    let mut command = ask_command(systemd_run, unit);
+    let child = command.stdout(OwnedFd::from(end)).spawn();
+    // With the command goes this process's copy of the end.
+    drop(command);
+    let mut child = child?;
+    if !ends_within(output, limit) {
+        child.kill()?;
+        child.wait()?;
+        return Ok(Answer::Late);
+    }
+    Ok(if child.wait()?.success() { Answer::Taken } else { Answer::Refused })
+}
+
+/// Reads `output` to its end; false when that doesn't come within `limit`.
+fn ends_within(mut output: UnixStream, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || output.set_read_timeout(Some(left)).is_err() {
+            return false;
+        }
+        match output.read(&mut [0; 64]) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            // The deadline decides, a signal or the timeout alike.
+            Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 /// The command that succeeds when a scope takes [`OomPolicy::Continue`]. It
 /// says nothing: a refusal isn't the role's failure.
-fn ask(systemd_run: &OsStr, unit: &str) -> Command {
+fn ask_command(systemd_run: &OsStr, unit: &str) -> Command {
     let mut command =
         in_scope(systemd_run, &format!("{unit}-ask"), OomPolicy::Continue, OsStr::new("true"), &[]);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -336,7 +408,7 @@ mod tests {
     fn a_scope_asks_to_outlive_an_oom_kill_only_when_told() {
         let run = OsStr::new("/usr/bin/systemd-run");
         let policy = "--property=OOMPolicy=continue".to_string();
-        let asked = words(&ask(run, "brindle-hold-1"));
+        let asked = words(&ask_command(run, "brindle-hold-1"));
         assert_eq!(asked[5..], ["--unit=brindle-hold-1-ask", &policy, "--", "true"]);
         let args = [OsString::from("hold")];
         let with = words(&in_scope(run, "brindle-hold-1", OomPolicy::Continue, OsStr::new("/x"), &args));
