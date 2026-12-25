@@ -85,7 +85,7 @@ mod harness;
 pub use attach::{
     Attached, Bytes, Clipboard, Draft, DraftKey, DropRefusal, DropStep, Dropped, LastPaste, Large, Marker, PASTED_IMAGE, Paste, PasteRoom,
     Pasted, SecondPaste,
-    AttachedState, RowPress, SendStep, Upload, attached_notice, drop_plan, drop_read, dropped_file, paste_plan, second_paste,
+    AttachedState, ReadGoes, RowPress, SendStep, Upload, attached_notice, drop_plan, drop_read, dropped_file, paste_plan, second_paste,
     paste_repeats, stays_attached_notice, ends_second_paste, UNDRAWABLE, UNREADABLE_ANSWER, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;

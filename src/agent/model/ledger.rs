@@ -82,6 +82,14 @@ impl Ledger {
         self.pending.get(&request)
     }
 
+    /// Takes out the requests that `gone` says of: their ids, in order.
+    pub(super) fn take_where(&mut self, mut gone: impl FnMut(&Sent) -> bool) -> Vec<RequestId> {
+        let mut taken: Vec<RequestId> = self.pending.iter().filter(|(_, sent)| gone(sent)).map(|(&request, _)| request).collect();
+        taken.sort_unstable();
+        self.pending.retain(|request, _| !taken.contains(request));
+        taken
+    }
+
     /// Whether a request `kind` says is on its way.
     pub(super) fn holds(&self, kind: impl Fn(&Sent) -> bool) -> bool {
         self.pending.values().any(kind)

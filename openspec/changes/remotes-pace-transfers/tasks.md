@@ -10,8 +10,8 @@ Tests come first in each group, named as sentences (`testing R15`). No test slee
 ## 2. The decisions (pure)
 
 - [ ] 2.1 Add `src/server/client/pace.rs`: `Pacer` (`room`, `sent`, `arrived`, each with `now` where it needs the time) and `Lane::{Unpaced, Paced}`, by design decisions 2, 3, and 6. Tests: the window grows while nothing waits and only when it was the limit; it shrinks when pieces wait; it stays between its floor and its ceiling; one piece may always go when none is on its way; the link's delay is measured again after 10 s; an arrival nobody waits for changes nothing. Add it to `PURE_MODULES` and `fcis`'s table. Verify: `cargo test -p brindle server::client::pace` and `cargo test -p brindle --test architecture`.
-- [ ] 2.2 Let `Uploads` go by a lane: unpaced as today, or as many pieces as the pacer has room for, the next when one is acknowledged. A stop sends the end at once, and pieces on their way stay counted. Its existing tests pass unchanged for the unpaced lane. Verify: `cargo test -p brindle server::client::upload`.
-- [ ] 2.3 Add `src/server/client/reads.rs`: `Reads`, by design decision 4 (purposes in order, zones of one purpose in turns, pieces in order under the zone's request, hold and resume, drop, a kept attachment's read going on over a new link). Add it to `PURE_MODULES` and `fcis`'s table. Tests: one for each of those, and "a dropped read's answers still count until they arrive". Verify: `cargo test -p brindle server::client::reads`.
+- [ ] 2.2 Let `Uploads` go by a lane: unpaced as today, or as many pieces as the pacer has room for, the next when one is acknowledged. A stop sends the end at once, and pieces on their way stay counted. Its existing tests pass for the unpaced lane, unchanged but for one line: after a lost link, an upload begins once the next is up. Verify: `cargo test -p brindle server::client::upload`.
+- [ ] 2.3 Add `src/server/client/reads.rs`: `Reads`, by design decision 4 (purposes in order, zones of one purpose in turns, pieces in order under the zone's request, held while the zone is behind, drop, a kept attachment's read going on over a new link). Add it to `PURE_MODULES` and `fcis`'s table. Tests: one for each of those, and "a dropped read's answers still count until they arrive". Verify: `cargo test -p brindle server::client::reads`.
 - [ ] 2.4 Add the simulated link and clock to `pace.rs`'s tests, driving the real `Uploads`, `Reads`, and `Pacer`, with the bounds of design decision 10, and the unpaced run that must show over a second. Verify: `cargo test -p brindle a_key_waits_a_tenth_of_a_second_behind_files_on_every_simulated_link`, twice, with the same numbers.
 
 ## 3. The core
@@ -22,12 +22,12 @@ Tests come first in each group, named as sentences (`testing R15`). No test slee
 ## 4. The connection
 
 - [ ] 4.1 Give each link its lanes when it comes up (paced for a relay whose `WELCOME` says so), stamp arrivals on the reader thread before a frame is handled, and drive `Uploads` and `Reads` from acknowledgements and answers in place of `upload_written` on a paced lane. The upload's progress is what was acknowledged. Tests with the fake relay in `connection.rs`: "nothing past the window goes out while nothing is acknowledged", "a local link asks for no acknowledgement", "a new link starts from a small window", "a stop's end goes out at once". Verify: `cargo test -p brindle server::client`.
-- [ ] 4.2 Let `Session` and `Requests` read a copy with a purpose, and hold, resume, and drop a read. Tests: `session.rs`'s transcript tests, for a relay that offers `paced` and for one that doesn't. Verify: `cargo test -p brindle server::client::session`.
-- [ ] 4.3 Update `process R9`'s list (the two windows and a download's hold) and `docs/code-map.md`'s entry on Brindle's client. Verify: `cargo test -p brindle --test architecture`.
+- [ ] 4.2 Let `Session` and `Requests` read a copy with a purpose, say how much of a read was taken, and drop a read. Tests: `session.rs`'s transcript tests for a local link whose core offers `paced`, and `connection.rs`'s for a relay that offers it and for one that doesn't. Verify: `cargo test -p brindle server::client::session` and `cargo test -p brindle server::client::connection`.
+- [ ] 4.3 Update `process R9`'s list (the two windows and a read's hold) and `docs/code-map.md`'s entry on Brindle's client. Verify: `cargo test -p brindle --test architecture`.
 
 ## 5. The zones
 
-- [ ] 5.1 Have the sent-files model and the attachment sheet ask for a copy once, with its purpose, take its pieces as they come, hold a download with more than 4 MiB unwritten, and drop a read that isn't wanted. The model's and the entity's tests change where they counted a request for each piece. Verify: `cargo test -p brindle agent::`.
+- [ ] 5.1 Have the sent-files model and the attachment sheet ask for a copy once, with its purpose, take its pieces as they come and say how much was taken (a download's once it is written), and drop a read that isn't wanted. The model's and the entity's tests change where they counted a request for each piece. Verify: `cargo test -p brindle agent::`.
 - [ ] 5.2 Test in `src/agent/view/tests/real_core/`: an image sent and one read back over a paced link are byte for byte the same. Verify: `cargo test -p brindle real_core`.
 
 ## 6. The performance case

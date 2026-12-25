@@ -1645,6 +1645,21 @@ impl TestClient {
         name: &str,
         bytes: usize,
     ) -> Result<(), client::ErrorMessage> {
+        self.upload_begin_asking(session, upload, kind, name, bytes, false)
+    }
+
+    /// [`TestClient::upload_begin`], asking for each piece's
+    /// acknowledgement when `acks` (OpenSpec change
+    /// `remotes-pace-transfers`).
+    pub fn upload_begin_asking(
+        &mut self,
+        session: SessionId,
+        upload: u64,
+        kind: client::UploadKind,
+        name: &str,
+        bytes: usize,
+        acks: bool,
+    ) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
         self.send(client::ToCore::AgentUploadBegin(client::AgentUploadBegin {
             req,
@@ -1653,8 +1668,23 @@ impl TestClient {
             kind,
             name: name.into(),
             bytes: bytes as u64,
+            acks,
         }));
         self.agent_reply(req)
+    }
+
+    /// Takes out the messages passed over so far for which `pick` gives
+    /// something, in the order they came.
+    pub fn passed_over<T>(&mut self, mut pick: impl FnMut(&ToClient) -> Option<T>) -> Vec<T> {
+        let mut picked = Vec::new();
+        self.backlog.retain(|message| match pick(message) {
+            Some(value) => {
+                picked.push(value);
+                false
+            }
+            None => true,
+        });
+        picked
     }
 
     /// `AGENT_UPLOAD_CHUNK`s of `data`, each at most a frame's.
@@ -1709,8 +1739,21 @@ impl TestClient {
         id: u64,
         offset: u64,
     ) -> Result<(Vec<u8>, u64), client::ErrorMessage> {
+        let req = self.start_read(store, session, id, offset, None);
+        self.piece_reply(session, id, offset, req)
+    }
+
+    /// Sends an `AGENT_READ_ATTACHMENT` for at most `length` bytes without
+    /// waiting: its answer is read later with [`TestClient::piece_reply`].
+    pub fn start_read(&mut self, store: client::KeptStore, session: SessionId, id: u64, offset: u64, length: Option<u64>) -> RequestId {
         let req = self.take_req();
-        self.send(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset }));
+        let length = length.and_then(std::num::NonZeroU64::new);
+        self.send(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, store, id, offset, length }));
+        req
+    }
+
+    /// The answer to the `AGENT_READ_ATTACHMENT` numbered `req`.
+    pub fn piece_reply(&mut self, session: SessionId, id: u64, offset: u64, req: RequestId) -> Result<(Vec<u8>, u64), client::ErrorMessage> {
         match self.reply(req) {
             ToClient::Attachment(answer) => {
                 assert_eq!((answer.session, answer.id, answer.offset), (session, id, offset));

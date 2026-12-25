@@ -96,6 +96,13 @@ pub struct Progress {
     pub total: Option<u64>,
 }
 
+impl Progress {
+    /// All of it came.
+    pub fn is_whole(&self) -> bool {
+        self.total == Some(self.got)
+    }
+}
+
 /// An answer that doesn't follow the ones before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutOfStep;
@@ -214,6 +221,14 @@ impl Thumbnails {
     fn fits(&self, cost: u64) -> bool {
         let staying: u64 = self.shown.values().filter(|held| held.seen == self.clock).map(|held| held.cost).sum();
         staying + cost <= THUMBNAILS
+    }
+
+    /// The one being read, and how far it is.
+    pub fn reading(&self) -> Option<(SentId, u64)> {
+        match &self.coming {
+            Some(Coming::Reading { shot, progress, .. }) => Some((shot.copy.id, progress.got)),
+            Some(Coming::Decoding { .. }) | None => None,
+        }
     }
 
     /// The next read: of the one being read, else of the first wanted one

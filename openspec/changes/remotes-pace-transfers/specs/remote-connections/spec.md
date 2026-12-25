@@ -61,6 +61,17 @@ While nothing arrives, Brindle SHALL send and ask for no more than the limit, ho
 - **WHEN** the connection to `A8` is lost during an upload and Brindle reconnects
 - **THEN** the zone says the prompt wasn't sent, as before, its text and image are still in the prompt input, and sending it again works
 
+#### Scenario: Lost while an attachment is opened
+- **WHEN** the user opened their own 5 MiB image in the conversation, and the connection to `A8` is lost when half of it has arrived
+- **THEN** the image loads on from there once Brindle has reconnected, and shows
+
+### Requirement: A transfer waits for its zone
+When a zone takes what it reads slower than it arrives, such as a download to a slow disk, Brindle SHALL ask for no more of that read while more than 4 MiB waits for the zone, until less than 1 MiB does. Other zones' transfers SHALL go on meanwhile.
+
+#### Scenario: A slow disk
+- **WHEN** a 40 MiB file is downloaded over a fast connection to a disk that is much slower
+- **THEN** no more than a few MiB of it wait in memory, and the download ends whole
+
 ### Requirement: Transfers with the local terminal server aren't paced
 Brindle SHALL NOT limit or measure transfers with the terminal server of the machine it runs on. A remote whose server doesn't take paced transfers SHALL be sent and asked for files as before.
 

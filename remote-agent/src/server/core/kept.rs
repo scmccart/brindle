@@ -11,7 +11,8 @@
 //!   upload's file, append each piece as it arrives, seal the complete
 //!   file read-only (kept exactly as sent) and keep the upload on its
 //!   connection until a prompt takes it. A failed upload's file goes at
-//!   once.
+//!   once. Each piece of an upload that asked is answered by
+//!   `AGENT_UPLOAD_GOT` (`remotes-pace-transfers`).
 //! - **`AGENT_PROMPT`** with attachments takes its uploads (all or none),
 //!   reads the kept texts and images it names into the session's
 //!   [`AgentSession::texts`] and [`AgentSession::images`] (base64) and
@@ -166,6 +167,7 @@ impl<L: EventLoop> Core<L> {
             kind,
             name,
             bytes,
+            acks,
         } = begin;
         if self.attached_session(client, id, Some(req)).is_none() {
             return;
@@ -227,21 +229,36 @@ impl<L: EventLoop> Core<L> {
                 bytes,
             },
         );
+        if acks {
+            self.uploads.acknowledge(client, upload);
+        }
         self.send_client(client, ToClient::Ok(client::Request { req }));
     }
 
-    /// `AGENT_UPLOAD_CHUNK` from `client`: appended to its upload's file as
+    /// `AGENT_UPLOAD_CHUNK` from `client`: taken into its upload
+    /// ([`Core::take_piece`]), then, when the upload's begin asked,
+    /// answered with how much of it has arrived (OpenSpec change
+    /// `remotes-pace-transfers`, decision 1), whatever became of it.
+    pub(super) fn client_agent_upload_chunk(&mut self, client: Token, chunk: client::AgentUploadChunk) {
+        let client::AgentUploadChunk { session, upload, data } = chunk;
+        let arrived = self.uploads.arrived(client, upload, data.len());
+        self.take_piece(client, session, upload, &data);
+        if let Some(got) = arrived {
+            self.send_client(client, ToClient::AgentUploadGot(client::AgentUploadGot { session, upload, got }));
+        }
+    }
+
+    /// A piece of `client`'s upload: appended to its upload's file as
     /// it arrives; one that fails the upload (past its length, not its
     /// type, not text, or unwritable) removes the file at once, and its end
     /// says why. A piece for no upload is dropped, with a line in the log.
-    pub(super) fn client_agent_upload_chunk(&mut self, client: Token, chunk: client::AgentUploadChunk) {
-        let client::AgentUploadChunk { session: id, upload, data } = chunk;
-        let failed = match self.uploads.piece(client, id, upload, &data) {
+    fn take_piece(&mut self, client: Token, id: SessionId, upload: u64, data: &[u8]) {
+        let failed = match self.uploads.piece(client, id, upload, data) {
             Piece::Append { id: attached } => {
                 let written = self
                     .kept_file(id, attached)
                     .ok_or_else(|| "the session keeps no store".to_owned())
-                    .and_then(|file| store::append(Path::new(&file), &data).map_err(|error| error.to_string()));
+                    .and_then(|file| store::append(Path::new(&file), data).map_err(|error| error.to_string()));
                 match written {
                     Ok(()) => return,
                     Err(why) => self.uploads.fail(client, why),
@@ -478,22 +495,27 @@ impl<L: EventLoop> Core<L> {
     /// `AGENT_READ_ATTACHMENT` from `client`: one piece, from `offset`, of
     /// an attachment the session's log or slot names, as `ATTACHMENT`
     /// (`agents-prompt-images`, decision 3); or the `ERROR` saying why not.
-    /// The client asks for the next piece when one arrives, so nothing
-    /// queues here.
+    /// It is at most as long as the client asked for (OpenSpec change
+    /// `remotes-pace-transfers`). A client may ask for several before one
+    /// arrives, within its own window; each is answered as it is read, so
+    /// they come in the order asked, and the client's queue marks stop the
+    /// reading of a client that doesn't take its answers (`process R9`).
     pub(super) fn client_agent_read_attachment(&mut self, client: Token, read: client::AgentReadAttachment) {
+        let most = read.most();
         let client::AgentReadAttachment {
             req,
             session: id,
             store,
             id: number,
             offset,
+            length: _,
         } = read;
         if self.attached_session(client, id, Some(req)).is_none() {
             return;
         }
         match store {
             client::KeptStore::Attachments => {}
-            client::KeptStore::Sent => return self.read_sent(client, req, id, number, offset),
+            client::KeptStore::Sent => return self.read_sent(client, req, id, number, offset, most),
         }
         let attached = AttachmentId(number);
         let file = self
@@ -504,7 +526,7 @@ impl<L: EventLoop> Core<L> {
             let message = format!("session {id}: the session keeps no attachment {number}");
             return self.send_client(client, error(Some(req), Some(id), message));
         };
-        match store::read_range(Path::new(&file), offset, client::MAX_PIECE as u64) {
+        match store::read_range(Path::new(&file), offset, most) {
             Ok((data, total)) => {
                 let answer = AttachmentPiece {
                     req,
@@ -529,10 +551,10 @@ impl<L: EventLoop> Core<L> {
     /// client gives, and only one that an entry of this session's log names
     /// is read, in this session's own store. What is there now may be
     /// anything, since the agent runs as the same user.
-    fn read_sent(&mut self, client: Token, req: RequestId, id: SessionId, number: u64, offset: u64) {
+    fn read_sent(&mut self, client: Token, req: RequestId, id: SessionId, number: u64, offset: u64, most: u64) {
         let copy = SentId(number);
         let file = self.acp(id).filter(|acp| acp.sent_named().contains(&copy)).and_then(|acp| acp.sent_file(copy));
-        let read = file.map(|file| store::read_range(Path::new(&file), offset, client::MAX_PIECE as u64));
+        let read = file.map(|file| store::read_range(Path::new(&file), offset, most));
         match read {
             Some(Ok((data, total))) if total <= MAX_SENT_BYTES => {
                 let answer = AttachmentPiece { req, session: id, id: number, offset, total, data };

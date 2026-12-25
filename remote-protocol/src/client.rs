@@ -36,8 +36,8 @@
 //! |   23 | `AGENT_FETCH`   | client → core | `req, session, before, max_bytes, thread?` (protocol 4)        |
 //! |   24 | `AGENT_SET_OPTION` | client → core | `req, session, option, value` (protocol 4)                  |
 //! |   25 | (retired)       |               | was `AGENT_ATTACH`, never reused                               |
-//! |   26 | `AGENT_READ_ATTACHMENT` | client → core | `req, session, id, offset?` (protocol 4)               |
-//! |   27 | `AGENT_UPLOAD_BEGIN` | client → core | `req, session, upload, kind, name, bytes` (protocol 4)    |
+//! |   26 | `AGENT_READ_ATTACHMENT` | client → core | `req, session, store?, id, offset?, length?` (protocol 4) |
+//! |   27 | `AGENT_UPLOAD_BEGIN` | client → core | `req, session, upload, kind, name, bytes, acks?` (protocol 4) |
 //! |   28 | `AGENT_UPLOAD_CHUNK` | client → core | session, upload, bytes (binary; protocol 4)               |
 //! |   29 | `AGENT_UPLOAD_END` | client → core | `req, session, upload` (protocol 4)                         |
 //! |   31 | `AGENT_LIST`    | client → core | `req, session, cursor? (a reply's next), archived?` (protocol 4) |
@@ -59,7 +59,7 @@
 //! |   79 | `GIT_STATUS`    | client → core | `req, dir` (protocol 4)                                        |
 //! |   81 | `QUOTA_READ`    | client → core | `req, session?, readers?: [{profile, program, env}]` (protocol 4) |
 //! |   82 | `AGENT_SEND_NOW` | client → core | `req, session` (protocol 4)                                  |
-//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?, home?, send_now?` |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?, home?, send_now?, paced?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -78,6 +78,7 @@
 //! |   49 | `USAGE_LEDGER`  | core → client | `req, rows, limits, conversations, more?, kept_aside?, unsaved?, listed?, more_conversations?, plans?` (protocol 4) |
 //! |   50 | `GIT`           | core → client | `req?, dir, state: {kind, …}` (protocol 4)                     |
 //! |   51 | `QUOTA`         | core → client | `req, limits` (protocol 4)                                     |
+//! |   52 | `AGENT_UPLOAD_GOT` | core → client | session, upload, got (binary; protocol 4)                   |
 //!
 //! The two directions share one number space: clients' messages are below
 //! 32 and from 64, the core's from 32 to 63.
@@ -229,6 +230,19 @@
 //!   `attachments_dir` and `attachments_keep_days` say where the session
 //!   keeps them and for how long after it ends. Only the client that has
 //!   the session attached may send these.
+//! - Paced transfers (OpenSpec change `remotes-pace-transfers`, its design
+//!   decision 8, amending protocol 4 in place, the user's decision as its
+//!   only consumer): a core that takes them says so with `WELCOME`'s
+//!   `paced`, set only on a connection that negotiated 4, and a client asks
+//!   for either half only of such a core. `AGENT_UPLOAD_BEGIN`'s `acks`
+//!   asks that each `AGENT_UPLOAD_CHUNK` is answered by an
+//!   `AGENT_UPLOAD_GOT`, in order: `got` is how many of that upload's bytes
+//!   have reached the core, whether or not the upload has failed meanwhile.
+//!   Without `acks` no piece is answered. `AGENT_READ_ATTACHMENT`'s
+//!   `length` asks for at most that many bytes; left out, or over
+//!   [`MAX_PIECE`], as many as a piece holds, and 0 is refused as
+//!   malformed. A client may have several reads on their way at once, and
+//!   the core answers them in the order they came.
 //! - File searches (OpenSpec change `agents-file-mentions`, amending
 //!   protocol 4 before it shipped): a core that takes them says so with
 //!   `WELCOME`'s `find_files`, set only on a connection that negotiated 4,
@@ -504,6 +518,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
+use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
@@ -641,6 +656,9 @@ pub const MSG_GIT: u8 = 50;
 /// Protocol 4 (`agents-quota-status`): the first core number free after
 /// `agents-git-status`'s claim (50).
 pub const MSG_QUOTA: u8 = 51;
+/// Protocol 4 (`remotes-pace-transfers`), sent only for an upload whose
+/// begin has `acks`.
+pub const MSG_AGENT_UPLOAD_GOT: u8 = 52;
 
 /// Bytes for one session: input from the client, output from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -733,6 +751,11 @@ pub struct Welcome {
     /// negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub send_now: bool,
+    /// The core answers the pieces of an upload that asks for it, and takes
+    /// a length on a read (protocol 4, OpenSpec change
+    /// `remotes-pace-transfers`); set only on a connection that negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paced: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1653,6 +1676,11 @@ pub struct AgentUploadBegin {
     pub kind: UploadKind,
     pub name: String,
     pub bytes: u64,
+    /// Each piece is answered by an `AGENT_UPLOAD_GOT` (OpenSpec change
+    /// `remotes-pace-transfers`); asked only of a core whose `WELCOME` has
+    /// `paced`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub acks: bool,
 }
 
 /// The longest header of the binary attachment messages: `ATTACHMENT`'s
@@ -1665,14 +1693,27 @@ const PIECE_HEADER: usize = 4 + 4 * 8;
 pub const MAX_PIECE: usize = crate::MAX_FRAME_PAYLOAD_SIZE - PIECE_HEADER;
 
 /// `AGENT_UPLOAD_CHUNK` (protocol 4, `agents-prompt-images`): the upload's
-/// next bytes, at most [`MAX_PIECE`], unanswered. Binary: the session
-/// (`u32` BE), the upload (`u64` BE), then the bytes. A piece that would
-/// pass the stated length ends the upload, which its end then reports.
+/// next bytes, at most [`MAX_PIECE`], unanswered unless the begin asked
+/// (`acks`). Binary: the session (`u32` BE), the upload (`u64` BE), then the
+/// bytes. A piece that would pass the stated length ends the upload, which
+/// its end then reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentUploadChunk {
     pub session: SessionId,
     pub upload: u64,
     pub data: Vec<u8>,
+}
+
+/// `AGENT_UPLOAD_GOT` (protocol 4, OpenSpec change
+/// `remotes-pace-transfers`): the answer to one `AGENT_UPLOAD_CHUNK` of an
+/// upload whose begin had `acks`. `got` is how many bytes of that upload
+/// have reached the core so far, a failed upload's too. Binary: the session
+/// (`u32` BE), then the upload and `got` (each `u64` BE), and nothing after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentUploadGot {
+    pub session: SessionId,
+    pub upload: u64,
+    pub got: u64,
 }
 
 /// `AGENT_UPLOAD_END` (protocol 4, `agents-prompt-images`): `OK` when the
@@ -1703,6 +1744,19 @@ pub struct AgentReadAttachment {
     pub id: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub offset: u64,
+    /// The most bytes wanted (OpenSpec change `remotes-pace-transfers`),
+    /// never 0; left out, as many as a piece holds. Sent only to a core
+    /// whose `WELCOME` has `paced`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<NonZeroU64>,
+}
+
+impl AgentReadAttachment {
+    /// The most bytes the answer holds: the length asked for, at most
+    /// [`MAX_PIECE`].
+    pub fn most(&self) -> u64 {
+        self.length.map_or(MAX_PIECE as u64, |length| length.get().min(MAX_PIECE as u64))
+    }
 }
 
 /// Which of an agent session's stores a read is of: the attachments of its
@@ -1772,6 +1826,22 @@ impl AgentUploadChunk {
         let (session, rest) = wire::split_session("AGENT_UPLOAD_CHUNK", frame)?;
         let ([upload], data) = split_numbers::<1>("AGENT_UPLOAD_CHUNK", rest)?;
         Ok(Self { session, upload, data: data.to_vec() })
+    }
+}
+
+impl AgentUploadGot {
+    fn encode(&self) -> io::Result<Frame> {
+        let bytes = [self.upload.to_be_bytes(), self.got.to_be_bytes()].concat();
+        wire::session_bytes(MSG_AGENT_UPLOAD_GOT, self.session, &bytes)
+    }
+
+    fn decode(frame: &Frame) -> io::Result<Self> {
+        let (session, rest) = wire::split_session("AGENT_UPLOAD_GOT", frame)?;
+        let ([upload, got], after) = split_numbers::<2>("AGENT_UPLOAD_GOT", rest)?;
+        if !after.is_empty() {
+            return Err(wire::invalid(format!("AGENT_UPLOAD_GOT has {} bytes after its numbers", after.len())));
+        }
+        Ok(Self { session, upload, got })
     }
 }
 
@@ -2991,6 +3061,8 @@ pub enum ToClient {
     Quota(Quota),
     /// Protocol 4: a read of a watched directory's git state ended.
     Git(Git),
+    /// Protocol 4: how much of an upload that asked has reached the core.
+    AgentUploadGot(AgentUploadGot),
 }
 
 impl ToClient {
@@ -3025,6 +3097,7 @@ impl ToClient {
             Self::AgentForked(m) => wire::json(MSG_AGENT_FORKED, m),
             Self::Quota(m) => wire::json(MSG_QUOTA, m),
             Self::Git(m) => wire::json(MSG_GIT, m),
+            Self::AgentUploadGot(m) => m.encode(),
         }
     }
 
@@ -3061,6 +3134,7 @@ impl ToClient {
             MSG_AGENT_FORKED => Self::AgentForked(wire::from_json("AGENT_FORKED", frame)?),
             MSG_QUOTA => Self::Quota(wire::from_json("QUOTA", frame)?),
             MSG_GIT => Self::Git(wire::from_json("GIT", frame)?),
+            MSG_AGENT_UPLOAD_GOT => Self::AgentUploadGot(AgentUploadGot::decode(frame)?),
             other => return Err(wire::unknown_type("core-to-client", other)),
         })
     }
@@ -3264,6 +3338,16 @@ pub(crate) mod samples {
                 kind: UploadKind::Png,
                 name: "shot.png".into(),
                 bytes: 12,
+                acks: false,
+            }),
+            ToCore::AgentUploadBegin(AgentUploadBegin {
+                req: 30,
+                session: 9,
+                upload: 30,
+                kind: UploadKind::Text,
+                name: "notes".into(),
+                bytes: 100_000,
+                acks: true,
             }),
             ToCore::AgentUploadChunk(AgentUploadChunk {
                 session: 9,
@@ -3294,6 +3378,7 @@ pub(crate) mod samples {
                 store: KeptStore::Attachments,
                 id: 5,
                 offset: 0,
+                length: None,
             }),
             ToCore::AgentReadAttachment(AgentReadAttachment {
                 req: 29,
@@ -3301,6 +3386,7 @@ pub(crate) mod samples {
                 store: KeptStore::Sent,
                 id: 5,
                 offset: 1_048_540,
+                length: NonZeroU64::new(16_384),
             }),
             ToCore::AgentCancel(SessionRef { session: 9 }),
             ToCore::AgentPermission(AgentPermission {
@@ -3619,6 +3705,7 @@ pub(crate) mod samples {
                 git: false,
                 home: None,
                 send_now: false,
+                paced: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -3636,7 +3723,9 @@ pub(crate) mod samples {
                 git: true,
                 home: Some("/home/u".into()),
                 send_now: true,
+                paced: true,
             }),
+            ToClient::AgentUploadGot(AgentUploadGot { session: 7, upload: 12, got: 65_536 }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
                 session: Some(3),
@@ -3978,7 +4067,7 @@ mod tests {
             assert_eq!(&ToClient::decode(&frame).unwrap(), message);
         }
         assert!(types.contains(&MSG_DATA));
-        for expected in MSG_WELCOME..=MSG_QUOTA {
+        for expected in MSG_WELCOME..=MSG_AGENT_UPLOAD_GOT {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -4179,6 +4268,41 @@ mod tests {
         assert_eq!(ToClient::decode(&frame).unwrap(), ToClient::Attachment(past));
     }
 
+    /// `remotes-pace-transfers`, task 1.1: what each paced field and the
+    /// acknowledgement are on the wire. A length of 0 is refused, and one
+    /// over a piece is cut to it.
+    #[test]
+    fn paced_transfers_ask_and_acknowledge() {
+        let begin = AgentUploadBegin { req: 4, session: 5, upload: 4, kind: UploadKind::Png, name: "a".into(), bytes: 3, acks: true };
+        let frame = ToCore::AgentUploadBegin(begin).encode().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&frame.payload),
+            r#"{"req":4,"session":5,"upload":4,"kind":"png","name":"a","bytes":3,"acks":true}"#
+        );
+        let got = ToClient::AgentUploadGot(AgentUploadGot { session: 5, upload: 2, got: 258 });
+        let frame = got.encode().unwrap();
+        assert_eq!((frame.msg_type, &frame.payload[..]), (52, &b"\0\0\0\x05\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\x01\x02"[..]));
+        assert_eq!(ToClient::decode(&frame).unwrap(), got);
+        for len in [0, 3, 4, 12, 19, 21, 28] {
+            let error = ToClient::decode(&Frame::new(MSG_AGENT_UPLOAD_GOT, vec![0; len]).unwrap()).unwrap_err();
+            assert!(error.kind() == io::ErrorKind::InvalidData && error.to_string().contains("AGENT_UPLOAD_GOT"), "{len}: {error}");
+        }
+
+        let read = |length: &str| {
+            let payload = format!(r#"{{"req":4,"session":5,"id":3{length}}}"#).into_bytes();
+            ToCore::decode(&Frame::new(MSG_AGENT_READ_ATTACHMENT, payload).unwrap())
+        };
+        for (length, most) in [("", MAX_PIECE as u64), (r#","length":1"#, 1), (r#","length":32768"#, 32_768), (r#","length":18446744073709551615"#, MAX_PIECE as u64)] {
+            let Ok(ToCore::AgentReadAttachment(asked)) = read(length) else { panic!("{length}") };
+            assert_eq!(asked.most(), most, "{length}");
+        }
+        for wrong in [r#","length":0"#, r#","length":-1"#, r#","length":"1""#] {
+            assert_eq!(read(wrong).unwrap_err().kind(), io::ErrorKind::InvalidData, "{wrong}");
+        }
+        let asked = AgentReadAttachment { req: 4, session: 5, store: KeptStore::Attachments, id: 3, offset: 0, length: NonZeroU64::new(9) };
+        assert_eq!(ToCore::AgentReadAttachment(asked).encode().unwrap().payload, br#"{"req":4,"session":5,"id":3,"length":9}"#);
+    }
+
     /// A security review of `agents-prompt-images`: a piece whose bytes
     /// run past the total it claims, or whose end overflows, is refused by
     /// the encoder and, from a faulty or hostile server, by the decoder.
@@ -4323,7 +4447,7 @@ mod tests {
 
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, MSG_GIT, 63, 66, 80, 255] {
+        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, MSG_GIT, MSG_AGENT_UPLOAD_GOT, 63, 66, 80, 255] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             let error = ToCore::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -4767,6 +4891,7 @@ mod tests {
                 kind,
                 name: "cargo test".into(),
                 bytes: 3,
+                acks: false,
             })
             .encode()
             .unwrap();
@@ -4781,7 +4906,7 @@ mod tests {
         // A read from the start leaves its offset out, and one of an
         // attachment its store.
         let read = |store, offset| {
-            let read = AgentReadAttachment { req: 4, session: 5, store, id: 3, offset };
+            let read = AgentReadAttachment { req: 4, session: 5, store, id: 3, offset, length: None };
             let frame = ToCore::AgentReadAttachment(read).encode().unwrap();
             assert_eq!(frame.msg_type, 26);
             String::from_utf8(frame.payload.to_vec()).unwrap()
@@ -4945,6 +5070,7 @@ mod tests {
             git: false,
             home: None,
             send_now: false,
+            paced: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -5030,6 +5156,14 @@ mod tests {
         );
         assert_eq!(ToClient::decode(&at_home.encode().unwrap()).unwrap(), at_home);
         assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { home: None, .. })));
+        // `paced` (`remotes-pace-transfers`) is left out when false, and a
+        // core from before it says none.
+        let paced = ToClient::Welcome(Welcome { paced: true, ..welcome(false) }).encode().unwrap();
+        assert_eq!(
+            paced.payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"paced":true}"#
+        );
+        assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { paced: false, .. })));
         // `send_now` (`agents-prompt-ghost-text-send-now`) is left out when
         // false, and a core from before it takes none.
         let sending = ToClient::Welcome(Welcome { send_now: true, ..welcome(false) }).encode().unwrap();

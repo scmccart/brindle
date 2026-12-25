@@ -359,6 +359,18 @@ pub struct ForkedConversation {
     pub cwd: String,
 }
 
+/// What a zone reads a kept copy for, the most urgent first: of all the
+/// zones on a remote, a read of an earlier one goes before a later one's
+/// (OpenSpec change `remotes-pace-transfers`, decision 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReadPurpose {
+    /// The person looks at it: the open image, or an opened attachment.
+    Shown,
+    /// A file that is downloaded to be shown in its folder.
+    Download,
+    Thumbnail,
+}
+
 /// One piece of a kept attachment delivered past [`crate::server::SessionSink`],
 /// stripped of wire routing fields (`req`, `session`).
 #[derive(Debug, Clone, PartialEq, Eq)]
