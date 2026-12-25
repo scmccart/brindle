@@ -42,8 +42,8 @@ None.
 ## Impact
 
 - **Protocol:** client protocol 4, amended in place since no release has it: `WELCOME.paced`, `AGENT_UPLOAD_BEGIN.acks`, `AGENT_READ_ATTACHMENT.length`, and the message `AGENT_UPLOAD_GOT`. No state file, checkpoint, or config key changes.
-- **Brindle:** a new pure `src/server/client/pace.rs` and `reads.rs`, `upload.rs`, `connection.rs`, `session.rs`, and the sent-files model (`src/agent/model/{sent,pictures}.rs`).
-- **Helper:** `server/core/kept.rs` and `policy.rs`.
+- **Brindle:** a new pure `src/server/client/pace.rs` and `reads.rs`, `upload.rs`, `connection.rs`, `session.rs`, and what a zone reads (`src/agent/model/{sent,pictures,attach}.rs`).
+- **Helper:** `server/core/{kept,attachments,policy,clients}.rs`.
 - **Tests:** a simulated link and clock beside the pure modules, transcripts, real-core tests, and one performance case.
 - **Docs:** `docs/code-map.md`, `process R9`'s list, `fcis`'s table of pure modules, `docs/reference/perf.md`.
 - **Dependencies:** none.

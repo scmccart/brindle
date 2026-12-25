@@ -34,6 +34,31 @@ What they say:
 - **Smaller pieces alone don't help** (decision 3).
 - **Without `ssh`,** as for a container, an upload at 10 Mbit/s made a key wait 0.67 s. A container is usually on this machine, so its link is seldom that slow.
 
+**As built.** The same setup on the same day, once the change was built, with the client driving the real `Uploads`, `Reads`, and `Pacer` against the real core. "Today" was run again beside it, on the unpaced lane, and came out as above. Every byte read was checked. One run for each setting. Other work went on on the machine, a load of 1 to 6 on 16 threads.
+
+| Link and transfer | Today | As built | Speed today → as built |
+| --- | --- | --- | --- |
+| 2, 10, and 100 Mbit/s, no transfer | 42 / 44 / 46 | 42 / 42 / 44 | |
+| 2 Mbit/s, upload | 9,372 / 12,136 / 12,927 | 93 / 140 / 178 | 1.97 → 1.84 Mbit/s |
+| 2 Mbit/s, download | 2,142 / 3,797 / 4,231 | 83 / 120 / 183 | 1.95 → 1.66 |
+| 2 Mbit/s, three zones reading | 10,353 / 12,190 / 12,663 | 74 / 123 / 167 | 2.09 → 1.52 |
+| 2 Mbit/s, upload and download | 8,319 / 14,764 / 16,495 | 80 / 128 / 207 | 2.47 → 2.19 (both together) |
+| 10 Mbit/s, upload | 1,881 / 2,421 / 2,589 | 85 / 107 / 122 | 9.53 → 8.81 |
+| 10 Mbit/s, download | 468 / 821 / 888 | 73 / 105 / 121 | 9.20 → 8.84 |
+| 10 Mbit/s, three zones reading | 2,101 / 2,475 / 2,585 | 83 / 111 / 136 | 9.65 → 8.80 |
+| 10 Mbit/s, upload and download | 1,137 / 2,607 / 3,383 | 82 / 106 / 130 | 11.8 → 9.7 (both together) |
+| 100 Mbit/s, upload | 213 / 270 / 317 | 72 / 84 / 86 | 70 → 67 |
+| 100 Mbit/s, download | 82 / 134 / 138 | 70 / 85 / 110 | 57 → 73 |
+| 100 Mbit/s, three zones reading | 242 / 286 / 311 | 81 / 85 / 99 | 82 → 80 |
+| 100 Mbit/s, upload and download | 130 / 283 / 386 | 73 / 92 / 146 | 85 → 100 (both together) |
+
+**The app itself,** by decision 10's performance case at 10 Mbit/s (key press to the echo's arrival, 30 keys, headless; the pipe holds 256 KiB, without `ssh`'s 2 MiB):
+
+| Brindle | Without attachments (p50 / p95 / longest) | While 40 MiB of attachments go |
+| --- | --- | --- |
+| `main` (`a9fdfde6`) | 41 / 42 / 42 | 818 / 891 / 898 |
+| As built, two runs | 41 / 41 / 41 and 41 / 42 / 42 | 68 / 95 / 104 and 70 / 102 / 104 |
+
 **What the setup leaves out.** Real TCP: its send buffer, and queues in routers. `ssh`'s 2 MiB window bounds what those can add to an upload, since it counts everything `sshd` hasn't taken: letting the simulated link hold 1 MiB in place of 256 KiB changed nothing (1,889 ms against 1,887). For a download the 1 MiB piece is the bound. Lost packets and a link shared with other programs weren't simulated either.
 
 ## Goals / Non-Goals
@@ -83,7 +108,7 @@ An upload's pieces are acknowledged: the core answers each with `AGENT_UPLOAD_GO
 
 - **What a trip says.** The shortest recent trip is the link's own delay. What a trip takes beyond that is time spent waiting in queues.
 - **The rule.** Once for each window's worth of arrivals: `window = window × (shortest + 40 ms) / trip`, by at most a factor of 2 up or down. It grows only when the window was what held the transfer back. If nothing waits, it grows. If pieces wait longer than 40 ms, it shrinks. It settles where they wait about 40 ms.
-- **Why 40 ms and not 100.** A key also waits for the piece in front of it, and the window overshoots for a moment when a transfer starts. With 60 ms the prototype's 90th percentile at 2 Mbit/s was 192 ms, with 40 ms it was 129. At 40 ms a download at 2 Mbit/s takes about a fifth longer than today (with 60 ms, a tenth). At 10 Mbit/s a transfer one way is at most 3 % slower, and at 100 Mbit/s an upload is a tenth slower and a download faster.
+- **Why 40 ms and not 100.** A key also waits for the piece in front of it, and the window overshoots for a moment when a transfer starts. With 60 ms the prototype's 90th percentile at 2 Mbit/s was 192 ms, with 40 ms it was 129. At 40 ms a download at 2 Mbit/s takes about a fifth longer than today (with 60 ms, a tenth). At 10 Mbit/s a transfer one way was at most 3 % slower in the prototype and is up to a tenth slower as built. At 100 Mbit/s an upload is 5 % to a tenth slower and a download faster.
 - **Bounds.** It starts at 16 KiB, never goes under 8 KiB, and never over 2 MiB. More than 2 MiB can't be on its way over `ssh`, and would wait in the core and reach its marks. One piece is always allowed when nothing is on its way, so a transfer always goes on.
 - **Measuring the link's own delay again.** The shortest trip is kept for 10 s. Then the window goes to its floor until the pieces sent since have arrived, and their shortest trip is the new one. Otherwise a link that became slower would look like one long queue for ever. In the simulation this costs about 2 % of the speed at a 40 ms round trip.
 - **After a pause.** A window that nothing used for 10 s starts over at 16 KiB. The network may be another one by then, and a window of 2 MiB that was right for it would put 8 s in front of a key at 2 Mbit/s before the first answer says so. (Found while building.)
@@ -184,7 +209,7 @@ The upload's progress and the download's row look as they do. Only what the numb
 - **A link whose delay jumps about,** such as a phone's, reads as queues and slows a transfer. → The floor keeps it going, and the 10 s measuring corrects it. The performance case can be run with such a link.
 - **More messages:** at 10 Mbit/s about 50 acknowledgements of 25 bytes a second, and as many opens of the file being written. → Neither showed in the measurements.
 - **Long round trips:** for the first second or so on a link of 150 ms, a key can wait up to 0.18 s. → Accepted.
-- **The prototype isn't the implementation.** It paced both ways inside the measuring client, and used an unrelated answer of the core as the acknowledgement. → The performance case repeats the 10 Mbit/s rows.
+- **The prototype isn't the implementation.** It paced both ways inside the measuring client, and used an unrelated answer of the core as the acknowledgement. → Measured again as built ("Measurements"): the echo is the same, and transfers at 10 Mbit/s are up to a tenth slower instead of 3 %.
 
 ## Migration Plan
 
