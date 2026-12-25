@@ -13,7 +13,7 @@ use crate::agent::transcript::{AgentTurn, FieldKind, QuestionOutcome};
 use brindle_term_core::status::State;
 use crate::links::Plan;
 
-use super::{ChatModel, Removal, SendNowHow, Shown, ZoneSheet};
+use super::{ChatModel, Finished, Removal, SendNowHow, Shown, ZoneSheet};
 use crate::agent::transcript::{NotShown, SendingHow, SentFiles, SentState};
 use super::list::ChatList;
 use crate::agent::transcript::{ChildEnd, ChildState};
@@ -30,7 +30,8 @@ use super::question::{Counter, FieldDraft, SingleChoice, StepTab};
 /// `menu`'s lines (`agents-breadcrumb-menus`, decision 2): `--- menu NAME`,
 /// then one `--- menu-item NAME N "LABEL"` per item, N its index among the
 /// menu's entries (labels and separators counted), with `indent=D` below
-/// the first level, `description`, `checked` and `mark`.
+/// the first level, `description`, `checked`, `mark` and `keeps-open` (the
+/// `Show N finished` row, `agents-menus-hide-finished`).
 fn menu_lines(out: &mut String, name: &str, menu: &[brindle_ui::MenuEntry]) {
     out.push_str(&format!("--- menu {name}\n"));
     for (index, entry) in menu.iter().enumerate() {
@@ -49,6 +50,9 @@ fn menu_lines(out: &mut String, name: &str, menu: &[brindle_ui::MenuEntry]) {
         }
         if let Some(mark) = &item.mark {
             out.push_str(&format!(" mark={:?}", mark.as_ref() as &str));
+        }
+        if item.keeps_open {
+            out.push_str(" keeps-open");
         }
         out.push('\n');
     }
@@ -1163,11 +1167,20 @@ impl ChatModel {
             }
             out.push('\n');
         }
-        if line.conversation.menu {
-            menu_lines(&mut out, "conversation", &self.conversation_menu());
-        }
-        if line.tasks.is_some() {
-            menu_lines(&mut out, "tasks", &self.tasks_menu());
+        // Each menu as it opens, finished rows hidden, then as its last row
+        // lists them (`conversation-all`, `tasks-all`), when it has one.
+        let menus = [
+            ("conversation", line.conversation.menu, self.conversation_menu(Finished::Hidden), self.conversation_menu(Finished::Shown)),
+            ("tasks", line.tasks.is_some(), self.tasks_menu(Finished::Hidden), self.tasks_menu(Finished::Shown)),
+        ];
+        for (name, held, folded, all) in menus {
+            if !held {
+                continue;
+            }
+            menu_lines(&mut out, name, &folded);
+            if folded != all {
+                menu_lines(&mut out, &format!("{name}-all"), &all);
+            }
         }
         // A subagent's pending requests the main conversation shows,
         // oldest first (decision 4), with the title it draws and what it

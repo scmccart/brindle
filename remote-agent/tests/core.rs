@@ -1846,6 +1846,40 @@ fn a_lingering_clients_kill_session_is_given_back_when_it_returns_in_time() {
     say(&mut client, session, "after");
 }
 
+/// A session lost with its holder while its client is away (a remote's link
+/// is down, say) is told lost when the client returns, not exited, which
+/// would close its tab (OpenSpec change `server-survives-oom`).
+#[test]
+fn a_session_lost_while_its_client_is_away_is_told_lost_when_it_returns() {
+    let mut dir = TempDir::new("linger-lost");
+    start_core(&dir.path, &[]).unwrap();
+    // Long enough that a loaded machine reconnects within it.
+    let mut client = lingering(&dir, "away-lost", 60);
+    dir.track(client.core_pid());
+    let (session, pid) = client.spawn(programs::echoer());
+    say(&mut client, session, "before");
+    let holder = parent(pid).expect("the session's holder");
+    drop(client);
+    core_logged(&dir, session, Decision::Lingers(60));
+
+    kill(holder);
+    let lost = format!("session {session}: lost with its holder");
+    assert!(
+        eventually(TIMEOUT, || core_messages(&dir).contains(&lost)),
+        "the core never logged {lost:?}; its log:\n{}",
+        core_messages(&dir).join("\n")
+    );
+
+    let mut client = lingering(&dir, "away-lost", 60);
+    let exit = loop {
+        if let ToClient::Exit(exit) = client.recv() {
+            break exit;
+        }
+    };
+    assert_eq!((exit.session, exit.code, exit.lost.as_deref()), (session, None, Some("its holder ended")));
+    assert!(client.list().is_empty(), "the lost session is still listed");
+}
+
 #[test]
 fn a_kill_session_ends_when_its_lingering_client_doesnt_return_and_at_once_without_a_linger() {
     let mut dir = TempDir::new("linger-gone");
@@ -2171,6 +2205,135 @@ fn unit_of(pid: u32) -> String {
     cgroup.trim().rsplit('/').next().unwrap_or_default().to_string()
 }
 
+/// Writes a stand-in `systemd-run` into `dir`: a script that writes down
+/// each call's arguments, runs `answer` when it is given the property, and
+/// then runs the program as the real one does. Gives its path and its
+/// calls'. No systemd is reached.
+#[cfg(target_os = "linux")]
+fn stand_in(dir: &TempDir, answer: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (fake, calls) = (dir.path.join("systemd-run"), dir.path.join("calls"));
+    // A shell writes the script, so this process never has it open for
+    // writing while another test forks, which would fail its exec.
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *OOMPolicy*) {answer};; esac\n\
+         while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+        calls.display()
+    );
+    let written = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
+        .arg(&fake)
+        .arg(&script)
+        .status()
+        .unwrap();
+    assert!(written.success());
+    (fake, calls)
+}
+
+/// The calls a [`stand_in`] wrote down so far.
+#[cfg(target_os = "linux")]
+fn calls_in(calls: &std::path::Path) -> Vec<String> {
+    fs::read_to_string(calls).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+/// Runs the hidden `scoped` role on a [`stand_in`]: the program must run
+/// once, with its own arguments and exit status. Gives what the role wrote
+/// to its standard error, and the calls.
+#[cfg(target_os = "linux")]
+fn scoped_with(tag: &str, answer: &str) -> (String, Vec<String>) {
+    let dir = TempDir::new(tag);
+    let (fake, calls) = stand_in(&dir, answer);
+    let output = std::process::Command::new(BIN)
+        .arg("scoped")
+        .arg(&fake)
+        .args(["brindle-hold-1", "/bin/sh", "-c", "echo \"ran $1\"; exit 7", "role", "a b"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(7), "the program's own end; {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ran a b\n", "the program ran once");
+    (stderr, calls_in(&calls))
+}
+
+/// A program killed for want of memory must not take the holder with it, so
+/// a role's scope asks for that (OpenSpec change `server-survives-oom`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_role_starts_in_a_scope_that_outlives_an_oom_kill() {
+    let (stderr, calls) = scoped_with("scoped-oom", ":");
+    assert_eq!(stderr, "");
+    let flags = "--user --scope --collect --quiet";
+    let [asked, started] = calls.as_slice() else { panic!("{calls:?}") };
+    assert_eq!(*asked, format!("{flags} --unit=brindle-hold-1-ask --property=OOMPolicy=continue -- true"));
+    assert!(
+        started.starts_with(&format!("{flags} --unit=brindle-hold-1 --property=OOMPolicy=continue -- /bin/sh -c ")),
+        "{started}"
+    );
+}
+
+/// A systemd before 253 refuses the property for a scope, and one short of
+/// memory may not answer: the role still starts, in its scope, and one line
+/// (a holder's goes to the core's log) says what the scope lacks. The late
+/// answer would be a yes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_role_keeps_its_scope_where_systemd_refuses_the_oom_policy_or_never_answers() {
+    let answers = [
+        ("echo 'Unknown assignment: OOMPolicy=continue' >&2; exit 1", "systemd refused OOMPolicy=continue"),
+        ("exec sleep 20", "systemd didn't answer within 2 s"),
+    ];
+    for (answer, why) in answers {
+        let (stderr, calls) = scoped_with("scoped-old", answer);
+        let started = calls.last().expect("no call");
+        assert!(
+            started.starts_with("--user --scope --collect --quiet --unit=brindle-hold-1 -- /bin/sh -c "),
+            "{started}"
+        );
+        assert_eq!(
+            stderr,
+            format!("brindle-remote: brindle-hold-1.scope doesn't outlive an out-of-memory kill in it: {why}\n")
+        );
+    }
+}
+
+/// The core starts its holders, and a holder a core, in scopes that outlive
+/// an out-of-memory kill. The roles find a [`stand_in`] first on their
+/// `PATH`, and a user manager's socket in a runtime directory of the
+/// test's own; what the real one makes of it is
+/// [`holders_and_restarted_cores_run_in_scopes_of_their_own`]'s.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_core_and_its_holders_ask_for_scopes_that_outlive_an_oom_kill() {
+    let mut dir = TempDir::new("scopes-asked");
+    let (fake, calls) = stand_in(&dir, ":");
+    let runtime = dir.path.join("runtime");
+    fs::create_dir_all(runtime.join("systemd")).unwrap();
+    fs::write(runtime.join("systemd/private"), "").unwrap();
+    let path = format!("{}:/usr/bin:/bin", fake.parent().unwrap().display());
+    let env = [
+        SUPERVISED,
+        ("BRINDLE_NO_SCOPE", "0"),
+        ("XDG_RUNTIME_DIR", runtime.to_str().unwrap()),
+        ("PATH", &path),
+    ];
+    start_core(&dir.path, &env).unwrap();
+    let mut client = TestClient::hello(&dir.path, "scopes-asked");
+    let (_, pid) = client.spawn(client_spawn("cat", &[]));
+    dir.track(parent(pid).unwrap());
+    kill_core_and_wait_for_another(&dir, &mut client);
+    dir.track(TestClient::hello(&dir.path, "scopes-asked").core_pid());
+
+    let calls = calls_in(&calls);
+    for role in ["hold", "serve"] {
+        let started: Vec<_> = calls.iter().filter(|call| call.ends_with(&format!(" {role} --ready-fd 3"))).collect();
+        let flags = format!("--user --scope --collect --quiet --unit=brindle-{role}-");
+        assert!(
+            !started.is_empty()
+                && started.iter().all(|call| call.starts_with(&flags) && call.contains(" --property=OOMPolicy=continue -- ")),
+            "{role}: {calls:#?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn holders_and_restarted_cores_run_in_scopes_of_their_own() {
@@ -2194,18 +2357,48 @@ fn holders_and_restarted_cores_run_in_scopes_of_their_own() {
     let mut dir = TempDir::new("scopes");
     start_core(&dir.path, &[SUPERVISED, ("BRINDLE_NO_SCOPE", "0")]).unwrap();
     let mut client = TestClient::hello(&dir.path, "scopes");
-    let (_, pid) = client.spawn(client_spawn("cat", &[]));
+    // 128 MiB, written once: more than the scope is allowed below.
+    let (session, pid) = client.spawn(client_shell(
+        "echo ready; read go; dd if=/dev/zero of=/dev/null bs=128M count=1 2>/dev/null; echo \"ended $?\"; exec cat",
+    ));
+    client.output_until(session, b"ready");
     let holder = parent(pid).unwrap();
     dir.track(holder);
     let unit = unit_of(holder);
     assert!(unit.starts_with("brindle-hold-") && unit.ends_with(".scope"), "holder in {unit}");
     assert_eq!(unit_of(pid), unit, "the holder's programs share its scope");
+    assert_eq!(property_of(&unit, "OOMPolicy"), "continue", "{unit}");
+
+    // One program killed for want of memory ends alone. The limit is the
+    // holder's scope's own, so nothing outside it can be short of memory.
+    let limited = systemctl(&["set-property", "--runtime", &unit, "MemoryMax=64M", "MemorySwapMax=0"]);
+    assert!(limited.status.success(), "{limited:?}");
+    assert_eq!(property_of(&unit, "MemoryMax"), (64 << 20).to_string());
+    client.input(session, b"go\n");
+    client.output_until(session, b"ended 137");
+    say(&mut client, session, "still here");
+    assert!(alive(holder), "the holder went with its program");
+    assert_eq!(property_of(&unit, "ActiveState"), "active", "{unit}");
 
     kill_core_and_wait_for_another(&dir, &mut client);
     let client = TestClient::hello(&dir.path, "scopes");
     dir.track(client.core_pid());
     let unit = unit_of(client.core_pid());
     assert!(unit.starts_with("brindle-serve-") && unit.ends_with(".scope"), "core in {unit}");
+    assert_eq!(property_of(&unit, "OOMPolicy"), "continue", "{unit}");
+}
+
+/// Runs `systemctl --user` with `args`, on units of the test's own.
+#[cfg(unix)]
+fn systemctl(args: &[&str]) -> std::process::Output {
+    std::process::Command::new("systemctl").arg("--user").args(args).output().unwrap()
+}
+
+/// What this user's systemd manager says `property` of `unit` is.
+#[cfg(unix)]
+fn property_of(unit: &str, property: &str) -> String {
+    let output = systemctl(&["show", "--value", "-p", property, unit]);
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
 // Agent sessions kept for their conversation across core restarts

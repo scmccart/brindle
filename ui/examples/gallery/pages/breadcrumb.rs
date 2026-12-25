@@ -99,16 +99,34 @@ pub(crate) async fn text_paints_inside_its_box(c: &mut Checker) -> Check {
 /// The menu item's button label: a conversation's name, as the line shows it.
 pub(crate) const CRUMB_MENU_LABEL: &str = "code-reviewer";
 
+/// The key of the last row, which lists the finished ones (G47) and then
+/// hides them.
+pub(crate) const CRUMB_FINISHED: &str = "finished";
+
 /// The breadcrumb's menu: Main, a label, then a subagent and its child,
-/// each a level further in (`MenuItem::indent`, G40).
-pub(crate) fn crumb_entries() -> Vec<MenuEntry> {
-    vec![
+/// each a level further in (`MenuItem::indent`, G40), and a last row that
+/// keeps the menu open when chosen (G47). `all` is the list with the
+/// finished one shown, the row then reading `Hide finished`.
+pub(crate) fn crumb_entries_with(all: bool) -> Vec<MenuEntry> {
+    let mut entries: Vec<MenuEntry> = vec![
         MenuItem::new("Main conversation").checked(true).into(),
         MenuEntry::Label("Subagents".into()),
         MenuItem::new("Explore").description("running").into(),
         MenuItem::new("Explore").indent(1).description("running").into(),
         MenuItem::new("Explore").indent(2).description("running").into(),
-    ]
+    ];
+    if all {
+        entries.push(MenuItem::new("Lint").key("lint").description("completed").into());
+    }
+    entries.push(MenuEntry::Separator);
+    let label = if all { "Hide finished" } else { "Show 1 finished" };
+    entries.push(MenuItem::new(label).key(CRUMB_FINISHED).keeps_open(true).into());
+    entries
+}
+
+/// The menu as it opens.
+pub(crate) fn crumb_entries() -> Vec<MenuEntry> {
+    crumb_entries_with(false)
 }
 
 /// The breadcrumb menu's button is as wide as the helper an owner fits a
@@ -203,5 +221,43 @@ pub(crate) async fn crumb_menu_indents_by_depth(c: &mut Checker) -> Check {
         ensure!((moved - step).abs() <= px(2.), "a level starts {moved:?} further in, the step is {step:?} ({starts:?})");
     }
     c.key("escape").await?;
+    Ok(())
+}
+
+/// G47: a keep-open item tells the owner and leaves the menu open with
+/// focus in it. The owner replaces the entries, and the item, now `Hide
+/// finished`, stays highlighted by its key, so enter folds the list again.
+/// A plain item still closes the menu.
+pub(crate) async fn crumb_menu_keeps_open(c: &mut Checker) -> Check {
+    c.reveal("breadcrumb:menu").await?;
+    let before = menu_log(c)?.len();
+    c.focus("crumb-menu-trigger").await?;
+    c.key("enter").await?;
+    ensure!(open_menu(c, Which::Crumb)?.is_some(), "enter didn't open the menu");
+    let rows = crumb_entries().len();
+    c.key("end").await?;
+    ensure!(menu_highlight(c, Which::Crumb)? == Some(rows - 1), "end didn't reach the last row");
+    c.key("enter").await?;
+    c.tick().await;
+    ensure!(c.layers()? == 1 && open_menu(c, Which::Crumb)?.is_some(), "choosing the row closed the menu");
+    let log = menu_log(c)?;
+    ensure!(log[before..] == ["crumb:Show 1 finished"], "the owner heard {:?}", &log[before..]);
+    let menu = the_menu(c, Which::Crumb)?;
+    let (held, highlight) = c.read(&menu, |menu, _| (menu.entries().len(), menu.highlighted()))?;
+    ensure!(held == rows + 1, "the owner's entries didn't replace the menu's: {held} rows, not {}", rows + 1);
+    ensure!(highlight == Some(held - 1), "the row isn't highlighted by its key: {highlight:?}");
+    // The pixel truth: the highlighted row is painted, inside the panel.
+    let (panel, row) = (menu_bounds(c, Which::Crumb)?, entry_bounds(c, Which::Crumb, held - 1)?);
+    ensure!(panel.contains(&row.center()), "the row {row:?} is outside the menu {panel:?}");
+    c.key("enter").await?;
+    c.tick().await;
+    ensure!(c.layers()? == 1, "the second enter closed the menu");
+    let held_now = c.read(&menu, |menu, _| menu.entries().len())?;
+    ensure!(held_now == rows, "the second enter didn't fold the list again: {held_now} rows");
+    // A plain item closes the menu, as before.
+    c.key("home").await?;
+    c.key("enter").await?;
+    ensure!(c.layers()? == 0, "a plain item left the menu open");
+    ensure!(c.focused_name("crumb-menu-trigger")?, "focus didn't go back to the button");
     Ok(())
 }

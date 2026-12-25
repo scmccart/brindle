@@ -345,8 +345,12 @@ The server's roles run in systemd scopes of their own
 (`brindle-serve-*.scope`, `brindle-hold-*.scope`, and the background
 indicator's `brindle-tray-*.scope`) when there is a systemd
 user manager, so logging out of a desktop that stops Brindle's app scope
-doesn't take the sessions with it. `BRINDLE_NO_SCOPE=1` starts them without
-one.
+doesn't take the sessions with it. When the machine runs out of memory and
+the kernel kills a program in a session, that program ends alone, and the
+sessions go on. `systemd-oomd` (on by default on some distributions), which
+ends a whole scope when memory runs short, and a systemd before 253 can still
+end all of a machine's sessions at once. `BRINDLE_NO_SCOPE=1` starts the
+roles without a scope.
 
 When a Brindle whose `brindle-remote` is newer than the running core (after a
 reinstall, say) opens its first local tab, it hands the sessions over to a core
@@ -1529,7 +1533,12 @@ line of its own, where it was sent, with the message under it. A press on any
 of these lines shows the subagent's own conversation, and so does a press on
 its row in the conversation menu (the conversation button in the line under
 the prompt) or Next Subagent and Previous Subagent; Back to Main Conversation
-shows the main one again.
+shows the main one again. The conversation menu and the tasks menu list what
+runs or waits, and the ones that ended, however they ended, are behind the
+menu's last row, `Show 6 finished`: it lists them in place with the menu still
+open and then reads `Hide finished`. A conversation that ended stays listed
+while it is shown, or has one under it that runs. The menu opens folded every
+time.
 
 An agent that needs a login says so, with its own message: log in through the
 agent's own command line, then open a new tab. An agent that exits, or speaks

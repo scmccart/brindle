@@ -165,6 +165,40 @@ fn an_owner_returning_to_an_exited_agent_is_replayed_its_exit_before_the_session
     replays_the_exit(&mut client, id);
 }
 
+/// An agent that can't continue its conversation, lost with its holder while
+/// its owner is away (OpenSpec change `server-survives-oom`): the owner
+/// comes back to the replay, which ends with the loss, and then to the
+/// session's `EXIT`, which says lost, not exited.
+#[test]
+fn an_owner_returning_to_a_lost_agent_is_told_it_was_lost() {
+    let token = "token-agent-owner-lost";
+    let mut dir = TempDir::new("agent-owner-lost");
+    start_core(&dir.path, &[]).unwrap();
+    // Long enough that a loaded machine comes back within it.
+    const LINGER: u32 = 60;
+    let lingering = |hello: &mut client::Hello| hello.linger_secs = LINGER;
+    let mut client = TestClient::hello_with(&dir.path, token, lingering);
+    dir.track(client.core_pid());
+    let (script, _) = continuable(&dir.path, "owner-lost", NEITHER);
+    let (id, pid) = spawned(&mut client, &mut dir, client_agent(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    drop(client);
+    core_logged(&dir, id, Decision::Lingers(LINGER));
+
+    kill(parent(pid).expect("the agent's holder"));
+    let lost = format!("session {id}: lost with its holder");
+    assert!(
+        eventually(TIMEOUT, || core_messages(&dir).contains(&lost)),
+        "the core never logged {lost:?}; its log:\n{}",
+        core_messages(&dir).join("\n")
+    );
+    let mut client = TestClient::hello_with(&dir.path, token, lingering);
+    let (replayed, exit) = replayed_before_exit(&mut client, id);
+    assert!(replayed, "only EXIT came");
+    assert_eq!((exit.code, exit.lost.as_deref()), (None, Some("its holder ended")));
+    assert_eq!(*client.transcript(id).agent(), AgentState::Lost { message: "its holder ended".into() });
+}
+
 /// C-4: the agent exits while no core runs; the new core adopts the exit,
 /// and the returning owner is replayed it before the session's `EXIT`.
 #[test]

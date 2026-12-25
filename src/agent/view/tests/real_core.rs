@@ -662,8 +662,10 @@ fn a_streamed_markdown_message_reads_its_parts_at_each_gate() {
     assert!(link_lines(&dump, 2).is_empty(), "{dump}");
     assert_eq!(field(&dump, "turn"), Some("working"));
 
+    // The end can show before the text that came with it is drawn: a growing
+    // message is drawn at its own pace.
     real.open("definition");
-    let dump = real.until(&[ENDED]);
+    let dump = real.until(&[ENDED, r#"kind=paragraph "See docs.""#]);
     assert_eq!(blocks(&dump, 2), [intro, code, part(2, "paragraph", "See docs.")], "{dump}");
     assert_eq!(link_lines(&dump, 2), [link(2, "https://example.com", "docs", "open")]);
     assert!(real.delivered("appended") >= 2, "{:?}", real.kinds());

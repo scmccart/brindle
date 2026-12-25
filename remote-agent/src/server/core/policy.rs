@@ -598,8 +598,9 @@ pub(super) enum LostFate {
     /// A terminal with its client attached: its replay, then `EXIT` with
     /// `lost`.
     ReportLost,
-    /// A terminal with no client: as its exit.
-    Exited,
+    /// A terminal with no client: an owner that may return ([`exit_fate`])
+    /// is told then that it was lost.
+    LostAway,
 }
 
 /// What a holder's loss does to a session in `life` of `kind`, whose
@@ -626,7 +627,7 @@ pub(super) fn lost_fate(life: &Life, kind: SessionKind, attached: bool) -> LostF
             match kind {
                 SessionKind::Agent => LostFate::AgentLost,
                 SessionKind::Terminal if attached => LostFate::ReportLost,
-                SessionKind::Terminal => LostFate::Exited,
+                SessionKind::Terminal => LostFate::LostAway,
             }
         }
     }
@@ -639,20 +640,20 @@ pub(super) enum AfterLoss {
     Keep,
     /// Its attached client is told it was lost.
     ReportLost,
-    /// As its exit.
-    Exited,
+    /// As [`LostFate::LostAway`].
+    LostAway,
 }
 
 /// The second half of [`LostFate::AgentLost`]: an agent that can continue
-/// is kept as [`end_fate`] says; otherwise an attached client is told it
-/// was lost, and with none it ends as its exit.
+/// is kept as [`end_fate`] says; otherwise its client is told it was lost,
+/// now or, when it is away and may return, then.
 pub(super) fn after_loss(ownership: &Ownership, life: &Life, continuable: bool) -> AfterLoss {
     match end_fate(ownership, life, continuable) {
         EndFate::Keep => AfterLoss::Keep,
         EndFate::KeepForOwner | EndFate::Report if ownership.client().is_some() => {
             AfterLoss::ReportLost
         }
-        EndFate::KeepForOwner | EndFate::Report => AfterLoss::Exited,
+        EndFate::KeepForOwner | EndFate::Report => AfterLoss::LostAway,
     }
 }
 
@@ -2698,7 +2699,7 @@ mod tests {
 
     use brindle_remote_protocol::client::{AgentRestart, Spawn};
 
-    use super::super::sessions::{Restart, RestartStage, SpawnRequest};
+    use super::super::sessions::{ProgramEnd, Restart, RestartStage, SpawnRequest};
     use super::*;
     use brindle_term_core::shell_integration::PathStyle;
 
@@ -3082,7 +3083,7 @@ mod tests {
             restarting(RestartStage::Placed { hung_up: true }),
             Life::Running { pid: pid(9) },
             Life::HungUp { pid: pid(9) },
-            Life::ExitedAwaitingOwner { code: Some(0), pid: Some(pid(9)) },
+            Life::ExitedAwaitingOwner { end: ProgramEnd::Exited { code: Some(0) }, pid: Some(pid(9)) },
             Life::AgentEnded { code: Some(1) },
         ]
     }
@@ -3139,7 +3140,7 @@ mod tests {
     /// exit kept for the owner keeps its code.
     #[test]
     fn an_exit_kept_for_its_owner_outlives_its_holder() {
-        let exited = Life::ExitedAwaitingOwner { code: Some(1), pid: Some(pid(9)) };
+        let exited = Life::ExitedAwaitingOwner { end: ProgramEnd::Exited { code: Some(1) }, pid: Some(pid(9)) };
         for kind in [SessionKind::Terminal, SessionKind::Agent] {
             for attached in [false, true] {
                 assert_eq!(lost_fate(&exited, kind, attached), LostFate::KeepExit);
@@ -3155,9 +3156,9 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_with_no_client_ends_as_its_exit() {
+    fn a_terminal_with_no_client_is_lost_with_its_owner_away() {
         for life in [Life::Running { pid: pid(9) }, Life::HungUp { pid: pid(9) }] {
-            assert_eq!(lost_fate(&life, SessionKind::Terminal, false), LostFate::Exited);
+            assert_eq!(lost_fate(&life, SessionKind::Terminal, false), LostFate::LostAway);
         }
     }
 
@@ -3181,14 +3182,14 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_agent_with_no_client_ends_as_its_exit() {
+    fn a_lost_agent_with_no_client_is_lost_with_its_owner_away() {
         let t0 = Instant::now();
         let running = Life::Running { pid: pid(9) };
         let [_, lingering, awaiting, detached] = ownerships(t0);
-        assert_eq!(after_loss(&detached, &running, true), AfterLoss::Exited);
-        assert_eq!(after_loss(&detached, &running, false), AfterLoss::Exited);
-        assert_eq!(after_loss(&lingering, &running, false), AfterLoss::Exited);
-        assert_eq!(after_loss(&awaiting, &running, false), AfterLoss::Exited);
+        assert_eq!(after_loss(&detached, &running, true), AfterLoss::LostAway);
+        assert_eq!(after_loss(&detached, &running, false), AfterLoss::LostAway);
+        assert_eq!(after_loss(&lingering, &running, false), AfterLoss::LostAway);
+        assert_eq!(after_loss(&awaiting, &running, false), AfterLoss::LostAway);
     }
 
     /// One of each kind of ownership, and whether its owner may come back.
@@ -4009,7 +4010,7 @@ mod tests {
         let token = ClientToken::from_wire("tok").unwrap();
         let other = ClientToken::from_wire("other").unwrap();
         let running = Life::Running { pid: pid(9) };
-        let exited = Life::ExitedAwaitingOwner { code: None, pid: Some(pid(9)) };
+        let exited = Life::ExitedAwaitingOwner { end: ProgramEnd::Exited { code: None }, pid: Some(pid(9)) };
         let hung_up = Life::HungUp { pid: pid(9) };
         let starting = Life::Starting { spawn: spawn(), hung_up: false };
         let ended = Life::AgentEnded { code: Some(1) };
