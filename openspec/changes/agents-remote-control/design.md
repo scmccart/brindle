@@ -2,11 +2,13 @@
 
 ## Context
 
-See proposal.md for the motivation and for what each agent offers. What shapes the approach:
+See proposal.md for the motivation and for what each agent offers. What shapes the approach, checked against a capture of claude-agent-acp 0.119.2 (capture-notes.md) and its public source at 0.119.0, 0.119.2, and 0.120.0, whose Remote Control files are the same:
 
-- claude-agent-acp 0.119.0 connects Remote Control at start-up when Claude Code asks for it, and reports it once. With `clientCapabilities.session.notices` it sends `{"sessionUpdate": "notice", "severity": "info", "title": "Remote Control connected", "description": "Continue this session from … <url>\nRun /remote-control off to disconnect."}`. Without it, the same words come as an `agent_message_chunk` in a block quote, which is what Brindle shows today.
-- It serves `/remote-control [name | off]` as a prompt. The reply is an agent message: "Remote Control is active. …<url>…", "Remote Control is off. …", "Could not start Remote Control: …", or "Could not stop Remote Control: …". It is never an error.
-- It reports no state, so there is nothing to ask. Remote Control ends when the adapter replaces Claude Code's query, such as after a rewind, and nothing says so unless it starts again on its own.
+- It connects Remote Control at start-up when Claude Code asks for it, and reports it once. With `clientCapabilities.session.notices` it sends `{"sessionUpdate": "notice", "severity": "info", "title": "Remote Control connected", "description": "Continue this session from … <url>\nRun /remote-control off to disconnect."}`. Without it, the same words come as an `agent_message_chunk` in a block quote, which is what Brindle shows today.
+- It serves `/remote-control [name | off]` as a prompt of that one text. The reply is an agent message with no `messageId`: "Remote Control is active. …<url>…", "Remote Control is off. …", "Could not start Remote Control: …", or "Could not stop Remote Control: …" (the last two from the source, not captured). While Claude works, or another such command runs, the prompt is refused with a JSON-RPC error (-32600), "Invalid request: Remote Control can't be changed while Claude is working. …".
+- A `session/cancel` during the command ends it `cancelled` with no message, and whether it had connected or disconnected isn't said.
+- It reports no state, so there is nothing to ask. Remote Control ends when the adapter replaces Claude Code's query: a rewind, a continue, a sign-out, or a provider change. If Claude Code asked for it, the adapter then connects again on its own and sends the notice again. After a rewind the capture has the notice after the answer; the source starts the connection before the answer, so either can come first. After the user turned it off, a restart leaves it off.
+- It leaves its own command out when the person has a command of that name.
 - The session's options are drawn from what the server reports, never from what the user pressed ("A session option shows what the server reports"). This change follows that.
 
 ## Goals / Non-Goals
@@ -23,9 +25,14 @@ See proposal.md for the motivation and for what each agent offers. What shapes t
 ## Decisions
 
 ### 1. Declare `session.notices`, and keep every notice as an entry
-`SESSION` in `acp/v1/encode.rs` gains `"notices":{}`. `acp/v1/decode.rs` reads `notice` into a new `forms::Update::Notice { severity, title, description }`. An unknown severity reads as information. The reducer adds `Entry::Notice` with the severity as its level and weight `normal`, its text the title, then the description on the next line, cleaned and cut at the bounds other notices have. A notice from a session that isn't known is dropped, as any update is.
+`SESSION` in `acp/v1/encode.rs` gains `"notices":{}`. `acp/v1/decode.rs` reads `notice` into `forms::Update::Notice(AgentNotice { level, title, description })`. An unknown severity reads as information. The reducer adds `Entry::Notice` with weight `normal`, its text the title, then the description on the next line, cleaned and cut at the bounds other notices have. One for a subagent's session goes to that subagent's log. A notice with neither text says nothing and is ignored, and one for a session that isn't known is dropped, as any update is.
 
-This moves hook messages and MCP start-up failures from chat text to notice lines as well, which is what the ACP capability is for.
+This moves everything claude-agent-acp says beside its conversation from chat text to notice lines, which is what the ACP capability is for. Found in its source, besides hook messages and MCP start-up failures:
+- "Task stopped by user", the fallback from Auto mode, fast mode's changes, and "Some subagent history is not available", which it sends to no client without the capability.
+- A model's refusal and fallback, which came as an AIR advisory failure and now comes as a warning notice.
+- An `informational` message of level `info` was chat text and is now not sent at all. That is the adapter's choice for clients that take notices.
+
+Nothing in Brindle reads the words of the quoted form. An adapter older than the capability, and the recorded logs, still send it, and it stays an agent message. An entry with no message id, in either form, doesn't count as standing between a cursor and its prompt (`cursors.rs`).
 
 *Rejected:* recognizing the block quote in the message text. The adapter's wording for clients without the capability is presentation, and it sits inside the model's message stream.
 
@@ -33,50 +40,78 @@ This moves hook messages and MCP start-up failures from chat text to notice line
 `brindle-transcript` gains:
 
 ```rust
-pub enum RemoteControl { Off, On { link: Option<String> }, Changing { on: bool } }
+pub enum RemoteControl { Off, On { link: Option<RemoteLink> }, Changing { on: bool } }
 ```
 
-and `Event::RemoteControl { state: Option<RemoteControl> }`; left out, nothing is known. It is session state like the goal: last value wins, it is in every replay, and it is checkpointed. "On, with an error" and "off, with a link" can't be written (`types R1`).
+and `Event::RemoteControl { state: Option<RemoteControl> }`; left out, nothing is known. It is session state like the goal: last value wins, it is in every replay and page, and it is checkpointed. "On, with an error" and "off, with a link" can't be written (`types R1`).
 
-Whether the agent **offers** Remote Control is not stored: it is whether the kept commands hold `remote-control`. Two facts that could disagree aren't kept twice.
+`RemoteLink` holds only an `https` URL whose host is exactly `claude.ai`: no user, port, trailing dot, or other host, and no character outside a URL's (a backslash reads as `/` in a browser), at most 2 KiB. Both sides build it by the one rule, so a link that isn't one reads as none whoever sent it. Its `Debug` doesn't show it.
+
+Whether the agent **offers** Remote Control is not stored: it is whether the kept commands hold a `remote-control` whose hint has the word `off` (`offers_remote_control`, in `brindle-transcript`, so both sides agree). The name alone isn't enough: a person's own command of that name takes the adapter's place, and pressing a button must not run it. Two facts that could disagree aren't kept twice.
 
 ### 3. How the server reads it
-A pure module, `acp/remote_control.rs`, holds the command's name and two functions:
-- `of_notice(title, description)`: `On` for the title `Remote Control connected`, else `None`.
-- `of_reply(text)`: `On` for text starting `Remote Control is active`, `Off` for text starting `Remote Control is off`, else `None`.
+A pure module, `acp/remote_control.rs`, holds the agent's words and two functions:
+- `of_notice(title, description)`: on for the title `Remote Control connected`, else nothing.
+- `of_reply(text)`: on for text starting `Remote Control is active.` (or the one sentence that says Claude Code gave no link), off for `Remote Control is off.`, unchanged for `Could not start Remote Control:` and `Could not stop Remote Control:`, else nothing. Whole sentences: "Remote Control is offline" isn't off.
 
-The link is the first `https://` URL whose host is `claude.ai`. Any other link is left out, so text in a reply can't make the button open some other site.
+The link is the first `https://claude.ai` URL in the text, without the punctuation after it.
 
 A connected notice sets the state and adds **no** entry: the indicator replaces it. Everything else, "Could not start Remote Control" included, stays an entry.
 
-The state goes back to unknown when the agent process ends, when a conversation is cleared or rewound, and when a continue starts, because each replaces the query that held the connection. If Remote Control starts again on its own, its notice sets it.
+The state goes back to unknown when what held the connection ends. The adapter's new connection may be reported before or after the answer to what ended the old one, so in each case the old state is forgotten before the new notice can be read, or the notice is told apart:
 
-*Rejected:* keeping `On` across those. It would claim a link that no longer works.
+| What ends it | Forgotten | A notice before the answer |
+| --- | --- | --- |
+| The agent's process (an exit, a loss, a failed handling) | with the process | none can come |
+| A continue (`session/resume`, `session/load`) | with the old process, before the new one is started | is the state, also during a load's replay, since ACP's notices aren't replayed |
+| A clear | as its `session/new` goes out | names the new session and is the state, kept through the cut; one naming the old session is ignored |
+| A rewind | at its answer, since a refused one changes nothing | marks the rewind that is out, whose answer then leaves the state |
+| A login the agent needs | as it asks | none can come |
 
-### 4. Turning it on and off is a control turn
-A client sends `AGENT_REMOTE { req, session, on }`. The reducer sends `session/prompt` with `/remote-control` or `/remote-control off`, as a turn whose kind is `TurnKind::RemoteControl { on }` beside today's prompt turn. While it runs:
-- the state is `Changing { on }`, and no user message is added;
-- its agent message chunks are collected, up to 4 KiB, and not logged;
-- a prompt from a client waits in the slot, as during any turn.
+A rewind whose answer is lost or can't be read may have rewound, so it forgets too.
 
-At its answer, `of_reply` gives the new state. When it gives none, the previous state comes back and the collected text is added as a warning notice, so a refusal ("disabled by policy") is always seen. An error or an agent exit does the same with its own words.
+*Rejected:* keeping `On` across those. It would claim a link that no longer works. *Also rejected:* forgetting at a rewind's request: a refused rewind ("the agent is busy") would then show a live connection as unknown.
 
-It is refused, with the reason and without asking the agent, when the agent doesn't offer the command, isn't ready, or is working. The adapter refuses the command during a turn too.
+A person who **types** `/remote-control` gets an ordinary turn, shown as today. At its end the server reads the answer from the log with the same function, so the indicator follows: an answer it knows sets the state; a refusal in words, or a JSON-RPC error, leaves it; anything else makes it unknown, and a cancelled one says so in a notice.
 
-A person who **types** `/remote-control` gets an ordinary turn, shown as today; the server reads its reply with the same function, so the indicator follows.
+### 4. Turning it on and off is a request that is no turn
+The plan of 2026-12-22 had a second kind of turn. The reducer has since gained the shape this needs: a rewind is an awaited request that is no turn, holds prompts back, and survives a core restart. A change of Remote Control is the same, so nothing that follows turns (the working state, a finished turn's notification, the quota watch, the usage ledger) has to learn of a turn that isn't one.
+
+A client sends `AGENT_REMOTE { req, session, on }`. The reducer sends `session/prompt` with `/remote-control` or `/remote-control off`, awaited as `Purpose::RemoteControl(Change)`. While it is out:
+- the state is `Changing { on }`, no user message is added, and the turn stays as it was;
+- the agent's message chunks are collected, up to 4 KiB, and not logged. What it says in a turn of its own meanwhile is its conversation's, and is logged. The answer has no message id, so the open message ends as the change goes out and as it is answered: nothing after it is joined to what came before it;
+- **a prompt is never consumed or reordered.** One from a client waits in the slot, as behind a rewind, and is sent once the change is over, however it ended. A prompt already waiting goes first: the change is refused. A held one stays held. Send now is refused, as while the agent isn't ready;
+- a clear, a rewind, a fork, and a retry are refused.
+
+At its answer:
+
+| Answer | State | Shown |
+| --- | --- | --- |
+| "is active", "is off" | that | nothing |
+| "Could not start", "Could not stop" | as it was before | its words, a warning |
+| A JSON-RPC error with no words before it | as it was before | the error's words, a warning |
+| Other words, more than 4 KiB, or an answer that can't be read | unknown | its words, or why, a warning |
+| Nothing said, or cancelled | unknown | a warning that it may be on or off |
+
+The earlier state comes back only when the agent said it changed nothing. The first plan brought it back after any answer it couldn't read, which could leave "on" after an `off` that had worked.
+
+**Stop** during a change sends `session/cancel` once and holds a waiting prompt, as any stop does. The agent's answer still ends the change: Claude's adapter answers `cancelled`, with nothing of what came of it, so the state is then unknown and a notice says so. A second stop sends nothing. While the state is changing the zone shows no Stop button, since no turn runs; the stop is for `agent_cancel`.
+
+It is refused, with the reason and without asking the agent, when the agent doesn't offer the command, isn't ready, or is working. The adapter refuses the command during a turn too, so a race ends in the error above.
 
 *Rejected:* an ordinary prompt from the client. It would put a command and its answer into the conversation at each press, and leave the client to parse text (`fcis R1`).
 
 ### 5. The wire
-`AGENT_REMOTE` takes the next free message number, and `WELCOME` gains `remote`, set only on a connection that negotiated 4. Protocol 4 is amended in place by the user's standing decision as its only consumer. The new event and field are additive: an older core never sets `remote`, and Brindle then offers no change and shows no button. An older client skips an event kind it doesn't know. Transcripts pin the message, the welcome with and without `remote`, and the event's four forms (`process R4`–`R6`).
+`AGENT_REMOTE` is message 83, the next free client number, and `WELCOME` gains `remote`, set only on a connection that negotiated 4. Protocol 4 is amended in place by the user's standing decision as its only consumer. The new event and field are additive: an older core never sets `remote`, and Brindle then offers no change and shows no button. Transcripts pin the message both ways, the welcome with and without `remote`, and the event's forms (`process R4`–`R6`).
 
 ### 6. Restart, crash, and upgrade
-- **Core restart or upgrade:** the state and the turn's kind are in the checkpoint, so a control turn's answer that arrives afterwards is still read and still not logged. Collected text is checkpointed with the turn.
+- **Core restart or upgrade:** the state is in the log's record and the change that is out beside it, with what was heard before it, what the agent has said, and whether it was stopped. So an answer that arrives afterwards is still read and still not logged. A checkpoint where the two disagree is refused, as for a message given to a turn. The checkpoint's counted bound grows by 12,544 bytes.
+- **Output lost in a restart:** a change's answer may be in it, so the state is unknown, with a notice, and a waiting prompt goes on.
 - **Brindle crash:** nothing; the replay carries the state.
 - **Holder:** unchanged (`process R1`).
 
 ### 7. The indicator
-`src/agent/model/remote.rs` (pure) maps offered, state, connection support, and working to what is drawn: the button's label, dot, menu rows, and why a row is disabled. The view draws it after the last option in the prompt input's bottom row.
+`src/agent/model/remote.rs` (pure) maps offered, state, connection support, and working to what is drawn: the button's look, its menu rows, and why a row is disabled. The view draws it after the last option in the prompt input's bottom row, as an outline button of the options' size, with no chevron, as in the mockup.
 
 | State | Button | Menu |
 | --- | --- | --- |
@@ -91,14 +126,14 @@ While the agent works, Turn On and Turn Off are disabled and say so. Opening a l
 In a narrow zone the button wraps with the options, by the row's existing behaviour.
 
 ### Layers
-Pure: `acp/remote_control.rs`, the reducer's step, `src/agent/model/remote.rs`. Shared: the event (`transcript`), the message (`remote-protocol`). Shell: the core passes the request on, and the view draws the model. No platform seam changes.
+Pure: `acp/remote_control.rs`, the reducer's step (`acp/reduce/remote.rs`), `src/agent/model/remote.rs`. Shared: the event, the link's rule, and whether it is offered (`transcript`), and the message (`remote-protocol`). Shell: the core passes the request on, and the view draws the model. No platform seam changes.
 
 ## Design system
 
 | Part | Follows | Difference |
 | --- | --- | --- |
-| The button and its menu | Dropdown Menu, https://ui.shadcn.com/docs/components/dropdown-menu, as Brindle's option buttons use it | none |
-| The dot | Avatar's badge, https://ui.shadcn.com/docs/components/avatar | Brindle addition: on a button. In the mockup the user approved on 2026-12-22 |
+| The button and its menu | Dropdown Menu, https://ui.shadcn.com/docs/components/dropdown-menu, as Brindle's option buttons use it | no chevron, as in the mockup the user approved on 2026-12-22 |
+| The dot | Avatar's badge, https://ui.shadcn.com/docs/components/avatar, in its `primary` colour | approved gap G48: on a button. In the mockup the user approved on 2026-12-22, whose colours stand in for the theme's |
 | Changing | Spinner, https://ui.shadcn.com/docs/components/spinner | none |
 | Notice lines | today's notice line | none |
 
@@ -113,6 +148,7 @@ The specs are written to the recommendations.
 
 ## Risks / Trade-offs
 
-- [The adapter's words change] → The notice or the reply is then shown as text, and the button stays off: visible, never wrong about being on. Fixtures from a live capture pin today's words.
-- [The connection drops and nothing says so] → The button can say connected when the phone can't reach the session. No agent reports it, so the design only clears what is known to end it.
+- [The adapter's words change] → The notice or the reply is then shown as text, and the button stays off: visible, never wrong about being on. The captures pin today's words.
+- [The connection drops and nothing says so] → The button can say connected when the phone can't reach the session. No agent reports it, so the design only clears what is known to end it. The same holds for a query the adapter replaces without Brindle having asked (a provider change).
 - [Agents send other notices once it's declared] → They become notice lines, which the `[agent] transcript` setting can hide at `quiet` when they are information.
+- [The refusals' words and the answer without a link weren't captured] → They come from the source, the same in three versions. If they differ, they are shown as warnings and the state is unknown.

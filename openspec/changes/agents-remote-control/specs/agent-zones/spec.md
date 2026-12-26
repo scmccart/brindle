@@ -43,6 +43,13 @@ While the agent works, Turn On and Turn Off SHALL be disabled and say the agent 
 - **WHEN** the server refuses the change
 - **THEN** the notice line shows its reason, and the button is as it was
 
+### Requirement: The session link stays out of the dump
+The debug dump of an agent zone SHALL say whether Remote Control is on, off, changing, or unknown while its button shows, and SHALL NOT hold the session link of its state.
+
+#### Scenario: Connected with a link
+- **WHEN** Remote Control is on with a link and the zone is dumped
+- **THEN** the dump has `remote=on`, and nothing of the link
+
 ### Requirement: Remote Control in the command palette
 The command palette SHALL list Turn Agent Remote Control On while the active agent zone's Remote Control isn't on, Turn Agent Remote Control Off while it is, and Copy Remote Control Link while there is a link, each doing what its menu row does. It SHALL list none of them where the zone shows no `Remote` button.
 

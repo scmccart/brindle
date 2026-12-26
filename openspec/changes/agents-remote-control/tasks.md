@@ -6,21 +6,21 @@ Before starting:
 
 ## 1. Shared contracts
 
-- [ ] 1.1 Add `RemoteControl` and `Event::RemoteControl` to `brindle-transcript` (decision 2). Verify with unit tests: each form round-trips, and applying the event replaces the state and adds no entry.
-- [ ] 1.2 Add `AGENT_REMOTE` and `WELCOME.remote` to `remote-protocol/src/client.rs`, with the module's docs (decision 5). Verify with transcripts of the message, the welcome with and without `remote`, and the event's four forms, and with the decoder fuzz test covering the new message.
+- [x] 1.1 Add `RemoteControl`, `RemoteLink`, `offers_remote_control`, and `Event::RemoteControl` to `brindle-transcript` (decision 2). Verify with unit tests: each form round-trips, applying the event replaces the state and adds no entry, only an `https` URL of exactly `claude.ai` is a link (a user, a port, a lookalike host, trailing punctuation), and `Debug` shows none.
+- [x] 1.2 Add `AGENT_REMOTE` and `WELCOME.remote` to `remote-protocol/src/client.rs`, with the module's docs (decision 5). Verify with transcripts of the message, the welcome with and without `remote`, and the event's forms, and with the decoder fuzz test covering the new message.
 
 ## 2. Pure code (`brindle-remote-agent`)
 
-- [ ] 2.1 Ask the brindle-windows session for a capture of claude-agent-acp with `session.notices` declared: start-up with Remote Control on, `/remote-control off`, `/remote-control`, a rewind while on, and a command sent during a turn. Add the logs as fixtures with the session ids masked. Verify that the words match decision 3, and update the design first if they don't.
-- [ ] 2.2 Add `acp/remote_control.rs` with `of_notice`, `of_reply`, and the link's rule (decision 3), and add it to `PURE_MODULES` and `fcis`'s table. Verify with unit tests over the fixtures' texts, the four replies, another host's URL, and an `http` URL.
-- [ ] 2.3 Declare `notices` in `acp/v1/encode.rs`, read `notice` in `acp/v1/decode.rs` into `forms::Update::Notice`, and add its entry in the reducer (decision 1). Verify with unit tests: each severity, an unknown one, no description, over-long text, a missing title, and the updated `initialize` encoding.
-- [ ] 2.4 Keep the state in the reducer: from the notice, from a typed command's reply, and cleared on an exit, a clear, a rewind, and a continue (decision 3). Verify with a unit test of each.
-- [ ] 2.5 Add the control turn (decision 4): the refusals, the collected text and its bound, the recognized and unrecognized answers, an error, an exit, and a prompt waiting behind it. Verify with a unit test of each.
-- [ ] 2.6 Put the state and the turn's kind in the checkpoint (decision 6). Verify with checkpoint tests: a round trip in each state, a restart during a control turn, and an older checkpoint read as unknown.
+- [x] 2.1 Ask the brindle-windows session for a capture of claude-agent-acp with `session.notices` declared: start-up with Remote Control on, `/remote-control off`, `/remote-control`, a rewind while on, and a command sent during a turn. Add the logs as fixtures with the session ids masked. Verify that the words match decision 3, and update the design first if they don't.
+- [x] 2.2 Add `acp/remote_control.rs` with `of_notice`, `of_reply`, and the link's rule (decision 3), and add it to `PURE_MODULES` and `fcis`'s table. Verify with unit tests over the captures' texts, the uncaptured replies from the adapter's source, words that only begin alike, another host's URL, and an `http` URL.
+- [x] 2.3 Declare `notices` in `acp/v1/encode.rs`, read `notice` in `acp/v1/decode.rs` into `forms::Update::Notice`, and add its entry in the reducer (decision 1). Verify with unit tests: each severity, an unknown one, no description, over-long text, a missing title, a subagent's, and the updated `initialize` encoding.
+- [x] 2.4 Keep the state in the reducer: from the notice, from a typed command's reply, and cleared on an exit, a clear, a rewind, a continue, and a login (decision 3). Verify with a unit test of each, with the notice before and after the answer for a clear, a rewind, and a load, and with the captures replayed.
+- [x] 2.5 Add the change as an awaited request that is no turn (decision 4): the refusals, the collected text and its bound, the recognized and unrecognized answers, an error, an exit, a stop, and a prompt waiting behind it. Verify with a unit test of each, and with the captures replayed.
+- [x] 2.6 Put the state and the change that is out in the checkpoint (decision 6). Verify with checkpoint tests: a round trip in each state, a restart during a change, one that doesn't add up refused, and an older checkpoint read as unknown.
 
 ## 3. The core (shell)
 
-- [ ] 3.1 Take `AGENT_REMOTE` from the attached client, answer it, and set `WELCOME.remote`. Teach `brindle-fake-acp-agent` the command and the notice. Verify with real-process tests in `remote-agent/tests/`: on, off, refused while working, and SIGKILL of the core during a change.
+- [x] 3.1 Take `AGENT_REMOTE` from the attached client, answer it, and set `WELCOME.remote`. Verify with real-process tests in `remote-agent/tests/`, the fake agent sending the captures' lines: on, off, refused while working, not offered, refused by policy, and SIGKILL of the core during a change.
 
 ## 4. Brindle's client and model
 
