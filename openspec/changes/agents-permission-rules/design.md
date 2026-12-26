@@ -88,7 +88,7 @@ Neither moves a pinned version. But adding **any** crate makes cargo point nine 
 - **All of jaq in a locked-down process**, as the thumbnails have (`process R8`). It works on Linux, at 1.3 ms a process and more for each rule, but `seccomp` has no counterpart in Brindle on Windows. A request would then be held while undecided, a state that a cancel, a restart, and a person would each have to know. Brindle's own process needs a second such program for the editor. That is a lot of machinery for `reduce` in a permission rule.
 - **A matcher in TOML keys** (`command = "cargo test"`). It has no dependency and no parser. It is the fallback if the parser disappoints, and the evaluator's functions are the same. It would drop proposal decision 1.
 
-This changes proposal decision 1 from "real jq" to "jq's syntax, a subset", so it is question 1.
+This changes proposal decision 1 from "real jq" to "jq's syntax, a subset", so it was question 1. The user chose the subset on 2026-12-26.
 
 ### 2. What a rule is, in the config
 
@@ -327,7 +327,7 @@ Proposal decision 7 puts the editor in the first version, so the change is archi
 
 The specs are written to the recommendations.
 
-1. **The matcher.** (a) jq's syntax, a subset, run by Brindle; (b) all of jq in a separate locked-down program, on Linux first; (c) plain keys such as `command = "cargo test"`, with no jq. **Recommended: (a).**
+1. **The matcher.** (a) jq's syntax, a subset, run by Brindle; (b) all of jq in a separate locked-down program, on Linux first; (c) plain keys such as `command = "cargo test"`, with no jq. **Answered: (a)** (user, 2026-12-26).
 2. **Compound commands.** (a) Allowed only when a rule names the whole text; (b) split, each part allowed by a rule, in this change. **Recommended: (a),** and (b) next.
 3. **A new `allow` rule that appears in the file.** (a) Applies at once and is said in each conversation; (b) waits for a press in Brindle. **Recommended: (a).**
 4. **Edits by path, with links not seen.** (a) Offer `inside`, saying so; (b) no path rules for `allow` until links are followed. **Recommended: (a).**
