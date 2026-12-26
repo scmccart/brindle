@@ -242,6 +242,11 @@ pub enum Sent {
     /// a refusal, or one that couldn't go, goes to the window's notice
     /// line. Held until answered, so a second press does nothing.
     SendNow,
+    /// `AGENT_REMOTE` (OpenSpec change `agents-remote-control`): the state's
+    /// own events say what became of it, an `OK` only that the agent was
+    /// asked; a refusal, or one that couldn't go, goes to the window's
+    /// notice line.
+    RemoteControl,
     /// `AGENT_ARCHIVE` or `AGENT_RENAME` of a listed conversation, from
     /// the conversations palette's row menu (decisions 6, 7 and 11): the
     /// answer goes to the palette, whatever it is.
@@ -332,6 +337,10 @@ pub enum Replied {
     /// `agents-prompt-ghost-text-send-now`): this text goes to the window's
     /// notice line, and the row is as it was.
     SendNowRefused(String),
+    /// A change of Remote Control was refused or couldn't go (OpenSpec
+    /// change `agents-remote-control`): this text goes to the window's
+    /// notice line, and the button is as it was.
+    RemoteRefused(String),
     /// A palette's archive or rename was answered: the palette is told
     /// what it asked and the outcome, the server's words on a refusal.
     Tidied(Tidy, Result<(), String>),
@@ -476,7 +485,7 @@ impl ChatModel {
             Sent::SetTitle => Replied::Nothing,
             // The plan stays, and the notice line says why.
             Sent::DismissPlan => Replied::PlanRefused(format!("{PLAN_NOT_DISMISSED}: {text}")),
-            Sent::Clear | Sent::Rewind { .. } | Sent::Fork | Sent::SendNow | Sent::Tidy(_) => {
+            Sent::Clear | Sent::Rewind { .. } | Sent::Fork | Sent::SendNow | Sent::RemoteControl | Sent::Tidy(_) => {
                 self.answered(sent, Err(ReplyError::Failed(text.into())))
             }
             // A watch with the link down is sent again after the
@@ -550,6 +559,8 @@ impl ChatModel {
             // The message stays queued, which says it plainly; the press
             // can be made again once the session runs.
             Sent::SendNow => Replied::Nothing,
+            // No button shows before the agent offers its commands.
+            Sent::RemoteControl => Replied::Nothing,
             // No subagent shows before the session runs, and none has a
             // request, a task or a goal to act on.
             Sent::Watch(_) | Sent::ThreadFetch(_) | Sent::AnswerIn | Sent::StopTask { .. } | Sent::Goal(_) => Replied::Nothing,
@@ -648,6 +659,8 @@ impl ChatModel {
             // slot as it is, or the message in the log (OpenSpec change
             // `agents-prompt-ghost-text-send-now`, decision 8).
             (Sent::SendNow, Err(ReplyError::Unanswered(_))) => return Replied::Nothing,
+            // So may the agent have been asked: the replay has the state.
+            (Sent::RemoteControl, Err(ReplyError::Unanswered(_))) => return Replied::Nothing,
             (sent, outcome) => (sent, outcome.map_err(|why| why.text().to_string())),
         };
         match outcome {
@@ -826,6 +839,9 @@ impl ChatModel {
             // comes after it; the answer adds nothing.
             (Sent::SendNow, Ok(())) => Replied::Nothing,
             (Sent::SendNow, Err(why)) => Replied::SendNowRefused(super::queue::send_now_refused(&why)),
+            // The state came as an event, or comes.
+            (Sent::RemoteControl, Ok(())) => Replied::Nothing,
+            (Sent::RemoteControl, Err(why)) => Replied::RemoteRefused(super::remote::remote_refused(&why)),
             (Sent::Tidy(tidy), outcome) => Replied::Tidied(tidy, outcome.map_err(|why| without_session(&why).to_string())),
             // The page came before the `OK`; an end of a watch answers
             // nothing more.

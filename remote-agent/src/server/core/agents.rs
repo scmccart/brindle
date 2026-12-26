@@ -761,6 +761,7 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::Rename { .. }
             | Command::StopTask { .. }
             | Command::Goal { .. }
+            | Command::RemoteControl { .. }
             | Command::Retry { .. }
             | Command::Clear
             | Command::Reply { .. },
@@ -883,6 +884,16 @@ impl AgentCommand {
             req: Some(request.req),
             session: request.session,
             command: Command::SendNow,
+        }
+    }
+
+    /// `AGENT_REMOTE` (OpenSpec change `agents-remote-control`): `OK` once
+    /// the agent was asked.
+    pub(super) fn remote_control(remote: client::AgentRemote) -> Self {
+        Self {
+            req: Some(remote.req),
+            session: remote.session,
+            command: Command::RemoteControl { on: remote.on },
         }
     }
 
@@ -1368,6 +1379,7 @@ impl<L: EventLoop> Core<L> {
             | Command::Unqueue
             | Command::Resend
             | Command::SendNow
+            | Command::RemoteControl { .. }
             | Command::Login { .. }
             | Command::List { .. }
             | Command::Choose { .. }

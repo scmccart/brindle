@@ -235,7 +235,16 @@ pub(crate) async fn prompt_suggestions_and_footer(c: &mut Checker) -> Check {
         let prompt = gallery.prompt.read(cx);
         (prompt.row_stops().len(), prompt.action_stops().len(), prompt.footer().len())
     })?;
-    ensure!(stops == (0, 0, 4), "the footer's items are {stops:?}, not four items and no stops");
+    ensure!(stops == (0, 0, 7), "the footer's items are {stops:?}, not seven items and no stops");
+    // A status in each of its states (G48): its menu's rows, and none while
+    // it changes.
+    let menus = c.with(|gallery, _, cx| {
+        ["remote-on", "remote-off", "remote-busy"].map(|key| {
+            let menu = gallery.prompt.read(cx).footer_menu(key);
+            menu.map(|menu| menu.read(cx).entries().iter().filter_map(brindle_ui::MenuEntry::item).count())
+        })
+    })?;
+    ensure!(menus == [Some(3), Some(1), None], "the statuses' menus have {menus:?} rows");
     Ok(())
 }
 

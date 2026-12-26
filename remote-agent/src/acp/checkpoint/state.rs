@@ -37,6 +37,8 @@ use crate::acp::reduce::{Anchors, REWOUND, UsageFacts, anchor_bound, anchor_weig
 use crate::acp::reduce::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Starts, Told, ToolStart, Tools};
 use crate::acp::reduce::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
 use crate::acp::reduce::{Instructions, SentStore};
+use crate::acp::remote_control::{Change, Heard};
+use brindle_transcript::RemoteControl;
 use brindle_transcript::{MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, SentId, SentPath, StoreName, Thread};
 use crate::acp::air::{AgentAir, GoalControl};
 use brindle_transcript::GoalAction;
@@ -846,8 +848,14 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         Purpose::Starting => "starting",
         // Kept without its client request, so a core restart still cuts
         // on the agent's answer (`agents-air-session-management`,
-        // decision 13); written with its entry by `rpc_value`.
-        Purpose::Rewind { .. } => "rewind",
+        // decision 13); written with its entry by `rpc_value`. One during
+        // which Remote Control was reported on leaves it
+        // (`agents-remote-control`, decision 3).
+        Purpose::Rewind { connected: false, .. } => "rewind",
+        Purpose::Rewind { connected: true, .. } => "rewind_connected",
+        // Written with the change by `rpc_value` (`agents-remote-control`,
+        // decision 6).
+        Purpose::RemoteControl(_) => "remote_control",
         // A fork, archive or rename isn't kept (the same decision): its
         // late answer is to no request.
         Purpose::List { .. }
@@ -873,6 +881,45 @@ fn run_kind_name(kind: RunKind) -> &'static str {
     }
 }
 
+/// A change of Remote Control that is out (`agents-remote-control`,
+/// decision 6): what was last heard, what the agent has said of it, and
+/// whether it was cut or stopped, each left out when unset.
+fn change_value(change: &Change) -> Value {
+    let mut value = json!({"on": change.on});
+    if let Some(before) = &change.before {
+        value["before"] = json!(RemoteControl::from(before.clone()));
+    }
+    if !change.said.is_empty() {
+        value["said"] = json!(change.said);
+    }
+    for (name, set) in [("cut", change.cut), ("stopped", change.stopped)] {
+        if set {
+            value[name] = json!(true);
+        }
+    }
+    value
+}
+
+/// [`change_value`] read back; `None` for anything it doesn't write.
+fn restore_change(value: &Value) -> Option<Change> {
+    let flag = |name: &str| match value.get(name) {
+        None => Some(false),
+        Some(set) => set.as_bool(),
+    };
+    let before = match value.get("before") {
+        None => None,
+        // Never one that was changing itself.
+        Some(before) => Some(Heard::of(Some(&serde_json::from_value(before.clone()).ok()?))?),
+    };
+    let mut change = Change::new(value.get("on")?.as_bool()?, before);
+    if let Some(said) = value.get("said") {
+        change.hear(said.as_str()?);
+    }
+    change.cut |= flag("cut")?;
+    change.stopped = flag("stopped")?;
+    Some(change)
+}
+
 fn rpc_value(rpc: &Rpc) -> Value {
     let outgoing: Vec<Value> = rpc
         .outgoing()
@@ -881,6 +928,7 @@ fn rpc_value(rpc: &Rpc) -> Value {
             let name = purpose_name(purpose)?;
             Some(match purpose {
                 Purpose::Rewind { entry, .. } => json!([id, name, entry.0]),
+                Purpose::RemoteControl(change) => json!([id, name, change_value(change)]),
                 Purpose::NewSession
                 | Purpose::Prompt
                 | Purpose::Steer { .. }
@@ -1371,6 +1419,12 @@ pub(super) fn restore(
     let steers = rpc.outgoing().values().filter(|purpose| matches!(purpose, Purpose::Steer { .. })).count();
     if steers != usize::from(matches!(transcript.slot(), QueueSlot::Sending { how: SendingHow::Steering, .. })) {
         return Err(Unreadable::Field { name: "steer" });
+    }
+    // So for Remote Control (`agents-remote-control`, decision 4): it is
+    // changing exactly while one change is out.
+    let changes = rpc.outgoing().values().filter(|purpose| matches!(purpose, Purpose::RemoteControl(_))).count();
+    if changes != usize::from(matches!(transcript.remote_control(), Some(RemoteControl::Changing { .. }))) {
+        return Err(Unreadable::Field { name: "remote_control" });
     }
     let pending_clear = flag("pending_clear")?;
     let (files_source, files_home) = restore_files(state)?;
@@ -2501,7 +2555,8 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
     for value in array(parts, "outgoing")? {
         let name = "outgoing";
         // A rewind carries its entry third (`agents-air-session-management`,
-        // decision 13); every other purpose is a pair.
+        // decision 13), and a change of Remote Control what it holds; every
+        // other purpose is a pair.
         let (id, purpose, entry) = match value.as_array().map(Vec::as_slice) {
             Some([id, purpose]) => (id, purpose, None),
             Some([id, purpose, entry]) => (id, purpose, Some(entry)),
@@ -2517,10 +2572,14 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
             (Some("load"), None) => Purpose::Load,
             (Some("authenticate"), None) => Purpose::Authenticate,
             (Some("starting"), None) => Purpose::Starting,
-            (Some("rewind"), Some(entry)) => Purpose::Rewind {
+            (Some(rewind @ ("rewind" | "rewind_connected")), Some(entry)) => Purpose::Rewind {
                 req: None,
                 entry: EntryId(entry.as_u64().ok_or(Unreadable::Field { name })?),
+                connected: rewind == "rewind_connected",
             },
+            (Some("remote_control"), Some(change)) => {
+                Purpose::RemoteControl(restore_change(change).ok_or(Unreadable::Field { name })?)
+            }
             (Some(_) | None, _) => return Err(Unreadable::Field { name }),
         };
         outgoing.insert(id, purpose);

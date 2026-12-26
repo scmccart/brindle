@@ -1817,6 +1817,24 @@ profile's `remember_options`; a conversation Brindle never showed, such as
 one started from the agent's own command line, starts with the agent's
 values.
 
+After the options, a Claude conversation shows a `Remote` button for Remote
+Control, with which claude.ai/code or the Claude mobile app goes on with it.
+The button has a dot while Remote Control is on, is muted while it is off,
+and turns a spinner while it changes. Its menu opens the session's link,
+copies it, and turns Remote Control on or off, which has to wait until
+Claude isn't working. Escape stops a change that takes too long, and a second
+press ends one that Claude doesn't answer. The command palette has the same as Turn Agent Remote
+Control On, Turn Agent Remote Control Off, and Copy Remote Control Link (the
+actions `agent_remote_control_on`, `agent_remote_control_off`, and
+`copy_remote_control_link`; none has a default key), each while it applies.
+Brindle says it is on only once Claude has: at a start, where Claude's own
+`remoteControlAtStartup` setting may turn it on, or in its answer to
+`/remote-control`. An answer Brindle can't read is shown in the
+conversation, and the button then has no dot, since the state isn't known.
+Typing `/remote-control` or `/remote-control off` still works, as a prompt.
+The button's link goes to no log or screen dump of Brindle's; one that such
+a typed command prints is part of the conversation, as any answer is.
+
 Not yet: logging in from the zone (`agents-login`), going on after an agent exits (`agents-session-recovery`),
 and ACP version 2
 (`agents-acp-v2`), each a change of its own; nor the agent's file and

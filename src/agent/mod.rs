@@ -164,6 +164,14 @@ pub trait Requests {
     /// Whether the session's core takes `AGENT_SEND_NOW` (its `WELCOME`'s
     /// `send_now`).
     fn offers_send_now(&self) -> bool;
+    /// `AGENT_REMOTE` (OpenSpec change `agents-remote-control`): the agent
+    /// is asked to turn its Remote Control on or off, and its state comes as
+    /// transcript events. Never sent on a core that doesn't take it
+    /// ([`NotSent::NotOffered`]).
+    fn change_remote_control(&self, on: bool) -> Result<RequestId, NotSent>;
+    /// Whether the session's core takes `AGENT_REMOTE` (its `WELCOME`'s
+    /// `remote`).
+    fn takes_remote_control(&self) -> bool;
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent>;
     /// `AGENT_REPLY` (OpenSpec change `agents-form-elicitation`): the
     /// question in entry `entry` answered with its values, or skipped.
@@ -358,6 +366,14 @@ impl Requests for crate::server::AgentLink {
 
     fn offers_send_now(&self) -> bool {
         crate::server::AgentLink::offers_send_now(self)
+    }
+
+    fn change_remote_control(&self, on: bool) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::change_remote_control(self, on)
+    }
+
+    fn takes_remote_control(&self) -> bool {
+        crate::server::AgentLink::takes_remote_control(self)
     }
 
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
@@ -1627,6 +1643,8 @@ impl Agent {
                     // The same for the queue row's `Send now`
                     // (`WELCOME.send_now`).
                     this.follow_send_now();
+                    // And for the `Remote` button (`WELCOME.remote`).
+                    this.follow_remote_control();
                     // It may have said its host's home directory, which
                     // every zone and palette on that host then shows by.
                     let home = this.requests().and_then(|requests| requests.home());
@@ -2057,6 +2075,7 @@ impl Agent {
             | Replied::RewindRefused(text)
             | Replied::ForkRefused(text)
             | Replied::SendNowRefused(text)
+            | Replied::RemoteRefused(text)
             | Replied::BackgroundRefused(text) => cx.emit(OptionRefused(text)),
             Replied::Tidied(tidy, outcome) => cx.emit(AgentTidied(tidy, outcome)),
             Replied::Send(step) => self.send_step(step, cx),
@@ -2762,6 +2781,40 @@ impl Agent {
     fn follow_send_now(&mut self) -> bool {
         let offered = self.requests().is_some_and(|requests| requests.offers_send_now());
         self.model.set_send_now_offered(offered)
+    }
+
+    /// Whether the session's core takes `AGENT_REMOTE`, as its link says
+    /// now; the `Remote` button follows.
+    fn follow_remote_control(&mut self) -> bool {
+        let takes = self.requests().is_some_and(|requests| requests.takes_remote_control());
+        self.model.set_takes_remote(takes)
+    }
+
+    /// `act` from the `Remote` button's menu, or from its palette command
+    /// (OpenSpec change `agents-remote-control`, decision 7). Turning it on
+    /// or off asks the server, and the button changes when the state comes;
+    /// what can't be done now goes to the window's notice line.
+    pub fn remote_act(&mut self, act: model::RemoteAct, cx: &mut Context<Self>) {
+        match self.model.remote_does(act) {
+            model::RemoteDoes::Change { on } => {
+                self.send(Sent::RemoteControl, |requests| requests.change_remote_control(on), cx);
+            }
+            model::RemoteDoes::Copy(link) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.as_str().to_string()));
+            }
+            model::RemoteDoes::Open(link) => {
+                let opener = crate::settings::Settings::get(cx).link_opener();
+                let failed = crate::links::open_unnamed(link.as_str(), "the session link", opener);
+                cx.spawn(async move |this, cx| {
+                    if let Some(text) = failed.await {
+                        this.update(cx, |_, cx| cx.emit(OptionRefused(text))).ok();
+                    }
+                })
+                .detach();
+            }
+            model::RemoteDoes::Refused(text) => cx.emit(OptionRefused(text)),
+            model::RemoteDoes::Nothing => {}
+        }
     }
 
     /// The held prompt's send again (`agent_resend`).

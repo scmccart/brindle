@@ -715,7 +715,8 @@ pub(super) fn agent_checkpoint_due(at: AgentCheckpoint, since: u64) -> bool {
             | Moment::Dismissed
             | Moment::Read
             | Moment::Rewound
-            | Moment::Tools,
+            | Moment::Tools
+            | Moment::RemoteControl,
         ))
         | AgentCheckpoint::StepDown
         | AgentCheckpoint::Detach => true,
@@ -1048,6 +1049,8 @@ pub(super) enum AgentRequest {
     /// `AGENT_SEND_NOW` (OpenSpec change
     /// `agents-prompt-ghost-text-send-now`).
     SendNow,
+    /// `AGENT_REMOTE` (OpenSpec change `agents-remote-control`).
+    RemoteControl,
     Restart,
     Login,
     Fetch,
@@ -1109,6 +1112,7 @@ impl AgentRequest {
             Self::Unqueue => "AGENT_UNQUEUE",
             Self::Resend => "AGENT_RESEND",
             Self::SendNow => "AGENT_SEND_NOW",
+            Self::RemoteControl => "AGENT_REMOTE",
             Self::Restart => "AGENT_RESTART",
             Self::Login => "AGENT_LOGIN",
             Self::Fetch => "AGENT_FETCH",
@@ -1211,6 +1215,9 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         }
         ToCore::AgentSendNow(request) => {
             gated(AgentRequest::SendNow, Some(request.req), Some(request.session))
+        }
+        ToCore::AgentRemote(remote) => {
+            gated(AgentRequest::RemoteControl, Some(remote.req), Some(remote.session))
         }
         ToCore::AgentRestart(restart) => {
             gated(AgentRequest::Restart, Some(restart.req), Some(restart.session))
@@ -1332,6 +1339,14 @@ pub(super) fn offers_clear(protocol: u32) -> bool {
 /// `agents-prompt-ghost-text-send-now`, decision 7): only on
 /// [`AGENT_PROTOCOL`] and later.
 pub(super) fn offers_send_now(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
+}
+
+/// Whether a connection that negotiated `protocol` is told the core takes
+/// `AGENT_REMOTE` (`WELCOME`'s `remote`, OpenSpec change
+/// `agents-remote-control`, decision 5): only on [`AGENT_PROTOCOL`] and
+/// later.
+pub(super) fn offers_remote_control(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
 }
 
@@ -3482,6 +3497,7 @@ mod tests {
             (AgentRequest::Unqueue, "AGENT_UNQUEUE needs client protocol 4"),
             (AgentRequest::Resend, "AGENT_RESEND needs client protocol 4"),
             (AgentRequest::SendNow, "AGENT_SEND_NOW needs client protocol 4"),
+            (AgentRequest::RemoteControl, "AGENT_REMOTE needs client protocol 4"),
             (AgentRequest::Restart, "AGENT_RESTART needs client protocol 4"),
             (AgentRequest::Login, "AGENT_LOGIN needs client protocol 4"),
             (AgentRequest::Fetch, "AGENT_FETCH needs client protocol 4"),
@@ -3530,6 +3546,7 @@ mod tests {
         assert!(!offers_usage(4, false), "a core with no ledger offers none");
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_send_now).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(offers_remote_control).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_paced).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(|protocol| offers_small_pictures(protocol, true)).collect::<Vec<_>>(), [false, false, false, true]);
         assert!(!offers_small_pictures(4, false), "a host that can't make them offers none");
@@ -3728,6 +3745,12 @@ mod tests {
             (ToCore::AgentUnqueue(request.clone()), AgentRequest::Unqueue, Some(5), Some(9)),
             (ToCore::AgentResend(request.clone()), AgentRequest::Resend, Some(5), Some(9)),
             (ToCore::AgentSendNow(request), AgentRequest::SendNow, Some(5), Some(9)),
+            (
+                ToCore::AgentRemote(client::AgentRemote { req: 5, session: 9, on: true }),
+                AgentRequest::RemoteControl,
+                Some(5),
+                Some(9),
+            ),
             (
                 ToCore::AgentRestart(AgentRestart {
                     req: 5,
@@ -3994,6 +4017,7 @@ mod tests {
             Moment::Read,
             Moment::Rewound,
             Moment::Tools,
+            Moment::RemoteControl,
         ];
         for moment in moments {
             assert!(agent_checkpoint_due(AgentCheckpoint::Stepped(Some(moment)), 0), "{moment:?}");

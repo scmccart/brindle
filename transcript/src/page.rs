@@ -40,8 +40,9 @@ impl Transcript {
     /// is one, then `Turn`, `AgentTurn` when it isn't idle, and `Agent`, then `Commands` and `Options` when
     /// each isn't empty, each plan's `Plan`, each subagent's `Child`, a
     /// client's copy's `Asked`s (the core's log holds none), each
-    /// background task's `Task`, the goal's `Goal` when there is one, and
-    /// the predicted prompt's `Suggested` when there is one.
+    /// background task's `Task`, the goal's `Goal` when there is one, Remote
+    /// Control's `RemoteControl` when its state is known, and the predicted
+    /// prompt's `Suggested` when there is one.
     pub fn replay(&self) -> Vec<Event> {
         self.replay_from(0)
     }
@@ -56,7 +57,7 @@ impl Transcript {
     /// how many kept entries precede them. Everything that isn't an entry
     /// (the slot, the conversation, the turn, the agent's own turn, the agent's state, its
     /// commands, options and plans, the subagents, background tasks and
-    /// goal, and the predicted prompt) is in every page, after the window
+    /// goal, Remote Control's state, and the predicted prompt) is in every page, after the window
     /// and outside the budget. A log that fits the budget pages as its `replay()`.
     pub fn page(&self, budget: usize) -> Vec<Event> {
         let mut start = self.entries.len() - self.newest_within(self.entries.len(), budget);
@@ -172,6 +173,7 @@ impl Transcript {
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. }
+            | Event::RemoteControl { .. }
             | Event::Window { .. } => None,
         }) else {
             return match self.window {
@@ -350,6 +352,9 @@ impl Transcript {
         }
         if let Some(goal) = &self.goal {
             emit(Event::Goal { goal: Some(goal.clone()) })?;
+        }
+        if let Some(state) = &self.remote {
+            emit(Event::RemoteControl { state: Some(state.clone()) })?;
         }
         if let Some(text) = &self.suggestion {
             emit(Event::Suggested {

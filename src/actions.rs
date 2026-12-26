@@ -196,6 +196,12 @@ actions!(
         AgentPauseGoal,
         AgentResumeGoal,
         AgentClearGoal,
+        /// Turns the agent's Remote Control on or off, as the `Remote`
+        /// button's menu does (OpenSpec change `agents-remote-control`).
+        AgentRemoteControlOn,
+        AgentRemoteControlOff,
+        /// Copies the link that opens the session in Claude's own clients.
+        CopyRemoteControlLink,
         /// Lists an agent profile's earlier conversations in the pane's
         /// directory, asking which profile when the config has several.
         AgentContinueConversation,
@@ -351,6 +357,9 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("agent_pause_goal", Some("Pause Agent Goal"), || Box::new(AgentPauseGoal)),
     ("agent_resume_goal", Some("Resume Agent Goal"), || Box::new(AgentResumeGoal)),
     ("agent_clear_goal", Some("Clear Agent Goal"), || Box::new(AgentClearGoal)),
+    ("agent_remote_control_on", Some("Turn Agent Remote Control On"), || Box::new(AgentRemoteControlOn)),
+    ("agent_remote_control_off", Some("Turn Agent Remote Control Off"), || Box::new(AgentRemoteControlOff)),
+    ("copy_remote_control_link", Some("Copy Remote Control Link"), || Box::new(CopyRemoteControlLink)),
     ("agent_attach_file", Some("Attach File…"), || Box::new(AgentAttachFile)),
     ("agent_clear_attachments", Some("Clear Attachments"), || Box::new(AgentClearAttachments)),
     ("agent_paste_image", Some("Paste Image"), || Box::new(AgentPasteImage)),
@@ -536,6 +545,12 @@ pub struct PaletteFacts {
     pub agent_pause_goal: bool,
     pub agent_resume_goal: bool,
     pub agent_clear_goal: bool,
+    /// The active agent zone's `Remote` menu has each row (OpenSpec change
+    /// `agents-remote-control`): Turn Agent Remote Control On and Off, and
+    /// Copy Remote Control Link, are listed only then.
+    pub agent_remote_on: bool,
+    pub agent_remote_off: bool,
+    pub agent_remote_link: bool,
     /// The conversation the active agent zone shows has a sent file that
     /// can be shown in its folder (OpenSpec change `agents-mcp-server`,
     /// decision 14): Show Sent File in Folder… is listed only then.
@@ -639,6 +654,10 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
         None if action.partial_eq(&AgentPauseGoal) => facts.agent_pause_goal,
         None if action.partial_eq(&AgentResumeGoal) => facts.agent_resume_goal,
         None if action.partial_eq(&AgentClearGoal) => facts.agent_clear_goal,
+        // Remote Control (OpenSpec change `agents-remote-control`).
+        None if action.partial_eq(&AgentRemoteControlOn) => facts.agent_remote_on,
+        None if action.partial_eq(&AgentRemoteControlOff) => facts.agent_remote_off,
+        None if action.partial_eq(&CopyRemoteControlLink) => facts.agent_remote_link,
         None if action.partial_eq(&AgentShowSentFile) => facts.agent_sent_file,
         None if action.partial_eq(&AgentOpenSentImage) => facts.agent_sent_image,
         None => true,
@@ -1042,8 +1061,37 @@ mod tests {
             agent_pause_goal: true,
             agent_resume_goal: true,
             agent_clear_goal: true,
+            agent_remote_on: true,
+            agent_remote_off: true,
+            agent_remote_link: true,
             agent_sent_file: true,
             agent_sent_image: true,
+        }
+    }
+
+    /// OpenSpec change `agents-remote-control`, task 5.2: each command only
+    /// while the zone's menu has its row.
+    #[test]
+    fn the_palette_lists_remote_controls_commands_while_each_applies() {
+        let listed = |facts: PaletteFacts| -> Vec<&'static str> {
+            palette_commands()
+                .into_iter()
+                .filter(|(label, _)| label.contains("Remote Control"))
+                .filter(|(_, action)| palette_lists(action.as_ref(), facts))
+                .map(|(label, _)| label)
+                .collect()
+        };
+        let all = both_kinds(PaletteZone::Agent);
+        let none = PaletteFacts { agent_remote_on: false, agent_remote_off: false, agent_remote_link: false, ..all };
+        assert!(listed(none).is_empty());
+        assert_eq!(listed(PaletteFacts { agent_remote_on: true, ..none }), ["Turn Agent Remote Control On"]);
+        assert_eq!(
+            listed(PaletteFacts { agent_remote_off: true, agent_remote_link: true, ..none }),
+            ["Turn Agent Remote Control Off", "Copy Remote Control Link"]
+        );
+        let keys = default_bindings();
+        for action in [&AgentRemoteControlOn as &dyn Action, &AgentRemoteControlOff, &CopyRemoteControlLink] {
+            assert!(keys.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
         }
     }
 

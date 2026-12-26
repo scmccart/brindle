@@ -2336,6 +2336,62 @@ mod tests {
         assert!(entries(&restored.s).iter().any(|e| matches!(e, Entry::Notice { text, .. } if text.contains("busy"))));
     }
 
+    /// OpenSpec change `agents-remote-control`, task 2.6: each state of
+    /// Remote Control round-trips, a change that is out with what the agent
+    /// has said of it, which its late answer then settles; a state from
+    /// before reads as unknown, and one that doesn't add up is refused.
+    #[test]
+    fn remote_control_and_a_change_of_it_round_trip() {
+        use brindle_transcript::RemoteControl;
+        let update = |update: Value| {
+            line(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": update}}))
+        };
+        let said = |text: &str| update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}));
+        let mut agent = managing();
+        assert_eq!(agent.round_trip().transcript.remote_control(), None);
+        agent.feed(&update(json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "remote-control", "description": "d", "input": {"hint": "[session name | off]"}}]})));
+        agent.feed(&update(json!({"sessionUpdate": "notice", "severity": "info", "title": "Remote Control connected",
+            "description": "At https://claude.ai/code/session_1"})));
+        let on = agent.s.transcript.remote_control().cloned();
+        assert!(on.as_ref().is_some_and(|state| state.link().is_some()));
+        assert_eq!(agent.round_trip(), agent.s);
+        let out = agent.step(Input::Command(Command::RemoteControl { on: false }));
+        let id = sent(&out.stdin)[0]["id"].as_u64().expect("an id");
+        assert_eq!(agent.round_trip(), agent.s);
+        agent.feed(&said("Remote Control "));
+        agent.step(Input::Command(Command::Cancel));
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let before = json!({"remote": "on", "link": "https://claude.ai/code/session_1"});
+        let kept = json!({"on": false, "before": before, "said": "Remote Control ", "stopped": true});
+        assert_eq!(state["rpc"]["outgoing"], json!([[id, "remote_control", kept]]));
+        // The next core takes the rest of the answer.
+        let mut restored = Agent::with(agent.round_trip(), agent.now);
+        restored.feed(&said("is off."));
+        let out = restored.feed(&result(id, json!({"stopReason": "end_turn"})));
+        assert_eq!(restored.s.transcript.remote_control(), Some(&RemoteControl::Off));
+        assert!(!out.events.iter().any(|event| matches!(event, Event::Added { .. })));
+        assert_eq!(restored.round_trip(), restored.s);
+        // A change with no state that says so, and one that doesn't read.
+        let with = |outgoing: Value| {
+            let mut bad = state.clone();
+            bad["rpc"]["outgoing"] = outgoing;
+            decode(&rebuild(&bad, &partial), agent.now).map(|_| ())
+        };
+        assert_eq!(with(json!([])), Err(Unreadable::Field { name: "remote_control" }));
+        assert_eq!(with(json!([[id, "remote_control", {"on": true}]])), Ok(()));
+        for bad in [
+            json!([[id, "remote_control"]]),
+            json!([[id, "remote_control", {}]]),
+            json!([[id, "remote_control", {"on": 1}]]),
+            json!([[id, "remote_control", {"on": true, "said": 1}]]),
+            json!([[id, "remote_control", {"on": true, "stopped": "yes"}]]),
+            json!([[id, "remote_control", {"on": true, "before": {"remote": "changing", "on": true}}]]),
+        ] {
+            assert_eq!(with(bad.clone()), Err(Unreadable::Field { name: "outgoing" }), "{bad}");
+        }
+    }
+
     #[test]
     fn a_fork_archive_or_rename_out_isnt_kept_but_its_id_is() {
         let mut agent = managing();

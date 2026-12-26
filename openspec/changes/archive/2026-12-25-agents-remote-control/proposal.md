@@ -3,7 +3,7 @@
 **Depends on:** `agents-commands` (slash commands in agent zones), archived. Coordinates with `agents-air-extensions` (Brindle declares `_meta.jetbrains.air`) and `agents-acp-v2`.
 **Next:** nothing depends on it.
 
-**Status: planned (2026-12-22).** Proposed on 2026-12-08 from the user's dogfooding note: "We need to enable toggle of the agent's remote connection settings when they support it. I know that may not be ACP, but we need to figure out a way." On 2026-12-22 the user asked for Claude's "Remote Control connected" message to become an indicator near the model selection, and approved a mockup of it. design.md records the decisions and the questions left for the user.
+**Status: planned (2026-12-22).** Proposed on 2026-12-08 from the user's dogfooding note: "We need to enable toggle of the agent's remote connection settings when they support it. I know that may not be ACP, but we need to figure out a way." Checked against the code of 2026-12-25 and a capture before it was built (design.md, "Context", and decisions 3 and 4). On 2026-12-22 the user asked for Claude's "Remote Control connected" message to become an indicator near the model selection, and approved a mockup of it. design.md records the decisions and the questions left for the user.
 
 ## Why
 
@@ -43,7 +43,7 @@ Copilot and agy were probed locally on 2026-12-08 (`initialize` and `session/new
   - `/remote-control off` disconnects.
   - It calls the Agent SDK's `Query.enableRemoteControl(enabled, name?)`, which returns `session_url` and `connect_url` (not yet in the SDK's public types).
 - **Advertising:** it lists the command in `available_commands_update` (`name: "remote-control"`, `input.hint: "[session name | off]"`), but only when the SDK query supports it, and it drops the entry when Claude Code offers a command of the same name.
-- **Reply:** plain text, as an agent message or a notice: "Remote Control is active … <session_url> … Run /remote-control off to disconnect." A failure, such as a policy refusal, also comes back as text, never as an error.
+- **Reply:** plain text, as an agent message or a notice: "Remote Control is active … <session_url> … Run /remote-control off to disconnect." A failure, such as a policy refusal, also comes back as text. Sent while Claude works, the command is refused with a JSON-RPC error (captured on 2026-12-25, capture-notes.md).
 - **Start-up:** when Claude Code's `initialize` returns `remote_control_auto_enable` (from `remoteControlAtStartup`, a policy or a rollout), the adapter connects on its own and sends a "Remote Control connected" notice with the URL. The notice goes as an ACP `notice` update when the client declares `clientCapabilities.session.notices` (the ACP Session Notices RFD), and otherwise as an AIR advisory record or transcript text.
 - **Busy:** while the command runs, the session counts as busy (`docs/air-extensions.md`, the rewind `busy` reason).
 - **No state:**
@@ -125,7 +125,7 @@ Out of scope: Copilot (its success and off replies have never been captured; des
 
 ## Impact
 
-- `transcript/`: a `remote_control` event and its state.
+- `transcript/`: a `remote_control` event, its state, and its link's rule.
 - `remote-protocol/`: `AGENT_REMOTE` and `WELCOME`'s `remote`, amending protocol 4 in place.
-- `remote-agent/src/acp/`: `initialize`, the `notice` update, a control turn, and the checkpoint.
-- `src/agent/`: the model, the prompt input's row, and the palette. No new `ui/` component is expected; the button's dot is a small addition to the option button.
+- `remote-agent/src/acp/`: `initialize`, the `notice` update, a change of Remote Control as an awaited request, and the checkpoint.
+- `src/agent/`: the model, the prompt input's row, and the palette. No new `ui/` component; the prompt input's footer gains an item with the button's dot.

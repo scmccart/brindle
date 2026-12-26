@@ -128,6 +128,11 @@ impl Step<'_> {
         if self.s.rpc.steering() {
             return Err(Refused::WithTheAgent);
         }
+        // Its answer is the old conversation's too (`agents-remote-control`,
+        // decision 4).
+        if self.changing_remote() {
+            return Err(Refused::RemoteChanging);
+        }
         // The agent's own turn has no answer to wait for: it is stopped,
         // and the new conversation opened at once
         // (`agents-form-elicitation`, decision 14).
@@ -145,7 +150,12 @@ impl Step<'_> {
 
     /// The clear of the conversation in ACP session `old` starts: its
     /// `session/new`, carrying the values last in effect.
+    ///
+    /// The old conversation's Remote Control ends with it, and is forgotten
+    /// here: the new one's may be reported before `session/new` is answered
+    /// (`agents-remote-control`, decision 3).
     pub(super) fn begin_clear(&mut self, old: String) {
+        self.forget_remote();
         let greeting = self.greeting_now();
         let clearing = Clearing {
             old,
@@ -193,7 +203,13 @@ impl Step<'_> {
             // One that outlived its turn, or came while the new
             // conversation opened.
             self.cancel_from(EntryId::FIRST);
+            let remote = self.s.transcript.remote_control().cloned();
             self.emit(Event::Cleared { through, listed: self.s.lists });
+            // Only the new conversation's can have been reported since the
+            // clear began.
+            if remote.is_some() {
+                self.emit(Event::RemoteControl { state: remote });
+            }
             self.s.process.book.forget_through(through);
         }
         // `Cleared` ended the agent's own turn; an empty log has none.

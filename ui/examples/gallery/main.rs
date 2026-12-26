@@ -375,7 +375,26 @@ impl Gallery {
                 ],
             );
             let ultracode = brindle_ui::FooterItem::OnOff { key: "ultra".into(), label: "Ultracode".into(), on: true, pending: false };
-            prompt.set_footer(vec![mode, model, item("effort", "Effort", "Medium", Vec::new()), ultracode], cx);
+            // A status after the options, in each of its states (G48): on
+            // with its dot, off, and changing.
+            let status = |key: &str, mark, heading: &str, choices: Vec<brindle_ui::MenuEntry>| brindle_ui::FooterItem::Status {
+                key: key.to_string().into(),
+                label: "Remote".into(),
+                name: heading.to_string().into(),
+                heading: heading.to_string().into(),
+                mark,
+                choices,
+            };
+            let act = |label: &str| brindle_ui::MenuEntry::Item(brindle_ui::MenuItem::new(label.to_string()));
+            let on = status(
+                "remote-on",
+                brindle_ui::FooterMark::On,
+                "Remote Control connected",
+                vec![act("Open Session Link"), act("Copy Session Link"), act("Turn Off")],
+            );
+            let off = status("remote-off", brindle_ui::FooterMark::Off, "Remote Control", vec![act("Turn On")]);
+            let busy = status("remote-busy", brindle_ui::FooterMark::Busy, "Remote Control", Vec::new());
+            prompt.set_footer(vec![mode, model, item("effort", "Effort", "Medium", Vec::new()), ultracode, on, off, busy], cx);
             // The next prompt's attachments (OpenSpec change
             // `agents-prompt-context`): a command's output and a file, and
             // an image with its picture (`agents-prompt-images`).

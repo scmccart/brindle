@@ -698,6 +698,7 @@ impl Step<'_> {
             Update::TaskSpawned(form) => self.task_spawned(child, form),
             Update::TaskProgress(form) => self.task_progress(form),
             Update::TaskState { id, state, summary } => self.task_state(&id, state, summary),
+            Update::Notice(notice) => self.agent_notice(child, notice),
             Update::SessionInfo(_)
             | Update::Usage(_)
             | Update::Commands { .. }

@@ -111,9 +111,13 @@ impl Step<'_> {
     /// `AGENT_SEND_NOW`: the waiting prompt goes as [`send_now`] says.
     /// `Ok` once the slot has moved; what the agent makes of it comes as
     /// events. A clear or a rewind out counts as not ready: its answer
-    /// sends the prompt, in the conversation it leads to.
+    /// sends the prompt, in the conversation it leads to. So does a change
+    /// of Remote Control (`agents-remote-control`, decision 4).
     pub(super) fn send_now(&mut self) -> Result<(), Refused> {
-        let ready = self.readiness().is_ok() && !self.s.pending_clear && self.s.rpc.rewinding().is_none();
+        let ready = self.readiness().is_ok()
+            && !self.s.pending_clear
+            && self.s.rpc.rewinding().is_none()
+            && !self.changing_remote();
         let transcript = &self.s.transcript;
         let steering = matches!(transcript.agent(), brindle_transcript::AgentState::Ready { steering: true, .. });
         let how = send_now(transcript.slot(), transcript.turn(), transcript.agent_turn(), ready, steering)?;

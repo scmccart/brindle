@@ -36,6 +36,10 @@ mod selection;
 /// (OpenSpec change `agents-user-bubble-one-part`, tasks 3.2 to 3.4).
 mod message;
 
+/// The `Remote` button after the options (OpenSpec change
+/// `agents-remote-control`, tasks 5.1 and 5.2).
+mod remote;
+
 /// The git row below the breadcrumb's row (OpenSpec change
 /// `agents-git-status`, task 5.1).
 mod git;

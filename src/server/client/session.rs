@@ -490,6 +490,17 @@ impl Session {
         self.running(Running::send_now)
     }
 
+    /// Asks the agent to turn its Remote Control on or off (`AGENT_REMOTE`),
+    /// as [`Session::send_now`].
+    pub fn change_remote_control(&self, on: bool) -> Result<RequestId, NotSent> {
+        self.running(|running| running.change_remote_control(on))
+    }
+
+    /// Whether the session's core takes `AGENT_REMOTE`; false until it runs.
+    pub fn takes_remote_control(&self) -> bool {
+        self.running(|running| Ok(running.takes_remote_control())).unwrap_or(false)
+    }
+
     /// Whether the session's core takes `AGENT_SEND_NOW`; false until it
     /// runs.
     pub fn offers_send_now(&self) -> bool {
@@ -961,6 +972,7 @@ mod tests {
                 send_now: false,
                 paced: false,
                 small_pictures: false,
+                remote: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1024,6 +1036,7 @@ mod tests {
                 // A local link is never paced, whatever its core takes.
                 paced: protocol >= 4,
                 small_pictures: protocol >= 4,
+                remote: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1184,6 +1197,7 @@ mod tests {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };

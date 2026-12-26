@@ -93,6 +93,8 @@ pub enum Call {
     Unqueue,
     /// `AGENT_SEND_NOW` (OpenSpec change `agents-prompt-ghost-text-send-now`).
     SendNow,
+    /// `AGENT_REMOTE` (OpenSpec change `agents-remote-control`).
+    RemoteControl(bool),
     Answer(u64, Option<String>),
     /// `AGENT_REPLY` to a question (OpenSpec change
     /// `agents-form-elicitation`).
@@ -250,6 +252,16 @@ impl Requests for FakeRequests {
 
     fn offers_send_now(&self) -> bool {
         self.send_nows.get()
+    }
+
+    fn change_remote_control(&self, on: bool) -> Result<RequestId, NotSent> {
+        self.record(Call::RemoteControl(on))
+    }
+
+    /// As a core of this build does: whether the button shows then follows
+    /// what the agent offers.
+    fn takes_remote_control(&self) -> bool {
+        true
     }
 
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {

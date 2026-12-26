@@ -1401,6 +1401,7 @@ mod tests {
                 send_now: false,
                 paced: false,
                 small_pictures: false,
+                remote: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             let mut got = Vec::new();
