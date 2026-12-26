@@ -51,7 +51,7 @@ The debug dump of an agent zone SHALL say whether Remote Control is on, off, cha
 - **THEN** the dump has `remote=on`, and nothing of the link
 
 ### Requirement: Remote Control in the command palette
-The command palette SHALL list Turn Agent Remote Control On while the active agent zone's Remote Control isn't on, Turn Agent Remote Control Off while it is, and Copy Remote Control Link while there is a link, each doing what its menu row does. It SHALL list none of them where the zone shows no `Remote` button.
+The command palette SHALL list Turn Agent Remote Control On while the active agent zone's Remote Control is off or unknown, Turn Agent Remote Control Off while it is on, and Copy Remote Control Link while there is a link, each doing what its menu row does. It SHALL list none of them while the state is changing, or where the zone shows no `Remote` button.
 
 #### Scenario: While it's on
 - **WHEN** the active zone's Remote Control is on with a link

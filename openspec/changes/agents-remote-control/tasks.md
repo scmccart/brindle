@@ -24,23 +24,23 @@ Before starting:
 
 ## 4. Brindle's client and model
 
-- [ ] 4.1 Send `AGENT_REMOTE` through the agent sink, only to a core that says `remote`. Verify with a unit test against an older core's welcome.
-- [ ] 4.2 Add `src/agent/model/remote.rs` (decision 7) and the dump's `remote=`. Verify with unit tests of every row of the design's table, of a working agent, and that the dump never holds the link.
+- [x] 4.1 Send `AGENT_REMOTE` through the agent sink, only to a core that says `remote`. Verify with a unit test against an older core's welcome.
+- [x] 4.2 Add `src/agent/model/remote.rs` (decision 7) and the dump's `remote=`. Verify with unit tests of every row of the design's table, of a working agent, and that the dump never holds the link.
 
 ## 5. The view
 
-- [ ] 5.1 Draw the `Remote` button after the options, as the option buttons are (Dropdown Menu, https://ui.shadcn.com/docs/components/dropdown-menu), with the approved dot and the Spinner (https://ui.shadcn.com/docs/components/spinner). Verify with view tests of each state, a narrow zone, and that tab passes over it.
-- [ ] 5.2 Add the menu's actions and the three palette commands. Verify with view tests: copying the link, turning off, a refusal on the notice line, and the palette in each state and in a terminal zone.
-- [ ] 5.3 Add the button's states to the component gallery. Verify with the gallery's test.
+- [x] 5.1 Draw the `Remote` button after the options, as the option buttons are (Dropdown Menu, https://ui.shadcn.com/docs/components/dropdown-menu), with the approved dot and the Spinner (https://ui.shadcn.com/docs/components/spinner). Verify with view tests of each state, a narrow zone, and that tab passes over it.
+- [x] 5.2 Add the menu's actions and the three palette commands. Verify with view tests: copying the link, turning off, a refusal on the notice line, and the palette in each state and in a terminal zone.
+- [x] 5.3 Add the button's states to the component gallery. Verify with the gallery's test.
 
 ## 6. Docs and manual checks
 
-- [ ] 6.1 Update README (the button and the palette commands), `docs/code-map.md`, and `docs/reference/debug-hooks.md` (`remote=`). Verify by reading them against the code.
-- [ ] 6.2 Add a manual check to `docs/manual-checks/README.md`: with a real Claude profile, the button shows connected, its link opens the session on a phone, and Turn Off disconnects it.
+- [x] 6.1 Update README (the button and the palette commands), `docs/code-map.md`, and `docs/reference/debug-hooks.md` (`remote=`). Verify by reading them against the code.
+- [x] 6.2 Add a manual check to `docs/manual-checks/README.md`: with a real Claude profile, the button shows connected, its link opens the session on a phone, and Turn Off disconnects it.
 
 ## 7. Integration
 
-- [ ] 7.1 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. Verify both pass.
+- [x] 7.1 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. Verify both pass.
 
 ## Workflow follow-up
 
