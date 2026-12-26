@@ -351,9 +351,16 @@ pub fn button_semantics(name: Option<&SharedString>, lead: Option<&SharedString>
     Semantics::new(Role::Button).maybe_name(name.cloned().or(visible))
 }
 
+impl Button {
+    /// This button's node, but for what it opens.
+    pub(crate) fn semantics(&self) -> Semantics {
+        button_semantics(self.name.as_ref(), self.lead.as_ref(), self.label.as_ref())
+    }
+}
+
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut semantics = button_semantics(self.name.as_ref(), self.lead.as_ref(), self.label.as_ref());
+        let mut semantics = Button::semantics(&self);
         if let Some(trigger) = &self.dropdown {
             semantics = semantics.expanded(trigger.open);
         }

@@ -729,6 +729,10 @@ pub struct PromptInput {
     selected: bool,
     _added: Subscription,
     footer_menus: Vec<FooterMenu>,
+    /// Open dropdowns whose item went or has no choices now: closed at the
+    /// next render, which has the window, so that focus goes back to what
+    /// had it.
+    closing: Vec<Entity<DropdownMenu>>,
     /// How the owner names the parts as hit targets.
     hit_targets: Option<Rc<dyn Fn(PromptTarget) -> SharedString + 'static>>,
     /// The owner's edit of the current line (G33), when it takes any.
@@ -813,6 +817,7 @@ impl PromptInput {
             selected: false,
             _added: added,
             footer_menus: Vec::new(),
+            closing: Vec::new(),
             hit_targets: None,
             line_edit: None,
             ghost: None,
@@ -1159,6 +1164,21 @@ impl PromptInput {
             });
             self.footer_menus.push(menu);
         }
+        self.closing.extend(kept.into_iter().map(|menu| menu.menu).filter(|menu| menu.read(cx).is_open()));
+    }
+
+    /// Closes the open dropdowns that went ([`Self::closing`]), once this
+    /// frame is drawn: a dropped one would keep the focus and its layer.
+    fn close_gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_empty() {
+            return;
+        }
+        let gone = std::mem::take(&mut self.closing);
+        window.defer(cx, move |window, cx| {
+            for menu in gone {
+                menu.update(cx, |menu, cx| menu.close(window, cx));
+            }
+        });
     }
 
     /// Footer item `key`'s dropdown, while it is a select.
@@ -1708,6 +1728,7 @@ impl PromptInput {
 
 impl Render for PromptInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.close_gone(window, cx);
         let row = self.queued.clone().map(|queued| self.queue_row(&queued, cx));
         let attachments = (!self.attachments.is_empty()).then(|| self.attachment_row(cx));
         // An outline button after the reason, at the toolbar's height.
@@ -3149,6 +3170,62 @@ mod tests {
         update(&input, cx, |input, cx| input.set_footer(vec![off], cx));
         assert!(bounds("button-dot", cx).is_none() && bounds("button-label-muted", cx).is_some());
         assert_eq!(input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())), stops, "no stops");
+    }
+
+    /// A status says by its name what its word doesn't, and while it changes
+    /// draws the spinner beside the word: as much wider than the word alone
+    /// as the icon and its gap.
+    #[test]
+    fn a_status_items_button_has_its_name_and_its_spinner() {
+        let (_, input, _, cx) = host();
+        let status = |mark| FooterItem::Status {
+            key: "remote".into(),
+            label: "Remote".into(),
+            name: "Remote Control, as its owner says".into(),
+            heading: "Remote Control".into(),
+            mark,
+            choices: Vec::new(),
+        };
+        let mut width = |mark| {
+            let item = status(mark);
+            assert_eq!(item.button("b".into()).semantics().name.as_deref(), Some("Remote Control, as its owner says"));
+            update(&input, cx, |input, cx| input.set_footer(vec![item], cx));
+            let mut at = |name| bounds(name, cx).expect("drawn");
+            (at("prompt-footer-0").size.width, at("button-label-muted").left() - at("prompt-footer-0").left())
+        };
+        let ((off, off_word), (busy, busy_word)) = (width(FooterMark::Off), width(FooterMark::Busy));
+        assert!(busy > off + px(12.), "the spinner is drawn: {busy} and {off}");
+        assert!(busy_word > off_word + px(12.), "before the word: {busy_word} and {off_word}");
+    }
+
+    /// A dropdown open when its item loses its choices, or goes, closes and
+    /// gives the focus back.
+    #[test]
+    fn a_footer_menu_that_goes_while_open_gives_the_focus_back() {
+        let (_, input, events, cx) = host();
+        let status = |choices: Vec<MenuEntry>| FooterItem::Status {
+            key: "remote".into(),
+            label: "Remote".into(),
+            name: "Remote".into(),
+            heading: "Remote".into(),
+            mark: FooterMark::Off,
+            choices,
+        };
+        let row = || vec![MenuEntry::Item(MenuItem::new("Turn On").key("on"))];
+        for gone in [vec![status(Vec::new())], Vec::new()] {
+            update(&input, cx, |input, cx| input.set_footer(vec![status(row())], cx));
+            click("prompt-footer-0", cx);
+            let focused = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| input.read(cx).focus_handle(cx).is_focused(window))
+            };
+            assert!(!focused(cx), "the open menu has the focus");
+            update(&input, cx, |input, cx| input.set_footer(gone, cx));
+            assert!(focused(cx), "back in the text area");
+            cx.simulate_input("x");
+            assert!(bounds("ui-menu", cx).is_none());
+        }
+        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "xx");
+        take(&events);
     }
 
     /// The spec's "A recommended choice" (G21): the marked item's menu row
