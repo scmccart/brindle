@@ -172,7 +172,7 @@ flowchart TB
 
 ## Build view: which crate builds which container
 
-Seven workspace crates. The two binaries never reference each other, and the five shared crates never reference each other (`docs/architecture/README.md`, checked by `tests/architecture.rs`).
+Eight workspace crates. The two binaries never reference each other, and the six shared crates never reference each other (`docs/architecture/README.md`, checked by `tests/architecture.rs`). Neither binary uses `brindle-rules` yet (OpenSpec change `agents-permission-rules`).
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
@@ -202,12 +202,17 @@ flowchart LR
         pictures["`**brindle-pictures**
         *[Crate: pictures/]*
         Images decoded within limits, scaled and turned`"]:::lib
+        rules["`**brindle-rules**
+        *[Crate: rules/]*
+        Permission rules' filters, read and run in counted steps`"]:::lib
     end
 
     gpui["`**gpui 0.3.0**`"]:::external
     alacritty["`**alacritty_terminal 0.26**`"]:::external
     serde["`**serde, serde_json**`"]:::external
     image["`**image**`"]:::external
+    jaq["`**jaq-core**
+    Its lexer and parser only`"]:::external
     acp["`**agent-client-protocol-schema**
     Named in remote-agent/src/acp/ only`"]:::external
 
@@ -227,6 +232,8 @@ flowchart LR
     protocol --> serde
     transcript --> serde
     pictures --> image
+    rules --> jaq
+    rules --> serde
 
     classDef container fill:#438dd5,stroke:#2e6295,color:#fff
     classDef lib fill:#d9d9d9,stroke:#8a8a8a,color:#000

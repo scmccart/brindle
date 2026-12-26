@@ -17,11 +17,12 @@ use std::path::{Path, PathBuf};
 
 /// The workspace's crates by directory, with their package names. A new
 /// crate needs an entry here and its rules below.
-const CRATES: [(&str, &str); 7] = [
+const CRATES: [(&str, &str); 8] = [
     (".", "brindle"),
     ("pictures", "brindle-pictures"),
     ("remote-agent", "brindle-remote-agent"),
     ("remote-protocol", "brindle-remote-protocol"),
+    ("rules", "brindle-rules"),
     ("term-core", "brindle-term-core"),
     ("transcript", "brindle-transcript"),
     ("ui", "brindle-ui"),
@@ -29,8 +30,9 @@ const CRATES: [(&str, &str); 7] = [
 
 /// Every dependency a crate below the app may name, of any kind (normal,
 /// build, dev) and for any target. The app (`brindle`) has no closed list.
-const ALLOWED: [(&str, &[&str]); 6] = [
+const ALLOWED: [(&str, &[&str]); 7] = [
     ("pictures", &["image"]),
+    ("rules", &["jaq-core", "serde_json"]),
     ("ui", &["gpui", "log"]),
     (
         "term-core",
@@ -505,7 +507,7 @@ fn assert_none(found: Vec<String>, rule: &str) {
 
 /// ports R1: the rules below cover every crate there is.
 #[test]
-fn the_workspace_is_the_seven_crates_these_rules_cover() {
+fn the_workspace_is_the_eight_crates_these_rules_cover() {
     let manifest = manifest(".");
     let members: BTreeSet<&str> = manifest["workspace"]["members"]
         .as_array()
@@ -741,6 +743,8 @@ gpui = { path = "../gpui" }
 }
 
 /// ports R1: the positive direction, so the rule can't hold vacuously.
+/// `brindle-rules` joins both lists with the change that first uses it
+/// (OpenSpec change `agents-permission-rules`, its second pull request).
 #[test]
 fn the_app_and_the_helper_build_on_the_shared_crates() {
     let app = dependencies(".", &["dependencies"]);
@@ -770,7 +774,7 @@ fn no_crate_names_a_forbidden_dependency() {
     assert!(
         !app.contains("brindle-remote-agent"),
         "brindle must not depend on the helper's crate: shared code goes in \
-         brindle-remote-protocol, brindle-term-core, brindle-transcript, or brindle-pictures"
+         brindle-remote-protocol, brindle-term-core, brindle-transcript, brindle-pictures, or brindle-rules"
     );
     for (dir, name) in CRATES {
         let named = dependencies(dir, &EVERY_KIND);
@@ -849,6 +853,60 @@ fn pictures_does_no_io_and_reads_no_clock() {
         "brindle-pictures takes bytes and returns pixels \
          (docs/architecture/functional-core-imperative-shell.md R4)",
     );
+}
+
+/// fcis R4: `brindle-rules` is pure as a crate.
+#[test]
+fn rules_does_no_io_and_reads_no_clock() {
+    let files = sources("rules/src");
+    assert!(!files.is_empty());
+    let needles = [IO, &CLOCK_AND_THREADS[..]].concat();
+    assert_none(
+        offenders(&files, Scope::All, &needles),
+        "brindle-rules takes a filter and a value and returns values \
+         (docs/architecture/functional-core-imperative-shell.md R4)",
+    );
+}
+
+/// jaq's one home (ports R3): `brindle-rules` alone lists and names
+/// `jaq-core`, with no feature on, and only its reader does, for the lexer,
+/// the parser, and the types of their tree. jaq's interpreter can hang or end
+/// the process that runs it, so its modules are never named.
+#[test]
+fn only_the_rules_reader_names_jaq_and_never_its_interpreter() {
+    let reader = Path::new("rules/src/read.rs");
+    let mut files = vec![PathBuf::from("build.rs")];
+    files.extend(sources("src"));
+    files.extend(sources("tests"));
+    for (dir, _) in CRATES.iter().filter(|(dir, _)| *dir != ".") {
+        files.extend(sources(dir));
+    }
+    // This file names it to look for it.
+    files.retain(|file| file != reader && file != Path::new("tests/architecture.rs"));
+    assert!(files.iter().any(|file| file.starts_with("rules/src")));
+    assert_none(
+        offenders(&files, Scope::All, &["jaq_core"]),
+        "only rules/src/read.rs names jaq (docs/architecture/ports-and-adapters.md R3)",
+    );
+    let text = fs::read_to_string(root().join(reader)).expect("the reader");
+    let imports: Vec<String> =
+        use_paths(&text).into_iter().map(|import| import.path).filter(|path| path.starts_with("jaq_core")).collect();
+    assert!(!imports.is_empty());
+    let taken = ["jaq_core::load::", "jaq_core::ops::Cmp", "jaq_core::path::"];
+    let others: Vec<&String> = imports.iter().filter(|path| !taken.iter().any(|from| path.starts_with(from))).collect();
+    assert!(others.is_empty(), "jaq's interpreter isn't used (OpenSpec change agents-permission-rules): {others:?}");
+    // A path written in the code would escape the list of imports.
+    let written: Vec<(usize, String)> = code_lines(&text, Scope::All)
+        .into_iter()
+        .filter(|(_, line)| line.contains("jaq_core") && !line.starts_with("use jaq_core::"))
+        .collect();
+    assert!(written.is_empty(), "jaq is named in the reader's imports only: {written:?}");
+    let listing: Vec<&str> =
+        CRATES.iter().filter(|(dir, _)| dependencies(dir, &EVERY_KIND).contains("jaq-core")).map(|(_, name)| *name).collect();
+    assert_eq!(listing, ["brindle-rules"]);
+    let entry = &manifest("rules")["dependencies"]["jaq-core"];
+    assert_eq!(entry.get("default-features").and_then(toml::Value::as_bool), Some(false));
+    assert!(entry.get("features").is_none());
 }
 
 /// The image decoders' one home (ports R3): no other crate's sources or
@@ -1596,6 +1654,18 @@ const PURE_MODULES: &[&str] = &[
     "transcript/src/picture.rs",
     "transcript/src/remote.rs",
     "transcript/src/sent.rs",
+    "rules/src/command.rs",
+    "rules/src/decide.rs",
+    "rules/src/filter.rs",
+    "rules/src/lint.rs",
+    "rules/src/own.rs",
+    "rules/src/patch.rs",
+    "rules/src/path.rs",
+    "rules/src/read.rs",
+    "rules/src/refusal.rs",
+    "rules/src/request.rs",
+    "rules/src/run.rs",
+    "rules/src/suggest.rs",
     "src/notify/kitty.rs",
     "src/grid_size.rs",
     "src/tab_note.rs",
@@ -3464,9 +3534,9 @@ mod tests {
 }
 
 /// The lints a crate root must switch on, as `(root file, lints)`: the
-/// wildcard lint on every crate, and the panicking-call lints on the four
+/// wildcard lint on every crate, and the panicking-call lints on the five
 /// crates that decode what comes from outside the process.
-const ROOT_LINTS: [(&str, &[&str]); 7] = [
+const ROOT_LINTS: [(&str, &[&str]); 8] = [
     ("src/main.rs", &["clippy::wildcard_enum_match_arm"]),
     (
         "pictures/src/lib.rs",
@@ -3475,6 +3545,10 @@ const ROOT_LINTS: [(&str, &[&str]); 7] = [
     ("remote-agent/src/main.rs", &["clippy::wildcard_enum_match_arm"]),
     (
         "remote-protocol/src/lib.rs",
+        &["clippy::wildcard_enum_match_arm", "clippy::unwrap_used", "clippy::expect_used"],
+    ),
+    (
+        "rules/src/lib.rs",
         &["clippy::wildcard_enum_match_arm", "clippy::unwrap_used", "clippy::expect_used"],
     ),
     (
