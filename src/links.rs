@@ -1369,6 +1369,51 @@ mod tests {
         assert_eq!(said, Some(format!("couldn't open the session link: {program} exited with status 4")));
     }
 
+    /// What this module logs, kept for [`a_link_not_to_be_named_is_in_no_log_line`].
+    /// The process's one logger; no other test sets one.
+    #[cfg(unix)]
+    struct Logged(parking_lot::Mutex<Vec<String>>);
+
+    #[cfg(unix)]
+    impl log::Log for Logged {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.target().ends_with("::links")
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if self.enabled(record.metadata()) {
+                self.0.lock().push(record.args().to_string());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// The spec's "The link SHALL NOT be written to any log": opening it, and
+    /// failing to, log the name in its place, where another link's are
+    /// logged as they are.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_not_to_be_named_is_in_no_log_line() {
+        static LOGGED: Logged = Logged(parking_lot::Mutex::new(Vec::new()));
+        log::set_logger(&LOGGED).expect("the only logger of these tests");
+        log::set_max_level(log::LevelFilter::Info);
+        let dir = crate::test_support::TempDir::new("opener-logs");
+        let script = dir.join("fail");
+        crate::test_support::write_executable(&script, "#!/bin/sh\nexit 4\n");
+        let (program, opener) = (script.display().to_string(), Opener::Program(script.display().to_string()));
+        // Other tests of this module log too: this opener's lines alone.
+        let lines = || -> Vec<String> {
+            std::mem::take(&mut *LOGGED.0.lock()).into_iter().filter(|line| line.contains(&program)).collect()
+        };
+        let link = "https://claude.ai/code/session_1";
+        futures::executor::block_on(open_reporting(link, &opener));
+        let failed = |named: &str| format!("couldn't open {named}: {program} exited with status 4");
+        assert_eq!(lines(), [format!("opening {link} with {program}"), failed(link)]);
+        futures::executor::block_on(open_unnamed(link, "the session link", &opener));
+        assert_eq!(lines(), [format!("opening the session link with {program}"), failed("the session link")]);
+    }
+
     /// Links take ctrl without alt, whatever shift does: ctrl-alt is a
     /// block selection, and alt alone or no modifier leaves links alone.
     #[test]

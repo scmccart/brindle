@@ -8,7 +8,7 @@
 
 use crate::agent::transcript::{RemoteControl, RemoteLink, offers_remote_control};
 
-use super::ChatModel;
+use super::{ChatModel, Sent};
 
 /// Why the menu's Turn On and Turn Off do nothing while a turn runs.
 pub const AGENT_WORKING: &str = "The agent is working";
@@ -20,8 +20,10 @@ pub const REMOTE_WHILE_WORKING: &str = "Remote Control can't be changed while th
 pub enum RemoteLook {
     /// With the dot.
     On,
-    /// Off, or not known: muted.
+    /// Muted.
     Off,
+    /// Drawn as off, and named without a word of the state.
+    Unknown,
     /// The agent was asked, and hasn't answered: muted, with a spinner, and
     /// no menu.
     Changing,
@@ -32,7 +34,7 @@ impl RemoteLook {
     pub fn heading(self) -> &'static str {
         match self {
             Self::On => "Remote Control connected",
-            Self::Off | Self::Changing => "Remote Control",
+            Self::Off | Self::Unknown | Self::Changing => "Remote Control",
         }
     }
 
@@ -42,6 +44,7 @@ impl RemoteLook {
         match self {
             Self::On => "Remote Control, connected",
             Self::Off => "Remote Control, not connected",
+            Self::Unknown => "Remote Control",
             Self::Changing => "Remote Control, changing",
         }
     }
@@ -115,7 +118,8 @@ pub fn remote_view(offered: bool, takes: bool, state: Option<&RemoteControl>, wo
         Some(RemoteControl::On { link: None }) => {
             RemoteView { look: RemoteLook::On, rows: vec![change(RemoteAct::TurnOff)] }
         }
-        Some(RemoteControl::Off) | None => RemoteView { look: RemoteLook::Off, rows: vec![change(RemoteAct::TurnOn)] },
+        Some(RemoteControl::Off) => RemoteView { look: RemoteLook::Off, rows: vec![change(RemoteAct::TurnOn)] },
+        None => RemoteView { look: RemoteLook::Unknown, rows: vec![change(RemoteAct::TurnOn)] },
         Some(RemoteControl::Changing { .. }) => RemoteView { look: RemoteLook::Changing, rows: Vec::new() },
     })
 }
@@ -172,14 +176,23 @@ impl ChatModel {
         RemoteActions { on: has(RemoteAct::TurnOn), off: has(RemoteAct::TurnOff), copy: has(RemoteAct::CopyLink) }
     }
 
+    /// Whether a change of Remote Control is out, which a stop ends
+    /// (decision 4).
+    pub(super) fn remote_changing(&self) -> bool {
+        matches!(self.remote, Some(RemoteControl::Changing { .. }))
+    }
+
     /// What `act` does now, from its row or its command: a row that went
-    /// while its menu was open does nothing.
+    /// while its menu was open does nothing, nor does a change while the
+    /// request for one is out.
     pub fn remote_does(&self, act: RemoteAct) -> RemoteDoes {
         let row = self.remote_view().and_then(|view| view.rows.into_iter().find(|row| row.act == act));
         let link = self.remote.as_ref().and_then(RemoteControl::link).cloned();
+        let asked = self.ledger.holds(|sent| matches!(sent, Sent::RemoteControl));
         match (row, act, link) {
             (None, ..) => RemoteDoes::Nothing,
             (Some(RemoteRow { disabled: Some(_), .. }), ..) => RemoteDoes::Refused(REMOTE_WHILE_WORKING.into()),
+            (Some(_), RemoteAct::TurnOn | RemoteAct::TurnOff, _) if asked => RemoteDoes::Nothing,
             (Some(_), RemoteAct::TurnOn, _) => RemoteDoes::Change { on: true },
             (Some(_), RemoteAct::TurnOff, _) => RemoteDoes::Change { on: false },
             (Some(_), RemoteAct::OpenLink, Some(link)) => RemoteDoes::Open(link),
@@ -200,6 +213,7 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ReplyError;
     use super::super::harness::*;
     use super::*;
     use crate::agent::transcript::{AgentTurn, Event, SlashCommand, StopReason, TurnState};
@@ -248,7 +262,7 @@ mod tests {
             (Some(on(Some(LINK))), RemoteLook::On, "Remote Control connected", &[OpenLink, CopyLink, TurnOff]),
             (Some(on(None)), RemoteLook::On, "Remote Control connected", &[TurnOff]),
             (Some(RemoteControl::Off), RemoteLook::Off, "Remote Control", &[TurnOn]),
-            (None, RemoteLook::Off, "Remote Control", &[TurnOn]),
+            (None, RemoteLook::Unknown, "Remote Control", &[TurnOn]),
             (Some(changing(true)), RemoteLook::Changing, "Remote Control", &[]),
             (Some(changing(false)), RemoteLook::Changing, "Remote Control", &[]),
         ];
@@ -266,6 +280,10 @@ mod tests {
                 assert_eq!(remote_view(offered, takes, state.as_ref(), false), None);
             }
         }
+        // The name says the state, and claims none when it isn't known.
+        let looks = [RemoteLook::On, RemoteLook::Off, RemoteLook::Changing, RemoteLook::Unknown];
+        let names = ["Remote Control, connected", "Remote Control, not connected", "Remote Control, changing", "Remote Control"];
+        assert_eq!(looks.map(RemoteLook::name), names);
         for act in RemoteAct::ALL {
             assert_eq!(RemoteAct::keyed(act.key()), Some(act));
         }
@@ -283,7 +301,7 @@ mod tests {
         assert_eq!(zone.model.remote_view(), None, "a person's own command");
         let mut zone = offering();
         let look = |zone: &Zone| zone.model.remote_view().map(|view| view.look);
-        assert_eq!(look(&zone), Some(RemoteLook::Off));
+        assert_eq!(look(&zone), Some(RemoteLook::Unknown));
         zone.feed(&[state(Some(RemoteControl::Changing { on: true }))]);
         assert_eq!(look(&zone), Some(RemoteLook::Changing));
         assert_eq!(zone.model.remote_actions(), RemoteActions::default());
@@ -303,7 +321,28 @@ mod tests {
         zone.replay(&[ready(), Event::commands(vec![command("remote-control", "off")]), state(Some(on(None)))]);
         assert_eq!(look(&zone), Some(RemoteLook::On));
         zone.replay(&[ready(), Event::commands(vec![command("remote-control", "off")])]);
-        assert_eq!(look(&zone), Some(RemoteLook::Off));
+        assert_eq!(look(&zone), Some(RemoteLook::Unknown));
+    }
+
+    /// While a change is out a stop goes to the server, whatever the zone
+    /// shows, and none once it is over; with the request for one out, a
+    /// second press asks nothing.
+    #[test]
+    fn a_change_can_be_stopped_and_is_asked_for_once() {
+        let mut zone = offering();
+        assert!(!zone.model.cancel(), "nothing to stop");
+        zone.model.sent(5, Sent::RemoteControl);
+        assert_eq!(zone.model.remote_does(RemoteAct::TurnOn), RemoteDoes::Nothing, "asked already");
+        zone.feed(&[state(Some(RemoteControl::Changing { on: true }))]);
+        assert!(zone.model.cancel());
+        zone.model.replied(5, Ok(()));
+        assert!(zone.model.cancel(), "also a second time");
+        zone.feed(&[state(None)]);
+        assert!(!zone.model.cancel());
+        assert_eq!(zone.model.remote_does(RemoteAct::TurnOn), RemoteDoes::Change { on: true });
+        zone.model.sent(6, Sent::RemoteControl);
+        zone.model.replied(6, Err(ReplyError::Failed("session 1: the agent is working".into())));
+        assert_eq!(zone.model.remote_does(RemoteAct::TurnOn), RemoteDoes::Change { on: true }, "refused, so again");
     }
 
     /// While the agent works, by a prompt or on its own, a change says so

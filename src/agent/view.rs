@@ -514,7 +514,7 @@ pub fn remote_item(view: &RemoteView) -> FooterItem {
         heading: view.look.heading().into(),
         mark: match view.look {
             RemoteLook::On => FooterMark::On,
-            RemoteLook::Off => FooterMark::Off,
+            RemoteLook::Off | RemoteLook::Unknown => FooterMark::Off,
             RemoteLook::Changing => FooterMark::Busy,
         },
         choices: view

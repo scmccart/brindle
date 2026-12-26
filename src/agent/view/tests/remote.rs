@@ -96,8 +96,7 @@ fn the_remote_button_shows_the_state_the_server_reports() {
     assert_eq!(f.remote_item(), None, "a person's own command");
 
     let mut f = Fixture::with_remote();
-    let not_connected = Some((FooterMark::Off, "Remote Control, not connected".to_string()));
-    assert_eq!(f.remote_item(), not_connected, "not known");
+    assert_eq!(f.remote_item(), Some((FooterMark::Off, "Remote Control".to_string())), "not known, and not said to be off");
     assert!(f.cx.debug_bounds("button-dot").is_none() && f.cx.debug_bounds("button-label-muted").is_some());
     let entries = f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().blocks().len());
     assert_eq!(f.open_remote(), Some(("Remote Control".into(), rows(&["Turn On"]))));
@@ -118,7 +117,7 @@ fn the_remote_button_shows_the_state_the_server_reports() {
     assert_eq!(f.remote_item(), Some((FooterMark::Busy, "Remote Control, changing".into())));
     assert_eq!(f.open_remote(), None, "a press opens nothing");
     f.feed(&[state(Some(RemoteControl::Off))]);
-    assert_eq!(f.remote_item(), not_connected);
+    assert_eq!(f.remote_item(), Some((FooterMark::Off, "Remote Control, not connected".into())));
     assert_eq!(f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().blocks().len()), entries, "no message");
     assert!(f.calls().is_empty());
 }
@@ -143,6 +142,70 @@ fn turning_it_off_asks_the_server_and_waits_for_its_word() {
     f.cx.simulate_keystrokes("down enter");
     f.settle();
     assert_eq!(f.calls(), [Call::RemoteControl(true)]);
+}
+
+/// Until the server's word comes, a second press asks nothing more.
+#[test]
+fn a_second_press_asks_once() {
+    let mut f = Fixture::with_remote();
+    for _ in 0..2 {
+        f.open_remote();
+        f.cx.simulate_keystrokes("down enter");
+        f.settle();
+    }
+    f.cx.dispatch_action(crate::actions::AgentRemoteControlOn);
+    f.settle();
+    assert_eq!(f.calls(), [Call::RemoteControl(true)]);
+}
+
+/// Decision 4: while Remote Control changes, escape and `agent_cancel` send
+/// the stop, a second press another, and a held key one; the zone shows no
+/// stop button, but where the agent's own turn runs, whose button sends it.
+#[test]
+fn a_stop_reaches_the_server_while_it_changes() {
+    use crate::agent::transcript::AgentTurn;
+    let changing = || state(Some(RemoteControl::Changing { on: true }));
+    let mut f = Fixture::with_remote();
+    f.key_down("escape", false);
+    assert!(f.calls().is_empty(), "nothing to stop");
+    f.key_up("escape");
+    f.feed(&[changing()]);
+    f.focus_prompt();
+    for press in ["the first", "the second"] {
+        f.key_down("escape", false);
+        assert_eq!(f.calls(), [Call::Cancel], "{press}");
+        for _ in 0..30 {
+            f.cx.executor().advance_clock(Duration::from_millis(33));
+            f.key_down("escape", false);
+        }
+        assert!(f.calls().is_empty(), "{press}, held");
+        f.key_up("escape");
+    }
+    f.cx.dispatch_action(crate::actions::AgentCancel);
+    f.settle();
+    assert_eq!(f.calls(), [Call::Cancel]);
+    f.feed(&[Event::AgentTurn { state: AgentTurn::Running }]);
+    let button = f.cx.debug_bounds("prompt-submit").expect("the stop button");
+    f.cx.simulate_click(button.center(), Modifiers::none());
+    f.settle();
+    assert_eq!(f.calls(), [Call::Cancel]);
+    f.feed(&[Event::AgentTurn { state: AgentTurn::Idle }, state(None)]);
+    f.cx.dispatch_action(crate::actions::AgentCancel);
+    f.settle();
+    assert!(f.calls().is_empty(), "over");
+}
+
+/// The menu open as the change begins closes, and the prompt has the focus
+/// again.
+#[test]
+fn a_menu_open_when_it_changes_gives_the_focus_back() {
+    let mut f = Fixture::with_remote();
+    f.focus_prompt();
+    f.feed(&[on(None)]);
+    f.open_remote();
+    f.feed(&[state(Some(RemoteControl::Changing { on: false }))]);
+    f.cx.simulate_input("typed");
+    assert_eq!(f.draft(), "typed");
 }
 
 /// Specs "Copy the link" and "While the agent works": the link copies also
