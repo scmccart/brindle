@@ -19,7 +19,8 @@
 //!   the change is over, as behind a rewind. The answer's text is collected,
 //!   not logged. One that isn't the agent's own words is logged as a
 //!   warning, and the state is then unknown: it is never on, or still on,
-//!   without the agent having said so.
+//!   without the agent having said so. A second stop ends a change the agent
+//!   doesn't answer, so that it can't block the session.
 //!
 //! [`Purpose::RemoteControl`]: crate::acp::rpc::Purpose::RemoteControl
 //!
@@ -27,7 +28,7 @@
 //! reducer.
 
 use brindle_transcript::{
-    AgentTurn, Entry, Event, NoticeLevel, NoticeWeight, RemoteControl, Slot, StopReason, Thread, clean,
+    AgentTurn, Entry, Event, HoldReason, NoticeLevel, NoticeWeight, RemoteControl, Slot, StopReason, Thread, clean,
     offers_remote_control,
 };
 
@@ -38,6 +39,7 @@ use crate::acp::remote_control::{self, Change, Heard, MAX_SAID, Reply};
 use super::failures::error_words;
 use super::lifecycle::{Ending, Phase};
 use super::tools::placeholder;
+use super::turn::{StopDid, StopOf, Stopped};
 use super::{Answer, Moment, Refused, Step};
 
 /// The warning when a change was answered without a word of it.
@@ -46,6 +48,9 @@ pub const UNSAID: &str = "the agent didn't say what came of it, so Remote Contro
 /// The warning when the command was cancelled: the agent may have asked for
 /// the change already, and says nothing of what came of it.
 pub const CHANGE_STOPPED: &str = "the change of Remote Control was stopped, so it may be on or off";
+
+/// The warning when what the agent said answers another change.
+pub const OPPOSITE: &str = "the agent answered another change of Remote Control, so it may be on or off";
 
 /// The warning when a change's answer was lost while the terminal server
 /// restarted.
@@ -63,16 +68,38 @@ enum Ended {
     Unread(String),
 }
 
+/// What a notice reads: its title, then its description on the next line.
+fn notice_text(notice: AgentNotice) -> String {
+    let AgentNotice { level: _, title, description } = notice;
+    clean(&match description {
+        Some(description) if title.trim().is_empty() => description,
+        Some(description) => format!("{}\n{description}", title.trim_end()),
+        None => title,
+    })
+}
+
 impl Step<'_> {
     /// The agent's `notice` for `thread`'s log.
     pub(super) fn agent_notice(&mut self, thread: Thread, notice: AgentNotice) {
-        let AgentNotice { level, title, description } = notice;
-        let text = match description {
-            Some(description) if title.trim().is_empty() => description,
-            Some(description) => format!("{}\n{description}", title.trim_end()),
-            None => title,
-        };
-        self.notice_in(thread, level, NoticeWeight::Normal, clean(&text));
+        self.notice_in(thread, notice.level, NoticeWeight::Normal, notice_text(notice));
+    }
+
+    /// The agent's `notice` for the main log, also while a muted replay runs:
+    /// ACP's notices are live and never history. One the kept log has already
+    /// is counted with the replay instead, so that neither an agent that
+    /// replays its notices nor one that says the same at every load has it
+    /// there twice.
+    pub(super) fn main_notice(&mut self, notice: AgentNotice) {
+        if self.muted_replay() {
+            let (level, said) = (notice.level, super::text::bound(notice_text(notice.clone())));
+            let kept = self.s.transcript.entries().any(|(_, entry)| {
+                matches!(entry, Entry::Notice { level: at, text, .. } if *at == level && *text == said)
+            });
+            if kept && self.mute() {
+                return;
+            }
+        }
+        self.agent_notice(Thread::Main, notice);
     }
 
     /// Whether `notice`, sent for ACP session `session`, is that Remote
@@ -157,8 +184,10 @@ impl Step<'_> {
     }
 
     /// Takes `content` of an agent message in the main log as the answer to
-    /// a change that is out, saying whether it did: what the agent says in a
-    /// turn of its own meanwhile is its conversation's.
+    /// a change that is out, saying whether it did. The message has no id,
+    /// as the command's answer never has: one with an id is the agent's own,
+    /// which it can write with no prompt out. What it says in a turn of its
+    /// own meanwhile is its conversation's too.
     pub(super) fn heard_of_change(&mut self, content: &Content) -> bool {
         if self.s.transcript.agent_turn() != AgentTurn::Idle {
             return false;
@@ -174,6 +203,28 @@ impl Step<'_> {
         true
     }
 
+    /// Whether `content`, of an agent message with no id, is the late answer
+    /// to a change that a second stop ended: the agent's own words that it is
+    /// on or off, with nothing out that they could answer. It adds nothing,
+    /// and is no news of the state, which a change since may have set; one it
+    /// contradicts is unknown.
+    pub(super) fn heard_too_late(&mut self, content: &Content) -> bool {
+        let Content::Text(text) = content else {
+            return false;
+        };
+        let answers_nothing = self.readiness().is_ok()
+            && !self.occupied()
+            && !self.changing_remote()
+            && offers_remote_control(self.s.transcript.commands());
+        let Some(Reply::Is(late)) = remote_control::of_reply(&clean(text)).filter(|_| answers_nothing) else {
+            return false;
+        };
+        if Heard::of(self.s.transcript.remote_control()).is_some_and(|heard| heard.is_on() != late.is_on()) {
+            self.remote_is(None);
+        }
+        true
+    }
+
     /// The person's stop while a change is out and no turn runs (decision
     /// 4): the agent is told once, and its answer still ends the change. A
     /// waiting prompt is held, as at any stop. Whether this is the first.
@@ -181,13 +232,40 @@ impl Step<'_> {
         self.s.rpc.remote_control_mut().is_some_and(|change| !std::mem::replace(&mut change.stopped, true))
     }
 
+    /// A second stop of a change the agent hasn't answered (decision 4): it
+    /// is over here, as if answered cancelled, and its late answer is to no
+    /// request. A waiting prompt is held, and the agent asked once more,
+    /// unless a turn of its own is stopped by the same press (`stopping`, or
+    /// one that runs), whose own stop does both. Whether nothing is left to
+    /// stop.
+    pub(super) fn end_stopped_change(&mut self, stopping: bool) -> bool {
+        let alone = !stopping && self.s.transcript.agent_turn() == AgentTurn::Idle;
+        if alone {
+            self.out.stop = Some(Stopped { of: StopOf::RemoteControl, did: StopDid::AskedAgain });
+            self.stopped_now();
+        }
+        if matches!(self.s.transcript.slot(), Slot::Waiting { .. }) {
+            self.hold_unsent(HoldReason::Cancelled);
+        }
+        if alone && let Some(session) = self.s.conversation_id().map(str::to_owned) {
+            self.write_cancel(&session);
+        }
+        if let Some(change) = self.s.rpc.forget_remote_control() {
+            self.change_over(change, Ended::Stopped);
+        }
+        // Blocked on a request that came while the change was out, which the
+        // cancel answered.
+        if alone && self.running() {
+            self.end_unprompted();
+        }
+        alone
+    }
+
     /// The agent's answer to a change (decision 4): the state its words say,
     /// or what it was when they say it couldn't be changed; for anything
     /// else it is unknown. Whatever isn't a plain "it is on" or "it is off"
     /// is shown. Then a prompt that waited goes out.
     pub(super) fn remote_answered(&mut self, change: Change, result: Answer<'_>) {
-        // As at a turn's end.
-        self.s.process.run = None;
         let mut login = None;
         let ended = match result {
             Answer::Result(value) => match self.s.rpc.dialect().prompt_result(&value) {
@@ -207,20 +285,38 @@ impl Step<'_> {
                 Ended::Refused(error_words(error))
             }
         };
+        self.change_over(change, ended);
+        if let Some(error) = login {
+            return self.needs_login_here(error);
+        }
+        self.send_waiting();
+    }
+
+    /// A change that ended as `ended`: the state after it, and the warnings.
+    fn change_over(&mut self, change: Change, ended: Ended) {
+        // As at a turn's end.
+        self.s.process.run = None;
         let (said, reply) = (change.said.trim(), change.reply());
         let state = match (&reply, &ended) {
             (Some(Reply::Is(heard)), _) => Some(heard.clone()),
             (Some(Reply::Unchanged), _) => change.before.clone(),
-            (None, Ended::Refused(_)) if said.is_empty() => change.before.clone(),
-            (None, Ended::Refused(_) | Ended::Answered | Ended::Stopped | Ended::Unread(_)) => None,
+            // An error with nothing said changed nothing, unless it is what
+            // the person's stop came to.
+            (None, Ended::Refused(_)) if said.is_empty() && !change.stopped => change.before.clone(),
+            (Some(Reply::Opposite), _)
+            | (None, Ended::Refused(_) | Ended::Answered | Ended::Stopped | Ended::Unread(_)) => None,
         };
         self.remote_is(state.map(RemoteControl::from));
         let plain = matches!(reply, Some(Reply::Is(_)));
-        if !plain && !said.is_empty() {
+        if reply == Some(Reply::Opposite) {
+            // Not its words, which may have the session's link.
+            self.warn(OPPOSITE.to_owned());
+        } else if !plain && !said.is_empty() {
             let cut = if change.cut { "…" } else { "" };
             self.warn(format!("{said}{cut}"));
         }
         match ended {
+            Ended::Refused(words) if change.stopped => self.warn(format!("{CHANGE_STOPPED}: {words}")),
             Ended::Refused(words) => self.warn(format!("the agent didn't change Remote Control: {words}")),
             Ended::Unread(cause) => self.warn(format!("the agent's answer about Remote Control {cause}")),
             Ended::Stopped if !plain => self.warn(CHANGE_STOPPED.to_owned()),
@@ -228,10 +324,6 @@ impl Step<'_> {
             Ended::Stopped | Ended::Answered => {}
         }
         self.mark(Moment::RemoteControl);
-        if let Some(error) = login {
-            return self.needs_login_here(error);
-        }
-        self.send_waiting();
     }
 
     fn warn(&mut self, words: String) {
@@ -241,7 +333,7 @@ impl Step<'_> {
     /// A change's answer lost with the holder's tail: nothing is known, and
     /// a prompt that waited goes out.
     pub(super) fn remote_lost(&mut self) {
-        if !self.s.rpc.forget_remote_control() {
+        if self.s.rpc.forget_remote_control().is_none() {
             return;
         }
         self.remote_is(None);
@@ -265,9 +357,10 @@ impl Step<'_> {
         match change.reply() {
             Some(Reply::Is(heard)) => self.remote_is(Some(heard.into())),
             Some(Reply::Unchanged) => {}
-            // Refused with an error, whose words are the turn's end.
-            None if silent && matches!(ending, Some(Ending::Failed(_) | Ending::Refused(..))) => {}
-            None => {
+            // Refused with an error, whose words are the turn's end. Not an
+            // answer that couldn't be read: the change may have been made.
+            None if silent && matches!(ending, Some(Ending::Error(_) | Ending::Refused(..))) => {}
+            Some(Reply::Opposite) | None => {
                 self.remote_is(None);
                 if silent && matches!(ending, Some(Ending::Stop(StopReason::Cancelled))) {
                     self.warn(CHANGE_STOPPED.to_owned());
@@ -280,12 +373,12 @@ impl Step<'_> {
     /// command alone.
     fn typed_change(&self) -> Option<Change> {
         let mut said = Vec::new();
-        let mut found = false;
+        let mut asked = None;
         let mut len = 0usize;
         for (_, entry) in self.s.transcript.entries().rev() {
             match entry {
                 Entry::User { text, attachments, steered: false, .. } => {
-                    found = attachments.is_empty() && remote_control::is_command(text);
+                    asked = remote_control::asked_by(text).filter(|_| attachments.is_empty());
                     break;
                 }
                 Entry::Agent { text, .. } => {
@@ -310,11 +403,7 @@ impl Step<'_> {
                 | Entry::Compaction { .. } => {}
             }
         }
-        if !found {
-            return None;
-        }
-        // Which way it asked doesn't matter to what its answer says.
-        let mut change = Change::new(true, None);
+        let mut change = Change::new(asked?, None);
         said.into_iter().rev().for_each(|text| change.hear(text));
         Some(change)
     }
@@ -323,7 +412,7 @@ impl Step<'_> {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{self, Value, json};
-    use brindle_transcript::{AgentState, Continuation, EntryId, HoldReason, RemoteLink, TEXT_CHUNK, TurnState};
+    use brindle_transcript::{AgentState, Continuation, EntryId, RemoteLink, TEXT_CHUNK, TurnState};
 
     use super::super::harness::*;
     use super::super::*;
@@ -601,6 +690,28 @@ mod tests {
         assert_eq!(agent.notices(), ["Could not start Remote Control\nDisabled by policy"]);
     }
 
+    /// Decision 1: a notice while a muted replay runs is live, so it is an
+    /// entry; one the kept log has already is the replay's, or said again at
+    /// this load, and is counted instead.
+    #[test]
+    fn a_notice_during_a_muted_load_is_kept_and_never_twice() {
+        const FAILED: &str = "Could not start Remote Control\nDisabled by policy";
+        let failed = told("s1", json!({"severity": "warning", "title": "Could not start Remote Control",
+            "description": "Disabled by policy"}));
+        let mut agent = Agent::muted_load();
+        agent.feed(&failed);
+        agent.feed(&failed);
+        let counted = |agent: &Agent| agent.notices().iter().filter(|text| *text == FAILED).count();
+        assert_eq!(counted(&agent), 1);
+        let id = agent.load_id();
+        agent.feed(&result(id, json!({})));
+        assert_eq!(agent.notices().last().map(String::as_str), Some("conversation continued; the agent's replay of 1 update wasn't shown"));
+        assert_eq!(counted(&agent), 1);
+        // Outside a replay the same words are said again, each live.
+        agent.feed(&failed);
+        assert_eq!(counted(&agent), 2);
+    }
+
     /// Task 2.4: connected is the state, with no entry, sent once; another
     /// site's link is left out.
     #[test]
@@ -788,6 +899,10 @@ mod tests {
         assert_eq!((state(&agent), agent.notices()), (None, vec![CHANGE_STOPPED.to_owned()]));
         let agent = typed(&|agent, _| drop(agent.step(Input::OutputLost)));
         assert_eq!(state(&agent), None);
+        // An answer that can't be read is no error of the agent's.
+        let agent = typed(&|agent, id| drop(agent.feed(&bad_answer(id))));
+        assert_eq!(state(&agent), None);
+        assert!(matches!(agent.turn_state(), TurnState::Failed { .. }));
     }
 
     /// Text in any other prompt's turn says nothing, however it reads.
@@ -984,10 +1099,14 @@ mod tests {
         assert_eq!(agent.sent_methods().last(), Some(&"session/cancel"));
         assert_eq!(*agent.slot(), held("then this", HoldReason::Cancelled));
         assert_eq!((state(&agent), agent.turn_state().clone()), (changing(false), TurnState::Idle));
+        // A double press, or a held key's repeats, are one stop.
         let sent = agent.sent.len();
-        let out = agent.cmd(Command::Cancel);
-        assert_eq!(out.stop, Some(Stopped { of: StopOf::RemoteControl, did: StopDid::Already }));
-        assert_eq!(agent.sent.len(), sent, "once");
+        for _ in 0..3 {
+            agent.now += STOP_AGAIN_AFTER / 4;
+            let out = agent.cmd(Command::Cancel);
+            assert_eq!(out.stop, Some(Stopped { of: StopOf::RemoteControl, did: StopDid::TooSoon }));
+            assert_eq!((agent.sent.len(), state(&agent)), (sent, changing(false)), "once");
+        }
         // Kept through a core restart.
         agent.s = agent.round_trip();
         agent.end(id, "cancelled");
@@ -1002,6 +1121,178 @@ mod tests {
         agent.cmd(Command::Cancel);
         agent.end(id, "cancelled");
         assert_eq!((state(&agent), agent.notices().len()), (Some(RemoteControl::Off), 0));
+    }
+
+    /// Decision 4: a second stop ends a change the agent never answers, as
+    /// unknown and with the notice, a waiting prompt held; the session goes
+    /// on, and the late answer to it, with words or without, says nothing.
+    #[test]
+    fn a_second_stop_ends_a_change_never_answered() {
+        for restarted in [false, true] {
+            let mut agent = offering();
+            agent.feed(&connected());
+            let id = asked(&mut agent, true);
+            agent.cmd(Command::Cancel);
+            agent.prompt("then this");
+            assert_eq!(*agent.slot(), waiting("then this"), "sent while it stops");
+            if restarted {
+                // Stopped before the restart, so this is the second.
+                agent.s = agent.round_trip();
+            } else {
+                agent.now += STOP_AGAIN_AFTER;
+            }
+            let out = agent.cmd(Command::Cancel);
+            assert_eq!(out.stop, Some(Stopped { of: StopOf::RemoteControl, did: StopDid::AskedAgain }));
+            assert_eq!(out.checkpoint, Some(Moment::RemoteControl));
+            assert_eq!(agent.sent_methods().iter().filter(|method| **method == "session/cancel").count(), 2);
+            assert_eq!((state(&agent), agent.notices()), (None, vec![CHANGE_STOPPED.to_owned()]));
+            assert_eq!(*agent.slot(), held("then this", HoldReason::Cancelled));
+            assert!(!agent.s.unanswered());
+            // The next press has nothing to stop.
+            agent.now += STOP_AGAIN_AFTER;
+            assert_eq!(agent.cmd(Command::Cancel).stop, Some(Stopped { of: StopOf::Nothing, did: StopDid::Already }));
+            // Its late answer.
+            let entries = agent.entries().len();
+            assert!(agent.feed(&said(&is_on())).events.is_empty(), "nothing");
+            for late in [result(id, json!({"stopReason": "end_turn"})), error(id, AUTH_REQUIRED, "Log in"), bad_answer(id)] {
+                agent.feed(&late);
+            }
+            assert_eq!((state(&agent), agent.entries().len()), (None, entries));
+            assert!(matches!(agent.agent_state(), AgentState::Ready { .. }));
+            // The session goes on.
+            agent.cmd(Command::Resend);
+            assert_eq!(sent_prompts(&agent).last().map(String::as_str), Some("then this"));
+        }
+    }
+
+    /// The late answer beside a change made since: it is never taken for
+    /// that one's, and one that contradicts the state known makes it unknown.
+    #[test]
+    fn a_late_answer_is_never_taken_for_anothers() {
+        // Asked `on`, whose answer never came, then `off`.
+        let given_up = |on: bool| {
+            let mut agent = offering();
+            asked(&mut agent, on);
+            agent.cmd(Command::Cancel);
+            agent.now += STOP_AGAIN_AFTER;
+            agent.cmd(Command::Cancel);
+            assert_eq!(state(&agent), None);
+            agent
+        };
+        let mut agent = given_up(true);
+        let id = asked(&mut agent, false);
+        agent.feed(&said(&is_on()));
+        agent.end(id, "cancelled");
+        let notices = agent.notices();
+        assert_eq!((state(&agent), &notices[1..]), (None, &[OPPOSITE.to_owned(), CHANGE_STOPPED.to_owned()][..]));
+        assert!(!notices.iter().any(|text| text.contains(LINK)));
+        // Followed by its own answer, that counts.
+        let mut agent = given_up(true);
+        let id = asked(&mut agent, false);
+        agent.feed(&said(&is_on()));
+        agent.feed(&said(IS_OFF));
+        agent.end(id, "end_turn");
+        assert_eq!(state(&agent), Some(RemoteControl::Off));
+        // After it, `on` isn't claimed any more, nor claimed by it.
+        let mut agent = given_up(false);
+        let id = asked(&mut agent, true);
+        agent.feed(&said(&is_on()));
+        agent.end(id, "end_turn");
+        assert_eq!(state(&agent), on());
+        let entries = agent.entries().len();
+        agent.feed(&said(&is_on()));
+        assert_eq!(state(&agent), on(), "the same");
+        agent.feed(&said(IS_OFF));
+        assert_eq!((state(&agent), agent.entries().len()), (None, entries));
+        // A typed command isn't answered by it either.
+        let mut agent = given_up(true);
+        let id = agent.turn("/remote-control off");
+        agent.feed(&said(&is_on()));
+        agent.end(id, "end_turn");
+        assert_eq!(state(&agent), None);
+        // Words that aren't the command's are the conversation's.
+        agent.feed(&said("Remote Control went away."));
+        assert_eq!(agent.last_entry().1, Entry::agent("Remote Control went away."));
+    }
+
+    /// One press stops the agent's own turn and a change, and a second ends
+    /// both.
+    #[test]
+    fn a_stop_is_of_the_change_and_the_agents_own_turn() {
+        let active = update(json!({"sessionUpdate": "session_info_update", "_meta": {"codex": {"threadStatus": {"type": "active"}}}}));
+        let mut agent = offering();
+        asked(&mut agent, true);
+        agent.feed(&active);
+        agent.prompt("then this");
+        let out = agent.cmd(Command::Cancel);
+        assert_eq!(out.stop, Some(Stopped { of: StopOf::Own, did: StopDid::Asked }));
+        assert_eq!((state(&agent), agent.s.transcript.agent_turn()), (changing(true), AgentTurn::Stopping));
+        agent.now += STOP_AGAIN_AFTER;
+        let out = agent.cmd(Command::Cancel);
+        assert_eq!(out.stop, Some(Stopped { of: StopOf::Own, did: StopDid::AskedAgain }));
+        assert_eq!((state(&agent), agent.s.transcript.agent_turn()), (None, AgentTurn::Idle));
+        assert_eq!(*agent.slot(), held("then this", HoldReason::Cancelled));
+        // A turn begun since the first stop is stopped by the second, which
+        // still ends the change.
+        let mut agent = offering();
+        asked(&mut agent, true);
+        agent.cmd(Command::Cancel);
+        agent.feed(&active);
+        agent.now += STOP_AGAIN_AFTER;
+        agent.cmd(Command::Cancel);
+        assert_eq!((state(&agent), agent.s.transcript.agent_turn()), (None, AgentTurn::Stopping));
+    }
+
+    /// Decision 4: a stopped change that is then answered with an error may
+    /// have been made all the same.
+    #[test]
+    fn a_stopped_change_answered_with_an_error_is_unknown() {
+        let mut agent = offering();
+        agent.feed(&connected());
+        let id = asked(&mut agent, false);
+        agent.cmd(Command::Cancel);
+        agent.feed(&error(id, -32800, "Request cancelled"));
+        assert_eq!((state(&agent), agent.notices()), (None, vec![format!("{CHANGE_STOPPED}: Request cancelled")]));
+    }
+
+    /// Decision 4: a message with an id is the agent's own, as Claude writes
+    /// about a background command that finished, with no prompt out and no
+    /// word that it works. It is the conversation's, whole, on either side
+    /// of the answer.
+    #[test]
+    fn a_message_with_an_id_is_never_a_changes_answer() {
+        let long = "The build finished. ".repeat(400);
+        assert!(long.len() > MAX_SAID);
+        let written = |message: &str, text: &str| {
+            update(json!({"sessionUpdate": "agent_message_chunk", "messageId": message, "content": {"type": "text", "text": text}}))
+        };
+        for before in [true, false] {
+            let mut agent = offering();
+            agent.feed(&connected());
+            let id = asked(&mut agent, false);
+            if before {
+                agent.feed(&written("m1", &long));
+            }
+            agent.feed(&said(IS_OFF));
+            if !before {
+                agent.feed(&written("m1", &long));
+            }
+            agent.end(id, "end_turn");
+            assert_eq!(state(&agent), Some(RemoteControl::Off), "before: {before}");
+            let kept: String = agent.entries().iter().map(|entry| match entry {
+                Entry::Agent { text, .. } => text.as_str(),
+                other => panic!("{other:?}"),
+            }).collect();
+            assert_eq!(kept, long, "before: {before}");
+        }
+        // Nor is one that reads as the answer.
+        let mut agent = offering();
+        let id = asked(&mut agent, true);
+        agent.feed(&written("m1", &is_on()));
+        agent.end(id, "end_turn");
+        assert_eq!((state(&agent), agent.notices()), (None, vec![UNSAID.to_owned()]));
+        agent.feed(&written("m2", IS_OFF));
+        assert_eq!(agent.last_entry().1, Entry::Agent { text: IS_OFF.into(), citations: Vec::new(), phase: None });
     }
 
     /// The agent's end during a change, and an answer lost with a restart.

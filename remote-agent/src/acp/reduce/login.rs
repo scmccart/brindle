@@ -143,7 +143,7 @@ impl Step<'_> {
         }
         // A prompt is out only while ready.
         let Phase::Ready { session } = &self.s.phase else {
-            return self.end_turn(Ending::Failed(message));
+            return self.end_turn(Ending::Error(message));
         };
         let login = Login {
             greeting: self.greeting_now(),

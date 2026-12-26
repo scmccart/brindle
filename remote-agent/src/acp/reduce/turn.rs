@@ -13,15 +13,17 @@ use super::lifecycle::{Ending, Phase};
 use super::text::bound;
 use super::{Answer, Moment, Refused, Step, attach, failures, queues_early};
 
-/// How long the agent's own turn has been stopping before another stop
-/// counts as the second, which ends it (OpenSpec change
-/// `agents-stop-own-turn`, decision 6). One sooner is the same press: a
+/// How long the agent's own turn, or a change of Remote Control, has been
+/// stopping before another stop counts as the second, which ends it
+/// (OpenSpec changes `agents-stop-own-turn`, decision 6, and
+/// `agents-remote-control`, decision 4). One sooner is the same press: a
 /// double click, a key's repeats, or presses that a slow link held up.
 pub const STOP_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
-/// When the person last stopped the agent's own turn, or ended it by a
-/// second stop: `None` once a turn that this press can't have meant runs.
-/// Never checkpointed: a turn restored while it stops was stopped before a
+/// When the person last stopped the agent's own turn or a change of Remote
+/// Control, or ended either by a second stop: `None` once a turn that this
+/// press can't have meant runs.
+/// Never checkpointed: one restored while it stops was stopped before a
 /// restart of the core, so the next stop counts as the second. Always
 /// equal, as [`StandardSeen`](super::StandardSeen) is, so a restored
 /// session equals the live one it came from.
@@ -71,7 +73,8 @@ pub enum StopOf {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopDid {
     Asked,
-    /// Once more, and the agent's own turn is over without its word.
+    /// Once more, and the agent's own turn, or the change of Remote
+    /// Control, is over without its word.
     AskedAgain,
     /// Nothing: a stop before it is under way, or there was none to make.
     Already,
@@ -122,7 +125,7 @@ impl Step<'_> {
                     LimitHit { pool: pool.map(bound), meter: meter.map(bound), resets_at },
                 )),
                 Failure::AuthRequired | Failure::VersionRefused { .. } | Failure::InvalidParams | Failure::Other => {
-                    self.end_turn(Ending::Failed(bound(clean(&error.message))))
+                    self.end_turn(Ending::Error(bound(clean(&error.message))))
                 }
             },
             Answer::Unread(unread) => self.end_turn(Ending::Failed(format!(
@@ -393,14 +396,15 @@ impl Step<'_> {
     ///
     /// With no turn running, a change of Remote Control that is out is
     /// stopped (OpenSpec change `agents-remote-control`, decision 4): asked
-    /// once, a waiting prompt held, and over at the agent's answer, which
-    /// says nothing of what came of it.
+    /// here once, a waiting prompt held, and over at the agent's answer, or
+    /// at a second stop ([`Self::stop`]).
     pub(super) fn cancel(&mut self) {
         if self.s.rpc.stop_steer() {
             self.mark(Moment::QueueChanged);
         }
         let change = self.stop_change();
         if change {
+            self.s.process.own_stop = OwnStop(Some(self.now));
             self.mark(Moment::RemoteControl);
         }
         if let Phase::LoggingIn { login, .. } = &self.s.phase {
@@ -466,7 +470,7 @@ impl Step<'_> {
 
     /// The turn's state ends cancelled with the stop itself, no prompt's
     /// answer being out to end it.
-    fn end_unprompted(&mut self) {
+    pub(super) fn end_unprompted(&mut self) {
         self.s.process.run = None;
         self.turn(TurnState::Ended {
             stop: StopReason::Cancelled,
@@ -480,6 +484,10 @@ impl Step<'_> {
     /// turn, only the agent's word that it is idle, which may never come. The
     /// agent is asked once more, and what it says later counts as ever.
     ///
+    /// The same goes for a change of Remote Control that was stopped already
+    /// (OpenSpec change `agents-remote-control`, decision 4): the agent may
+    /// never answer it, and it is over as if answered with nothing said.
+    ///
     /// A stop of the same press as the one before it does nothing
     /// ([`STOP_AGAIN_AFTER`], decision 6): neither to that turn, nor to the
     /// message it was stopped for, which its end has just sent.
@@ -489,9 +497,19 @@ impl Step<'_> {
         // prompt's turn is then stopped as any.
         let prompt = self.prompt_awaited();
         let stopping = self.s.transcript.agent_turn() == AgentTurn::Stopping && !prompt;
-        if (stopping || prompt) && self.s.process.own_stop.same_press(self.now) {
-            let of = if prompt { StopOf::Prompt } else { StopOf::Own };
+        let change = self.s.rpc.remote_control().is_some_and(|change| change.stopped);
+        if (stopping || prompt || change) && self.s.process.own_stop.same_press(self.now) {
+            let of = match (prompt, stopping) {
+                (true, _) => StopOf::Prompt,
+                (false, true) => StopOf::Own,
+                (false, false) => StopOf::RemoteControl,
+            };
             self.out.stop = Some(Stopped { of, did: StopDid::TooSoon });
+            return;
+        }
+        // Before the turn's own stop, which holds a waiting prompt: ending
+        // the change sends none.
+        if change && self.end_stopped_change(stopping) {
             return;
         }
         let session = self.s.conversation_id().filter(|_| stopping).map(str::to_owned);
@@ -511,6 +529,12 @@ impl Step<'_> {
             self.end_unprompted();
         }
         self.send_waiting();
+    }
+
+    /// A stop was made now: another within [`STOP_AGAIN_AFTER`] is the same
+    /// press.
+    pub(super) fn stopped_now(&mut self) {
+        self.s.process.own_stop = OwnStop(Some(self.now));
     }
 
     /// `session/cancel` for ACP session `session`, then the answer to every
@@ -606,7 +630,7 @@ fn hold_reason(ending: &Ending, cancelling: bool) -> HoldReason {
         Ending::Stop(StopReason::EndTurn) => HoldReason::AgentStopped,
         Ending::Stop(StopReason::Cancelled) if cancelling => HoldReason::Cancelled,
         Ending::Stop(stop) => HoldReason::Stopped { stop: stop.clone() },
-        Ending::Failed(_) | Ending::Refused(..) => HoldReason::Failed,
+        Ending::Failed(_) | Ending::Error(_) | Ending::Refused(..) => HoldReason::Failed,
     }
 }
 

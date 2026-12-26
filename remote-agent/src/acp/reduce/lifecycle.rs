@@ -277,6 +277,8 @@ enum Opened {
 pub(super) enum Ending {
     Stop(StopReason),
     Failed(String),
+    /// The agent answered the prompt with a JSON-RPC error, in its words.
+    Error(String),
     /// The agent refused the prompt at a usage limit, with its message and
     /// the limit it named (OpenSpec change `agents-quota-status`, decision
     /// 5).
@@ -295,14 +297,14 @@ impl Ending {
                 | StopReason::Refusal
                 | StopReason::Other { .. },
             ) => true,
-            Self::Stop(StopReason::Cancelled) | Self::Failed(_) | Self::Refused(..) => false,
+            Self::Stop(StopReason::Cancelled) | Self::Failed(_) | Self::Error(_) | Self::Refused(..) => false,
         }
     }
 
     pub(super) fn state(&self) -> TurnState {
         match self {
             Self::Stop(stop) => TurnState::Ended { stop: stop.clone() },
-            Self::Failed(message) => TurnState::failed(message.clone()),
+            Self::Failed(message) | Self::Error(message) => TurnState::failed(message.clone()),
             Self::Refused(message, limit) => TurnState::Failed {
                 message: message.clone(),
                 limit: Some(limit.clone()),

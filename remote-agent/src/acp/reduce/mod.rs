@@ -2804,6 +2804,7 @@ impl Step<'_> {
         {
             return;
         }
+        // Any other notice is live too, never a replay's.
         // So are the commands and options (`agents-commands`, decision
         // 12): applied, muted or shown, and never counted.
         let update = match update.update {
@@ -2818,6 +2819,7 @@ impl Step<'_> {
             Update::Current { key, value } => return self.set_current(&key, value),
             // And the plans (`agents-plans`, decision 11).
             Update::Plan(change) => return self.plan_change(change),
+            Update::Notice(notice) => return self.main_notice(notice),
             update @ (Update::UserChunk { .. }
             | Update::AgentChunk { .. }
             | Update::ThoughtChunk { .. }
@@ -2835,7 +2837,6 @@ impl Step<'_> {
             | Update::TaskProgress(_)
             | Update::TaskState { .. }
             | Update::Unreadable { .. }
-            | Update::Notice(_)
             | Update::Ignored { .. }) => update,
         };
         // Antigravity's `update_steps` is the plan, muted replay or not
@@ -2865,13 +2866,14 @@ impl Step<'_> {
                 self.identify(kind, message);
             }
             // The answer to a change of Remote Control isn't the
-            // conversation's (`agents-remote-control`, decision 4).
-            Update::AgentChunk { content, .. } if self.heard_of_change(&content) => {}
+            // conversation's (`agents-remote-control`, decision 4). It has no
+            // message id, as what the agent writes in it has.
+            Update::AgentChunk { content, message: None, .. }
+                if self.heard_of_change(&content) || self.heard_too_late(&content) => {}
             Update::AgentChunk { content, phase, message } => {
                 self.chunk(Thread::Main, RunKind::Agent, phase, message.as_deref(), content);
                 self.identify(RunKind::Agent, message);
             }
-            Update::Notice(notice) => self.agent_notice(Thread::Main, notice),
             Update::ThoughtChunk { content, message } => {
                 self.chunk(Thread::Main, RunKind::Thought, None, message.as_deref(), content);
                 self.identify(RunKind::Thought, message);
@@ -2899,6 +2901,7 @@ impl Step<'_> {
             | Update::Current { .. }
             | Update::Usage(_)
             | Update::Plan(_)
+            | Update::Notice(_)
             | Update::Ignored { .. } => {}
         }
     }

@@ -46,6 +46,13 @@ impl From<Heard> for RemoteControl {
 }
 
 impl Heard {
+    pub fn is_on(&self) -> bool {
+        match self {
+            Self::Off => false,
+            Self::On { .. } => true,
+        }
+    }
+
     /// What was heard, from the state kept: nothing while it changes.
     pub fn of(state: Option<&RemoteControl>) -> Option<Self> {
         match state? {
@@ -63,6 +70,9 @@ pub enum Reply {
     Is(Heard),
     /// The agent couldn't change it, so it is as it was.
     Unchanged,
+    /// It is what wasn't asked for. The agent says so of no change it made,
+    /// so this answers another one, and nothing is known.
+    Opposite,
 }
 
 /// The most of its answer to a change that is kept, in bytes: its own are
@@ -90,7 +100,14 @@ impl Change {
     }
 
     /// The agent said `text`, more of its answer.
+    ///
+    /// What came before is dropped once another answer begins, when it said
+    /// the opposite of what was asked: that answered an earlier change,
+    /// which a second stop ended (decision 4).
     pub fn hear(&mut self, text: &str) {
+        if self.reply() == Some(Reply::Opposite) && of_reply(text).is_some() {
+            self.said.clear();
+        }
         let mut room = MAX_SAID.saturating_sub(self.said.len()).min(text.len());
         while !text.is_char_boundary(room) {
             room -= 1;
@@ -101,7 +118,13 @@ impl Change {
 
     /// What the agent's answer says, when it is one of its own.
     pub fn reply(&self) -> Option<Reply> {
-        if self.cut { None } else { of_reply(&self.said) }
+        if self.cut {
+            return None;
+        }
+        match of_reply(&self.said)? {
+            Reply::Is(heard) if heard.is_on() != self.on => Some(Reply::Opposite),
+            reply @ (Reply::Is(_) | Reply::Unchanged | Reply::Opposite) => Some(reply),
+        }
     }
 }
 
@@ -145,13 +168,12 @@ pub fn command(on: bool) -> String {
     if on { format!("/{REMOTE_CONTROL_COMMAND}") } else { format!("/{REMOTE_CONTROL_COMMAND} off") }
 }
 
-/// Whether a prompt of `text` alone is the command, as the adapter reads
-/// one: its name, then nothing or white space and an argument.
-pub fn is_command(text: &str) -> bool {
-    text.trim()
-        .strip_prefix('/')
-        .and_then(|rest| rest.strip_prefix(REMOTE_CONTROL_COMMAND))
-        .is_some_and(|rest| rest.chars().next().is_none_or(char::is_whitespace))
+/// Which way a prompt of `text` alone asks, when it is the command as the
+/// adapter reads one: its name, then nothing or white space and an
+/// argument, of which `off` in any case turns it off.
+pub fn asked_by(text: &str) -> Option<bool> {
+    let rest = text.trim().strip_prefix('/')?.strip_prefix(REMOTE_CONTROL_COMMAND)?;
+    rest.chars().next().is_none_or(char::is_whitespace).then(|| !rest.trim().eq_ignore_ascii_case("off"))
 }
 
 #[cfg(test)]
@@ -313,14 +335,35 @@ mod tests {
         assert!(full.cut && !full.said.ends_with('b'));
     }
 
+    /// An answer that says the opposite of what was asked is another
+    /// change's: nothing by itself, and forgotten once more is said.
+    #[test]
+    fn the_opposite_of_what_was_asked_is_no_answer() {
+        const IS_OFF: &str = "Remote Control is off. Run /remote-control to reconnect.";
+        let is_on = format!("Remote Control is active. {LINK}");
+        let mut off = Change::new(false, Some(Heard::Off));
+        off.hear(&is_on);
+        assert_eq!(off.reply(), Some(Reply::Opposite));
+        off.hear(IS_OFF);
+        assert_eq!((off.reply(), off.said.as_str()), (Some(Reply::Is(Heard::Off)), IS_OFF));
+        let mut turned_on = Change::new(true, None);
+        turned_on.hear(IS_OFF);
+        assert_eq!(turned_on.reply(), Some(Reply::Opposite));
+        turned_on.hear(&is_on);
+        assert_eq!(turned_on.reply(), Some(Reply::Is(on(LINK))));
+    }
+
     #[test]
     fn the_command_is_known_as_the_adapter_reads_it() {
         assert_eq!((command(true).as_str(), command(false).as_str()), ("/remote-control", "/remote-control off"));
-        for text in ["/remote-control", " /remote-control ", "/remote-control off", "/remote-control\nmy laptop"] {
-            assert!(is_command(text), "{text:?}");
+        for text in ["/remote-control", " /remote-control ", "/remote-control\nmy laptop", "/remote-control office"] {
+            assert_eq!(asked_by(text), Some(true), "{text:?}");
+        }
+        for text in ["/remote-control off", "/remote-control  OFF\n"] {
+            assert_eq!(asked_by(text), Some(false), "{text:?}");
         }
         for text in ["", "/", "remote-control", "/remote-controls", "/remote-control-off", "/remote", "a /remote-control"] {
-            assert!(!is_command(text), "{text:?}");
+            assert_eq!(asked_by(text), None, "{text:?}");
         }
     }
 
@@ -335,11 +378,11 @@ mod tests {
                 let _ = of_reply(&text[..at]);
                 let _ = of_reply(&text[at..]);
                 let _ = of_notice(CONNECTED, Some(&text[at..]));
-                let _ = is_command(&text[at..]);
+                let _ = asked_by(&text[at..]);
             }
         }
         for text in ["\u{0}", "https://", "Remote Control is active.https://", "\u{1f600}https://\u{1f600}", "/remote-control\u{a0}off"] {
-            let _ = (of_reply(text), of_notice(CONNECTED, Some(text)), is_command(text));
+            let _ = (of_reply(text), of_notice(CONNECTED, Some(text)), asked_by(text));
         }
     }
 }

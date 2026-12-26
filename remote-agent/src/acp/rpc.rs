@@ -512,12 +512,14 @@ impl Rpc {
         self.outgoing.values_mut().find_map(|purpose| if let Purpose::RemoteControl(change) = purpose { Some(change) } else { None })
     }
 
-    /// Stops awaiting the change of Remote Control out, if one is, saying
-    /// whether one was.
-    pub fn forget_remote_control(&mut self) -> bool {
-        let before = self.outgoing.len();
-        self.outgoing.retain(|_, purpose| !matches!(purpose, Purpose::RemoteControl(_)));
-        self.outgoing.len() != before
+    /// Stops awaiting the change of Remote Control out, giving it, if one
+    /// is: its answer is then to no request.
+    pub fn forget_remote_control(&mut self) -> Option<remote_control::Change> {
+        let id = *self.outgoing.iter().find(|(_, purpose)| matches!(purpose, Purpose::RemoteControl(_)))?.0;
+        match self.outgoing.remove(&id) {
+            Some(Purpose::RemoteControl(change)) => Some(change),
+            Some(_) | None => None,
+        }
     }
 
     /// Forks conversation `session` in `cwd` at its cursor `cursor`, or
