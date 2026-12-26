@@ -1,0 +1,21 @@
+---
+paths:
+  - "rules/**"
+trigger: glob
+globs: "rules/**"
+description: "Rules for brindle-rules: permission rules' filters, read within bounds and run in counted steps."
+---
+# brindle-rules: permission rules for agent zones
+
+You are editing the code that decides, with nobody there, whether an agent's request is answered. The rule is a person's text and the request is an agent's, and the terminal server runs one over the other for every session. Read `docs/architecture/functional-core-imperative-shell.md`, `docs/architecture/railway-oriented-programming.md`, and `docs/architecture/illegal-states-unrepresentable.md` before non-trivial changes.
+
+- Whatever fails, is missing, or isn't understood ends with the person asked. So a failure is a value (`Refusal`, `Failure`), never a default, and never `false` where jq has an error, but for the one case `lib.rs` names.
+- A stack overflow or a failed allocation ends the server, and `catch_unwind` doesn't hold it. Nothing may recurse before the text is bounded, and every recursion is bounded by `NESTING` and `OPERATORS`. A larger bound or a new recursion must pass `tests/small_stack.rs` in a debug build, with room to spare.
+- `bounded` must see quotes where jaq's lexer does, or brackets hide from its count. A new version of `jaq-core` means reading its `lex.rs` and `parse.rs` again: what ends a text, what calls itself, and what panics.
+- jaq's interpreter is never named: a filter of 13 characters ends the process that runs it.
+- All work and all memory is paid for in `Steps` before it is done, and the budget is one request's, all rules together. A new function pays for each item and each 64 bytes it looks at or makes. Never a clock.
+- A filter holds only what `Filter` has a form for. A new form is a change to the design's list, `lib.rs`'s, and the tests of what is taken and left out.
+- Where a filter means something else than in jq, it is in `lib.rs`'s list. Compare a new part with the real `jq`.
+- Pure as a crate: no IO, no clock, no threads (`fcis R4`). A test that needs a thread goes in `tests/`. The dependencies are `jaq-core` and `serde_json`, and no other crate names `jaq-core` (`ports R3`).
+
+Enforced by: `tests/architecture.rs` (`rules_does_no_io_and_reads_no_clock`, `only_the_rules_reader_names_jaq_and_never_its_interpreter`, `crates_below_the_app_name_only_their_allowed_dependencies`, `the_crate_roots_enable_the_restriction_lints`), clippy's restriction lints, and `rules/tests/`.

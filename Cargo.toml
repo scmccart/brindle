@@ -7,9 +7,9 @@ license = "MIT OR Apache-2.0"
 default-run = "brindle"
 
 [workspace]
-members = [".", "pictures", "remote-agent", "remote-protocol", "term-core", "transcript", "ui"]
+members = [".", "pictures", "remote-agent", "remote-protocol", "rules", "term-core", "transcript", "ui"]
 # Every member, so plain `cargo build` also builds the `brindle-remote` helper.
-default-members = [".", "pictures", "remote-agent", "remote-protocol", "term-core", "transcript", "ui"]
+default-members = [".", "pictures", "remote-agent", "remote-protocol", "rules", "term-core", "transcript", "ui"]
 
 [dependencies]
 gpui = "0.3.0"

@@ -9,12 +9,12 @@ Before starting:
 
 ## 1. The crate (first PR)
 
-- [ ] 1.1 Add `brindle-rules` (`rules/`) with `jaq-core` (`default-features = false`) and `serde_json`: its place in the README's dependency rule and `ports R1` and `R3`, `CRATES` and `ALLOWED` in `tests/architecture.rs`, the restriction lints, its files in `PURE_MODULES` and `fcis`'s table, and a path-scoped rule in `.agents/rules/`. Put back by hand every line of `Cargo.lock` that cargo moves beside the new crates. Verify with the architecture test, `cargo metadata --locked`, and a diff of `Cargo.lock` that only adds.
+- [x] 1.1 Add `brindle-rules` (`rules/`) with `jaq-core` (`default-features = false`) and `serde_json`: its place in the README's dependency rule and `ports R1` and `R3`, `CRATES` and `ALLOWED` in `tests/architecture.rs`, the restriction lints, its files in `PURE_MODULES` and `fcis`'s table, and a path-scoped rule in `.agents/rules/`. Put back by hand every line of `Cargo.lock` that cargo moves beside the new crates. Verify with the architecture test, `cargo metadata --locked`, and a diff of `Cargo.lock` that only adds.
 
 ## 2. Pure code (`brindle-rules`)
 
-- [ ] 2.1 Read a filter (decision 1): the pass before the parser, the parser, and the closed `Filter`, each refusal with its place and word. Verify with unit tests of each part taken and each left out, and of 4 KiB of each opening token on a thread with a 1 MiB stack, in a debug build.
-- [ ] 2.2 Evaluate it with counted steps (decision 1). Verify with unit tests of each operator and function, `null` in the text functions, 512 rules over a request of 64 KiB and 5,000 items inside the limit, and a fuzz test of random filters over random values that ends and never panics.
+- [x] 2.1 Read a filter (decision 1): the pass before the parser, the parser, and the closed `Filter`, each refusal with its place and word. Verify with unit tests of each part taken and each left out, and of 4 KiB of each opening token on a thread with a 1 MiB stack, in a debug build.
+- [x] 2.2 Evaluate it with counted steps (decision 1). Verify with unit tests of each operator and function, `null` in the text functions, 512 rules over a request of 64 KiB and 5,000 items inside the limit, and a fuzz test of random filters over random values that ends and never panics.
 - [ ] 2.3 Add the simple command, `runs`, and `mentions` (decision 4). Verify with a table of commands for bash, PowerShell, and `cmd`: each separator, redirect, substitution, quote, line break, and character outside ASCII, and every command in the captures.
 - [ ] 2.4 Add `inside` (decision 4). Verify with a table for each path style: `..`, `~`, relative, a sibling with the same start, hidden names, and each Windows form of the design.
 - [ ] 2.5 Add `Request`, `Act`, `Unclear`, and `decide` (decisions 3, 5, and 6). Verify with a unit test of each line of decision 3's table, each reason of decision 5, and a property test over random sets: with a failed `deny` or `ask` rule, a broken list, or an unclear request, the verdict is never `Allow`.
