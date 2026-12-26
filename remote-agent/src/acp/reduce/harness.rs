@@ -519,6 +519,9 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::TaskRemoved { .. } => "task removed".into(),
             Event::Goal { goal: Some(_) } => "goal".into(),
             Event::Goal { goal: None } => "goal cleared".into(),
+            Event::RemoteControl { state } => {
+                format!("remote {}", state.as_ref().map_or("unknown", brindle_transcript::RemoteControl::name))
+            }
         })
         .collect()
 }

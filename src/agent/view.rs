@@ -36,7 +36,7 @@ use brindle_ui::{
     TraceLine, TraceStatus, TraceText, RadioGroup, RadioItem, radio_focused,
 };
 use brindle_ui::{
-    AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, HeldWhy, LineEdit, LineKey, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
+    AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterMark, FooterTone, HeldWhy, LineEdit, LineKey, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
     TextInputPaste, TableCopy, TableFormat,
 };
 
@@ -57,6 +57,7 @@ use brindle_ui::{
 };
 
 use crate::actions::{
+    AgentRemoteControlOff, AgentRemoteControlOn, CopyRemoteControlLink,
     Copy as CopySelection, AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentSendNow, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock, CopyLastTableHtml, CopyLastTableMarkdown,
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentSteps, ToggleAgentThoughts, ToggleDetailNotices,
     AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall, AgentRewind, AgentFork,
@@ -72,7 +73,7 @@ use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
 use crate::agent::model::sent::Looked;
 use crate::agent::model::{ALLOWED_BY_BRINDLE, ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
-    QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
+    QueueRow, RemoteAct, RemoteLook, RemoteView, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
     BackgroundChoice, DirFit, Finished, LineFit, LinePart, LineWidths, LinePress, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
     AskRow, RequestKey, WAITING_BADGE, ellipsize, fit_line, short_dir,
 };
@@ -496,6 +497,38 @@ pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
             }
         })
         .collect()
+}
+
+/// The `Remote` button's key among the prompt input's footer items, which
+/// no option's id is.
+pub const REMOTE_ITEM: &str = "brindle-remote-control";
+
+/// The `Remote` button after the options (OpenSpec change
+/// `agents-remote-control`, decision 7): its state's mark, and its menu's
+/// rows, those that change it disabled with why while the agent works.
+pub fn remote_item(view: &RemoteView) -> FooterItem {
+    FooterItem::Status {
+        key: REMOTE_ITEM.into(),
+        label: "Remote".into(),
+        name: view.look.name().into(),
+        heading: view.look.heading().into(),
+        mark: match view.look {
+            RemoteLook::On => FooterMark::On,
+            RemoteLook::Off | RemoteLook::Unknown => FooterMark::Off,
+            RemoteLook::Changing => FooterMark::Busy,
+        },
+        choices: view
+            .rows
+            .iter()
+            .map(|row| {
+                let item = MenuItem::new(row.act.label()).key(row.act.key()).disabled(row.disabled.is_some());
+                MenuEntry::Item(match row.disabled {
+                    Some(why) => item.description(why),
+                    None => item,
+                })
+            })
+            .collect(),
+    }
 }
 
 /// The profile's starting options not yet replaced by the agent's own, as
@@ -2196,6 +2229,11 @@ impl AgentView {
                 let id = id.to_string();
                 self.agent.update(cx, |agent, cx| agent.footer_pressed(&id, cx));
             }
+            PromptInputEvent::FooterChoice { item, choice } if item.as_ref() == REMOTE_ITEM => {
+                if let Some(act) = RemoteAct::keyed(choice) {
+                    self.agent.update(cx, |agent, cx| agent.remote_act(act, cx));
+                }
+            }
             PromptInputEvent::FooterChoice { item, choice } => {
                 let (item, choice) = (item.to_string(), choice.to_string());
                 self.agent.update(cx, |agent, cx| agent.footer_chose(&item, &choice, cx));
@@ -2362,6 +2400,7 @@ impl AgentView {
         let ghost = agent.model().suggestion().map(|text| SharedString::from(text.to_string()));
         let mut footer = footer_of(&agent.model().option_items());
         footer.extend(pending_footer(agent.model().pending_options()));
+        footer.extend(agent.model().remote_view().as_ref().map(remote_item));
         let next_change = agent.model().limits_note(now).and_then(|view| view.next_change);
         let context = agent.model().context(now).map(context_values_of);
         let crumb_root = crumb_root_of(agent, cx);
@@ -3003,6 +3042,21 @@ impl AgentView {
 
     fn clear_goal(&mut self, _: &AgentClearGoal, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |agent, cx| agent.goal_action(GoalAction::Clear, cx));
+    }
+
+    /// `agent_remote_control_on`, `agent_remote_control_off`, and
+    /// `copy_remote_control_link` (OpenSpec change `agents-remote-control`):
+    /// each as its row of the `Remote` button's menu.
+    fn remote_on(&mut self, _: &AgentRemoteControlOn, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.remote_act(RemoteAct::TurnOn, cx));
+    }
+
+    fn remote_off(&mut self, _: &AgentRemoteControlOff, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.remote_act(RemoteAct::TurnOff, cx));
+    }
+
+    fn copy_remote_link(&mut self, _: &CopyRemoteControlLink, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.remote_act(RemoteAct::CopyLink, cx));
     }
 
     /// `agent_next_mode`: the mode after the current one.
@@ -5246,6 +5300,9 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::pause_goal))
             .on_action(cx.listener(Self::resume_goal))
             .on_action(cx.listener(Self::clear_goal))
+            .on_action(cx.listener(Self::remote_on))
+            .on_action(cx.listener(Self::remote_off))
+            .on_action(cx.listener(Self::copy_remote_link))
             .on_action(cx.listener(Self::next_mode))
             .on_action(cx.listener(Self::copy_queued))
             .on_action(cx.listener(Self::attach_file))

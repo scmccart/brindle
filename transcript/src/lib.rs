@@ -69,7 +69,9 @@
 //!   rule: [`Entry::Subagent`] and [`Entry::SubagentMessage`];
 //!   `agents-messaged-line-from-call`, its design decisions 1 and 3, by
 //!   the same rule: [`ToolHint::Message`], and a [`Entry::SubagentMessage`]
-//!   without the name and call it had).
+//!   without the name and call it had;
+//!   `agents-remote-control`, its design decision 2, by the same rule:
+//!   [`Event::RemoteControl`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
@@ -100,6 +102,7 @@ mod output;
 mod page;
 mod picture;
 mod quota;
+mod remote;
 mod sent;
 
 #[cfg(test)]
@@ -143,6 +146,7 @@ pub use list_pages::{LIST_PAGE_ROOM, command_pages, option_pages, pages_len};
 pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};
 pub use picture::{MAX_PICTURE_PIXELS, PICTURE_HEAD, Picture, image_size};
+pub use remote::{MAX_REMOTE_LINK, REMOTE_CONTROL_COMMAND, RemoteControl, RemoteLink, offers_remote_control};
 pub use sent::{
     MAX_SENT_BYTES, MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, NotKept, NotShown, Original, SentCopy, SentFile,
     SentFiles, SentId, SentPath, SentState, StoreName, path_refusal, plain_path, sent_caption,
@@ -233,6 +237,9 @@ pub struct Transcript {
     tasks: Vec<BackgroundTask>,
     /// Set by [`Event::Goal`]: the agent's goal (decision 12).
     goal: Option<Goal>,
+    /// Set by [`Event::RemoteControl`]: whether Remote Control is on
+    /// (OpenSpec change `agents-remote-control`); `None` is not known.
+    remote: Option<RemoteControl>,
 }
 
 impl Default for Transcript {
@@ -259,6 +266,7 @@ impl Default for Transcript {
             asks: Vec::new(),
             tasks: Vec::new(),
             goal: None,
+            remote: None,
         }
     }
 }

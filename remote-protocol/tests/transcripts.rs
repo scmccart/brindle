@@ -55,7 +55,7 @@ macro_rules! forms {
 forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Hello, Spawn, Data, Resize, Close, Attach, Detach, List, Kill, Status, Stop, StepDown,
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
-    AgentResend, AgentSendNow, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
+    AgentResend, AgentSendNow, AgentRemote, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
     AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply, Usage,
     AgentRewind, AgentFork, AgentArchive, AgentRename, AgentWatch, AgentStopTask, AgentGoal, QuotaRead,
@@ -174,6 +174,27 @@ fn send_now_form(welcome: &client::Welcome) -> &'static str {
     }
 }
 const SEND_NOW_FORMS: &[&str] = &["client::Welcome.send_now=true", "client::Welcome.send_now=false"];
+
+/// Whether a `WELCOME` takes `AGENT_REMOTE`, and which way one asks
+/// (`agents-remote-control`).
+fn remote_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.remote {
+        true => "client::Welcome.remote=true",
+        false => "client::Welcome.remote=false",
+    }
+}
+fn remote_on_form(remote: &client::AgentRemote) -> &'static str {
+    match remote.on {
+        true => "client::AgentRemote.on=true",
+        false => "client::AgentRemote.on=false",
+    }
+}
+const REMOTE_FORMS: &[&str] = &[
+    "client::Welcome.remote=true",
+    "client::Welcome.remote=false",
+    "client::AgentRemote.on=true",
+    "client::AgentRemote.on=false",
+];
 
 /// The forms `remotes-pace-transfers` adds: whether a `WELCOME` takes paced
 /// transfers, an upload asks for acknowledgements, and a read has a length.
@@ -686,6 +707,7 @@ fn expected_forms() -> Vec<&'static str> {
         GIT_FORMS,
         HOME_FORMS,
         SEND_NOW_FORMS,
+        REMOTE_FORMS,
         PACED_FORMS,
         SMALL_PICTURE_FORMS,
         GIT_COMMAND_FORMS,
@@ -842,6 +864,9 @@ impl Step {
                 if let client::ToCore::AgentGoal(goal) = message {
                     forms.push(goal_action_form(&goal.action));
                 }
+                if let client::ToCore::AgentRemote(remote) = message {
+                    forms.push(remote_on_form(remote));
+                }
                 if let client::ToCore::AgentFetch(fetch) = message {
                     forms.extend(thread_form(fetch.thread, "client::AgentFetch.thread=Some"));
                 }
@@ -866,6 +891,7 @@ impl Step {
                     forms.push(git_form(welcome));
                     forms.push(home_form(welcome));
                     forms.push(send_now_form(welcome));
+                    forms.push(remote_form(welcome));
                     forms.push(paced_form(welcome));
                     forms.push(small_pictures_form(welcome));
                 }
@@ -1322,6 +1348,7 @@ fn welcome_2() -> Step {
         send_now: false,
         paced: false,
         small_pictures: false,
+        remote: false,
     }))
 }
 
@@ -1355,6 +1382,7 @@ fn welcome() -> Step {
         send_now: false,
         paced: false,
         small_pictures: false,
+        remote: false,
     }))
 }
 
@@ -1651,6 +1679,7 @@ fn transcripts() -> Vec<Transcript> {
                         send_now: false,
                         paced: false,
                         small_pictures: false,
+                        remote: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -2293,6 +2322,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(air_transcripts())
     .chain(clear_transcripts())
     .chain(send_now_transcripts())
+    .chain(remote_control_transcripts())
     .chain([paced_transcript(), small_pictures_transcript()])
     .chain(reply_transcripts())
     .chain(usage_transcripts())
@@ -2802,6 +2832,7 @@ fn welcome_4_usage() -> Step {
         send_now: false,
         paced: false,
         small_pictures: false,
+        remote: false,
     }))
 }
 
@@ -2957,6 +2988,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 usage(2, None),
                 error(Some(2), None, "USAGE needs client protocol 4"),
@@ -3181,6 +3213,7 @@ fn welcome_4_quota() -> Step {
         send_now: false,
         paced: false,
         small_pictures: false,
+        remote: false,
     }))
 }
 
@@ -3249,6 +3282,7 @@ fn welcome_4_git() -> Step {
         send_now: false,
         paced: false,
         small_pictures: false,
+        remote: false,
     }))
 }
 
@@ -3845,6 +3879,7 @@ fn reply_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 reply(2, 2, 1, client::Reply::Skip),
                 error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
@@ -3893,6 +3928,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 c(client::ToCore::SpawnAgent(client::SpawnAgent {
                     req: 1,
@@ -3961,6 +3997,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 clear(2, 2),
                 error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
@@ -3979,6 +4016,112 @@ fn welcome_4_send_now() -> Step {
 fn welcome_4_paced() -> Step {
     let Step::CoreToClient(client::ToClient::Welcome(welcome)) = welcome_4_send_now() else { unreachable!("a WELCOME") };
     s(client::ToClient::Welcome(client::Welcome { paced: true, ..welcome }))
+}
+
+/// Added by `agents-remote-control`, amending the released protocol 4 in
+/// place (its design decision 5).
+fn remote_control_transcripts() -> Vec<Transcript> {
+    let remote = |req, session, on| c(client::ToCore::AgentRemote(client::AgentRemote { req, session, on }));
+    let state = |state: serde_json::Value| json!({"event": "remote_control", "state": state});
+    let connected = || state(json!({"remote": "on", "link": "https://claude.ai/code/session_1"}));
+    let commands = |commands: serde_json::Value| json!({"event": "commands", "commands": commands});
+    let Step::CoreToClient(client::ToClient::Welcome(welcome)) = welcome_4_paced() else { unreachable!("a WELCOME") };
+    let Step::CoreToClient(client::ToClient::Welcome(old)) = welcome_4_paced() else { unreachable!("a WELCOME") };
+    vec![
+        Transcript {
+            name: "client-agent-remote-control",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with Remote Control: a core that takes AGENT_REMOTE says so in its WELCOME. The agent offers the command and reports that it connected as it started; the client turns it off, then on, each changing until the agent answers. One it answers without saying brings the earlier state back with its words as a warning. While the agent works it is refused; once nothing is known the event has no state.",
+            steps: vec![
+                hello_4(TOKEN),
+                s(client::ToClient::Welcome(client::Welcome { small_pictures: true, remote: true, ..welcome })),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume_and_load"), ready()]),
+                transcript(1, vec![commands(json!([{"name": "remote-control",
+                    "description": "Continue this session from claude.ai/code or the Claude mobile app; `off` disconnects",
+                    "hint": "[session name | off]"}]))]),
+                transcript(1, vec![connected()]),
+                remote(2, 1, false),
+                transcript(1, vec![state(json!({"remote": "changing", "on": false}))]),
+                ok(2),
+                transcript(1, vec![state(json!({"remote": "off"}))]),
+                remote(3, 1, true),
+                transcript(1, vec![state(json!({"remote": "changing", "on": true}))]),
+                ok(3),
+                transcript(1, vec![state(json!({"remote": "on"}))]),
+                remote(4, 1, false),
+                transcript(1, vec![state(json!({"remote": "changing", "on": false}))]),
+                ok(4),
+                transcript(
+                    1,
+                    vec![
+                        state(json!({"remote": "on"})),
+                        added(1, json!({"type": "notice", "level": "warning", "text": "Could not stop Remote Control: timed out"})),
+                    ],
+                ),
+                prompt(5, 1, "hello"),
+                ok(5),
+                transcript(1, vec![added(2, text_entry("user", "hello")), turn(json!({"turn": "working"}))]),
+                remote(6, 1, false),
+                error(Some(6), Some(1), "session 1: the agent is working"),
+                transcript(1, vec![json!({"event": "remote_control"})]),
+            ],
+        },
+        Transcript {
+            name: "client-agent-remote-control-old-core",
+            protocol: Protocol::Client4,
+            about: "A protocol 4 core from before Remote Control: its WELCOME doesn't take AGENT_REMOTE, so the client offers no change.",
+            steps: vec![
+                hello_4(TOKEN),
+                s(client::ToClient::Welcome(client::Welcome { small_pictures: true, ..old })),
+            ],
+        },
+        Transcript {
+            name: "client-agent-remote-control-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_REMOTE is refused, and a protocol 3 WELCOME doesn't take it.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.7.0".into(),
+                    core_build: "c7d2".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                    find_dirs: false,
+                    clear: false,
+                    usage: false,
+                    manage: false,
+                    background: false,
+                    quota: false,
+                    git: false,
+                    home: None,
+                    send_now: false,
+                    paced: false,
+                    small_pictures: false,
+                    remote: false,
+                })),
+                remote(2, 2, true),
+                error(Some(2), Some(2), "AGENT_REMOTE needs client protocol 4"),
+            ],
+        },
+    ]
 }
 
 /// Added by `agents-small-thumbnails`, amending the released protocol 4 in
@@ -4244,6 +4387,7 @@ fn send_now_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 send_now(2, 2),
                 error(Some(2), Some(2), "AGENT_SEND_NOW needs client protocol 4"),
@@ -4271,6 +4415,7 @@ fn welcome_4_manage() -> Step {
         send_now: false,
         paced: false,
         small_pictures: false,
+        remote: false,
     }))
 }
 
@@ -4360,6 +4505,7 @@ fn welcome_4_background() -> Step {
         send_now: false,
         paced: false,
         small_pictures: false,
+        remote: false,
     }))
 }
 
@@ -4629,6 +4775,7 @@ fn background_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 watch(2, 2, Some(1)),
                 error(Some(2), Some(2), "AGENT_WATCH needs client protocol 4"),
@@ -4805,6 +4952,7 @@ fn manage_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 rewind(2, 2, 3),
                 error(Some(2), Some(2), "AGENT_REWIND needs client protocol 4"),
@@ -4975,6 +5123,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -5083,6 +5232,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -5634,6 +5784,7 @@ fn welcome_4_files() -> Step {
         send_now: false,
         paced: false,
         small_pictures: false,
+        remote: false,
     }))
 }
 
@@ -5733,6 +5884,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -5786,6 +5938,7 @@ fn welcome_4_dirs() -> Step {
         send_now: false,
         paced: false,
         small_pictures: false,
+        remote: false,
     }))
 }
 
@@ -5859,6 +6012,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -6049,6 +6203,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -6329,6 +6484,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -6705,6 +6861,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -6782,6 +6939,7 @@ fn welcome_4() -> Step {
         send_now: false,
         paced: false,
         small_pictures: false,
+        remote: false,
     }))
 }
 
@@ -7074,6 +7232,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -7605,6 +7764,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     send_now: false,
                     paced: false,
                     small_pictures: false,
+                    remote: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

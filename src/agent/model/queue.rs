@@ -461,7 +461,9 @@ impl ChatModel {
     /// to stop: Brindle's, or the agent's own (OpenSpec change
     /// `agents-form-elicitation`, decision 14), also while it is stopping,
     /// since a second stop ends one the agent never ends (OpenSpec change
-    /// `agents-stop-own-turn`).
+    /// `agents-stop-own-turn`). A change of Remote Control counts as one,
+    /// though it is no turn and shows no stop button (OpenSpec change
+    /// `agents-remote-control`, decision 4).
     pub fn cancel(&self) -> bool {
         let turn = match self.session.turn() {
             TurnState::Working | TurnState::Blocked => true,
@@ -471,7 +473,7 @@ impl ChatModel {
             AgentTurn::Running | AgentTurn::Stopping => true,
             AgentTurn::Idle => false,
         };
-        (turn || agent_turn) && self.can_send()
+        (turn || agent_turn || self.remote_changing()) && self.can_send()
     }
 
     /// `copy_queued_prompt`: the slot's text, whatever it waits for.

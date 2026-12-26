@@ -3,7 +3,7 @@ use std::fmt;
 use crate::output::output_fields_len;
 use crate::{
     AgentState, AgentTurn, Ask, BackgroundTask, Child, ChildState, Conversation, Entry, EntryId, Event, Goal, Kept, ListPage, MAX_CITATIONS,
-    MAX_LIST_PAGES, MoreChoices, OptionControl, Pending, Plan, PlanBody, SentFiles, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ThreadId, ToolItem, Transcript, Trim, TurnState, Window,
+    MAX_LIST_PAGES, MoreChoices, OptionControl, Pending, Plan, PlanBody, RemoteControl, SentFiles, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ThreadId, ToolItem, Transcript, Trim, TurnState, Window,
 };
 
 /// An event [`Transcript::apply`] couldn't apply. The log is unchanged.
@@ -393,7 +393,8 @@ impl Transcript {
             | Event::SentLooked { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
-            | Event::Goal { .. } => {}
+            | Event::Goal { .. }
+            | Event::RemoteControl { .. } => {}
         }
         self.apply_other(event)?;
         Ok(Folded::default())
@@ -760,6 +761,7 @@ impl Transcript {
             },
             Event::TaskRemoved { id } => self.tasks.retain(|held| held.id != *id),
             Event::Goal { goal } => self.goal.clone_from(goal),
+            Event::RemoteControl { state } => self.remote.clone_from(state),
             Event::Window { from, earlier } => {
                 if !self.entries.is_empty() {
                     return Err(FoldError::WindowAfterEntries);
@@ -858,6 +860,7 @@ impl Transcript {
         self.asks.clear();
         self.tasks.clear();
         self.goal = None;
+        self.remote = None;
         self.slot = Slot::Empty;
         self.suggestion = None;
         self.turn = TurnState::Idle;
@@ -1076,6 +1079,12 @@ impl Transcript {
         self.goal.as_ref()
     }
 
+    /// Whether Remote Control is on, as the agent last said; `None` when
+    /// nothing is known (OpenSpec change `agents-remote-control`).
+    pub fn remote_control(&self) -> Option<&RemoteControl> {
+        self.remote.as_ref()
+    }
+
     /// The plan with id `id`, if the session holds one.
     pub fn plan(&self, id: &str) -> Option<&Plan> {
         self.plans.iter().find(|plan| plan.id == id)
@@ -1217,6 +1226,7 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::Task { .. }
         | Event::TaskRemoved { .. }
         | Event::Goal { .. }
+        | Event::RemoteControl { .. }
         | Event::Window { .. } => None,
     }
 }
@@ -2848,6 +2858,45 @@ mod tests {
         transcript.apply(&Event::Goal { goal: None }).unwrap();
         assert_eq!(transcript.goal(), None);
         assert!(!transcript.replay().iter().any(|event| matches!(event, Event::Goal { .. })));
+    }
+
+    /// OpenSpec change `agents-remote-control`, task 1.1: Remote Control's
+    /// state is replaced whole and adds no entry, a replay and a page carry
+    /// it and a fetch doesn't, and `state` left out, or a clear, makes it
+    /// unknown.
+    #[test]
+    fn remote_controls_state_is_replaced_whole_and_adds_no_entry() {
+        let link = RemoteLink::parse("https://claude.ai/code/session_1");
+        assert!(link.is_some());
+        let states = [
+            RemoteControl::Changing { on: true },
+            RemoteControl::On { link },
+            RemoteControl::On { link: None },
+            RemoteControl::Off,
+        ];
+        let mut server = Transcript::new();
+        for n in 1..=10 {
+            server.apply(&added(n, agent(&"x".repeat(100)))).unwrap();
+        }
+        assert_eq!(server.remote_control(), None);
+        for state in states {
+            let event = Event::RemoteControl { state: Some(state.clone()) };
+            server.apply(&event).unwrap();
+            assert_eq!((server.remote_control(), server.entries().count()), (Some(&state), 10));
+            let replay = server.replay();
+            assert_eq!(replay.last(), Some(&event));
+            assert_eq!(fold(&replay).unwrap(), server);
+            let copy = fold(&server.page(150)).unwrap();
+            assert_eq!(copy.remote_control(), Some(&state));
+            let fetched = server.fetch(copy.window().unwrap().from, 1 << 20);
+            assert!(!fetched.events.contains(&event));
+        }
+        let mut cleared = server.clone();
+        cleared.apply(&Event::Cleared { through: EntryId(10), listed: false }).unwrap();
+        assert_eq!(cleared.remote_control(), None);
+        server.apply(&Event::RemoteControl { state: None }).unwrap();
+        assert_eq!(server.remote_control(), None);
+        assert!(!server.replay().iter().any(|event| matches!(event, Event::RemoteControl { .. })));
     }
 
     /// Task 1.3: a clear cuts the subagents, the tasks and the goal with

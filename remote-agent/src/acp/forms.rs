@@ -11,7 +11,7 @@ use brindle_remote_protocol::serde_json::{Map, Number, Value};
 use brindle_transcript::{
     ChildEnd, CompactionFacts, CompactionStatus, ContextUsage, Continuation, Exit,
     Failure as FailureRecord, FieldKind, FormValue, GoalAction, ImageType, Location, LoginMethod, MessagePhase,
-    PermissionKind, Plan, PlanItem, SessionOption, SlashCommand, StopReason, TaskKind, TaskState, ToolHint,
+    NoticeLevel, PermissionKind, Plan, PlanItem, SessionOption, SlashCommand, StopReason, TaskKind, TaskState, ToolHint,
     ToolKind, ToolStatus,
 };
 
@@ -526,8 +526,21 @@ pub enum Update {
     /// doesn't know: ignored, with one notice per kind (decisions 7 and
     /// 14).
     Unreadable { kind: BackgroundKind },
+    /// `notice` (ACP's session notices; OpenSpec change
+    /// `agents-remote-control`, decision 1).
+    Notice(AgentNotice),
     /// Any other kind, known or not.
     Ignored { kind: String },
+}
+
+/// Something the agent tells the user that isn't of its conversation: at
+/// the level its severity names, information for one Brindle doesn't know.
+/// As sent: not yet bounded or cleaned, and one of its texts may be blank.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentNotice {
+    pub level: NoticeLevel,
+    pub title: String,
+    pub description: Option<String>,
 }
 
 /// The agent's answer to `_session/async_task/stop`

@@ -1986,6 +1986,14 @@ impl TestClient {
         self.agent_reply(req)
     }
 
+    /// `AGENT_REMOTE` (`agents-remote-control`): the agent's Remote Control
+    /// turned on or off.
+    pub fn remote_control(&mut self, session: SessionId, on: bool) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentRemote(client::AgentRemote { req, session, on }));
+        self.agent_reply(req)
+    }
+
     /// `AGENT_RETRY` (`agents-air-extensions`): user entry `entry` sent
     /// again as a new prompt.
     pub fn retry(&mut self, session: SessionId, entry: u64) -> Result<(), client::ErrorMessage> {

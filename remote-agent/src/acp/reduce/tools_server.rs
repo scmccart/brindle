@@ -338,7 +338,8 @@ impl Command {
             | Self::Archive { .. }
             | Self::Rename { .. }
             | Self::StopTask { .. }
-            | Self::Goal { .. } => false,
+            | Self::Goal { .. }
+            | Self::RemoteControl { .. } => false,
         }
     }
 }

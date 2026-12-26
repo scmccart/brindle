@@ -1045,6 +1045,8 @@ impl ChatModel {
                 option.id, option.name
             ));
         }
+        // The button after the options (`agents-remote-control`, decision 7).
+        out.push_str(&self.remote_line());
         // How full the context is (OpenSpec change `agents-session-info`,
         // decision 9), after the options as the note follows them.
         // With the session's cost (decision 15), and then everything else

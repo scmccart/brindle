@@ -39,6 +39,9 @@ impl Step<'_> {
         if self.manage_busy() {
             return Err(Refused::ManageBusy);
         }
+        if self.changing_remote() {
+            return Err(Refused::RemoteChanging);
+        }
         let cursor = match entry {
             None => None,
             Some(entry) => match self.s.transcript.entry(entry).and_then(Entry::point) {

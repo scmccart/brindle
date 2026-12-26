@@ -17,7 +17,8 @@
 //!   `usage_update`, and (`agents-plans`) `plan`, `plan_update` and
 //!   `plan_removed`, and (`agents-air-extensions`) `compaction_update`,
 //!   `compaction_summary_chunk` and `prompt_suggestions_update`, and
-//!   (`agents-air-session-management`) `cursor_update`, are decoded; every
+//!   (`agents-air-session-management`) `cursor_update`, and
+//!   (`agents-remote-control`) `notice`, are decoded; every
 //!   other kind is [`Update::Ignored`]. `cursor_update` and each chunk's
 //!   `messageId` are read by hand ([`cursor`], [`message_id`]), since the
 //!   crate's types for them are behind features that stay off; an
@@ -107,6 +108,8 @@ use brindle_transcript::{Choice, FieldKind, TextFormat};
 use crate::acp::forms::PlanChange;
 use crate::acp::forms::{BackgroundKind, ProgressForm, Said, SpawnForm, Steered, StopAnswer, TaskForm};
 use brindle_transcript::{ChildEnd, TaskKind, TaskState};
+use brindle_transcript::NoticeLevel;
+use crate::acp::forms::AgentNotice;
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
 use crate::acp::forms::{CommandForm, InputCommand, RequestedCall};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
@@ -1329,6 +1332,9 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         "async_task_spawned" => background(BackgroundKind::TaskSpawned, task_spawned(&update)),
         "async_task_progress" => background(BackgroundKind::TaskProgress, task_progress(&update)),
         "async_task_state_update" => background(BackgroundKind::TaskState, task_state(&update)),
+        // ACP's session notices (`agents-remote-control`, decision 1): one
+        // that says nothing is ignored.
+        "notice" => notice(&update).map_or(Update::Ignored { kind }, Update::Notice),
         _ => Update::Ignored { kind },
     };
     Ok(SessionUpdate { session_id, update })
@@ -1581,6 +1587,27 @@ fn compaction_chunk(update: Value) -> Result<Update, BadParams> {
         compaction: chunk.compaction_id.0.to_string(),
         content: content(chunk.content),
     })
+}
+
+/// `notice { severity, title, description? }` (ACP's session notices RFD),
+/// read by hand, as `prompt_suggestions_update` is. A severity Brindle
+/// doesn't know is information, as the RFD asks for a plain presentation. A
+/// title or description that isn't text is none, and with neither the
+/// notice says nothing: `None`.
+fn notice(update: &Value) -> Option<AgentNotice> {
+    let text = |key: &str| {
+        update.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_owned)
+    };
+    let level = match update.get("severity").and_then(Value::as_str) {
+        Some("warning") => NoticeLevel::Warning,
+        Some("error") => NoticeLevel::Error,
+        Some(_) | None => NoticeLevel::Info,
+    };
+    let (title, description) = (text("title"), text("description"));
+    if title.is_none() && description.is_none() {
+        return None;
+    }
+    Some(AgentNotice { level, title: title.unwrap_or_default(), description })
 }
 
 /// ACP's `prompt_suggestions_update`, read by hand (the schema crate's type
@@ -3449,6 +3476,39 @@ pub(crate) mod tests {
         }
     }
 
+    /// OpenSpec change `agents-remote-control`, task 2.3: each severity is a
+    /// level, an unknown one information; a missing title leaves the
+    /// description, and one that says nothing is ignored.
+    #[test]
+    fn a_notice_is_read_by_its_severity() {
+        let read = |update: Value| {
+            let mut update = update;
+            update["sessionUpdate"] = json!("notice");
+            session_update(json!({"sessionId": "s", "update": update})).map(|read| read.update)
+        };
+        let notice = |level, title: &str, description: Option<&str>| {
+            Ok(Update::Notice(AgentNotice { level, title: title.into(), description: description.map(str::to_owned) }))
+        };
+        for (severity, level) in [
+            ("info", NoticeLevel::Info),
+            ("warning", NoticeLevel::Warning),
+            ("error", NoticeLevel::Error),
+            ("celebration", NoticeLevel::Info),
+            ("_vendor", NoticeLevel::Info),
+        ] {
+            assert_eq!(read(json!({"severity": severity, "title": "T", "description": "D"})), notice(level, "T", Some("D")));
+        }
+        for severity in [json!(null), json!(7), json!(["error"])] {
+            assert_eq!(read(json!({"severity": severity, "title": "T"})), notice(NoticeLevel::Info, "T", None));
+        }
+        for none in [json!(null), json!(""), json!(" \n"), json!(3), json!({"text": "D"})] {
+            assert_eq!(read(json!({"title": "T", "description": none.clone(), "_meta": {"a": 1}})), notice(NoticeLevel::Info, "T", None));
+            assert_eq!(read(json!({"title": none.clone(), "description": "D"})), notice(NoticeLevel::Info, "", Some("D")));
+            assert_eq!(read(json!({"title": none.clone(), "description": none})), Ok(Update::Ignored { kind: "notice".into() }));
+        }
+        assert_eq!(read(json!({})), Ok(Update::Ignored { kind: "notice".into() }));
+    }
+
     #[test]
     fn an_unknown_update_kind_is_ignored_not_rejected() {
         let update = session_update(json!({
@@ -5315,6 +5375,7 @@ pub(crate) mod tests {
                         | Update::TaskProgress(_)
                         | Update::TaskState { .. }
                         | Update::Unreadable { .. } => "background",
+                        Update::Notice(_) => "notice",
                         Update::Ignored { .. } => "ignored",
                     });
                 }
@@ -5416,6 +5477,7 @@ pub(crate) mod tests {
             | Update::TaskProgress(_)
             | Update::TaskState { .. }
             | Update::Unreadable { .. }
+            | Update::Notice(_)
             | Update::Ignored { .. } => None,
         }
     }
@@ -7324,6 +7386,7 @@ pub(crate) mod tests {
                         assert!(seen.contains(&anchor.id), "{name}: {anchor:?} names nothing sent before it");
                     }
                     Update::ToolCall(_)
+                    | Update::Notice(_)
                     | Update::ToolChanged(_)
                     | Update::SessionInfo(_)
                     | Update::Commands { .. }
@@ -7738,6 +7801,7 @@ pub(crate) mod tests {
                     Update::UserChunk { .. }
                     | Update::AgentChunk { .. }
                     | Update::ThoughtChunk { .. }
+                    | Update::Notice(_)
                     | Update::Cursor(_)
                     | Update::ToolCall(_)
                     | Update::ToolChanged(_)

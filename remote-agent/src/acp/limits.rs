@@ -57,6 +57,7 @@
 //! | `Task` (decision 7) | a [`MAX_TASK_ID`] id, a [`MAX_TASK_NAME`] name, a description and a summary of [`MAX_TASK_TEXT`], a [`MAX_PATH`] output file, a [`MAX_OTHER_NAME`] kind | [`TASK_EVENT`] |
 //! | `TaskRemoved` | a [`MAX_TASK_ID`] id | [`TASK_REMOVED_EVENT`] |
 //! | `Goal` (decision 12) | a [`MAX_GOAL_OBJECTIVE`] objective, three numbers, three actions | [`GOAL_EVENT`] |
+//! | `RemoteControl` (`agents-remote-control`, decision 2) | a [`MAX_REMOTE_LINK`] link | [`REMOTE_CONTROL_EVENT`] |
 //! | `Trimmed`, `Window`; `Cleared` (`agents-clear-rename`), `Rewound` (`agents-air-session-management`) | two integers; one | F |
 //!
 //! A replay sends the same events: text in `chunks` pieces, a tool entry's
@@ -142,7 +143,7 @@ use brindle_remote_protocol::client::{MAX_STARTING_OPTIONS, MAX_STARTING_TEXT};
 use brindle_remote_protocol::tools::{MAX_SEND_CAPTION, MAX_SEND_FILES, MAX_SEND_PATH};
 use brindle_transcript::{
     ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, LEAST_CUT, LIST_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
-    MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT,
+    MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS, MAX_REMOTE_LINK, PLAN_ITEM_TEXT,
     PLAN_TEXT, PLANS_LIMIT, MAX_CITATIONS, MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, PROMPT_IMAGES, RAW_LIMIT,
     SIGNAL_RESERVE, TEXT_CHUNK,
 };
@@ -152,6 +153,7 @@ use super::envelope::MAX_ID_LEN;
 use super::forms::{MAX_LOGIN_ID, MAX_LOGIN_METHODS_LEN};
 use super::lines::MAX_LINE;
 use super::reduce::{MAX_OPTION_ID, MAX_OPTION_NAME};
+use super::remote_control::MAX_SAID;
 use super::rpc::MAX_WAITING;
 use super::scan::MAX_METHOD;
 use crate::usage::{MAX_SPENT, MAX_TEXT as USAGE_TEXT};
@@ -382,6 +384,8 @@ pub const STATE_PARTS: usize = QUEUE_EVENT
     + 2_250
     + MESSAGE_MARK
     + INSTRUCTIONS_STATE
+    + REMOTE_CONTROL_EVENT
+    + REMOTE_CONTROL_CHANGE
     + (2 * (MAX_ID_LEN + MAX_METHOD) + 64)
     + MEMBER_STATE;
 
@@ -787,6 +791,16 @@ pub const GOAL_RECORD: usize = 2 * MAX_GOAL_OBJECTIVE + 384;
 /// The most a `Goal` event encodes to.
 pub const GOAL_EVENT: usize = GOAL_RECORD + EVENT_FIELDS;
 
+/// The most a `RemoteControl` event encodes to (OpenSpec change
+/// `agents-remote-control`, decision 2): a link, none of whose characters
+/// is escaped.
+pub const REMOTE_CONTROL_EVENT: usize = MAX_REMOTE_LINK + EVENT_FIELDS;
+
+/// The most a change of Remote Control that is out takes in a checkpoint
+/// (decision 6), beside its id and purpose: the link last heard, and what
+/// the agent has said, escaped.
+pub const REMOTE_CONTROL_CHANGE: usize = MAX_REMOTE_LINK + 2 * MAX_SAID + 128;
+
 /// The most plan files the reducer keeps by tool call (decision 11),
 /// oldest out first: ExitPlanMode's path waits for the plan update that
 /// follows it.
@@ -905,6 +919,7 @@ const _: () = assert!(SUBAGENT_MESSAGE_EVENT + ENTRY_FRAMING <= LEAST_CUT);
 const _: () = assert!(TASK_EVENT <= MAX_EVENT);
 const _: () = assert!(TASK_REMOVED_EVENT <= MAX_EVENT);
 const _: () = assert!(GOAL_EVENT <= MAX_EVENT);
+const _: () = assert!(REMOTE_CONTROL_EVENT <= MAX_EVENT);
 // A plan at its bounds is one event, so `PLANS_LIMIT` holds several.
 const _: () = assert!(4 * PLAN_EVENT <= PLANS_LIMIT);
 // A prompt at every bound is one line under 13 MiB (`agents-prompt-images`,
@@ -942,8 +957,9 @@ const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 // slot's attachments' places (`agents-prompt-paste-attachment`: 208 more),
 // and the open message's mark (`agents-messaged-line-from-call`: 31 more),
 // and whether starts carry Brindle's instructions
-// (`agents-brindle-instructions`: 26 more).
-const _: () = assert!(STATE_PARTS == 3_249_741);
+// (`agents-brindle-instructions`: 26 more), and Remote Control's state with
+// a change of it that is out (`agents-remote-control`: 12,544 more).
+const _: () = assert!(STATE_PARTS == 3_262_285);
 // A shared process's connection checkpoint (`agents-shared-process`,
 // decision 14) is far under what a holder stores.
 const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 3);
@@ -968,6 +984,7 @@ mod tests {
 
     use super::super::checkpoint;
     use super::super::lines::{Lines, Partial};
+    use super::super::remote_control::{Change, Heard};
     use super::super::plain;
     use super::super::envelope::Id;
     use super::super::reduce::{
@@ -1125,6 +1142,14 @@ mod tests {
         let event = Event::Goal { goal: Some(goal) };
         assert_fits("goal", &event);
         assert!(event.encoded_len() <= GOAL_EVENT, "{}", event.encoded_len());
+
+        // The largest link (`agents-remote-control`).
+        let link = format!("https://claude.ai/{}", "a".repeat(MAX_REMOTE_LINK - 18));
+        let link = brindle_transcript::RemoteLink::parse(&link);
+        assert!(link.is_some());
+        let event = Event::RemoteControl { state: Some(brindle_transcript::RemoteControl::On { link }) };
+        assert_fits("remote control", &event);
+        assert!(event.encoded_len() <= REMOTE_CONTROL_EVENT, "{}", event.encoded_len());
     }
 
     /// What a request asked, at every bound (`agents-permission-command`).
@@ -1288,6 +1313,14 @@ mod tests {
         };
         session.transcript.apply(&Event::Goal { goal: Some(goal) }).expect("a goal");
         session.goal_updated = Some(u64::MAX);
+        // A change of Remote Control that is out, with all it can hold.
+        let link = brindle_transcript::RemoteLink::parse(&format!("https://claude.ai/{}", "a".repeat(MAX_REMOTE_LINK - 18)));
+        let mut change = Change::new(false, Some(Heard::On { link }));
+        change.hear(&quotes(MAX_SAID + 1));
+        change.stopped = true;
+        let state = brindle_transcript::RemoteControl::Changing { on: false };
+        session.transcript.apply(&Event::RemoteControl { state: Some(state) }).expect("a state");
+        session.rpc.change_remote_control("s", "/remote-control off", change, u64::MAX).expect("room");
         for n in 0..MAX_PLAN_FILES {
             session.plan_files.push_back((format!("{n}{}", "\"".repeat(MAX_PLAN_ID - 2)), quotes(MAX_PATH)));
         }
@@ -1517,12 +1550,14 @@ mod tests {
         // `agents-sent-files`: 1,696 more. The slot's attachments' places
         // (`agents-prompt-paste-attachment`) are 208 more, and the open
         // message's mark (`agents-messaged-line-from-call`) 31, and whether
-        // starts carry instructions (`agents-brindle-instructions`) 26.
+        // starts carry instructions (`agents-brindle-instructions`) 26, and
+        // Remote Control with a change of it (`agents-remote-control`)
+        // 12,544.
         assert_eq!(TOOLS_STATE, 7_040);
         assert_eq!(OWN_CALLS_STATE, 1_469_472);
         assert_eq!(SENT_STORE_STATE, 96);
-        assert_eq!(LARGEST_CHECKPOINT, 85_003_502 + 7_040 + 1_469_472 + 96);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_183_186);
+        assert_eq!(LARGEST_CHECKPOINT, 85_016_046 + 7_040 + 1_469_472 + 96);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_170_642);
     }
 
     /// OpenSpec change `agents-prompt-paste-attachment`, task 3.3: what a
@@ -2796,7 +2831,8 @@ mod tests {
             | Event::Child { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
-            | Event::Goal { .. } => None,
+            | Event::Goal { .. }
+            | Event::RemoteControl { .. } => None,
         }
     }
 

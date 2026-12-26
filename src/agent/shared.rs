@@ -382,7 +382,8 @@ impl Fold {
             | Event::SentLooked { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
-            | Event::Goal { .. } => None,
+            | Event::Goal { .. }
+            | Event::RemoteControl { .. } => None,
         };
         let folded = self
             .transcript
@@ -470,6 +471,9 @@ impl Fold {
             // The subagents' requests (`agents-breadcrumb-menus`, decision
             // 4), read whole too.
             Event::Asked(_) | Event::AskSettled { .. } => changes.asks_changed = true,
+            // Remote Control's state (`agents-remote-control`), which the
+            // zone shows beside the options and reads with them.
+            Event::RemoteControl { .. } => changes.lists_changed = true,
         }
         Ok(())
     }

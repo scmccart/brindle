@@ -5053,6 +5053,63 @@ fn the_background_work_commands_follow_the_zone_and_send_their_requests() {
     assert_eq!(goal, ["Clear Agent Goal"], "a complete goal can still be cleared");
 }
 
+/// OpenSpec change `agents-remote-control`, task 5.2: the palette lists
+/// what the zone's `Remote` menu has, in each state, and nothing in a
+/// terminal zone; each command does what its row does, and a refusal, or
+/// one while the agent works, says why on the notice line, never the link.
+#[test]
+fn remote_controls_commands_follow_the_zone() {
+    use crate::agent::transcript::{RemoteControl, RemoteLink, SlashCommand};
+    const LINK: &str = "https://claude.ai/code/session_1";
+    let state = |state| Event::RemoteControl { state };
+    let on = || state(Some(RemoteControl::On { link: RemoteLink::parse(LINK) }));
+    let offers = Event::commands(vec![SlashCommand {
+        name: "remote-control".into(),
+        description: "d".into(),
+        hint: Some("[session name | off]".into()),
+        skill: None,
+        sets: None,
+        prefix: false,
+    }]);
+    let listed = |f: &mut FakeAgents| -> Vec<String> {
+        f.w.action("open_command_palette");
+        let rows = f.w.palette_labels();
+        f.w.keys("escape");
+        rows.into_iter().filter(|row| row.contains("Remote Control")).collect()
+    };
+    let notice = |f: &mut FakeAgents| f.w.line("config").unwrap_or_default();
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    assert!(listed(&mut f).is_empty(), "a terminal zone");
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready()]);
+    f.calls(0);
+    assert!(listed(&mut f).is_empty(), "not offered");
+
+    f.feed(0, &[offers]);
+    assert_eq!(listed(&mut f), ["Turn Agent Remote Control On"], "not known");
+    f.w.action("agent_remote_control_on");
+    assert_eq!(f.calls(0), [Call::RemoteControl(true)]);
+    let request = f.last_request(0);
+    f.reply(0, request, Err("session 1: the agent is working"));
+    assert!(notice(&mut f).contains("Remote Control wasn't changed: the agent is working"), "{}", notice(&mut f));
+
+    f.feed(0, &[state(Some(RemoteControl::Changing { on: true }))]);
+    assert!(listed(&mut f).is_empty(), "changing");
+    f.feed(0, &[on()]);
+    assert_eq!(listed(&mut f), ["Turn Agent Remote Control Off", "Copy Remote Control Link"]);
+    f.w.action("copy_remote_control_link");
+    assert_eq!(f.w.cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(LINK));
+    f.w.action("agent_remote_control_off");
+    assert_eq!(f.calls(0), [Call::RemoteControl(false)]);
+
+    f.feed(0, &[added(1, user("go")), Event::Turn { state: TurnState::Working }]);
+    f.calls(0);
+    f.w.action("agent_remote_control_off");
+    assert!(f.calls(0).is_empty());
+    let said = notice(&mut f);
+    assert!(said.contains(crate::agent::model::REMOTE_WHILE_WORKING) && !said.contains("claude.ai"), "{said}");
+}
+
 /// Task 6.3: a refused task stop puts the agent's words on the notice
 /// line.
 #[test]

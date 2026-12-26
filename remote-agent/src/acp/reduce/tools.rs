@@ -1366,7 +1366,8 @@ mod tests {
                 | Event::SentLooked { .. }
                 | Event::Task { .. }
                 | Event::TaskRemoved { .. }
-                | Event::Goal { .. } => None,
+                | Event::Goal { .. }
+                | Event::RemoteControl { .. } => None,
             })
             .collect();
         assert_eq!(

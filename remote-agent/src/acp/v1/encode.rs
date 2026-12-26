@@ -54,9 +54,11 @@ pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities"
 /// (`agents-commands`), compaction and predicted prompts
 /// (`agents-air-extensions`), and ACP's session cursors, without which
 /// neither adapter sends a `cursor_update` (`agents-air-session-management`
+/// decision 1), and ACP's session notices, without which what an agent has
+/// to say comes as text of its own message (`agents-remote-control`
 /// decision 1).
 pub const SESSION: &str =
-    r#""session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}}"#;
+    r#""session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{},"notices":{}}"#;
 
 /// The ACP version this module speaks.
 pub const VERSION: u16 = 1;
@@ -1189,13 +1191,14 @@ mod tests {
         );
         assert_eq!(
             SESSION,
-            r#""session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}}"#
+            r#""session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{},"notices":{}}"#
         );
         let line = text(encode(Request::Initialize { id: 1, version: "0.3.0", terminals: false }));
         assert!(line.contains(AIR) && line.contains(SESSION), "{line}");
         let value: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
         let offered = &value["params"]["clientCapabilities"];
         assert_eq!(offered["session"]["cursors"], serde_json::json!({}));
+        assert_eq!(offered["session"]["notices"], serde_json::json!({}));
         assert_eq!(
             offered["_meta"]["jetbrains"]["air"]["capabilities"],
             serde_json::json!([

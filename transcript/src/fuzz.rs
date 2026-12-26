@@ -1187,8 +1187,19 @@ fn goal(rng: &mut XorShift) -> Option<Goal> {
     })
 }
 
-/// A `Child`, `Asked`, `AskSettled`, `Task`, `TaskRemoved` or `Goal`: each
-/// applies to any log.
+/// Remote Control's state, or not known.
+fn remote_control(rng: &mut XorShift) -> Option<RemoteControl> {
+    match rng.below(5) {
+        0 => None,
+        1 => Some(RemoteControl::Off),
+        2 => Some(RemoteControl::Changing { on: rng.chance(2) }),
+        3 => Some(RemoteControl::On { link: None }),
+        _ => Some(RemoteControl::On { link: RemoteLink::parse(&format!("https://claude.ai/code/{}", rng.next())) }),
+    }
+}
+
+/// A `Child`, `Asked`, `AskSettled`, `Task`, `TaskRemoved`, `Goal` or
+/// `RemoteControl`: each applies to any log.
 fn background_event(rng: &mut XorShift) -> Event {
     match rng.below(6) {
         4 => {
@@ -1207,7 +1218,17 @@ fn background_event(rng: &mut XorShift) -> Event {
         2 => Event::TaskRemoved {
             id: TASK_IDS[rng.below(TASK_IDS.len())].into(),
         },
-        _ => Event::Goal { goal: goal(rng) },
+        _ => {
+            let goal = goal(rng);
+            // Chosen from a copy of the generator, so the logs' other events,
+            // which the properties count forms of, are drawn as before.
+            let mut aside = XorShift(rng.0);
+            if aside.chance(2) {
+                Event::RemoteControl { state: remote_control(&mut aside) }
+            } else {
+                Event::Goal { goal }
+            }
+        }
     }
 }
 
@@ -1524,6 +1545,11 @@ const WORDS: &[&str] = &[
     "task",
     "task_removed",
     "goal",
+    "remote_control",
+    "remote",
+    "changing",
+    "link",
+    "https://claude.ai/code/session_1",
     "subagent",
     "backgrounded",
     "steered",
@@ -2332,7 +2358,8 @@ fn live_points_and_rewinds_after_a_page_keep_the_copy_equal_to_the_servers_suffi
                 | Event::SentLooked { .. }
                 | Event::Task { .. }
                 | Event::TaskRemoved { .. }
-                | Event::Goal { .. } => {}
+                | Event::Goal { .. }
+                | Event::RemoteControl { .. } => {}
             }
             assert_eq!(copy, log.suffix(held_from(&copy)), "{event:?}");
         }

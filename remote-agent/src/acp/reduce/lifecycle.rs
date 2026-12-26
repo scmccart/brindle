@@ -277,6 +277,8 @@ enum Opened {
 pub(super) enum Ending {
     Stop(StopReason),
     Failed(String),
+    /// The agent answered the prompt with a JSON-RPC error, in its words.
+    Error(String),
     /// The agent refused the prompt at a usage limit, with its message and
     /// the limit it named (OpenSpec change `agents-quota-status`, decision
     /// 5).
@@ -295,14 +297,14 @@ impl Ending {
                 | StopReason::Refusal
                 | StopReason::Other { .. },
             ) => true,
-            Self::Stop(StopReason::Cancelled) | Self::Failed(_) | Self::Refused(..) => false,
+            Self::Stop(StopReason::Cancelled) | Self::Failed(_) | Self::Error(_) | Self::Refused(..) => false,
         }
     }
 
     pub(super) fn state(&self) -> TurnState {
         match self {
             Self::Stop(stop) => TurnState::Ended { stop: stop.clone() },
-            Self::Failed(message) => TurnState::failed(message.clone()),
+            Self::Failed(message) | Self::Error(message) => TurnState::failed(message.clone()),
             Self::Refused(message, limit) => TurnState::Failed {
                 message: message.clone(),
                 limit: Some(limit.clone()),
@@ -592,8 +594,9 @@ impl Step<'_> {
         });
         self.disconnect_children();
         // Its own turn ends with it (`agents-form-elicitation`, decision
-        // 14).
+        // 14), and its Remote Control (`agents-remote-control`, decision 3).
         self.end_agent_turn();
+        self.forget_remote();
     }
 
     /// The core's handling failed (decision 13): the agent fails, a waiting
@@ -1282,7 +1285,7 @@ mod tests {
         let out = agent.spawned();
         assert_eq!(
             out.stdin,
-            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\",\"asyncTasks\",\"nativeSubagentSessions\",\"backgroundSubagents\"]}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{},\"notices\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\",\"asyncTasks\",\"nativeSubagentSessions\",\"backgroundSubagents\"]}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
         );
         // The session waits for the greeting's answer, which is no request
         // of its own.
@@ -1545,7 +1548,8 @@ mod tests {
             | Event::SentLooked { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
-            | Event::Goal { .. } => None,
+            | Event::Goal { .. }
+            | Event::RemoteControl { .. } => None,
         });
         assert!(matches!(last_agent, Some(AgentState::Failed { .. })));
     }

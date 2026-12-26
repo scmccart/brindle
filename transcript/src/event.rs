@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Output;
 use crate::background::{Ask, BackgroundTask, Child, Goal, ThreadId};
+use crate::remote::RemoteControl;
 use crate::billing::{Login, SpentCost};
 use crate::quota::QuotaSnapshot;
 use crate::sent::{SentFile, SentFiles};
@@ -2771,6 +2772,13 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal: Option<Goal>,
     },
+    /// Whether Remote Control is on, as the agent last said (OpenSpec
+    /// change `agents-remote-control`, decision 2); left out, nothing is
+    /// known.
+    RemoteControl {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<RemoteControl>,
+    },
 }
 
 impl Event {
@@ -2841,6 +2849,7 @@ impl Event {
             Self::Task { .. } => "task",
             Self::TaskRemoved { .. } => "task_removed",
             Self::Goal { .. } => "goal",
+            Self::RemoteControl { .. } => "remote_control",
         }
     }
 
