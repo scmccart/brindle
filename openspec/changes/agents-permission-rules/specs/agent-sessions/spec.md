@@ -181,11 +181,37 @@ When an edit comes with a patch or a diff in words, no rule SHALL allow it unles
 - **WHEN** the same rule meets an edit of `/w/a.rs` in a session in `/w`, whose tool call was a patch of `a.rs`
 - **THEN** the agent receives the `allow_once` option
 
+#### Scenario: A diff that does more than change lines
+- **WHEN** the same rule meets an edit of `/w/a.rs` whose diff deletes it, changes its mode, or names `/etc/x` in its first line
+- **THEN** the request waits for a person
+
+### Requirement: No rule allows a request that differs from its tool call
+When a request and its tool call say two things of the same act, no rule SHALL allow the request, and for an MCP tool or a search that SHALL include a field that the request leaves out. The text of a command is excepted: the request's SHALL count. A `deny` and an `ask` rule SHALL match when they match either.
+
+#### Scenario: An argument that only the call has
+- **WHEN** an MCP tool's call holds `{"id": 1, "force": true}`, its request holds `{"id": 1}`, and the lists hold deny `.rawInput.force == true` and an `allow` for the tool
+- **THEN** the agent receives the `reject_once` option
+
+#### Scenario: Two kinds
+- **WHEN** a request says it reads `/w/a`, its tool call said that it deletes it, and a rule allows `.kind == "read"`
+- **THEN** the request waits for a person
+
+#### Scenario: A command that a hook changed
+- **WHEN** a tool call was to run `ls`, its request asks to run `time ls`, and a rule allows `runs("time ls")`
+- **THEN** the agent receives the `allow_once` option
+
 ### Requirement: No rule allows a terminal's command that isn't all of it
 When a request's command is known from the terminal that its call holds alone, no rule SHALL allow it if the agent gave that terminal any environment, or if the command's text isn't exactly what runs.
 
 #### Scenario: Another program of the same name
 - **WHEN** a call holds a terminal that runs `cargo test` with `PATH` in its environment, its request names no command, and a rule allows `runs("cargo test")`
+- **THEN** the request waits for a person
+
+### Requirement: A terminal and a request name one command
+When a request or its call names a command and the call holds a terminal, no rule SHALL allow the request unless the terminal runs that command in that directory. When only the terminal says where, its directory SHALL be the command's.
+
+#### Scenario: The terminal runs something else
+- **WHEN** a request names the command `ls`, its call's terminal runs `rm x`, and a rule allows `runs("ls")`
 - **THEN** the request waits for a person
 
 ### Requirement: Paths allow files only
@@ -275,7 +301,7 @@ A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple
 - **THEN** `mentions("/etc")` is `true`, and it is `false` for `cat /etcetera`
 
 ### Requirement: An allow rule never matches by a command in doubt
-In an `allow` rule, `runs("WORDS")` SHALL be `false` only for what is plainly another command. When the command isn't simple, when it has those words and runs in another directory, or when the program stands in it by another name or place, the rule SHALL NOT match, whatever its filter makes of it, and the log SHALL NOT name the rule as failed for that.
+In an `allow` rule, `runs("WORDS")` SHALL be `false` only for what is plainly another command. When the command isn't simple, when it has those words in another order or runs in another directory, or when the program stands in it by another name or place, the rule SHALL NOT match, whatever its filter makes of it, and the log SHALL NOT name the rule as failed for that.
 
 #### Scenario: Not that program
 - **WHEN** the rule allow `runs("rm") | not` meets `rm x` in another directory, `/bin/rm x`, `RM x`, or `env rm x`
@@ -283,6 +309,25 @@ In an `allow` rule, `runs("WORDS")` SHALL be `false` only for what is plainly an
 
 #### Scenario: Another program
 - **WHEN** the same rule meets `make`
+- **THEN** the agent receives the `allow_once` option
+
+#### Scenario: The same words in another order
+- **WHEN** the rule allow `runs("git push --force") | not` meets `git push origin --force` or `git push -f`
+- **THEN** the request waits for a person
+
+### Requirement: A deny or ask rule in doubt asks
+When a `deny` or `ask` rule doesn't match only because `runs` or `inside` can't tell, no rule SHALL allow the request, and it SHALL wait for a person unless a `deny` rule matches. The log SHALL NOT name the rule as failed for that.
+
+#### Scenario: An option further on
+- **WHEN** the lists hold deny `runs("git push --force")` and allow `runs("git")`, and the agent asks to run `git push origin --force`
+- **THEN** the request waits for a person
+
+#### Scenario: One file of two in a denied directory
+- **WHEN** the lists hold deny `inside("/w/secret")` and allow `.kind == "edit"`, and the agent asks to edit `/w/secret/a` and `/w/b`
+- **THEN** the request waits for a person
+
+#### Scenario: Plainly another command
+- **WHEN** the first two rules meet `git status`
 - **THEN** the agent receives the `allow_once` option
 
 ### Requirement: What a simple command is

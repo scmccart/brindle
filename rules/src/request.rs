@@ -74,23 +74,30 @@ pub struct Facts {
     pub reading: Reading,
     /// Whether the agent asked about this call before.
     pub asked: Asked,
+    /// The request's title, else its call's.
     pub title: String,
     /// The request's kind, else its call's.
     pub kind: ToolKind,
+    /// The call's kind before the request.
+    pub earlier_kind: Option<ToolKind>,
     /// The request's own raw input.
     pub raw_input: Option<Value>,
     /// What the call said before the request.
     pub earlier_input: Option<Value>,
-    /// The command of the terminal that the call holds, which counts when no
-    /// input has one. It is [`Reading::LeftOut`] when the text isn't exactly
-    /// what runs: when any of it was cut, cleaned, or quoted, or when the agent
-    /// gave the terminal any environment.
+    /// The command of the terminal that the call holds. It has to be the one
+    /// that an input names, if one does. It is [`Reading::LeftOut`] when the
+    /// text isn't exactly what runs: when any of it was cut, cleaned, or
+    /// quoted, or when the agent gave the terminal any environment.
     pub terminal: Option<TerminalCommand>,
+    /// All that the request and its call name.
     pub locations: Vec<Location>,
-    /// The paths of the file changes in the request's or its call's content.
+    /// The paths of all file changes in the request's and its call's content.
     pub changes: Vec<String>,
-    /// The MCP tool, when the agent names it in structured fields.
+    /// The MCP tool, when the agent names it in structured fields of the
+    /// request.
     pub mcp: Option<McpTool>,
+    /// The one that the call named before the request.
+    pub earlier_mcp: Option<McpTool>,
     pub options: Vec<Offered>,
     pub profile: String,
     /// The session's directory.
@@ -218,8 +225,9 @@ pub enum Unclear {
     /// The command isn't one text, or isn't where one is known to be, or an
     /// input has no fields to look for it in.
     NotRead,
-    /// A command with a file change or an MCP tool, or a patch of more files
-    /// than the request names.
+    /// A command with a file change or an MCP tool, a patch of more files than
+    /// the request names, or a request and a call, or a terminal, that say two
+    /// things.
     MoreThanOne,
     /// A field that may change what is done.
     UnknownField(String),
@@ -266,6 +274,9 @@ impl fmt::Display for Unclear {
 #[derive(Clone, Debug)]
 pub struct Request {
     json: Value,
+    /// The same by what its call said before, and by its terminal, each only
+    /// when it says something else.
+    others: Vec<Value>,
     act: Result<Act, Unclear>,
     allow_once: Option<String>,
     reject_once: Option<String>,
@@ -281,13 +292,22 @@ impl Request {
             (false, None) => Err(Unclear::NoAllowOnce),
             (false, Some(_)) => Ok(act),
         });
-        let json = json(facts, found, paths);
-        Request { json, act, allow_once: options.allow_once, reject_once: options.reject_once }
+        let json = json(&facts, &found, &paths, Said::Now);
+        let others = [Said::Before, Said::ByTheTerminal].into_iter().filter(|said| may_differ(&facts, &found, *said));
+        let others = others.map(|said| self::json(&facts, &found, &paths, said)).filter(|other| *other != json).collect();
+        Request { json, others, act, allow_once: options.allow_once, reject_once: options.reject_once }
     }
 
     /// The object that a filter sees, format 1.
     pub fn json(&self) -> &Value {
         &self.json
+    }
+
+    /// Every object that a `deny` and an `ask` rule's filter sees: the request,
+    /// and what its call and its terminal say otherwise. Which of them is done
+    /// isn't known.
+    pub(crate) fn each_json(&self) -> impl Iterator<Item = &Value> {
+        std::iter::once(&self.json).chain(&self.others)
     }
 
     /// The object that an `allow` rule's filter sees: the same, but `paths` and
@@ -363,48 +383,157 @@ fn fields(input: &Value) -> impl Iterator<Item = (&str, &Value)> {
     input.as_object().into_iter().flatten().map(|(name, value)| (name.as_str(), value)).filter(|(_, value)| !value.is_null())
 }
 
-/// The command in a request.
-struct Found {
-    /// Its text, when it is one.
+/// Where a fact about a request is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Said {
+    /// The request, and its call for what it leaves out.
+    Now,
+    /// The call, and the request for what that left out.
+    Before,
+    /// The terminal of the call, for its command and directory alone.
+    ByTheTerminal,
+}
+
+/// A command, and the directory it runs in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Run {
     command: Option<String>,
-    /// There is one that isn't a text, or there are two in one input.
-    odd: bool,
     directory: Option<String>,
 }
 
+impl Run {
+    fn or(self, other: &Run) -> Run {
+        Run { command: self.command.or_else(|| other.command.clone()), directory: self.directory.or_else(|| other.directory.clone()) }
+    }
+}
+
+/// The command in a request.
+struct Found {
+    /// By the request. Its own fields go before its call's, and those before
+    /// the terminal's: an agent that says them again may have changed them, and
+    /// a hook of the user's may have put a program before the command.
+    now: Run,
+    /// By its call.
+    before: Run,
+    by_the_terminal: Run,
+    /// A command or its directory isn't a text, or there are two in one input.
+    odd: bool,
+    /// The terminal runs something else than an input says, or elsewhere.
+    terminal_differs: bool,
+}
+
 impl Found {
-    /// The request's own fields go before its call's: an agent that says them
-    /// again may have changed them. A command that can't be read ends the
-    /// search, since an older one would stand for it.
     fn in_facts(facts: &Facts) -> Found {
-        let mut found = Found { command: None, odd: false, directory: None };
-        let (mut directory, mut odd_directory) = (None, false);
-        for input in inputs(facts) {
-            if found.command.is_none() && !found.odd {
-                let mut commands = fields(input).filter(|(name, _)| COMMAND.contains(name)).map(|(_, value)| value);
-                match (commands.next(), commands.next()) {
-                    (Some(Value::String(text)), None) => found.command = Some(text.clone()),
-                    (Some(_), _) => found.odd = true,
-                    (None, _) => {}
-                }
+        let (mut odd, mut odd_directory) = (false, false);
+        let mut run = |input: &Option<Value>| {
+            let mut run = Run::default();
+            let all = || input.iter().flat_map(fields);
+            let mut commands = all().filter(|(name, _)| COMMAND.contains(name)).map(|(_, value)| value);
+            match (commands.next(), commands.next()) {
+                (Some(Value::String(text)), None) => run.command = Some(text.clone()),
+                (Some(_), _) => odd = true,
+                (None, _) => {}
             }
-            match fields(input).find(|(name, _)| *name == DIRECTORY).map(|(_, value)| value) {
-                Some(Value::String(text)) => directory = directory.or_else(|| Some(text.clone())),
+            match all().find(|(name, _)| *name == DIRECTORY).map(|(_, value)| value) {
+                Some(Value::String(text)) => run.directory = Some(text.clone()),
                 Some(_) => odd_directory = true,
                 None => {}
             }
+            run
+        };
+        let (own, call) = (run(&facts.raw_input), run(&facts.earlier_input));
+        let terminal = facts.terminal.as_ref();
+        let terminal = terminal.map(|run| Run { command: Some(run.text.clone()), directory: run.directory.clone() }).unwrap_or_default();
+        let named = own.clone().or(&call);
+        let differs = |command: &String| {
+            let elsewhere = match (&named.directory, &terminal.directory) {
+                (Some(said), Some(runs)) => !is_same_place(said, runs, &facts.cwd),
+                // It runs where the session does.
+                (Some(said), None) => !is_same_place(said, &facts.cwd, &facts.cwd),
+                (None, _) => false,
+            };
+            facts.terminal.is_some() && (terminal.command.as_ref() != Some(command) || elsewhere)
+        };
+        let terminal_differs = named.command.as_ref().is_some_and(differs);
+        // One that can't be read is none: another must not stand for it where
+        // an `allow` rule looks.
+        let mut now = if odd { own.clone() } else { named.clone().or(&terminal) };
+        let (mut before, mut by_the_terminal) = (call.or(&now), terminal.or(&now));
+        for run in [&mut now, &mut before, &mut by_the_terminal] {
+            // Without a command, `cwd` is some other tool's word.
+            if run.command.is_none() {
+                run.directory = None;
+            }
         }
-        if let (None, false, Some(terminal)) = (&found.command, found.odd, &facts.terminal) {
-            found.command = Some(terminal.text.clone());
-            directory = directory.or_else(|| terminal.directory.clone());
-        }
-        // Without a command, `cwd` is some other tool's word.
-        if found.command.is_some() {
-            found.directory = directory;
-            found.odd = odd_directory;
-        }
-        found
+        odd |= odd_directory && now.command.is_some();
+        Found { now, before, by_the_terminal, odd, terminal_differs }
     }
+
+    fn by(&self, said: Said) -> &Run {
+        match said {
+            Said::Now => &self.now,
+            Said::Before => &self.before,
+            Said::ByTheTerminal => &self.by_the_terminal,
+        }
+    }
+}
+
+/// Whether two directories are one, or the same text.
+fn is_same_place(left: &str, right: &str, cwd: &str) -> bool {
+    left == right || path::is_same(left, right, cwd)
+}
+
+/// A raw input with every field of `first`, and those of `second` that it
+/// leaves out. What isn't an object stands alone.
+fn joined(first: &Option<Value>, second: &Option<Value>) -> Value {
+    let given = |input: &Option<Value>| input.clone().filter(|input| !input.is_null());
+    match (given(first), second) {
+        (Some(Value::Object(mut all)), Some(second)) => {
+            for (name, value) in fields(second) {
+                let place = all.entry(name).or_insert(Value::Null);
+                if place.is_null() {
+                    *place = value.clone();
+                }
+            }
+            Value::Object(all)
+        }
+        (Some(first), _) => first,
+        (None, _) => given(second).unwrap_or(Value::Null),
+    }
+}
+
+/// Refuses a request whose fields say something else than its call's did. An
+/// `allow` rule sees the request's alone.
+///
+/// A command is the exception: with a hook of the user's that changes it, and
+/// with Codex on Windows, every request differs from its call so. The later one
+/// is what the agent asks for and a person is shown, and a `deny` sees both.
+fn agree(facts: &Facts, act: &Act) -> Result<(), Unclear> {
+    let (Some(Value::Object(now)), Some(Value::Object(before))) = (&facts.raw_input, &facts.earlier_input) else {
+        return Ok(());
+    };
+    let is_same = |name: &str, now: &Value, before: &Value| {
+        let is_place = match act {
+            Act::Command { .. } if COMMAND.contains(&name) => return true,
+            Act::Command { .. } => name == DIRECTORY,
+            Act::Files => PATH.contains(&name),
+            Act::Mcp(_) | Act::Fetch | Act::Search => false,
+        };
+        let places = now.as_str().zip(before.as_str()).filter(|_| is_place);
+        now == before || places.is_some_and(|(now, before)| is_same_place(now, before, &facts.cwd))
+    };
+    for (name, before) in before.iter().filter(|(_, value)| !value.is_null()) {
+        let agrees = match now.get(name).filter(|value| !value.is_null()) {
+            Some(now) => is_same(name, now, before),
+            // Its list of fields is closed, and a rule sees this one. An MCP
+            // tool's are its own, and a search's may change what it is.
+            None => matches!(act, Act::Command { .. } | Act::Files | Act::Fetch),
+        };
+        if !agrees {
+            return Err(Unclear::MoreThanOne);
+        }
+    }
+    Ok(())
 }
 
 /// Every path the request names, each once, and at most one more than a rule
@@ -459,7 +588,7 @@ fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
     if text_of(facts) > TEXT || values > VALUES || paths.paths.len() > PATHS {
         return Err(Unclear::TooLarge);
     }
-    if facts.kind == ToolKind::SwitchMode {
+    if [Some(facts.kind), facts.earlier_kind].contains(&Some(ToolKind::SwitchMode)) {
         return Err(Unclear::Plan);
     }
     if found.odd {
@@ -475,8 +604,12 @@ fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
         None => Ok(()),
     };
     let has_changes = !facts.changes.is_empty();
-    let act = if let Some(text) = &found.command {
-        if facts.mcp.is_some() || has_changes {
+    let mcp = facts.mcp.as_ref().or(facts.earlier_mcp.as_ref());
+    if facts.earlier_mcp.as_ref().is_some_and(|before| mcp != Some(before)) {
+        return Err(Unclear::MoreThanOne);
+    }
+    let act = if let Some(text) = &found.now.command {
+        if mcp.is_some() || has_changes || found.terminal_differs {
             return Err(Unclear::MoreThanOne);
         }
         only(&BESIDE_A_COMMAND)?;
@@ -489,13 +622,15 @@ fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
         }
         let form = if command::simple_words(text).is_some() { CommandForm::Simple } else { CommandForm::Compound };
         Act::Command { text: text.clone(), form }
-    } else if let Some(tool) = &facts.mcp {
+    } else if let Some(tool) = mcp {
         if has_changes {
             return Err(Unclear::MoreThanOne);
         }
         Act::Mcp(tool.clone())
     } else {
         match facts.kind {
+            // Which of the two it is decides what may stand beside its paths.
+            _ if facts.earlier_kind.is_some_and(|before| before != facts.kind) => return Err(Unclear::MoreThanOne),
             ToolKind::Execute => return Err(Unclear::NotRead),
             ToolKind::Move => return Err(Unclear::Move),
             ToolKind::Read | ToolKind::Edit | ToolKind::Delete => {
@@ -542,6 +677,7 @@ fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
             ToolKind::Think | ToolKind::SwitchMode | ToolKind::Other => return Err(Unclear::NothingToGoBy),
         }
     };
+    agree(facts, &act)?;
     own_files(facts, found, paths, &act)?;
     Ok(act)
 }
@@ -562,7 +698,7 @@ fn read_patch(facts: &Facts, input: &Value, paths: &Paths) -> Result<(), Unclear
 /// The bytes of text in all that the agent sent, and one more for each value,
 /// so that a list of small ones counts too.
 fn text_of(facts: &Facts) -> usize {
-    let mcp = facts.mcp.iter().map(|tool| tool.server.len() + tool.tool.len());
+    let mcp = facts.mcp.iter().chain(&facts.earlier_mcp).map(|tool| tool.server.len() + tool.tool.len());
     let terminal = facts.terminal.iter().map(|run| run.text.len() + run.directory.as_ref().map_or(0, String::len));
     let options = facts.options.iter().map(|option| option.kind.name().len() + option.id.as_ref().map_or(0, String::len));
     let paths = facts.locations.iter().map(|location| &location.path).chain(&facts.changes).map(|path| path.len() + 1);
@@ -615,12 +751,16 @@ fn own_files(facts: &Facts, found: &Found, paths: &Paths, act: &Act) -> Result<(
         // Its paths are all there is to it: a text about these files is no
         // use of them.
         Act::Files => {}
-        Act::Command { text, .. } => {
-            // The words are paths from the command's directory, which may
-            // itself be one from the session's.
-            let directory = own::joined(cwd, found.directory.as_deref().unwrap_or_default());
-            // There, any name is one of its files.
-            reached = own.holds(&directory, cwd) || own.is_named_in(text, &directory);
+        Act::Command { .. } => {
+            let before = Some(&found.before).filter(|before| **before != found.now);
+            for run in [&found.now].into_iter().chain(before) {
+                // The words are paths from the command's directory, which may
+                // itself be one from the session's.
+                let directory = own::joined(cwd, run.directory.as_deref().unwrap_or_default());
+                // There, any name is one of its files.
+                let named = run.command.as_ref().is_some_and(|text| own.is_named_in(text, &directory));
+                reached |= named || own.holds(&directory, cwd);
+            }
             in_doubt = false;
         }
         Act::Mcp(_) | Act::Fetch | Act::Search => {
@@ -636,11 +776,32 @@ fn own_files(facts: &Facts, found: &Found, paths: &Paths, act: &Act) -> Result<(
     }
 }
 
+/// Whether the call or the terminal may say something else than the request, so
+/// that most requests are written once.
+fn may_differ(facts: &Facts, found: &Found, said: Said) -> bool {
+    let has_two = facts.raw_input.is_some() && facts.earlier_input.is_some();
+    let of_the_call = has_two || facts.earlier_kind.is_some() || facts.earlier_mcp.is_some();
+    *found.by(said) != found.now || (said == Said::Before && of_the_call)
+}
+
 /// Format 1 of decision 6. It only gains fields.
-fn json(facts: Facts, found: Found, paths: Paths) -> Value {
-    let kind = match facts.kind {
-        _ if found.command.is_some() => "execute",
-        _ if facts.mcp.is_some() => "mcp",
+fn json(facts: &Facts, found: &Found, paths: &Paths, said: Said) -> Value {
+    let run = found.by(said);
+    let (now, before) = (&facts.raw_input, &facts.earlier_input);
+    let (kind, mcp, raw_input) = match said {
+        Said::Now | Said::ByTheTerminal => (facts.kind, facts.mcp.as_ref().or(facts.earlier_mcp.as_ref()), joined(now, before)),
+        Said::Before => {
+            let kind = facts.earlier_kind.unwrap_or(facts.kind);
+            // A patch in words has no fields, so a rule about one would fail
+            // on it. What it may change is looked at by [`read_patch`].
+            let has_fields = before.as_ref().is_some_and(Value::is_object);
+            let raw_input = if has_fields { joined(before, now) } else { joined(now, before) };
+            (kind, facts.earlier_mcp.as_ref().or(facts.mcp.as_ref()), raw_input)
+        }
+    };
+    let kind = match kind {
+        _ if run.command.is_some() => "execute",
+        _ if mcp.is_some() => "mcp",
         ToolKind::Execute => "execute",
         ToolKind::Read => "read",
         ToolKind::Edit => "edit",
@@ -652,21 +813,20 @@ fn json(facts: Facts, found: Found, paths: Paths) -> Value {
     };
     let options = facts.options.iter().map(|option| option.kind.name());
     let locations = facts.locations.iter().map(|location| json!({"path": location.path, "line": location.line}));
-    let raw_input = facts.raw_input.filter(|input| !input.is_null()).or(facts.earlier_input);
     let mut fields = Map::new();
     let mut put = |name: &str, value: Value| fields.insert(name.to_string(), value);
     put("kind", kind.into());
-    put("command", found.command.into());
-    put("directory", found.directory.into());
-    put("paths", paths.paths.into());
-    put("mcp", facts.mcp.map_or(Value::Null, |tool| json!({"server": tool.server, "tool": tool.tool})));
-    put("title", facts.title.into());
-    put("rawInput", raw_input.unwrap_or(Value::Null));
+    put("command", run.command.clone().into());
+    put("directory", run.directory.clone().into());
+    put("paths", paths.paths.clone().into());
+    put("mcp", mcp.map_or(Value::Null, |tool| json!({"server": tool.server, "tool": tool.tool})));
+    put("title", facts.title.clone().into());
+    put("rawInput", raw_input);
     put("locations", locations.collect());
     put("options", options.collect());
-    put("profile", facts.profile.into());
-    put("cwd", facts.cwd.into());
-    put("host", facts.host.into());
+    put("profile", facts.profile.clone().into());
+    put("cwd", facts.cwd.clone().into());
+    put("host", facts.host.clone().into());
     Value::Object(fields)
 }
 
@@ -686,12 +846,14 @@ pub(crate) mod samples {
             asked: Asked::ForTheFirstTime,
             title: "A title".into(),
             kind,
+            earlier_kind: None,
             raw_input: None,
             earlier_input: None,
             terminal: None,
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,
+            earlier_mcp: None,
             options: vec![
                 offered(OptionKind::AllowAlways, "always"),
                 offered(OptionKind::AllowOnce, "yes"),
@@ -947,6 +1109,78 @@ mod tests {
         }
     }
 
+    /// Two sources that say two things about one request: an `allow` rule sees
+    /// one of them only.
+    #[test]
+    fn a_request_that_differs_from_its_call_is_unclear() {
+        let with = |facts: Facts, now: Value, before: Value| Facts { raw_input: Some(now), earlier_input: Some(before), ..facts };
+        let search = || facts(ToolKind::Search);
+        for (request, act) in [(mcp("a", "b"), Act::Mcp(McpTool { server: "a".into(), tool: "b".into() })), (search(), Act::Search)] {
+            is(with(request.clone(), json!({"pattern": "a"}), json!({"pattern": "a"})), act.clone());
+            is(with(request.clone(), json!({"pattern": "a", "path": "b"}), json!({"pattern": "a", "path": null})), act.clone());
+            unclear(with(request.clone(), json!({"pattern": "a"}), json!({"pattern": "b"})), Unclear::MoreThanOne);
+            unclear(with(request.clone(), json!({"pattern": "a"}), json!({"pattern": "a", "path": "/x"})), Unclear::MoreThanOne);
+            // A request that leaves all of it out has its call's.
+            is(Facts { raw_input: None, earlier_input: Some(json!({"pattern": "a"})), ..request }, act);
+        }
+        let edit = || files(ToolKind::Edit, &["/w/a"]);
+        let windows = |facts: Facts| Facts { cwd: "C:\\w".into(), ..facts };
+        // Claude's request and call write one path in two ways.
+        let read = with(facts(ToolKind::Read), json!({"file_path": "C:\\w\\a"}), json!({"file_path": "C:/w/a"}));
+        is(windows(read), Act::Files);
+        is(with(edit(), json!({"file_path": "/w/a"}), json!({"file_path": "/w/a", "content": "x"})), Act::Files);
+        unclear(with(edit(), json!({"file_path": "/w/a"}), json!({"file_path": "/w/b"})), Unclear::MoreThanOne);
+        unclear(with(edit(), json!({"file_path": "/w/a", "content": "x"}), json!({"content": "y"})), Unclear::MoreThanOne);
+        unclear(with(fetch("a"), json!({"url": "a", "prompt": "x"}), json!({"url": "a", "prompt": "y"})), Unclear::MoreThanOne);
+        // What only the call said is in the object, for an `allow` too.
+        let request = Request::new(with(command("ls"), json!({"command": "ls"}), json!({"command": "ls", "timeout": 5})));
+        assert_eq!(request.json()["rawInput"], json!({"command": "ls", "timeout": 5}));
+        assert_eq!(request.json_for_allow()["rawInput"], json!({"command": "ls", "timeout": 5}));
+
+        // The later command counts, since a hook may have changed it.
+        is(with(command("ls"), json!({"command": "rtk ls"}), json!({"command": "ls"})), simple("rtk ls"));
+        unclear(with(command("ls"), json!({"command": "ls"}), json!({"command": ["rm"]})), Unclear::NotRead);
+        unclear(with(command("ls"), json!({"command": "ls", "cwd": "/w/a"}), json!({"cwd": "/x"})), Unclear::MoreThanOne);
+        is(with(command("ls"), json!({"command": "ls", "cwd": "/w/a"}), json!({"cwd": "/w/a/"})), simple("ls"));
+        let own = with(command("ls"), json!({"command": "ls"}), json!({"command": "rm ~/.config/brindle/a"}));
+        unclear(own, Unclear::OwnFiles);
+
+        for (kind, earlier) in [(ToolKind::Read, ToolKind::Delete), (ToolKind::Read, ToolKind::Edit), (ToolKind::Edit, ToolKind::Move)] {
+            unclear(Facts { earlier_kind: Some(earlier), ..files(kind, &["/w/a"]) }, Unclear::MoreThanOne);
+            is(Facts { earlier_kind: Some(kind), ..files(kind, &["/w/a"]) }, Act::Files);
+        }
+        // Codex's request calls its command one, and its call a read.
+        is(Facts { earlier_kind: Some(ToolKind::Read), ..command("ls") }, simple("ls"));
+        unclear(Facts { earlier_kind: Some(ToolKind::SwitchMode), ..command("ls") }, Unclear::Plan);
+        unclear(Facts { earlier_mcp: mcp("a", "c").mcp, ..mcp("a", "b") }, Unclear::MoreThanOne);
+        unclear(Facts { earlier_mcp: mcp("a", "c").mcp, ..command("ls") }, Unclear::MoreThanOne);
+        is(Facts { earlier_mcp: mcp("a", "b").mcp, mcp: None, ..mcp("a", "b") }, Act::Mcp(McpTool { server: "a".into(), tool: "b".into() }));
+    }
+
+    #[test]
+    fn a_terminal_that_differs_from_an_input_is_unclear() {
+        let run = |text: &str, directory: Option<&str>| Some(TerminalCommand { text: text.into(), directory: directory.map(str::to_string) });
+        let ls = |cwd: Value| input(facts(ToolKind::Execute), json!({"command": "ls", "cwd": cwd}));
+        for (cwd, terminal, clear) in [
+            (Value::Null, run("ls", None), true),
+            (Value::Null, run("ls", Some("/x")), true),
+            (json!("/w"), run("ls", None), true),
+            (json!("/w/a"), run("ls", Some("/w/a/")), true),
+            (json!("/w/a"), run("ls", None), false),
+            (json!("/w"), run("ls", Some("/x")), false),
+            (Value::Null, run("rm x", None), false),
+            (Value::Null, run("ls -a", None), false),
+        ] {
+            let facts = Facts { terminal, ..ls(cwd) };
+            if clear { is(facts, simple("ls")) } else { unclear(facts, Unclear::MoreThanOne) }
+        }
+        // Where it runs, when only the terminal says so.
+        let there = Request::new(Facts { terminal: run("ls", Some("/x")), ..ls(Value::Null) });
+        assert_eq!(there.json()["directory"], "/x");
+        let called = Facts { terminal: run("rm x", None), raw_input: None, earlier_input: Some(json!({"command": "ls"})), ..facts(ToolKind::Execute) };
+        unclear(called, Unclear::MoreThanOne);
+    }
+
     /// A rule that allows reads must not let a file be written.
     #[test]
     fn a_read_or_a_delete_that_writes_is_unclear() {
@@ -979,7 +1213,6 @@ mod tests {
         let run = |directory: Option<&str>| Some(TerminalCommand { text: "make".into(), directory: directory.map(str::to_string) });
         is(Facts { terminal: run(None), ..facts(ToolKind::Execute) }, simple("make"));
         is(Facts { terminal: run(None), ..facts(ToolKind::Other) }, simple("make"));
-        is(Facts { terminal: run(None), ..command("ls") }, simple("ls"));
         let there = Request::new(Facts { terminal: run(Some("/x")), ..facts(ToolKind::Execute) });
         assert_eq!((&there.json()["command"], &there.json()["directory"]), (&json!("make"), &json!("/x")));
         // An edit that runs something is more than an edit.

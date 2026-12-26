@@ -24,23 +24,60 @@ pub(crate) fn is_patch_of(text: &str, paths: &[String], cwd: &str) -> bool {
     begin == Some(BEGIN) && end == Some(END) && more.is_none() && file.is_some_and(|file| is_each(file, paths, cwd))
 }
 
-/// Whether the diff `text` names no other file than `paths`, which are one. It
-/// may have one pair of heads, of which one may say that there was no file. A
-/// removed line that starts with `-- ` looks like a head, and leaves a doubt.
+/// Whether the diff `text` changes the lines of `paths`, which are one file, or
+/// makes it, and nothing else.
+///
+/// Every line has to be one that such a diff has. So a move, a deletion, a
+/// change of the mode, a link, a binary patch, and a second file leave a doubt.
+/// So does a removed line that starts with `-- ` right before an added one that
+/// starts with `++ `, which look like the heads of another file.
 pub(crate) fn is_diff_of(text: &str, paths: &[String], cwd: &str) -> bool {
-    let is_file = |head: &str| {
-        // `a/` and `b/` stand before a path that may have lost its root.
-        let path = head.strip_prefix("a/").or_else(|| head.strip_prefix("b/")).unwrap_or(head);
-        matches!(path, "dev/null" | "/dev/null") || is_each(path, paths, cwd) || is_each(&format!("/{path}"), paths, cwd)
+    // `a/` and `b/` stand before a path that may have lost its root.
+    let is_file = |head: &str, side: &str| {
+        let path = head.strip_prefix(side).unwrap_or(head);
+        is_each(path, paths, cwd) || is_each(&format!("/{path}"), paths, cwd)
     };
-    let heads = |start: &str| lines(text).filter_map(|line| line.trim_start().strip_prefix(start)).collect::<Vec<_>>();
-    let one = |heads: Vec<&str>| match heads.as_slice() {
-        [] => true,
-        [head] => is_file(head),
-        [_, _, ..] => false,
-    };
-    let moves = ["rename ", "copy ", "Binary files "].iter().any(|start| !heads(start).is_empty());
-    heads("diff --git ").len() <= 1 && !moves && one(heads("--- ")) && one(heads("+++ "))
+    let mut left = lines(text).skip_while(|line| line.is_empty()).peekable();
+    let git = left.next_if(|line| line.starts_with("diff --git "));
+    if let Some(git) = git {
+        // A path may have spaces. With one that has ` b/` in it, there is more
+        // than one way to split the line.
+        let names = git.strip_prefix("diff --git ").unwrap_or_default();
+        let mut splits = names.match_indices(" b/").map(|(at, _)| names.split_at(at));
+        let (Some((old, new)), None) = (splits.next(), splits.next()) else {
+            return false;
+        };
+        if !old.starts_with("a/") || !is_file(old, "a/") || !is_file(new.trim_start_matches(' '), "b/") {
+            return false;
+        }
+        let makes_it = |line: &str| ["create", "new"].iter().any(|word| line.strip_prefix(word) == Some(" file mode 100644"));
+        // Its mode stays as it is, and isn't a link's.
+        let keeps_it = |line: &str| {
+            let mut words = line.split(' ');
+            words.next() == Some("index") && words.nth(1).is_none_or(|mode| matches!(mode, "100644" | "100755")) && words.next().is_none()
+        };
+        while left.next_if(|line| makes_it(line) || keeps_it(line)).is_some() {}
+    }
+    match left.next_if(|line| line.starts_with("--- ")) {
+        Some(old) => {
+            let old = old.strip_prefix("--- ").unwrap_or_default();
+            let new = left.next().and_then(|line| line.strip_prefix("+++ "));
+            let is_new = matches!(old, "/dev/null" | "a/dev/null");
+            if !(is_new || is_file(old, "a/")) || !new.is_some_and(|new| is_file(new, "b/")) {
+                return false;
+            }
+            // Copilot says so of a file that it makes.
+            left.next_if_eq(&"copilot:whole-file-v1");
+        }
+        None if git.is_some() => return false,
+        None => {}
+    }
+    let mut before = "";
+    left.all(|line| {
+        let is_head = before.starts_with("--- ") && line.starts_with("+++ ");
+        before = line;
+        !is_head && (line.is_empty() || line.starts_with([' ', '+', '-', '\\']) || line.starts_with("@@ "))
+    })
 }
 
 /// A lone `\r` ends a line for some readers, and not for others.
@@ -122,17 +159,47 @@ mod tests {
         let is = |diff: &str, path: &str, cwd: &str| is_diff_of(diff, &[path.to_string()], cwd);
         // As Copilot writes them, on Linux and on Windows.
         assert!(is(&diff("a/w/a.rs", "b/w/a.rs"), "/w/a.rs", "/w"));
-        assert!(is(&diff("a/dev/null", "b/w/a.rs"), "/w/a.rs", "/w"));
         assert!(is(&diff("a/C:/Users/user/a.py", "b/C:/Users/user/a.py"), "C:\\Users\\user\\a.py", "C:\\w"));
         assert!(is(&diff("a/a.rs", "b/a.rs"), "/w/a.rs", "/w"));
         assert!(is("+b", "/w/a.rs", "/w"));
+        assert!(is(&diff("a/w/a b.rs", "b/w/a b.rs"), "/w/a b.rs", "/w"));
+        let made = "diff --git a/w/a.rs b/w/a.rs\ncreate file mode 100644\nindex 0000000..0000000\n--- a/dev/null\n+++ b/w/a.rs\ncopilot:whole-file-v1\n@@ -1,0 +1,1 @@\n+a\n\n";
+        assert!(is(&diff("a/w/a.rs", "b/w/a.rs").replace("0000000\n---", "0000000 100644\n---"), "/w/a.rs", "/w"));
+        assert!(is(made, "/w/a.rs", "/w") && is(&made.replace("create", "new"), "/w/a.rs", "/w"));
+        // Text that looks like a head, but for its first character, and one
+        // with the ends of Windows' lines.
+        let text = "@@ -1,2 +1,2 @@\n copy this\n rename that\r\n--- a\n+b\n-c\n+++ d\n\\ No newline at end of file\n";
+        assert!(is(&(diff("a/w/a.rs", "b/w/a.rs") + text), "/w/a.rs", "/w"));
         for other in [
+            // The first line names another file, or can't be split for sure.
+            diff("a/w/a.rs", "b/w/a.rs").replace("--git a/w/a.rs b/w/a.rs", "--git a/etc/x b/etc/x"),
+            diff("a/w/a.rs", "b/w/a.rs").replace("--git a/w/a.rs b/w/a.rs", "--git a/w/a.rs b/etc/x"),
+            diff("a/w/a.rs", "b/w/a.rs").replace("--git a/w/a.rs b/w/a.rs", "--git a/w/a.rs b/w/a.rs b/w/a.rs"),
+            diff("a/w/a.rs", "b/w/a.rs").replace("--git a/w/a.rs b/w/a.rs", "--git /w/a.rs /w/a.rs"),
+            diff("a/w/a.rs", "b/w/a.rs").replace("--git a/w/a.rs b/w/a.rs", "--git \"a/w/a.rs\" \"b/w/a.rs\""),
+            // No heads, or half of them.
+            "diff --git a/etc/x b/etc/x\n".into(),
+            "diff --git a/w/a.rs b/w/a.rs\n".into(),
+            "diff --git a/w/a.rs b/w/a.rs\n--- a/w/a.rs\n@@ -1,1 +1,1 @@\n".into(),
+            "--- a/w/a.rs\n+a\n".into(),
+            // Another change than one of its lines.
+            "diff --git a/w/a.rs b/w/a.rs\nold mode 100644\nnew mode 100755\n".into(),
+            made.replace("100644", "100755"),
+            made.replace("100644", "120000"),
+            diff("a/w/a.rs", "b/w/a.rs").replace("0000000\n---", "0000000 120000\n---"),
+            made.replace("whole-file-v1", "other"),
+            diff("a/w/a.rs", "b/w/a.rs").replace("index", "deleted file mode 100644\nindex"),
+            "--- a/w/a.rs\n+++ /dev/null\n@@ -1,1 +1,0 @@\n-a\n".into(),
+            diff("a/w/a.rs", "b/dev/null"),
+            "diff --git a/w/a.rs b/w/a.rs\nindex 1..2\nGIT binary patch\nliteral 1\n".into(),
+            diff("a/w/a.rs", "b/w/a.rs").replace("index", "rename from a.rs\nindex"),
+            diff("a/w/a.rs", "b/w/a.rs") + "--- a/etc/x\n+++ b/etc/x\n",
+            diff("a/w/a.rs", "b/w/a.rs") + "*** Update File: /etc/x\n",
             diff("a/etc/passwd", "b/etc/passwd"),
             diff("a/w/a.rs", "b/etc/passwd"),
             diff("a/w/b/a.rs", "b/w/b/a.rs"),
             diff("a/w/a.rs", "b/w/a.rs") + &diff("a/etc/x", "b/etc/x"),
-            diff("a/w/a.rs", "b/w/a.rs") + "\r+++ b/etc/x\n",
-            diff("a/w/a.rs", "b/w/a.rs") + " +++ b/etc/x\n",
+            diff("a/w/a.rs", "b/w/a.rs") + "+a\r--- a/etc/x\r+++ b/etc/x\n",
             "rename from a.rs\nrename to /etc/x\n".into(),
             "Binary files a/x and b/x differ\n".into(),
         ] {

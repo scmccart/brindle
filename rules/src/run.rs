@@ -88,8 +88,9 @@ pub enum Mode {
     Strict,
     /// For a `deny` or an `ask` rule. A missing value is no text, so it passes
     /// no test of one, and a rule about commands doesn't fail on every edit.
-    /// A path in doubt isn't inside. `any` and `all` of an empty list are what
-    /// they are in jq.
+    /// `any` and `all` of an empty list are what they are in jq. A test in
+    /// doubt is `false`, and a filter with one that gives no `true` has no
+    /// answer, so that the person is asked.
     Lenient,
 }
 
@@ -98,19 +99,22 @@ pub enum Mode {
 pub enum Answer<'a> {
     /// Every value it gives, in order.
     Values(Vec<Output<'a>>),
-    /// It has none for this request, only in [`Mode::Strict`].
+    /// It has none for this request. In [`Mode::Lenient`] that is only so when
+    /// a test was in doubt and no value is `true`: what a `deny` rule can't
+    /// tell must not read as a plain no.
     Unanswered(Unanswered),
 }
 
-/// Why a filter that is fine has no answer for a request in
-/// [`Mode::Strict`]: it asks about something else. Not a [`Failure`], so that
+/// Why a filter that is fine has no answer for a request: it asks about
+/// something else, or a test of it can't tell. Not a [`Failure`], so that
 /// nobody is told of it as one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unanswered {
-    /// This test got a value that the request doesn't have.
+    /// This test got a value that the request doesn't have, only in
+    /// [`Mode::Strict`].
     Missing { part: &'static str },
     /// This test's answer is in doubt. Said as `false`, it would be `true`
-    /// after a `not`.
+    /// after a `not` in an `allow` rule, and nothing at all in a `deny` rule.
     InDoubt { part: &'static str },
 }
 
@@ -327,6 +331,8 @@ struct Run<'a, 's> {
     request: &'a Value,
     mode: Mode,
     steps: &'s mut Steps,
+    /// The first test that couldn't tell, in [`Mode::Lenient`].
+    doubt: Option<Unanswered>,
 }
 
 impl<'a> Run<'a, '_> {
@@ -396,10 +402,25 @@ impl<'a> Run<'a, '_> {
                 Place::Same | Place::Hidden | Place::Doubtful => {}
             }
         }
-        match mode {
-            _ if below == paths.len() => Ok(true),
-            Mode::Strict if elsewhere < paths.len() => Err(Unanswered::InDoubt { part: PART }.into()),
-            Mode::Strict | Mode::Lenient => Ok(false),
+        if below == paths.len() {
+            Ok(true)
+        } else if elsewhere == paths.len() {
+            Ok(false)
+        } else {
+            self.in_doubt(PART)
+        }
+    }
+
+    /// The answer of the test `part` that can't tell. In [`Mode::Lenient`] the
+    /// filter goes on with `false`, and [`Filter::run`] knows of the doubt.
+    fn in_doubt(&mut self, part: &'static str) -> Result<bool, Stop> {
+        let doubt = Unanswered::InDoubt { part };
+        match self.mode {
+            Mode::Strict => Err(doubt.into()),
+            Mode::Lenient => {
+                self.doubt.get_or_insert(doubt);
+                Ok(false)
+            }
         }
     }
 }
@@ -409,15 +430,14 @@ impl Filter {
     /// The request is the JSON object that rules see (the change's decision
     /// 6). `steps` are the request's, shared by all its rules.
     pub fn run<'a>(&'a self, request: &'a Value, mode: Mode, steps: &mut Steps) -> Result<Answer<'a>, Failure> {
-        match self.outputs(request, mode, steps) {
-            Ok(outputs) => Ok(Answer::Values(outputs)),
-            Err(Stop::Unanswered(unanswered)) => Ok(Answer::Unanswered(unanswered)),
-            Err(Stop::Failed(failure)) => Err(failure),
+        // One doubt is enough: which test it was in doesn't matter.
+        let mut run = Run { request, mode, steps, doubt: None };
+        match (all_of(&self.0, &Output::given(request), &mut run), run.doubt) {
+            (Ok(outputs), Some(doubt)) if !outputs.iter().any(Output::is_true) => Ok(Answer::Unanswered(doubt)),
+            (Ok(outputs), _) => Ok(Answer::Values(outputs)),
+            (Err(Stop::Unanswered(unanswered)), _) => Ok(Answer::Unanswered(unanswered)),
+            (Err(Stop::Failed(failure)), _) => Err(failure),
         }
-    }
-
-    fn outputs<'a>(&'a self, request: &'a Value, mode: Mode, steps: &mut Steps) -> Result<Vec<Output<'a>>, Stop> {
-        all_of(&self.0, &Output::given(request), &mut Run { request, mode, steps })
     }
 }
 
@@ -683,18 +703,13 @@ fn plain<'a>(function: &Function, input: &Output<'a>, run: &mut Run<'a, '_>) -> 
         },
         Function::Runs(words) => match run.command("runs")? {
             Some(command) => {
-                // Character by character, and a list of the words, which takes
-                // longer than a search.
-                run.read(4 * command.len())?;
-                let runs = match command::runs(command, words) {
-                    Runs::Yes if run.is_in_session()? => Some(true),
-                    Runs::Yes | Runs::InDoubt => None,
-                    Runs::No => Some(false),
-                };
-                match (runs, run.mode) {
-                    (Some(runs), _) => Ok(Output::made(runs)),
-                    (None, Mode::Lenient) => Ok(Output::made(false)),
-                    (None, Mode::Strict) => Err(Unanswered::InDoubt { part: "runs" }.into()),
+                // Character by character, a list of the words, and each of them
+                // looked for, which takes longer than a search.
+                run.read((16 + words.len()) * command.len())?;
+                match command::runs(command, words) {
+                    Runs::Yes if run.is_in_session()? => Ok(Output::made(true)),
+                    Runs::Yes | Runs::InDoubt => run.in_doubt("runs").map(Output::made),
+                    Runs::No => Ok(Output::made(false)),
                 }
             }
             None => Ok(Output::made(false)),
@@ -875,8 +890,10 @@ mod tests {
 
     fn run_in(mode: Mode, filter: &str, input: &Value, steps: &mut Steps) -> Result<Vec<Value>, Stop> {
         let filter = Filter::read(filter).unwrap_or_else(|refusal| panic!("{filter}: {refusal}"));
-        let outputs = filter.outputs(input, mode, steps)?;
-        Ok(outputs.iter().map(|output| output.value().clone()).collect())
+        match filter.run(input, mode, steps)? {
+            Answer::Values(outputs) => Ok(outputs.iter().map(|output| output.value().clone()).collect()),
+            Answer::Unanswered(unanswered) => Err(unanswered.into()),
+        }
     }
 
     fn run(filter: &str, input: &Value, steps: &mut Steps) -> Result<Vec<Value>, Stop> {
@@ -1216,8 +1233,19 @@ mod tests {
             assert_eq!(strict(filter, &input), Ok(vec![json!(true)]), "{filter}");
         }
         let joined = command("cargo test && rm -rf ~");
-        assert_eq!(strict(r#"runs("cargo test")"#, &joined), Err(Unanswered::InDoubt { part: "runs" }.into()));
-        gives(r#"runs("cargo test")"#, joined, &[json!(false)]);
+        for mode in [Mode::Strict, Mode::Lenient] {
+            let run = |filter: &str| run_in(mode, filter, &joined, &mut Steps::for_request());
+            for filter in [r#"runs("cargo test")"#, r#".kind == "execute" and runs("cargo test")"#, r#"any(runs("rm"))"#] {
+                assert_eq!(run(filter), Err(Unanswered::InDoubt { part: "runs" }.into()), "{filter}");
+            }
+            // Settled before it.
+            assert_eq!(run(r#".kind == "edit" and runs("rm")"#), Ok(vec![json!(false)]));
+        }
+        // What is `true` beside the doubt, or because of it, makes a `deny`
+        // match.
+        gives(r#"runs("rm") or mentions("rm")"#, joined.clone(), &[json!(true)]);
+        gives(r#"runs("rm"), true"#, joined.clone(), &[json!(false), json!(true)]);
+        gives(r#"runs("rm") | not"#, joined, &[json!(true)]);
         assert_eq!(strict(r#"mentions("rm")"#, &command("cargo test && rm -rf ~")), Ok(vec![json!(true)]));
         // What isn't a request has no command, and one that isn't a text is no
         // command that can be looked at.
@@ -1249,8 +1277,8 @@ mod tests {
         ] {
             let answer = if wanted { Ok(vec![json!(true)]) } else { Err(Unanswered::InDoubt { part: "runs" }.into()) };
             assert_eq!(strict(r#"runs("cargo test")"#, &input(directory.clone())), answer, "{directory}");
+            assert_eq!(run(r#"runs("cargo test")"#, &input(directory.clone()), &mut Steps::for_request()), answer, "{directory}");
             assert_eq!(strict(r#"runs("cargo test") == false"#, &input(directory.clone())), answer.map(|_| vec![json!(false)]));
-            gives(r#"runs("cargo test")"#, input(directory.clone()), &[json!(wanted)]);
             // Another command is another one anywhere.
             assert_eq!(strict(r#"runs("make")"#, &input(directory)), Ok(vec![json!(false)]));
         }
@@ -1329,11 +1357,14 @@ mod tests {
     fn is_inside(paths: &[&str], filter: &str, input: &Value, wanted: Result<bool, Stop>) {
         let values = |answer: bool| Ok(vec![json!(answer)]);
         let turned = format!("{filter} | not");
-        let lenient = wanted == Ok(true);
         assert_eq!(strict(filter, input), wanted.clone().and_then(values), "{filter} on {paths:?}");
-        assert_eq!(strict(&turned, input), wanted.and_then(|wanted| values(!wanted)), "{turned} on {paths:?}");
-        assert_eq!(run(filter, input, &mut Steps::for_request()), values(lenient), "{filter} on {paths:?}");
-        assert_eq!(run(&turned, input, &mut Steps::for_request()), values(!lenient), "{turned} on {paths:?}");
+        assert_eq!(strict(&turned, input), wanted.clone().and_then(|wanted| values(!wanted)), "{turned} on {paths:?}");
+        // A `deny` that can't tell says so, and matches when it is turned
+        // round. A request without paths is a plain no.
+        let missing = matches!(wanted, Err(Stop::Unanswered(Unanswered::Missing { .. })));
+        let lenient = if missing { Ok(false) } else { wanted };
+        assert_eq!(run(&turned, input, &mut Steps::for_request()), values(lenient != Ok(true)), "{turned} on {paths:?}");
+        assert_eq!(run(filter, input, &mut Steps::for_request()), lenient.and_then(values), "{filter} on {paths:?}");
     }
 
     #[test]
@@ -1389,8 +1420,10 @@ mod tests {
         let missing = Err(Unanswered::Missing { part: "inside" }.into());
         assert_eq!(strict("inside(.none)", &input), missing);
         gives("inside(.none)", input.clone(), &[json!(false)]);
-        assert_eq!(strict(r#"inside("src")"#, &input), Err(Unanswered::InDoubt { part: "inside" }.into()));
-        gives(r#"inside("src")"#, input.clone(), &[json!(false)]);
+        for mode in [Mode::Strict, Mode::Lenient] {
+            let given = run_in(mode, r#"inside("src")"#, &input, &mut Steps::for_request());
+            assert_eq!(given, Err(Unanswered::InDoubt { part: "inside" }.into()));
+        }
         fails("inside(1)", input, "inside", Kind::Number);
         // A request with no paths at all, or no directory, and one whose paths
         // aren't a list of texts.
@@ -1454,8 +1487,10 @@ mod tests {
         let input = json!([true, false, null, 1, "true", [true], {}]);
         let filter = Filter::read(".[]").expect("a filter");
         let mut steps = Steps::for_request();
-        let is_true: Vec<bool> = filter.outputs(&input, Mode::Strict, &mut steps).expect("its items").iter().map(Output::is_true).collect();
-        assert_eq!(is_true, [true, false, false, false, false, false, false]);
+        let Ok(Answer::Values(outputs)) = filter.run(&input, Mode::Strict, &mut steps) else {
+            panic!("its items");
+        };
+        assert_eq!(outputs.iter().map(Output::is_true).collect::<Vec<_>>(),[true, false, false, false, false, false, false]);
     }
 
     #[test]
@@ -1478,7 +1513,7 @@ mod tests {
         let each = steps_of("inside(.cwd)", &paths(2)) - steps_of("inside(.cwd)", &paths(1));
         assert_eq!(each, 1 + WHOLE_PATH * 644 / 64 + 1);
         let runs = |text: &str| steps_of(r#"runs("b")"#, &command(text));
-        assert_eq!(runs(&"a".repeat(6400)) - runs(&"a".repeat(3200)), 4 * 50);
+        assert_eq!(runs(&"a".repeat(6400)) - runs(&"a".repeat(3200)), 17 * 50);
         // A text that a filter made is copied, and that is paid for too.
         assert_eq!(steps_of("ascii_downcase | ., .", &json!("a".repeat(640))), 5 + 3 * 10);
     }

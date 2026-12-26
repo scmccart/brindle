@@ -56,7 +56,7 @@ impl fmt::Display for Warning {
             }
             Warning::Everything => "Allows everything Brindle can read whole",
             Warning::ServersName => "A project's own configuration can give a server this name",
-            Warning::DenyWithRuns => "Use `mentions`, or `cd x && rm …` isn't matched",
+            Warning::DenyWithRuns => "Use `mentions`, or `cd x && rm …` is asked about and not denied",
             Warning::FailsWithoutCommand => {
                 "Fails on a request with no command, so each is asked. Put `.kind == \"execute\" and` before it, or use `mentions`"
             }
@@ -64,7 +64,7 @@ impl fmt::Display for Warning {
                 "Fails on a request that doesn't have this value, so each is asked. Put a test before it, such as `.directory != null and`"
             }
             Warning::MissesSomePaths => {
-                "Misses a request with only some of its paths inside. Use `.paths[] | ascii_downcase | contains(\"…\")` with the directory's name in small letters, which matches a little more"
+                "Doesn't match a request with only some of its paths inside, which is asked about. Use `.paths[] | ascii_downcase | contains(\"…\")` with the directory's name in small letters, which matches a little more"
             }
             Warning::MatchesWithoutPaths => {
                 "Matches every request that names no path, a command included. Put `.paths[0] != null and` before it"
@@ -98,8 +98,7 @@ pub fn lint(decision: Decision, filter: &Filter) -> Vec<Warning> {
     match decision {
         Decision::Allow => {
             warn(reads(&["title", "description", "toolSummary"]), Warning::AgentsWords);
-            let in_a_runs = goes_by(true, runs);
-            warn(any_part(node, false, &|part, turned| looks_at_a_part(part, turned, in_a_runs)), Warning::PartOfACommand);
+            warn(goes_by_a_part(node, false), Warning::PartOfACommand);
             warn(goes_by(true, mentions), Warning::WordAnywhere);
             warn(goes_by(false, runs), Warning::NotRuns);
             warn(any(&names_a_command) && !reads(&["directory"]), Warning::AnyDirectory);
@@ -187,9 +186,40 @@ fn reads_a_command(node: &Node) -> bool {
     any_part(node, false, &|part, _| reads_any(part, &["command", "CommandLine"]))
 }
 
+/// Whether an `allow` goes by a part of a command. One that must be false
+/// doesn't count beside a `runs` that must hold with it, by `and`: it only
+/// takes something away from what that allows.
+fn goes_by_a_part(node: &Node, in_a_runs: bool) -> bool {
+    match node {
+        Node::Join(left, Join::And, right) => {
+            goes_by_a_part(left, in_a_runs || needs_runs(right)) || goes_by_a_part(right, in_a_runs || needs_runs(left))
+        }
+        Node::Join(left, Join::Or | Join::Comma | Join::Alternative, right) => {
+            goes_by_a_part(left, in_a_runs) || goes_by_a_part(right, in_a_runs)
+        }
+        Node::Join(_, Join::Pipe, _) | Node::Input | Node::Literal(_) | Node::At(..) | Node::Compare(..) | Node::Call(_) => {
+            any_part(node, false, &|part, turned| looks_at_a_part(part, turned, in_a_runs))
+        }
+    }
+}
+
+/// Whether `node` can be `true` only when a `runs` in it is.
+fn needs_runs(node: &Node) -> bool {
+    match node {
+        Node::Call(Function::Runs(_)) => true,
+        Node::Join(left, Join::And, right) => needs_runs(left) || needs_runs(right),
+        Node::Join(left, Join::Or, right) => needs_runs(left) && needs_runs(right),
+        Node::Join(_, Join::Pipe | Join::Comma | Join::Alternative, _)
+        | Node::Input
+        | Node::Literal(_)
+        | Node::At(..)
+        | Node::Compare(..)
+        | Node::Call(_) => false,
+    }
+}
+
 /// Whether this pipes a command into a test of a part of a text. With
-/// `in_a_runs`, one that the filter goes by when it is false doesn't count: it
-/// takes something away from what `runs` allows.
+/// `in_a_runs`, one that the filter goes by when it is false doesn't count.
 fn looks_at_a_part(node: &Node, turned: bool, in_a_runs: bool) -> bool {
     match node {
         Node::Join(left, Join::Pipe, right) => {
@@ -317,10 +347,19 @@ mod tests {
             // This takes away from what `runs` allows.
             r#"runs("cargo test") and (.command | contains("--") | not)"#,
             r#"runs("cargo test") and (.command | contains("--") or contains("/") | not)"#,
+            r#"(.command | contains("--") | not) and .host == "local" and runs("cargo test")"#,
+            r#"(runs("ls") or runs("wc")) and (.command | contains("--") | not)"#,
+            r#".kind == "edit" or runs("ls") and (.command | contains("--") | not)"#,
         ] {
             warns(Decision::Allow, filter, &[]);
         }
         for filter in [
+            // The `runs` doesn't hold with it.
+            r#"runs("cargo test") or (.command | contains("--") | not)"#,
+            r#"runs("cargo test"), (.command | contains("--") | not)"#,
+            r#"(.command | contains("--") | not) // runs("cargo test")"#,
+            r#"(runs("ls") or .kind == "edit") and (.command | contains("--") | not)"#,
+            r#"runs("ls") and .host == "local" or (.command | contains("--") | not)"#,
             r#".command | contains("--") | not"#,
             r#"runs("cargo test") or (.command | contains("--"))"#,
             r#"runs("cargo test") and (.command | contains("--") | not | not)"#,

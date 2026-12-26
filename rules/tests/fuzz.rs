@@ -3,7 +3,7 @@
 
 use brindle_rules::{
     Answer, Asked, Decision, Facts, Failure, Filter, ListForm, Location, McpTool, Mode, Offered, OptionKind, Reading, Request,
-    RuleForm, RuleSet, Steps, ToolKind, Verdict, Why, decide, lint, suggest,
+    RuleForm, RuleSet, Steps, TerminalCommand, ToolKind, Unanswered, Verdict, Why, decide, lint, suggest,
 };
 use serde_json::{Value, json};
 
@@ -118,9 +118,10 @@ fn a_random_filter_over_a_random_value_ends_within_its_steps() {
                 ran_out += 1;
                 assert_eq!(steps.left(), 0, "{text} on {input}");
             }
-            Ok(Answer::Unanswered(_)) => {
+            Ok(Answer::Unanswered(unanswered)) => {
                 failed += 1;
-                assert_eq!(mode, Mode::Strict, "{text} on {input}");
+                let is_doubt = matches!(unanswered, Unanswered::InDoubt { .. });
+                assert!(mode == Mode::Strict || is_doubt, "{text} on {input}");
             }
             Err(Failure::WrongKind { .. } | Failure::NoOrder(..)) => failed += 1,
         }
@@ -157,7 +158,8 @@ fn a_strict_answer_is_the_lenient_one() {
             (given, steps.left())
         };
         let (strict, lenient) = (run(Mode::Strict), run(Mode::Lenient));
-        assert_ne!(lenient.0, Ok(None), "{text} on {input}");
+        // What one can't tell, the other can't either.
+        assert!(lenient.0 != Ok(None) || strict.0 == Ok(None), "{text} on {input}");
         if strict.0 == Ok(None) {
             missing += 1;
         } else {
@@ -256,6 +258,69 @@ fn a_field_taken_away_never_makes_an_allow() {
     assert!(kept > 1000 && lost > 1000 && never > 1000, "{kept} kept, {lost} lost, {never} never");
 }
 
+/// Moving the words after a command's program never takes it out of a rule
+/// that names some of them: neither a `runs(…) | not` nor a rule beside a
+/// `deny` or an `ask` of `runs(…)` allows it then.
+#[test]
+fn words_in_another_order_never_make_an_allow() {
+    const PROGRAMS: [&str; 5] = ["git", "cargo", "rm", "docker", "npm"];
+    const WORDS: [&str; 14] = [
+        "push", "test", "origin", "--force", "-f", "-rf", "--release", "-p", "app", "a/b", "'a b'", "--to=x", "+main", "x:y",
+    ];
+    let mut random = Random(0x3C6E_F372_FE94_F82B);
+    let (mut moved, mut same) = (0, 0);
+    for _ in 0..20_000 {
+        let program = random.one(&PROGRAMS);
+        let mut words: Vec<&str> = (0..1 + random.below(5)).map(|_| random.one(&WORDS)).collect();
+        let named = [&[program], &words[..random.below(words.len() + 1)]].concat().join(" ");
+        for at in (1..words.len()).rev() {
+            words.swap(at, random.below(at + 1));
+        }
+        // And one more, anywhere.
+        if random.below(2) == 0 {
+            words.insert(random.below(words.len() + 1), random.one(&WORDS));
+        }
+        let command = [&[program], &words[..]].concat().join(" ");
+        if command.starts_with(&named) { same += 1 } else { moved += 1 }
+        let request = Request::new(Facts {
+            reading: Reading::Whole,
+            asked: Asked::ForTheFirstTime,
+            title: String::new(),
+            kind: ToolKind::Execute,
+            earlier_kind: None,
+            raw_input: Some(json!({"command": command})),
+            earlier_input: None,
+            terminal: None,
+            locations: Vec::new(),
+            changes: Vec::new(),
+            mcp: None,
+            earlier_mcp: None,
+            options: vec![
+                Offered { kind: OptionKind::AllowOnce, id: Some("yes".into()) },
+                Offered { kind: OptionKind::RejectOnce, id: Some("no".into()) },
+            ],
+            profile: "Agent".into(),
+            cwd: "/w".into(),
+            host: "local".into(),
+            own: Vec::new(),
+        });
+        assert!(request.act().is_ok(), "{command}");
+        let quoted = Value::from(named.as_str());
+        let rule = |decision, when: String| RuleForm { number: 1, name: None, decision, when };
+        for rules in [
+            vec![rule(Decision::Allow, format!("runs({quoted}) | not"))],
+            vec![rule(Decision::Deny, format!("runs({quoted})")), rule(Decision::Allow, "true".into())],
+            vec![rule(Decision::Ask, format!("runs({quoted})")), rule(Decision::Allow, "true".into())],
+        ] {
+            let (rules, faults) = RuleSet::compile(ListForm::Ready(rules), ListForm::Ready(Vec::new()));
+            assert_eq!(faults, []);
+            let verdict = decide(&rules, &request).verdict;
+            assert!(!matches!(verdict, Verdict::Allow { .. }), "{named} and {command}: {verdict:?}");
+        }
+    }
+    assert!(moved > 1000 && same > 1000, "{moved} moved, {same} the same");
+}
+
 /// Whatever an agent sends, a request is made of it, decided, and given its
 /// suggestions, each of which allows it.
 #[test]
@@ -269,7 +334,7 @@ fn a_random_request_is_decided_and_each_suggestion_allows_it() {
     ];
     let mut random = Random(0x1234_5678_9ABC_DEF1);
     let (mut suggested, mut allowed) = (0, 0);
-    for _ in 0..30_000 {
+    for _ in 0..40_000 {
         let text = |random: &mut Random| (0..random.below(6)).map(|_| random.one(&WORDS)).collect::<String>();
         let input = |random: &mut Random| match random.below(4) {
             0 => None,
@@ -286,10 +351,12 @@ fn a_random_request_is_decided_and_each_suggestion_allows_it() {
             kind: KINDS[random.below(KINDS.len())],
             raw_input: input(&mut random),
             earlier_input: input(&mut random),
-            terminal: None,
+            earlier_kind: (random.below(8) == 0).then(|| KINDS[random.below(KINDS.len())]),
+            terminal: (random.below(8) == 0).then(|| TerminalCommand { text: text(&mut random), directory: None }),
             locations: (0..random.below(3)).map(|_| Location { path: text(&mut random), line: None }).collect(),
             changes: (0..random.below(2)).map(|_| text(&mut random)).collect(),
             mcp: (random.below(5) == 0).then(|| McpTool { server: text(&mut random), tool: text(&mut random) }),
+            earlier_mcp: None,
             options: vec![
                 Offered { kind: OptionKind::AllowOnce, id: Some("yes".into()) },
                 Offered { kind: OptionKind::RejectOnce, id: Some("no".into()) },

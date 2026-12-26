@@ -70,9 +70,9 @@ pub(crate) enum Runs {
     Yes,
     /// It is another command, as far as a text can say.
     No,
-    /// It isn't simple, or the program stands in it in another way: by its
-    /// path (`/bin/rm`), in other letters, after a program that starts it
-    /// (`env rm`), or with an option before the next word (`git -C . push`).
+    /// It isn't simple, or it may be the same by another text: the program
+    /// stands in it in another way ([`names_program`]), or the words after it
+    /// do, in another order or by another name of an option.
     InDoubt,
 }
 
@@ -81,29 +81,65 @@ pub(crate) fn runs(command: &str, words: &[String]) -> Runs {
     let (Some(given), Some((program, _))) = (simple_words(command), words.split_first()) else {
         return Runs::InDoubt;
     };
-    let mut pairs = given.iter().zip(words);
-    let apart = pairs.find(|(given, wanted)| *given != wanted).map(|(given, _)| *given);
-    match apart {
-        None if given.len() >= words.len() => Runs::Yes,
+    let same = given.iter().zip(words).take_while(|(given, wanted)| *given == wanted).count();
+    let doubt = match (given.get(same..).unwrap_or_default(), words.get(same..).unwrap_or_default()) {
+        (_, []) => return Runs::Yes,
         // The program alone, or with fewer words.
-        None => Runs::No,
-        // The same program, and plainly another word after it.
-        Some(word) if given.first() == Some(&program.as_str()) && word.starts_with(|c: char| c.is_ascii_alphanumeric()) => Runs::No,
-        Some(_) => {
-            // In a quoted word too, which may be another command's text.
-            let mut parts = given.iter().flat_map(|word| word.split([' ', '=', ':', ',']));
-            let named = program_name(program);
-            if parts.any(|part| program_name(part).eq_ignore_ascii_case(named)) { Runs::InDoubt } else { Runs::No }
-        }
-    }
+        ([], _) => false,
+        (given, _) if same == 0 => given.iter().any(|word| names_program(word, program_name(program))),
+        (given, words) => stand_later(given, words),
+    };
+    if doubt { Runs::InDoubt } else { Runs::No }
+}
+
+/// Whether what a rule still wants after the same first words may be in the
+/// rest of a command: an option before the next word (`git -C . push`), one of
+/// the words further on (`git push origin --force`), or an option that the rule
+/// wants next, which may have another name (`-f`). `git status` has none of
+/// `push`, so it isn't `git push --force`.
+fn stand_later(given: &[&str], words: &[String]) -> bool {
+    let is_option = |word: &str| !word.starts_with(|c: char| c.is_ascii_alphanumeric());
+    // One by one: the caller pays for each word over the whole command.
+    let is_wanted = |part: &str| words.iter().any(|word| word.eq_ignore_ascii_case(part));
+    given.first().is_some_and(|word| is_option(word))
+        || words.first().is_some_and(|word| is_option(word))
+        || given.iter().any(|word| is_wanted(word) || parts(word).any(is_wanted))
+}
+
+/// Whether a program called `name` stands in `word`, for a program or a shell
+/// that may start it: by its path (`/bin/rm`), in other letters, in a quoted
+/// text, before a switch with no space (`del/q`), after `cmd`'s `@`, or at the
+/// end of a switch (`cmd /cdel`, `env -Srm`).
+fn names_program(word: &str, name: &str) -> bool {
+    let is_name = |part: &str| program_name(part).eq_ignore_ascii_case(name);
+    let ends_with_name = |switch: &str| {
+        let switch = program_name(switch).as_bytes();
+        switch.len().checked_sub(name.len()).is_some_and(|at| switch[at..].eq_ignore_ascii_case(name.as_bytes()))
+    };
+    // `--form` is a name of its own, and not `-f` with `orm` after it.
+    let is_switch = |part: &str| part.starts_with(['-', '/']) && !part.starts_with("--");
+    parts(word).any(is_name)
+        || word.split(BESIDE_A_WORD).filter(|part| is_switch(part)).any(|part| {
+            part.split('/').find(|piece| !piece.is_empty()).is_some_and(ends_with_name)
+        })
+}
+
+/// What stands beside a word in another one, which may be a list, a value, or
+/// a text of its own.
+const BESIDE_A_WORD: [char; 5] = [' ', '=', ':', ',', '@'];
+
+/// The words that may stand in one.
+fn parts(word: &str) -> impl Iterator<Item = &str> {
+    word.split(BESIDE_A_WORD).flat_map(|part| part.split('/'))
 }
 
 /// The name of a program, without its directories and the end that Windows lets
 /// a command leave out.
 fn program_name(program: &str) -> &str {
+    const ENDS: [&str; 5] = ["exe", "cmd", "bat", "com", "ps1"];
     let name = program.rsplit('/').next().unwrap_or(program);
     match name.rsplit_once('.') {
-        Some((short, end)) if !short.is_empty() && ["exe", "cmd", "bat", "com"].iter().any(|known| end.eq_ignore_ascii_case(known)) => short,
+        Some((short, end)) if !short.is_empty() && ENDS.iter().any(|known| end.eq_ignore_ascii_case(known)) => short,
         Some(_) | None => name,
     }
 }
@@ -231,11 +267,34 @@ mod tests {
         for command in ["cargo test", "cargo test -p app", "cargo test 2>&1", "cargo  test 'a b'", "cargo \"test\""] {
             assert_eq!(runs(command, &test), Runs::Yes, "{command}");
         }
-        for command in ["cargo", "cargo testify", "cargo tes", "cargo build test", "make", "ls cargotest", "cargo2 test", "cargo Test", "cargo 'test a'"] {
+        for command in ["cargo", "cargo testify", "cargo tes", "cargo build", "make", "ls cargotest", "cargo2 test", "cargo build --tests"] {
             assert_eq!(runs(command, &test), Runs::No, "{command}");
         }
         assert_eq!(runs("git commit -m 'a b' c", &words(&["git", "commit", "-m", "a b"])), Runs::Yes);
         assert_eq!(runs("git commit -m a b", &words(&["git", "commit", "-m", "a b"])), Runs::No);
+    }
+
+    /// The words of a rule may stand in another order, or an option have
+    /// another name.
+    #[test]
+    fn the_words_in_another_order_leave_runs_in_doubt() {
+        let force = words(&["git", "push", "--force"]);
+        for command in [
+            "git push origin --force", "git push -f origin", "git push origin", "git -C . push --force", "git --no-pager push --force",
+            "git stash push", "git status --force", "git submodule 'push --force'", "git x a=push", "git Push --force",
+        ] {
+            assert_eq!(runs(command, &force), Runs::InDoubt, "{command}");
+        }
+        // Without `push`, no option makes it one.
+        for command in ["git status", "git", "git push", "git log -p", "git commit -m 'a b'"] {
+            assert_eq!(runs(command, &force), Runs::No, "{command}");
+        }
+        assert_eq!(runs("docker rm x", &words(&["docker", "container", "rm"])), Runs::InDoubt);
+        assert_eq!(runs("kubectl get -nprod", &words(&["kubectl", "-n", "prod"])), Runs::InDoubt);
+        assert_eq!(runs("del a /q", &words(&["del", "/f", "/q"])), Runs::InDoubt);
+        for command in ["cargo Test", "cargo 'test a'", "cargo build test"] {
+            assert_eq!(runs(command, &words(&["cargo", "test"])), Runs::InDoubt, "{command}");
+        }
     }
 
     /// The same program by another name, or in another place, isn't another
@@ -244,10 +303,14 @@ mod tests {
     fn another_name_of_the_program_leaves_runs_in_doubt() {
         for command in [
             "/bin/rm x", "RM x", "rm.exe x", "C:/bin/Rm.EXE x", "env rm x", "sudo -u a rm x", "FOO=1 rm x", "FOO=rm x", "xargs rm",
-            "bash -c 'rm x'", "./rm", "rm x; ls", "ls | rm", "",
+            "bash -c 'rm x'", "./rm", "rm x; ls", "ls | rm", "", "rm/q x", "@rm x", "@RM.exe x", "cmd /crm x", "cmd /c/rm x", "cmd /c @rm",
+            "env -Srm x", "env \"-Srm x\"", "sudo -urm x", "env -SRm.exe", "rm.ps1 x", "/usr/rm/x",
         ] {
-            let wanted = if command == "rm x" { Runs::Yes } else { Runs::InDoubt };
-            assert_eq!(runs(command, &words(&["rm"])), wanted, "{command}");
+            assert_eq!(runs(command, &words(&["rm"])), Runs::InDoubt, "{command}");
+        }
+        assert_eq!(runs("rm x", &words(&["/bin/rm"])), Runs::InDoubt);
+        for command in ["curl --form a", "ls farm", "/w/farm/x", "cat a/form.txt", "cargo test", "ls -l"] {
+            assert_eq!(runs(command, &words(&["rm"])), Runs::No, "{command}");
         }
         let push = words(&["git", "push"]);
         for command in ["git -C . push", "git --no-pager push", "git -c a=b status", "/usr/bin/git push", "GIT push", "env git push"] {

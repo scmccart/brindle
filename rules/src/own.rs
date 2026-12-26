@@ -1,11 +1,19 @@
 //! Whether a request may reach Brindle's own files (OpenSpec change
 //! `agents-permission-rules`, decision 9), by what its texts say.
 //!
-//! This errs towards yes, which asks a person: a path is folded before it is
+//! **This is the second line of defence.** The first is that nothing is allowed
+//! without a rule that matches, so a command that writes these files is asked
+//! about, unless a person's own rule is wide enough for it. This catches the
+//! plain spellings of a path that such a rule would let through. It isn't, and
+//! can't be, a list of every way to write one in a command: a link, a script, a
+//! variable with the whole path in it, an escape (`.conf\ig`), a glob
+//! (`.conf?g`), and a directory changed on the way (`cd ~ && rm -r .config`)
+//! all get by.
+//!
+//! What it does look at, it reads towards yes: a path is folded before it is
 //! compared (`.`, `..`, `//`, and either separator), in any case of letters,
 //! and a directory around them counts, since what is done to it is done to
-//! them. No text is a wall: a link, a variable, or a script reaches them with
-//! no word of it.
+//! them.
 
 use crate::command;
 
@@ -23,6 +31,19 @@ const DIVIDERS: [char; 19] =
 /// What starts a path from a place that its text doesn't say: a home, or a
 /// variable.
 const SOMEWHERE: [char; 3] = ['~', '$', '%'];
+
+/// A folded name for a place above one that isn't said, as in `~/..`.
+const ABOVE: &str = "$..";
+
+/// Whether a name stands for others that aren't said.
+fn is_variable(name: &str) -> bool {
+    name.contains('$') || name.starts_with('%')
+}
+
+/// Whether a path's first name is somebody's home.
+fn is_home(name: &str) -> bool {
+    name.starts_with('~') || matches!(name, "$home" | "%userprofile%")
+}
 
 impl Own {
     pub(crate) fn of(directories: &[String]) -> Own {
@@ -43,15 +64,29 @@ impl Own {
             return false;
         }
         let names = whole(path, base);
-        let is_around = |own: &Vec<String>| match names.split_first() {
-            Some((first, rest)) if first.starts_with(SOMEWHERE) => (0..=own.len()).any(|at| own[at..].starts_with(rest)),
-            Some(_) | None => own.starts_with(&names),
+        if self.is_shown_by(&names) {
+            return true;
+        }
+        let from_home = names.first().filter(|name| is_home(name)).map(|_| 0);
+        let Some(at) = names.iter().rposition(|name| is_variable(name)).or(from_home) else {
+            // The root has other names, such as `/proc/self/root` and `/c`, so
+            // a path that ends in two names of theirs, side by side, is around
+            // them too.
+            let ends_around = |own: &Vec<String>| names.len() > 2 && own.windows(2).any(|pair| names.ends_with(pair));
+            return self.directories.iter().any(|own| names.starts_with(own) || own.starts_with(&names) || ends_around(own));
         };
-        // The root has other names, such as `/proc/self/root` and `/c`, so a path
-        // that ends in two names of theirs, side by side, is around them too.
-        let ends_around = |own: &Vec<String>| names.len() > 2 && own.windows(2).any(|pair| names.ends_with(pair));
-        self.is_shown_by(&names)
-            || self.directories.iter().any(|own| names.starts_with(own) || is_around(own) || ends_around(own))
+        // What is after a name that doesn't say where it is may be any names of
+        // theirs, side by side, and go on after the last.
+        let (before, rest) = names.split_at(at + 1);
+        let is_known_home = before.first().is_some_and(|name| is_home(name)) && before.len() == 1;
+        if rest.is_empty() {
+            // A variable alone says nothing.
+            return is_known_home || before.last().is_some_and(|name| name == ABOVE);
+        }
+        self.directories.iter().any(|own| {
+            let mut tails = (0..own.len()).filter_map(|at| own.get(at..));
+            tails.any(|tail| tail.starts_with(rest) || (!is_known_home && rest.starts_with(tail)))
+        })
     }
 
     /// Whether a word of `text` reaches one, seen from `base`: a command's
@@ -73,24 +108,41 @@ impl Own {
     }
 }
 
-/// The parts of a word that may be a path: all of it; what is after the signs
-/// it starts with (`@/etc`, `+/etc`); for an option, what is after its first
-/// one to three letters (`-C/etc`, `-C../a`, `-xCa`) and its first path; and
-/// what is after a `:` or an `@` (`host:/etc`).
+/// The parts of a word that may be a path: all of it, and each part between a
+/// `:` or an `@` and the next (`host:/etc`, `/etc:/mnt:rw`), with the drive's
+/// letter that is before it. For each of them, what is after the signs it
+/// starts with (`+/etc`) counts too, and for an option, what is after its first
+/// one to three letters (`-C/etc`, `-C../a`, `-xCa`) and its first path.
 fn paths_in(word: &str) -> Vec<&str> {
-    let mut paths = vec![word, word.trim_start_matches(['-', '+', '@', ':'])];
-    if word.starts_with('-') {
-        paths.extend(word.char_indices().skip(2).take(3).map(|(at, _)| &word[at..]));
-        paths.extend(word.find(['/', '\\', '~', '.', '$', '%']).map(|at| &word[at..]));
+    let mut parts = vec![word];
+    let mut from = 0;
+    let ends = word.match_indices([':', '@']).map(|(at, _)| at).chain([word.len()]);
+    for end in ends {
+        parts.extend(word.get(from..end));
+        // `C:\a:/mnt` has a drive, and so has `-vC:\a:/mnt`.
+        let drive = from.checked_sub(2).and_then(|at| word.get(at..end));
+        parts.extend(drive.filter(|part| {
+            let mut chars = part.chars();
+            chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.next() == Some(':') && chars.next().is_some_and(|c| matches!(c, '/' | '\\'))
+        }));
+        from = end + 1;
     }
-    paths.extend([':', '@'].into_iter().filter_map(|sign| word.rsplit_once(sign)).map(|(_, after)| after));
+    let mut paths = Vec::new();
+    for part in parts {
+        paths.extend([part, part.trim_start_matches(['-', '+', '@', ':'])]);
+        if part.starts_with('-') {
+            paths.extend(part.char_indices().skip(2).take(3).map(|(at, _)| &part[at..]));
+            paths.extend(part.find(['/', '\\', '~', '.', '$', '%']).map(|at| &part[at..]));
+        }
+    }
     paths.retain(|path| !path.is_empty());
     paths.dedup();
     paths
 }
 
 /// The names in `path`, small, without `.` and empty ones, and with each `..`
-/// taking away the one before it. Those that have none before them stay.
+/// taking away the one before it. Those that have none before them stay, and
+/// one that climbs out of a home or a variable leaves [`ABOVE`].
 fn folded(path: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for name in command::lower(path).split(['/', '\\']) {
@@ -101,7 +153,10 @@ fn folded(path: &str) -> Vec<String> {
         match if short.is_empty() { name } else { short } {
             "" | "." | "?" => {}
             ".." if names.last().is_some_and(|before| before != "..") => {
-                names.pop();
+                let is_first = names.len() == 1;
+                if names.pop().is_some_and(|before| is_variable(&before) || (is_first && is_home(&before))) {
+                    names.push(ABOVE.to_string());
+                }
             }
             name => names.push(name.to_string()),
         }
@@ -165,6 +220,22 @@ mod tests {
             "~",
             "~/.config",
             "$XDG_CONFIG_HOME/brindle",
+            // Above a home or a variable, which could be anywhere.
+            "~/..",
+            "~/../u/.config",
+            "~/../../home",
+            "~/x/../../u/.config",
+            "~/../u/.config/brindle/a",
+            "$HOME",
+            "$HOME/../u",
+            "$X/..",
+            "$X/../.config",
+            "$X/../brindle/config.toml",
+            "$X/brindle/config.toml",
+            "$X/.config",
+            "/home/$USER/.config",
+            "/home/$USER/../u/.config",
+            "%APPDATA%/../../home/u/.config",
             "/proc/self/root/home/u",
             "/proc/self/root/home/u/.config",
         ] {
@@ -172,7 +243,7 @@ mod tests {
         }
         for path in [
             "", "/w", "a", ".", "../w2", "/home/u/.config/brindle2", "/home/u/.config/a", "/home/u2", "/home/u/.config/brindle/../a",
-            "~/.config/a", "~/src", "brindle",
+            "~/.config/a", "~/src", "brindle", "$X", "$X/a", "$X/../a", "~/../v/a", "/home/$USER/src", "~/brindle/a", "$",
         ] {
             assert!(!own().is_reached_by(path, "/w"), "{path}");
         }
@@ -207,12 +278,21 @@ mod tests {
             "curl -d @/home/u/.config/./brindle/config.toml x",
             "cp a x@/home/u/.config/x/../brindle/c",
             "cp a /home/u/.config/brindle./x",
+            // Before or between other parts of a word.
+            "docker run -v /home/u/.config/brindle:/mnt x",
+            "docker run -v /home/u/.config:/mnt:rw x",
+            "docker run -v/home/u/.config:/mnt:rw x",
+            "docker run -v ~/.config:/mnt x",
+            "docker run --volume=/home/u:/mnt x",
+            "mount host:/home/u/.config:x",
+            "cp a x@/home/u/.config:b",
+            "cp a ~/../u/.config",
         ] {
             assert!(own().is_named_in(text, "/w"), "{text}");
         }
         for text in [
             "a \\(b) \\\\", "cargo test -p brindle", "ls -la .", "git diff a..b", "cat /home/u/a", "echo 1:2", "make -C src", "cp a ../w2",
-            "npm install @a/b", "ssh u@h",
+            "npm install @a/b", "ssh u@h", "echo $(date) $?", "docker run -v /w:/mnt:rw x", "cargo test a::b", "curl http://h:80/a",
         ] {
             assert!(!own().is_named_in(text, "/w"), "{text}");
         }
@@ -278,6 +358,14 @@ mod tests {
             assert!(own.is_reached_by(path, "C:\\w"), "{path}");
         }
         assert!(!own.is_reached_by("C:\\w\\a", "C:\\w") && !own.is_reached_by("D:\\", "C:\\w"));
-        assert!(own.is_named_in("type C:\\Users\\u\\AppData\\Roaming\\.\\brindle\\a", "C:\\w"));
+        for text in [
+            "type C:\\Users\\u\\AppData\\Roaming\\.\\brindle\\a",
+            "docker run -v C:\\Users\\u:/mnt x",
+            "docker run -vC:/Users/u:/mnt:rw x",
+            "docker run -v C:\\Users\\u\\AppData\\Roaming\\brindle:C:\\x x",
+        ] {
+            assert!(own.is_named_in(text, "C:\\w"), "{text}");
+        }
+        assert!(!own.is_named_in("docker run -v C:\\w:/mnt:rw D:\\Users\\v", "C:\\w"));
     }
 }

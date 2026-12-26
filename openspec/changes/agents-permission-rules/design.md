@@ -80,7 +80,7 @@ So the budget of proposal decision 8 can't be held around jaq's interpreter. Wha
   - `inside` and `runs` have no answer there when they are in doubt, either (decision 4).
   - `any` and `all` have none there for a list with nothing in it, or that is missing. In jq, `all` of an empty list is `true`, so `.paths | all(startswith("/w/"))` would allow every command, whose `paths` is empty, and `.paths | any(. == "/etc/x") | not` would too. It is closed here, and not by a check for requests without paths, because it then holds for every list, every kind of request, and any depth of `not`, `and`, and `or`.
   - All of this is ordinary: `.command == "make"` has it at each edit. So it isn't an error: `Filter::run` gives `Ok(Answer::Unanswered)` for it, and `Err(Failure)` only for what is broken. Only a `Failure` can be warned of (decision 3).
-  - `deny` and `ask` rules are run in the lenient mode, as above.
+  - `deny` and `ask` rules are run in the lenient mode, as above. **A test in doubt isn't a silent no there either** (2026-12-26): `runs` and `inside` give `false`, and a filter that then gives no `true` answers `Unanswered::InDoubt`, so the person is asked (decision 3). Else `deny runs("git push --force")` would let `git push origin --force` go to an `allow`.
 
 A prototype of 150 lines took 14 µs to read a rule and 0.1 ms for 512 over an ordinary request, and five million random programs gave no panic, the slowest 0.1 ms.
 
@@ -131,9 +131,12 @@ when = 'mentions("rm") and .host == "local"'
 | 2 | a `deny` or `ask` rule failed (an error, or the budget ran out) | `Person` |
 | 3 | a list is broken | `Person` |
 | 4 | an `ask` rule matches | `Person` |
-| 5 | the request isn't one plain thing (decision 5) | `Person` |
-| 6 | an `allow` rule matches | `Allow(rule)` |
-| 7 | nothing does | `Person` |
+| 5 | a `deny` or `ask` rule can't tell (`runs` or `inside` in doubt) | `Person` |
+| 6 | the request isn't one plain thing (decision 5) | `Person` |
+| 7 | an `allow` rule matches | `Allow(rule)` |
+| 8 | nothing does | `Person` |
+
+A `deny` and an `ask` are matched against each thing that the agent said of the request, when its call or its terminal says something else (decision 5). One match is enough.
 
 The rules run in that order, `deny` first, so a budget spent on `allow` rules can't take a `deny` away.
 
@@ -165,7 +168,11 @@ A failing rule is named once in a warning in the conversation, until the rules a
 
 The text given to `runs` must be the words of a simple command itself, else the rule is refused when it is read.
 
-**In an `allow` rule, `runs` is `false` only for what is plainly another command** (2026-12-26). It has no answer, so `runs("rm") | not` can't allow it, when the command isn't simple, when it runs in another directory, and when the program stands in it in another way: by its path (`/bin/rm`), in other letters or with `.exe`, after a program that starts it (`env rm`, `FOO=1 rm`, `bash -c 'rm x'`), or with an option before the next word (`git -C . push` for `runs("git push")`). A name that no text shows, such as an alias, still passes, so `lint` warns of it (decision 6).
+**In an `allow` rule, `runs` is `false` only for what is plainly another command** (2026-12-26). It has no answer, so `runs("rm") | not` can't allow it, when the command isn't simple, when it runs in another directory, and when it may be the same by another text:
+- the program stands in it in another way: by its path (`/bin/rm`), in other letters or with `.exe`, after a program that starts it (`env rm`, `FOO=1 rm`, `bash -c 'rm x'`), before a switch with no space (`del/q x`), after `cmd`'s `@`, or at the end of a switch (`cmd /cdel x`, `env -Srm x`);
+- the words after the program stand in another order: for `runs("git push --force")`, `git push origin --force` and `git -C . push --force`. An option that the rule wants next, and that isn't there, may have another name (`git push -f`), so that is in doubt too. `git status` is plainly another command, since it has no `push` at all.
+
+A test moves the words of random commands, and no negated `runs`, and no rule beside a `deny` or an `ask` of `runs`, allows one of them then. A name that no text shows, such as an alias, still passes, so `lint` warns of it (decision 6).
 
 **`mentions("rm")`, loose.** True when the word stands anywhere in the command, however compound, with no letter, digit, `_`, or `-` beside it, in any case of letters. That holds for an end of the word that is itself one of those. An end that is another sign may have anything beside it, so `mentions("/etc")` finds `-C/etc` and `a/etc`, and not `/etcetera`: it is there to deny with, and errs towards matching. `"r"m` still escapes it, and then no rule allows that command either, since it isn't simple. It takes one word: a text with a space in it is refused when it is read, since `git  push` would escape `mentions("git push")`.
 
@@ -178,7 +185,7 @@ The text given to `runs` must be the words of a simple command itself, else the 
 
 In doubt too, and so not inside: the directory itself, a directory around it, a path that starts with `$` or `%`, a relative one with a `:` or, on Unix, a `\` (a URL, or the other style), one with a space at either end or a control character, and on Windows a wildcard, a rooted path with no drive, and a name that differs only in the case of a letter outside ASCII. A relative directory given to `inside` settles nothing.
 
-**In an `allow` rule, `inside` answers only when it is sure** (2026-12-26): `true` when every path is in the directory, and `false` when every path is plainly elsewhere. No path, a path in doubt, and some paths in and some out fail the rule, as a missing value does (decision 1). Else `inside("/w/secret") | not` would allow an edit of `/w/a/../secret/x`, or of two files of which one is in there. In a `deny` or `ask` rule each of these is `false`. So `inside` isn't for denying a directory: `deny inside("/w/secret")` misses an edit of two files of which one is in there. `deny .paths[] | ascii_downcase | contains("secret")` finds the directory's name in any path, a relative one included, and a little more. To deny what is outside, `deny .paths[0] != null and (inside(.cwd) | not)`: without the first part it denies every command too. `lint` says both (decision 6).
+**In an `allow` rule, `inside` answers only when it is sure** (2026-12-26): `true` when every path is in the directory, and `false` when every path is plainly elsewhere. No path, a path in doubt, and some paths in and some out fail the rule, as a missing value does (decision 1). Else `inside("/w/secret") | not` would allow an edit of `/w/a/../secret/x`, or of two files of which one is in there. In a `deny` or `ask` rule, no path is `false`, and the other two lead to the person (decision 3). So `inside` isn't for denying a directory: `deny inside("/w/secret")` asks about an edit of two files of which one is in there, and doesn't deny it. `deny .paths[] | ascii_downcase | contains("secret")` finds the directory's name in any path, a relative one included, and a little more. To deny what is outside, `deny .paths[0] != null and (inside(.cwd) | not)`: without the first part it denies every command too. `lint` says both (decision 6).
 
 **An `allow` rule sees paths only for files** (2026-12-26). For a read, an edit, or a delete, the paths are all there is to the request. A command, an MCP call, a search, and a fetch may name one beside what they do, so there `paths` and `locations` are missing for an `allow` rule, and `inside(.cwd)` can't allow `rm -rf ~/x` because the agent gave it a location in `/w`. `deny` and `ask` rules see them.
 
@@ -201,7 +208,12 @@ Before any `allow` is looked at, the request must be **one plain thing**, a clos
 - **A field that no capture shows, for every act but an MCP call.** Each act has a closed list, in the request and in what its call said before. A read: the four names of a path, and which lines (`offset`, `limit`, `view_range`, `StartLine`, `EndLine`). An edit: the names of a path, and what to write (`content`, `Content`, `old_string`, `new_string`, `replace_all`, `diff`, `Target`, `Replacement`, `Overwrite`). A delete: the names of a path only. So a read or a delete that holds a text to write is unclear, and so is one that comes with a file change: the agent picks the kind, and a rule for reads must not let a file be written. A fetch: `url` and `prompt`, so one with a method or a body is never allowed. A search: `pattern` and `path`. So `{cmd: "rm …", path: "/w/a"}`, which Codex could call a read, is asked. An MCP tool's arguments are its own, and a rule for it says "any arguments".
 - A call of ACP's kinds `think` and `other` that names no command and no MCP tool: there is no list for them.
 - An input that isn't an object. One is known: Copilot's call of an edit is a patch in words, and the request beside it an object. It is taken when the patch adds or updates one file, and every path of the request is that file by its whole path, from the session's directory when it is relative. Anything else in the patch that looks like a head (`***`), indented or after a lone carriage return too, leaves a doubt.
-- An edit whose `diff` has heads for another file, for more than one, or for a move. Copilot sends one beside the file's name.
+- An edit whose `diff` does more than change the lines of the request's file, or make it. Copilot sends one beside the file's name. Every line has to be one that such a diff has, and all three heads (`diff --git`, `---`, and `+++`) name that file by its whole path. So a second file, a move, a deletion, a change of the mode, a link, a binary patch, and a first line that can be split in two ways are unclear.
+- **Two sources that say two things.** A request and its call, and a call's terminal, each say what is done. An `allow` rule sees one of them, so where they differ, no rule allows:
+  - a field that both have with two values, and, for an MCP tool and a search, one that the request leaves out. For the other acts such a field is in `rawInput`, beside the request's own. Two spellings of one path agree, as in Claude's captures (`C:/w/a` and `C:\w\a`);
+  - two kinds of a call for files, a fetch, or a search, two MCP tools, and two directories of a command;
+  - a terminal that runs another command than the input names, or elsewhere. With no directory in the input, the terminal's counts.
+  - **A command's text is the exception: the request's counts, whatever its call said.** 4 of the 38 captured requests that name a command differ so. One is Claude's, where a hook of the user's put a program before the command (`rtk ls`), and three are Codex's on Windows, which wraps it. The later one is what the agent asks for and what a person is shown. A `deny` and an `ask` see both.
 - A read, an edit, or a delete that names no path, or one in doubt (decision 4).
 - A move: no capture shows how an agent names both places.
 - Two options with one id, whichever they are: an agent may take what is sent for either, and so for one that decides later requests.
@@ -209,13 +221,18 @@ Before any `allow` is looked at, the request must be **one plain thing**, a clos
 
 The last reason, about a conversation that doesn't run, isn't in `Unclear`: the reducer answers such a request before it asks for a decision, so a `deny` doesn't decide it either.
 
-**A call's own terminal.** When no input names a command and the call holds a terminal, that terminal's command is the request's, as for the row a person sees (`what_asked`). `Facts::terminal` is for it. **It is `Reading::LeftOut` unless its text is exactly what runs** (2026-12-26):
+**A call's own terminal.** When no input names a command and the call holds a terminal, that terminal's command is the request's, as for the row a person sees (`what_asked`). When an input names one, the two have to agree. `Facts::terminal` is for it. **It is `Reading::LeftOut` unless its text is exactly what runs** (2026-12-26):
 - when the agent gave the terminal any `env`. `PATH`, `LD_PRELOAD`, or `CARGO_BUILD_RUSTC` make another program of the same words, and the request has no field where a rule could see them;
 - when cleaning, the bound on its length, or quoting changed its text. The row shows a command made of a program and a list of arguments, so `["a b"]` and `["a", "b"]` could look the same there.
 
 The terminal is made before the request, so it has to keep that fact beside its text.
 
-**How Brindle's own files are found** (`own.rs`). It errs towards finding them. Every path is folded first: `.`, `..`, doubled separators, and the dots and spaces at a name's end go, either separator counts, and so does any case of letters. `...` is a name, as in `go test ./...`. Then it is one of Brindle's directories, in one, or around one (`cp -r a ~/.config`), or it holds the last two names of one (`.config/brindle`), which finds `~`, `$HOME`, and `/proc/self/root` too. This is asked of each path of the request, of each word of a command, with an option's letters or a sign before it or not (`-C/home/…`, `@/home/…`), and of each text of an MCP call, a fetch, and a search. A command's words are seen from the directory it runs in, which is itself seen from the session's, and a command that runs in one of the directories counts as well. The text of an edit doesn't, only its paths.
+**What finding Brindle's own files is for, and what it isn't** (`own.rs`, 2026-12-26). It is a second line of defence. The first is that nothing is allowed without a rule that matches, so a command that writes the config is asked about, unless a rule that the user wrote is wide enough for it.
+- **It promises** that a path of the request, for a read, an edit, or a delete, is found when it names one of the directories, a place in one, or one around it, from the root or from the session's directory, in any case of letters and with any `.`, `..`, doubled separators, and Windows' trailing dots and spaces.
+- **It tries** to find the same path in the words of a command, and in the texts of an MCP call, a fetch, and a search: behind an option's letters, a sign, a home, or a variable, and in a list with `:` or `@` in it. A spelling that is cheap to find and likely by accident belongs here.
+- **It doesn't promise** to find every spelling in a command, and can't: a script, a link, a variable that holds all of the path, an escape or a glob in a name, a `cd` on the way, another mount, or a program that works it out. A review that finds one more of these has found no hole in the first line. One that finds a path of a read, an edit, or a delete that gets by has.
+
+**How it finds them.** It errs towards finding them. Every path is folded first: `.`, `..`, doubled separators, and the dots and spaces at a name's end go, either separator counts, and so does any case of letters. `...` is a name, as in `go test ./...`. Then it is one of Brindle's directories, in one, or around one (`cp -r a ~/.config`), or it holds the last two names of one (`.config/brindle`), which finds `~`, `$HOME`, and `/proc/self/root` too. A `..` that climbs out of a home or a variable (`~/../u/.config`) leaves a place that isn't known, and what follows it, or a variable, is held against any names of a directory, side by side. This is asked of each path of the request, of each word of a command, with an option's letters or a sign before it or not (`-C/home/…`, `@/home/…`), of each part of a word between a `:` or an `@` and the next (`/home/…:/mnt:rw`), and of each text of an MCP call, a fetch, and a search. A command's words are seen from the directory it runs in, which is itself seen from the session's, and a command that runs in one of the directories counts as well. The text of an edit doesn't, only its paths.
 
 ### 6. The JSON a rule sees (proposal decision 10)
 
@@ -229,8 +246,8 @@ Format 1. It only gains fields.
 | `paths` | every path the request names, each once. `null` for an `allow` rule when the request isn't for files (decision 4) |
 | `mcp` | `{"server": …, "tool": …}` by the agent's structured fields (`Pinned`), else `null` |
 | `title` | the title. The model words it |
-| `rawInput` | the request's own, else its call's |
-| `locations` | as sent: `[{path, line}]`. `null` as `paths` is |
+| `rawInput` | the request's own fields, and those of its call that it leaves out |
+| `locations` | the request's and its call's: `[{path, line}]`. `null` as `paths` is |
 | `options` | the kinds offered, in order |
 | `profile`, `cwd`, `host` | the profile's name, the session's directory, and `local` or the remote's name |
 
@@ -241,16 +258,16 @@ Format 1. It only gains fields.
 | Decision | Warned of | In short |
 | --- | --- | --- |
 | `allow` | reads `title`, `rawInput.description`, or `toolSummary` | The agent words this |
-| `allow` | `startswith`, `endswith`, or `contains` on a command, unless it only takes away from what a `runs` allows | Use `runs` |
+| `allow` | `startswith`, `endswith`, or `contains` on a command, unless it only takes away from what a `runs` allows that is joined to it by `and` | Use `runs` |
 | `allow` | goes by `mentions` being true | Matches the word anywhere. Use `runs` |
 | `allow` | goes by `runs` being false | Another name of the program passes this. `mentions("…") \| not` lets fewer pass, and naming what is allowed lets none |
 | `allow` | names a command and not the directory | Allows it in any directory, which the agent picks. Add `.directory` and `.cwd` |
 | `allow` | reads nothing that tells requests apart, `profile`, `cwd`, `host`, and `options` included | Allows everything Brindle can read whole |
 | `allow` | names an MCP server | A project's own configuration can give a server this name |
-| `deny` | goes by `runs` being true | Use `mentions`, or `cd x && rm …` isn't matched |
+| `deny` | goes by `runs` being true | Use `mentions`, or `cd x && rm …` is asked about and not denied |
 | `deny`, `ask` | fails on a request with no command | Put `.kind == "execute" and` before it, or use `mentions` |
 | `deny`, `ask` | fails on a request without another value | Put a test before it, such as `.directory != null and` |
-| `deny`, `ask` | goes by `inside` being true | Misses a request with only some paths inside. Use `.paths[] \| ascii_downcase \| contains("…")` |
+| `deny`, `ask` | goes by `inside` being true | Doesn't match a request with only some paths inside, which is asked about. Use `.paths[] \| ascii_downcase \| contains("…")` |
 | `deny`, `ask` | goes by `inside` being false, and matches a request with no path | Put `.paths[0] != null and` before it |
 
 `lint` finds the failures by running the filter over an edit, a fetch, and a command.
@@ -325,7 +342,7 @@ A last button on a pending permission row, after the agent's own options, on a s
 
 **The server suggests, and the server tries a filter.** Both need the whole request, and Brindle has only what the log kept. The reducer keeps the `Request` of each permission that waits and that a rule could allow until it is answered, **the 8 newest of a session**. The editor says of an older one that the request can't be read again, as it does after a core restart, since none is in the checkpoint.
 - **Why 8, and why 4,096 values** (decision 5): text alone doesn't bound what is kept. A list of `0`s has two bytes of text for each value, and a value takes 32 bytes, more in an object. With both bounds a request takes about 0.5 MB at worst, so a session's take about 4 MB. A captured request has fewer than 30 values, and a person seldom has more than a few requests waiting.
-- A request is kept once. What an `allow` rule sees of it (decision 4) is made while deciding, and dropped.
+- A request is kept once, and what its call says otherwise beside it. What an `allow` rule sees of it (decision 4) is made while deciding, and dropped.
 
 When the editor opens, and when its filter changes and can be read, Brindle sends `AGENT_RULE_TRY` (decision 8). **It has one on its way at a time**, and a newer filter takes the place of one not yet sent. **The server does the same**: it holds one try for each client, a newer one replaces one it hasn't begun, and it begins at most 10 a second for each.
 - **Why 10:** a try costs up to 10 ms, which is a request of 64 KiB read by `suggest` and one filter with all its steps. The core has one thread for every session, so a client that sends nothing but tries can take a tenth of it. Someone who types needs no more than an answer within 100 ms.
@@ -433,6 +450,7 @@ All are answered (user, 2026-12-26), and the decisions and the specs follow the 
 ## Risks / Trade-offs
 
 - [Few of an agent's commands are simple] → Agents often add `| tail`. Those are asked, as today. The dump's `by_hand=` shows how many, before (b) of question 2 is built.
+- [A `deny` or an `ask` with `runs` asks about every compound command] → It can't tell what one runs, so an `allow` that names such a command whole doesn't allow it beside that rule. `lint` advises `mentions`, which can tell. `Verdict::Person` names the rule in doubt, for whatever says why a request waits.
 - [A subset that surprises someone who knows jq] → The error names the word, the README lists what there is, and the editor tries it at once.
 - [jaq's parser changes its tree in a new version] → It is pinned by the lockfile, and the walk matches its enum with a refusal for what it doesn't know.
 - [A `deny` stops the turn of three agents] → The README says so, and says to use `ask` where the work should wait.

@@ -198,6 +198,9 @@ pub enum WhyAsked<'a> {
     ListBroken,
     /// This `ask` rule matches.
     Rule(&'a Rule),
+    /// This `deny` or `ask` rule can't tell whether the request is one that it
+    /// is about, by `runs` or `inside`.
+    RuleInDoubt(&'a Rule),
     /// No rule may allow the request.
     Unclear(&'a Unclear),
     /// No rule matches.
@@ -228,11 +231,13 @@ struct Matching<'a> {
     for_allow: Option<Cow<'a, Value>>,
     steps: Steps,
     failed: Vec<(&'a Rule, Failure)>,
+    /// The first `deny` or `ask` rule that can't tell.
+    in_doubt: Option<&'a Rule>,
 }
 
 impl<'a> Matching<'a> {
     fn new(request: &'a Request, steps: Steps) -> Matching<'a> {
-        Matching { request, for_allow: None, steps, failed: Vec::new() }
+        Matching { request, for_allow: None, steps, failed: Vec::new(), in_doubt: None }
     }
 
     fn verdict(&mut self, rules: &'a RuleSet) -> Verdict<'a> {
@@ -254,6 +259,9 @@ impl<'a> Matching<'a> {
         if let Some(rule) = asks {
             return Verdict::Person(WhyAsked::Rule(rule));
         }
+        if let Some(rule) = self.in_doubt {
+            return Verdict::Person(WhyAsked::RuleInDoubt(rule));
+        }
         let (act, option) = match (request.act(), request.allow_once()) {
             (Ok(act), Some(option)) => (act, option),
             (Ok(_), None) => return Verdict::Person(WhyAsked::Unclear(&Unclear::NoAllowOnce)),
@@ -267,27 +275,42 @@ impl<'a> Matching<'a> {
 
     /// Whether `rule` matches. An `allow` needs a value, and all of them to be
     /// `true`; the others need one that is (decision 2).
+    ///
+    /// A `deny` or an `ask` is tried on each thing that the agent said of the
+    /// request, and one that can't tell is kept as `in_doubt`.
     fn matches(&mut self, rule: &'a Rule) -> bool {
-        let mode = match rule.decision {
-            Decision::Allow => Mode::Strict,
-            Decision::Ask | Decision::Deny => Mode::Lenient,
-        };
-        let request = match rule.decision {
-            Decision::Allow => &**self.for_allow.get_or_insert_with(|| self.request.json_for_allow()),
-            Decision::Ask | Decision::Deny => self.request.json(),
-        };
-        match (rule.filter.run(request, mode, &mut self.steps), rule.decision) {
-            (Ok(Answer::Values(values)), Decision::Allow) => !values.is_empty() && values.iter().all(Output::is_true),
-            (Ok(Answer::Values(values)), Decision::Ask | Decision::Deny) => values.iter().any(Output::is_true),
-            (Ok(Answer::Unanswered(_)), _) => false,
-            (Err(failure), _) => {
-                let ran_out_before = self.failed.iter().any(|(_, failure)| *failure == Failure::OutOfSteps);
-                if failure != Failure::OutOfSteps || !ran_out_before {
-                    self.failed.push((rule, failure));
+        match rule.decision {
+            Decision::Allow => {
+                let request = self.for_allow.get_or_insert_with(|| self.request.json_for_allow());
+                match rule.filter.run(request, Mode::Strict, &mut self.steps) {
+                    Ok(Answer::Values(values)) => !values.is_empty() && values.iter().all(Output::is_true),
+                    Ok(Answer::Unanswered(_)) => false,
+                    Err(failure) => self.fails(rule, failure),
+                }
+            }
+            Decision::Ask | Decision::Deny => {
+                for request in self.request.each_json() {
+                    match rule.filter.run(request, Mode::Lenient, &mut self.steps) {
+                        Ok(Answer::Values(values)) if values.iter().any(Output::is_true) => return true,
+                        Ok(Answer::Values(_)) => {}
+                        Ok(Answer::Unanswered(_)) => {
+                            self.in_doubt.get_or_insert(rule);
+                        }
+                        Err(failure) => return self.fails(rule, failure),
+                    }
                 }
                 false
             }
         }
+    }
+
+    /// Keeps why `rule` failed, which is no match.
+    fn fails(&mut self, rule: &'a Rule, failure: Failure) -> bool {
+        let ran_out_before = self.failed.iter().any(|(_, failure)| *failure == Failure::OutOfSteps);
+        if failure != Failure::OutOfSteps || !ran_out_before {
+            self.failed.push((rule, failure));
+        }
+        false
     }
 }
 
@@ -362,6 +385,7 @@ mod tests {
             }
             Verdict::Person(WhyAsked::Rule(by)) => format!("ask {}", rule(by)),
             Verdict::Person(WhyAsked::NoRejectOnce(by)) => format!("no reject {}", rule(by)),
+            Verdict::Person(WhyAsked::RuleInDoubt(by)) => format!("doubt {}", rule(by)),
             Verdict::Person(WhyAsked::RuleFailed) => "failed".into(),
             Verdict::Person(WhyAsked::ListBroken) => "broken".into(),
             Verdict::Person(WhyAsked::Unclear(_)) => "unclear".into(),
@@ -658,6 +682,77 @@ mod tests {
         }
     }
 
+    /// What a `deny` or an `ask` can't tell is asked, and never allowed.
+    #[test]
+    fn a_deny_or_ask_in_doubt_asks() {
+        let at = |text: &str, directory: &str| Facts { raw_input: Some(serde_json::json!({"command": text, "cwd": directory})), ..facts(ToolKind::Execute) };
+        for (decision, matched) in [(Deny, "deny global 1"), (Ask, "ask global 1")] {
+            let push = set(&[(decision, r#"runs("git push --force")"#), (Allow, "true")], &[]);
+            for (request, wanted) in [
+                (command("git push --force"), matched),
+                (command("git push origin --force"), "doubt global 1"),
+                (command("git push -f"), "doubt global 1"),
+                (command("env git push --force"), "doubt global 1"),
+                (command("ls; git push --force"), "doubt global 1"),
+                (at("git push --force", "/x"), "doubt global 1"),
+                (command("git status"), "allow global 2"),
+                (command("ls"), "allow global 2"),
+                (files(ToolKind::Edit, &["/w/a"]), "allow global 2"),
+            ] {
+                assert_eq!(verdict(&push, request.clone()), wanted, "{decision:?} {request:?}");
+            }
+            let secret = set(&[(decision, r#"inside("/w/secret")"#), (Allow, "true")], &[]);
+            for (paths, wanted) in [
+                (&["/w/secret/a"][..], matched),
+                (&["/w/secret/a", "/w/b"], "doubt global 1"),
+                (&["/w/secret/.a"], "doubt global 1"),
+                (&["/w/b"], "allow global 2"),
+            ] {
+                assert_eq!(verdict(&secret, files(ToolKind::Edit, paths)), wanted, "{decision:?} {paths:?}");
+            }
+            // A command names no path.
+            assert_eq!(verdict(&secret, command("ls")), "allow global 2");
+        }
+        // A rule that is sure goes before one that isn't.
+        let rules = set(&[(Deny, r#"runs("rm")"#), (Ask, r#"mentions("rm")"#), (Deny, r#"mentions("rm")"#)], &[]);
+        assert_eq!(verdict(&rules, command("env rm x")), "deny global 3");
+        assert_eq!(verdict(&set(&[(Deny, r#"runs("rm")"#), (Ask, r#"mentions("rm")"#)], &[]), command("env rm x")), "ask global 2");
+        // What makes a `deny` match because of the doubt still does.
+        assert_eq!(verdict(&set(&[(Deny, r#"runs("make") | not"#), (Allow, "true")], &[]), command("make; ls")), "deny global 1");
+    }
+
+    /// What the agent said first and what it asks for now are both looked at,
+    /// and an `allow` never sees one of two that differ.
+    #[test]
+    fn a_deny_sees_both_the_request_and_its_call() {
+        let mcp = |now: Value, before: Value| Facts { raw_input: Some(now), earlier_input: Some(before), ..mcp("g", "t") };
+        for (now, before) in [
+            (serde_json::json!({"a": 1}), serde_json::json!({"a": 1, "force": true})),
+            (serde_json::json!({"a": 1, "force": false}), serde_json::json!({"a": 1, "force": true})),
+            (serde_json::json!({"a": 1, "force": true}), serde_json::json!({"a": 1, "force": false})),
+            (serde_json::json!({"a": 1, "force": true}), serde_json::json!({"a": 1})),
+        ] {
+            let rules = set(&[(Deny, ".rawInput.force == true"), (Allow, "true")], &[]);
+            assert_eq!(verdict(&rules, mcp(now.clone(), before.clone())), "deny global 1", "{now} {before}");
+            let asks = set(&[(Ask, ".rawInput.force == true"), (Allow, "true")], &[]);
+            assert_eq!(verdict(&asks, mcp(now, before)), "ask global 1");
+        }
+        // A hook of the user's put a program before the command.
+        let hooked = Facts { earlier_input: Some(serde_json::json!({"command": "rm x"})), ..command("rtk rm x") };
+        assert_eq!(verdict(&set(&[(Deny, r#"runs("rm")"#), (Allow, "true")], &[]), hooked), "deny global 1");
+        let terminal = |text: &str| Some(crate::request::TerminalCommand { text: text.into(), directory: None });
+        let other = Facts { terminal: terminal("rm x"), ..command("ls") };
+        assert_eq!(verdict(&set(&[(Deny, r#"mentions("rm")"#), (Allow, "true")], &[]), other.clone()), "deny global 1");
+        assert_eq!(verdict(&set(&[(Allow, "true")], &[]), other), "unclear");
+        let kinds = Facts { earlier_kind: Some(ToolKind::Delete), ..files(ToolKind::Read, &["/w/a"]) };
+        assert_eq!(verdict(&set(&[(Deny, r#".kind == "delete""#), (Allow, "true")], &[]), kinds.clone()), "deny global 1");
+        assert_eq!(verdict(&set(&[(Allow, r#".kind == "read""#)], &[]), kinds), "unclear");
+        // A rule that fails on both is named once.
+        let rules = set(&[(Deny, FAILS)], &[]);
+        let request = Request::new(mcp(serde_json::json!({"a": 1}), serde_json::json!({"a": 2})));
+        assert_eq!(decide(&rules, &request).failed.len(), 1);
+    }
+
     #[test]
     fn options_that_share_an_id_are_never_chosen() {
         let options = vec![offered(OptionKind::AllowOnce, "x"), offered(OptionKind::AllowAlways, "x"), offered(OptionKind::RejectOnce, "x")];
@@ -717,7 +812,7 @@ mod tests {
                 let alone = |rule: &Rule| {
                     let mut matching = Matching::new(request, Steps::for_request());
                     let matches = rules.rules().iter().find(|other| *other == rule).is_some_and(|rule| matching.matches(rule));
-                    (matches, matching.failed.is_empty())
+                    (matches, matching.failed.is_empty() && matching.in_doubt.is_none())
                 };
                 let others = || rules.rules().iter().filter(|rule| rule.decision != Allow);
                 match decided.verdict {
@@ -730,7 +825,7 @@ mod tests {
                     }
                     Verdict::Deny { rule, .. } => {
                         denied += 1;
-                        assert_eq!((rule.decision, alone(rule)), (Deny, (true, true)));
+                        assert_eq!((rule.decision, alone(rule).0), (Deny, true));
                     }
                     Verdict::Person(_) => {
                         asked += 1;
