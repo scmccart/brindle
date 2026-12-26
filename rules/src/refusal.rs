@@ -31,6 +31,10 @@ pub enum Why {
     NotANumber,
     /// This function takes one text in quotes.
     TakesAText(String),
+    /// `runs` takes the first words of one simple command.
+    TakesACommand,
+    /// `mentions` takes one word.
+    TakesAWord,
     /// This function takes one filter.
     TakesAFilter(String),
     /// This word takes nothing.
@@ -85,6 +89,8 @@ impl fmt::Display for Why {
             Why::NotAPlace => write!(f, "`[ ]` takes a number from 0, a text in quotes, or nothing"),
             Why::NotANumber => write!(f, "this number is too large"),
             Why::TakesAText(word) => write!(f, "`{word}` takes one text in quotes"),
+            Why::TakesACommand => write!(f, "`runs` takes the first words of one simple command, such as \"cargo test\""),
+            Why::TakesAWord => write!(f, "`mentions` takes one word, such as \"rm\""),
             Why::TakesAFilter(word) => write!(f, "`{word}` takes one filter"),
             Why::TakesNothing(word) => write!(f, "`{word}` takes nothing in brackets"),
             Why::NeverClosed(open) => write!(f, "`{open}` is never closed"),

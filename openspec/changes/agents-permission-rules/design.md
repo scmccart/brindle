@@ -72,6 +72,12 @@ So the budget of proposal decision 8 can't be held around jaq's interpreter. Wha
   Left out: `def`, variables, `reduce`, `foreach`, `range`, `..`, `recurse`, arithmetic, objects, assignment, `try`, `?`, `test`, `env`, `$ENV`, `input`, `now`, `debug`, `halt`, `import`, and formats. Nothing in it recurses, loops, reads the outside, or makes a text longer than one it was given.
 - **The evaluator counts steps**: one for each node, each list item, and each 64 bytes of a text looked at. **200,000 steps are for one request, all its rules together**, which is about 2 ms measured, never the wall clock (`fcis R2`). A budget for each rule would let 512 rules take 117 ms over a list of 5,000.
 - **Differences from jq**, documented: `null` in `startswith`, `endswith`, and `contains` is `false` in place of an error, so a deny rule about commands doesn't fail on every edit.
+- **An `allow` rule is run in a strict mode** (`Mode::Strict`, 2026-12-26). There, a test of a value that the request doesn't have fails the rule: `startswith`, `endswith`, `contains`, `runs`, and `mentions` on `null`, and `==` or `!=` with a missing value on either side. A failed `allow` is no match, so the person is asked. Else `.command | startswith("rm") | not` and `.command != "rm"` would allow every edit, since an edit has no command.
+  - It holds whatever the other side of `==` or `!=` is, not for a text alone. That is the simpler rule, and `.rawInput.force != true` and `.command == .directory` have the same gap.
+  - A `null` that the filter writes is a question about the missing value, and is answered: `.command == null`.
+  - `and`, `or`, `any`, and `all` still stop where they are settled, so `.kind == "execute" and (.command | startswith("rm") | not)` is `false` for an edit, not a failure. But `runs("make") or .mcp.server == "github"` fails for an MCP tool. Two rules say that, or `.kind == "mcp"` before it.
+  - This failure is ordinary: `.command == "make"` has it at each edit. It is a case of its own (`Failure::Missing`) and is never warned of (decision 3).
+  - `deny` and `ask` rules are run in the lenient mode, as above.
 
 A prototype of 150 lines took 14 µs to read a rule and 0.1 ms for 512 over an ordinary request, and five million random programs gave no panic, the slowest 0.1 ms.
 
@@ -134,7 +140,7 @@ The rules run in that order, `deny` first, so a budget spent on `allow` rules ca
 
 **The same for a list.** The proposal says a list with a rule that doesn't parse applies no rules at all. The global list may hold the denials and a profile's the allowances, so dropping one alone could allow. A broken list applies nothing, **and nothing is allowed by the other list** while it is broken; a `deny` in the other still denies.
 
-A failing rule is named once in a warning in the conversation, until the rules are replaced, not at each request.
+A failing rule is named once in a warning in the conversation, until the rules are replaced, not at each request. An `allow` rule that failed only because the request doesn't have what it tests (`Failure::Missing`, decision 1) isn't named: it says nothing of such a request, and nothing is wrong with it.
 
 | Failure | What applies |
 | --- | --- |
@@ -150,11 +156,13 @@ A failing rule is named once in a warning in the conversation, until the rules a
 `startswith("cargo test")` also matches `cargo test && rm -rf ~`. So Brindle's functions look at the whole request, whatever is before them in a pipe, and there is a strict one to allow with and a loose one to deny with.
 
 **`runs("cargo test")`, strict.** True when all of these hold:
-- the request has a command, and it is **one simple command**: words of `A-Z a-z 0-9 _ - . / : = , @ +`, divided by spaces. A word may be in quotes, with the same characters and spaces in it. A last `2>&1` is taken. Any other character makes it not simple: `;`, `&`, `|`, `<`, `>`, `$`, a backtick, `\`, `%`, `!`, `*`, `?`, `~`, `(`, `{`, `#`, `^`, a line break, or anything that isn't ASCII. One list serves bash, PowerShell, and `cmd`, since the request doesn't say which shell it is for;
+- the request has a command, and it is **one simple command**: words of `A-Z a-z 0-9 _ - . / : = , @ +`, divided by spaces. A word after the first may be in quotes, with the same characters and spaces in it; the first may not, since PowerShell reads a quoted one as a text and `cmd` takes `'` as a part of the name. A quote beside another character of a word (`car"go"`), and an empty one, make it not simple. A last `2>&1` is taken. Any other character makes it not simple: `;`, `&`, `|`, `<`, `>`, `$`, a backtick, `\`, `%`, `!`, `*`, `?`, `~`, `(`, `{`, `#`, `^`, a line break, or anything that isn't ASCII. One list serves bash, PowerShell, and `cmd`, since the request doesn't say which shell it is for;
 - its first words are exactly those given. Whole words: `runs("cargo test")` doesn't match `cargo testify`;
-- it runs in the session's directory or below it, or says no directory;
+- it runs in the session's directory or below it, or says no directory. The directory is compared as it is written, so another spelling (`c:/w` for `C:\w`) or a `..` is not in it.
 
-**`mentions("rm")`, loose.** True when the word stands anywhere in the command, however compound, with no letter, digit, `_`, or `-` beside it, in any case of letters. `"r"m` still escapes it, and then no rule allows that command either, since it isn't simple.
+The text given to `runs` must be the words of a simple command itself, else the rule is refused when it is read.
+
+**`mentions("rm")`, loose.** True when the word stands anywhere in the command, however compound, with no letter, digit, `_`, or `-` beside it, in any case of letters. `"r"m` still escapes it, and then no rule allows that command either, since it isn't simple. It takes one word: a text with a space in it is refused when it is read, since `git  push` would escape `mentions("git push")`.
 
 **`inside(.cwd)`, strict, for paths.** True when the request names at least one path, and every path it names, in `locations`, its file changes, and `rawInput` (`file_path`, `fileName`, `path`, `Path`), is in the directory:
 - compared by whole names, after joining a relative path to the session's directory;
@@ -178,6 +186,8 @@ Before any `allow` is looked at, the request must be **one plain thing**, a clos
 - **It doesn't offer exactly one `allow_once`**, with an id that can be sent back. A `deny` needs exactly one `reject_once` in the same way, else the person is asked. No `…_always` option is ever chosen (proposal decision 5).
 - **It isn't of a conversation that runs:** the agent isn't ready, the turn is being cancelled, the session named is unknown, or the subagent ended. What happens to such a request today still does.
 
+**To settle in task 2.5: an empty `.paths` under `all` must not lead to an allow.** `all` of an empty list is `true`, as in jq. So `.paths | all(startswith("/w/"))` would allow an edit that names no path, and also any simple command, whose `paths` is empty. `.paths | any(. == "/etc/x") | not` has the same gap. An edit without a path being `Unclear` closes only the first case. Failing `any` and `all` over an empty list in the strict mode (decision 1) would close all three.
+
 ### 6. The JSON a rule sees (proposal decision 10)
 
 Format 1. It only gains fields.
@@ -197,7 +207,7 @@ Format 1. It only gains fields.
 
 `command`, `directory`, `paths`, and `mcp` are new beside the proposal's list, so that no rule has to know that Antigravity writes `CommandLine`. Copilot's MCP calls have no known structure, so `mcp` is `null` for them and `kind` is Copilot's.
 
-**Warnings** (`lint`, pure) are shown in the editor and, for a rule in the file, once on the notice line when the config is read. They never stop a rule: an `allow` that reads `title`, `rawInput.description`, or `toolSummary` ("The agent words this"), that uses `startswith` or `contains` on a command ("Use `runs`"), whose filter reads nothing of the request ("Allows everything Brindle can read whole"), or that names an MCP server ("A project's own configuration can give a server this name"); and a `deny` that uses `runs` ("Use `mentions`, or `cd x && rm …` isn't denied").
+**Warnings** (`lint`, pure) are shown in the editor and, for a rule in the file, once on the notice line when the config is read. They never stop a rule: an `allow` that reads `title`, `rawInput.description`, or `toolSummary` ("The agent words this"), that uses `startswith` or `contains` on a command ("Use `runs`"), whose filter reads nothing of the request ("Allows everything Brindle can read whole"), or that names an MCP server ("A project's own configuration can give a server this name"); and a `deny` that uses `runs` ("Use `mentions`, or `cd x && rm …` isn't denied"). A `deny` or an `ask` whose filter fails on a request with no command is warned of too, such as `.command | ascii_downcase | contains("rm")`: it fails at every edit, and then no rule allows that edit ("Fails on a request with no command, so each is asked. Put `.kind == \"execute\" and` before it, or use `mentions`"). `lint` finds it by running the filter over such a request.
 
 ### 7. The answer, the log, and a person at the same moment
 
@@ -328,7 +338,7 @@ Proposal decision 7 puts the editor in the first version, so the change is archi
 The specs are written to the recommendations.
 
 1. **The matcher.** (a) jq's syntax, a subset, run by Brindle; (b) all of jq in a separate locked-down program, on Linux first; (c) plain keys such as `command = "cargo test"`, with no jq. **Answered: (a)** (user, 2026-12-26).
-2. **Compound commands.** (a) Allowed only when a rule names the whole text; (b) split, each part allowed by a rule, in this change. **Recommended: (a),** and (b) next.
+2. **Compound commands.** (a) Allowed only when a rule names the whole text; (b) split, each part allowed by a rule, in this change. **Answered: (a)** (user, 2026-12-26). (b) is a later change with its own security review.
 3. **A new `allow` rule that appears in the file.** (a) Applies at once and is said in each conversation; (b) waits for a press in Brindle. **Recommended: (a).**
 4. **Edits by path, with links not seen.** (a) Offer `inside`, saying so; (b) no path rules for `allow` until links are followed. **Recommended: (a).**
 5. **What "Always allow in Brindle…" has selected first.** (a) This exact command; (b) the command with any arguments. **Recommended: (a).**

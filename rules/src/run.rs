@@ -13,6 +13,7 @@ use std::fmt;
 
 use serde_json::{Number, Value};
 
+use crate::command;
 use crate::filter::{Comparison, Filter, Function, Join, Node, Step};
 
 /// The steps that all rules together have for one request. They take about
@@ -59,11 +60,27 @@ impl Steps {
     }
 }
 
+/// What a filter does with a value that the request doesn't have, such as the
+/// command of an edit: a `null` that the filter doesn't write itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// For an `allow` rule. A test of a missing value fails, so nothing that
+    /// follows, such as `not`, can make a match of it. The tests are `==`,
+    /// `!=`, `startswith`, `endswith`, `contains`, `runs`, and `mentions`.
+    Strict,
+    /// For a `deny` or an `ask` rule. A missing value is no text, so it passes
+    /// no test of one, and a rule about commands doesn't fail on every edit.
+    Lenient,
+}
+
 /// Why a filter gave no answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// The request's steps ran out.
     OutOfSteps,
+    /// This test got a value that the request doesn't have, in
+    /// [`Mode::Strict`].
+    Missing { part: &'static str },
     /// A part of the filter got a value it does nothing with.
     WrongKind { part: &'static str, got: Kind },
     /// Two values that have no order.
@@ -74,6 +91,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Failure::OutOfSteps => write!(f, "the rules took too many steps for one request"),
+            Failure::Missing { part } => write!(f, "`{part}` tested something that the request doesn't have"),
             Failure::WrongKind { part, got } => write!(f, "`{part}` can't be used on {}", got.named()),
             Failure::NoOrder(left, right) => {
                 write!(f, "{} and {} can't be put in order", left.named(), right.named())
@@ -135,8 +153,10 @@ pub struct Output<'a>(Held<'a>);
 
 #[derive(Debug)]
 enum Held<'a> {
-    /// A part of what the filter was run on, or a literal of its own.
+    /// A part of the request.
     Given(&'a Value),
+    /// One that the filter writes: null, a boolean, a number, or a text.
+    Written(&'a Value),
     /// One that running it made: null, a boolean, a number, or a text, never
     /// a list or an object. So a value with parts is never copied.
     Made(Value),
@@ -159,9 +179,18 @@ impl<'a> Output<'a> {
 
     fn value(&self) -> &Value {
         match &self.0 {
-            Held::Given(value) => value,
+            Held::Given(value) | Held::Written(value) => value,
             Held::Made(value) => value,
         }
+    }
+
+    fn is_written_null(&self) -> bool {
+        matches!(self.0, Held::Written(Value::Null))
+    }
+
+    /// Whether this is a value that the request doesn't have.
+    fn is_missing(&self) -> bool {
+        self.kind() == Kind::Null && !self.is_written_null()
     }
 
     fn kind(&self) -> Kind {
@@ -173,14 +202,10 @@ impl<'a> Output<'a> {
         !matches!(self.value(), Value::Null | Value::Bool(false))
     }
 
-    /// The text this is, or `None` for null, which the functions of a text
-    /// take too. `part` names the function in a failure.
-    fn text(&self, part: &'static str) -> Result<Option<&str>, Failure> {
-        match self.value() {
-            Value::String(text) => Ok(Some(text)),
-            Value::Null => Ok(None),
-            Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => self.wrong(part),
-        }
+    /// The text that the test `part` looks at, or `None` for null, which passes
+    /// no test of a text. In [`Mode::Strict`], null fails.
+    fn tested(&self, part: &'static str, mode: Mode) -> Result<Option<&str>, Failure> {
+        tested(self.value(), part, mode)
     }
 
     /// The items of the list or the values of the object that this is.
@@ -188,7 +213,7 @@ impl<'a> Output<'a> {
         match self.0 {
             Held::Given(Value::Array(items)) => Ok(Box::new(items.iter())),
             Held::Given(Value::Object(fields)) => Ok(Box::new(fields.values())),
-            Held::Given(_) | Held::Made(_) => self.wrong(part),
+            Held::Given(_) | Held::Written(_) | Held::Made(_) => self.wrong(part),
         }
     }
 
@@ -199,6 +224,7 @@ impl<'a> Output<'a> {
     fn copy(&self, steps: &mut Steps) -> Result<Output<'a>, Failure> {
         match &self.0 {
             Held::Given(value) => Ok(Output::given(value)),
+            Held::Written(value) => Ok(Output(Held::Written(value))),
             Held::Made(value) => {
                 if let Value::String(text) = value {
                     steps.read(text.len())?;
@@ -209,64 +235,114 @@ impl<'a> Output<'a> {
     }
 }
 
-impl Filter {
-    /// Every value this gives for `input`, in order, or why it gave no answer.
-    /// `steps` are the request's, shared by all its rules.
-    pub fn run<'a>(&'a self, input: &'a Value, steps: &mut Steps) -> Result<Vec<Output<'a>>, Failure> {
-        all_of(&self.0, &Output::given(input), steps)
+/// The text that a test of one looks at: see [`Output::tested`].
+fn tested<'v>(value: &'v Value, part: &'static str, mode: Mode) -> Result<Option<&'v str>, Failure> {
+    match (value, mode) {
+        (Value::String(text), _) => Ok(Some(text)),
+        (Value::Null, Mode::Lenient) => Ok(None),
+        (Value::Null, Mode::Strict) => Err(Failure::Missing { part }),
+        (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_), _) => {
+            Err(Failure::WrongKind { part, got: Kind::of(value) })
+        }
     }
 }
 
-fn all_of<'a>(node: &'a Node, input: &Output<'a>, steps: &mut Steps) -> Result<Vec<Output<'a>>, Failure> {
+/// What every part of a filter has while it runs.
+struct Run<'a, 's> {
+    /// The whole request. `runs` and `mentions` look at it, whatever is before
+    /// them in a pipe.
+    request: &'a Value,
+    mode: Mode,
+    steps: &'s mut Steps,
+}
+
+impl<'a> Run<'a, '_> {
+    fn spend(&mut self, steps: usize) -> Result<(), Failure> {
+        self.steps.spend(steps)
+    }
+
+    fn read(&mut self, bytes: usize) -> Result<(), Failure> {
+        self.steps.read(bytes)
+    }
+
+    /// The request's command, for the test `part`.
+    fn command(&self, part: &'static str) -> Result<Option<&'a str>, Failure> {
+        tested(self.request.get("command").unwrap_or(&Value::Null), part, self.mode)
+    }
+
+    /// Whether the command runs in the session's directory or below it, or
+    /// doesn't say where. Both modes take a missing directory for that.
+    fn is_in_session(&mut self) -> Result<bool, Failure> {
+        let request = self.request;
+        let field = |name| tested(request.get(name).unwrap_or(&Value::Null), "runs", Mode::Lenient);
+        let Some(directory) = field("directory")? else {
+            return Ok(true);
+        };
+        let cwd = field("cwd")?.unwrap_or_default();
+        self.read(directory.len() + cwd.len())?;
+        Ok(command::is_at_or_below(directory, cwd))
+    }
+}
+
+impl Filter {
+    /// Every value this gives for `request`, in order, or why it gave no
+    /// answer. The request is the JSON object that rules see (the change's
+    /// decision 6). `steps` are the request's, shared by all its rules.
+    pub fn run<'a>(&'a self, request: &'a Value, mode: Mode, steps: &mut Steps) -> Result<Vec<Output<'a>>, Failure> {
+        all_of(&self.0, &Output::given(request), &mut Run { request, mode, steps })
+    }
+}
+
+fn all_of<'a>(node: &'a Node, input: &Output<'a>, run: &mut Run<'a, '_>) -> Result<Vec<Output<'a>>, Failure> {
     let mut out = Vec::new();
-    give(node, input, steps, &mut out)?;
+    give(node, input, run, &mut out)?;
     Ok(out)
 }
 
 /// Puts what `node` gives for `input` after what is in `out`. It calls itself
 /// for the parts of `node`, so what each part needs is in a function of its
 /// own, off the stack while the next one runs.
-fn give<'a>(node: &'a Node, input: &Output<'a>, steps: &mut Steps, out: &mut Vec<Output<'a>>) -> Result<(), Failure> {
-    steps.spend(1)?;
+fn give<'a>(node: &'a Node, input: &Output<'a>, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<(), Failure> {
+    run.spend(1)?;
     match node {
         Node::Input => {
-            let copy = input.copy(steps)?;
+            let copy = input.copy(run.steps)?;
             out.push(copy);
             Ok(())
         }
         Node::Literal(value) => {
-            out.push(Output::given(value));
+            out.push(Output(Held::Written(value)));
             Ok(())
         }
         Node::At(from, path) => {
-            let from = all_of(from, input, steps)?;
-            follow_all(path, from, steps, out)
+            let from = all_of(from, input, run)?;
+            follow_all(path, from, run, out)
         }
         Node::Join(left, Join::Comma, right) => {
-            give(left, input, steps, out)?;
-            give(right, input, steps, out)
+            give(left, input, run, out)?;
+            give(right, input, run, out)
         }
         Node::Join(left, Join::Pipe, right) => {
-            for value in all_of(left, input, steps)? {
-                give(right, &value, steps, out)?;
+            for value in all_of(left, input, run)? {
+                give(right, &value, run, out)?;
             }
             Ok(())
         }
         Node::Join(left, Join::Alternative, right) => {
-            if !keep_holding(all_of(left, input, steps)?, steps, out)? {
-                give(right, input, steps, out)?;
+            if !keep_holding(all_of(left, input, run)?, run, out)? {
+                give(right, input, run, out)?;
             }
             Ok(())
         }
-        Node::Join(left, Join::And, right) => logic(left, right, true, input, steps, out),
-        Node::Join(left, Join::Or, right) => logic(left, right, false, input, steps, out),
+        Node::Join(left, Join::And, right) => logic(left, right, true, input, run, out),
+        Node::Join(left, Join::Or, right) => logic(left, right, false, input, run, out),
         Node::Compare(left, comparison, right) => {
-            let left = all_of(left, input, steps)?;
-            let right = all_of(right, input, steps)?;
-            compare_all(&left, *comparison, &right, steps, out)
+            let left = all_of(left, input, run)?;
+            let right = all_of(right, input, run)?;
+            compare_all(&left, *comparison, &right, run, out)
         }
-        Node::Call(Function::Any(filter)) => some(filter, "any", true, input, steps, out),
-        Node::Call(Function::All(filter)) => some(filter, "all", false, input, steps, out),
+        Node::Call(Function::Any(filter)) => some(filter, "any", true, input, run, out),
+        Node::Call(Function::All(filter)) => some(filter, "all", false, input, run, out),
         Node::Call(
             function @ (Function::Not
             | Function::Type
@@ -274,9 +350,11 @@ fn give<'a>(node: &'a Node, input: &Output<'a>, steps: &mut Steps, out: &mut Vec
             | Function::Downcase
             | Function::StartsWith(_)
             | Function::EndsWith(_)
-            | Function::Contains(_)),
+            | Function::Contains(_)
+            | Function::Runs(_)
+            | Function::Mentions(_)),
         ) => {
-            let value = plain(function, input, steps)?;
+            let value = plain(function, input, run)?;
             out.push(value);
             Ok(())
         }
@@ -286,14 +364,14 @@ fn give<'a>(node: &'a Node, input: &Output<'a>, steps: &mut Steps, out: &mut Vec
 fn follow_all<'a>(
     path: &[Step],
     from: Vec<Output<'a>>,
-    steps: &mut Steps,
+    run: &mut Run<'a, '_>,
     out: &mut Vec<Output<'a>>,
 ) -> Result<(), Failure> {
     let mut now = from;
     for step in path {
         let mut next = Vec::new();
         for value in &now {
-            follow(step, value, steps, &mut next)?;
+            follow(step, value, run, &mut next)?;
         }
         now = next;
     }
@@ -301,28 +379,28 @@ fn follow_all<'a>(
     Ok(())
 }
 
-fn follow<'a>(step: &Step, value: &Output<'a>, steps: &mut Steps, out: &mut Vec<Output<'a>>) -> Result<(), Failure> {
-    steps.spend(1)?;
+fn follow<'a>(step: &Step, value: &Output<'a>, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<(), Failure> {
+    run.spend(1)?;
     let found = match step {
         Step::Each => {
             for item in value.items(".[]")? {
-                steps.spend(1)?;
+                run.spend(1)?;
                 out.push(Output::given(item));
             }
             return Ok(());
         }
         Step::Key(name) => {
-            steps.read(name.len())?;
+            run.read(name.len())?;
             match value.0 {
                 Held::Given(Value::Object(fields)) => fields.get(name),
-                Held::Given(Value::Null) | Held::Made(Value::Null) => None,
-                Held::Given(_) | Held::Made(_) => return value.wrong(".name"),
+                Held::Given(Value::Null) | Held::Written(Value::Null) | Held::Made(Value::Null) => None,
+                Held::Given(_) | Held::Written(_) | Held::Made(_) => return value.wrong(".name"),
             }
         }
         Step::Index(index) => match value.0 {
             Held::Given(Value::Array(items)) => usize::try_from(*index).ok().and_then(|index| items.get(index)),
-            Held::Given(Value::Null) | Held::Made(Value::Null) => None,
-            Held::Given(_) | Held::Made(_) => return value.wrong(".[0]"),
+            Held::Given(Value::Null) | Held::Written(Value::Null) | Held::Made(Value::Null) => None,
+            Held::Given(_) | Held::Written(_) | Held::Made(_) => return value.wrong(".[0]"),
         },
     };
     out.push(found.map_or(Output::made(Value::Null), Output::given));
@@ -330,8 +408,8 @@ fn follow<'a>(step: &Step, value: &Output<'a>, steps: &mut Steps, out: &mut Vec<
 }
 
 /// Moves what holds of `values` to `out`, and says whether anything did.
-fn keep_holding<'a>(values: Vec<Output<'a>>, steps: &mut Steps, out: &mut Vec<Output<'a>>) -> Result<bool, Failure> {
-    steps.spend(values.len())?;
+fn keep_holding<'a>(values: Vec<Output<'a>>, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<bool, Failure> {
+    run.spend(values.len())?;
     let before = out.len();
     out.extend(values.into_iter().filter(Output::holds));
     Ok(out.len() > before)
@@ -344,18 +422,18 @@ fn logic<'a>(
     right: &'a Node,
     goes_on: bool,
     input: &Output<'a>,
-    steps: &mut Steps,
+    run: &mut Run<'a, '_>,
     out: &mut Vec<Output<'a>>,
 ) -> Result<(), Failure> {
-    for value in all_of(left, input, steps)? {
-        steps.spend(1)?;
+    for value in all_of(left, input, run)? {
+        run.spend(1)?;
         if value.holds() != goes_on {
             out.push(Output::made(!goes_on));
             continue;
         }
         let first = out.len();
-        give(right, input, steps, out)?;
-        steps.spend(out.len() - first)?;
+        give(right, input, run, out)?;
+        run.spend(out.len() - first)?;
         for value in &mut out[first..] {
             *value = Output::made(value.holds());
         }
@@ -370,12 +448,12 @@ fn some<'a>(
     part: &'static str,
     wanted: bool,
     input: &Output<'a>,
-    steps: &mut Steps,
+    run: &mut Run<'a, '_>,
     out: &mut Vec<Output<'a>>,
 ) -> Result<(), Failure> {
     for item in input.items(part)? {
-        steps.spend(1)?;
-        let values = all_of(filter, &Output::given(item), steps)?;
+        run.spend(1)?;
+        let values = all_of(filter, &Output::given(item), run)?;
         if values.iter().any(|value| value.holds() == wanted) {
             out.push(Output::made(wanted));
             return Ok(());
@@ -386,33 +464,61 @@ fn some<'a>(
 }
 
 /// The functions that run no filter.
-fn plain<'a>(function: &Function, input: &Output<'a>, steps: &mut Steps) -> Result<Output<'a>, Failure> {
+fn plain<'a>(function: &Function, input: &Output<'a>, run: &mut Run<'a, '_>) -> Result<Output<'a>, Failure> {
     match function {
         Function::Not => Ok(Output::made(!input.holds())),
         Function::Type => Ok(Output::made(input.kind().word())),
-        Function::Length => length(input, steps).map(Output::made),
-        Function::Downcase => match input.text("ascii_downcase")? {
-            Some(text) => {
-                steps.read(text.len())?;
+        Function::Length => length(input, run.steps).map(Output::made),
+        Function::Downcase => match input.value() {
+            Value::String(text) => {
+                run.read(text.len())?;
                 Ok(Output::made(text.to_ascii_lowercase()))
             }
-            None => input.wrong("ascii_downcase"),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+                input.wrong("ascii_downcase")
+            }
         },
-        Function::StartsWith(start) => {
-            let text = input.text("startswith")?.unwrap_or_default();
-            steps.read(start.len().min(text.len()))?;
-            Ok(Output::made(input.kind() == Kind::Text && text.starts_with(start)))
-        }
-        Function::EndsWith(end) => {
-            let text = input.text("endswith")?.unwrap_or_default();
-            steps.read(end.len().min(text.len()))?;
-            Ok(Output::made(input.kind() == Kind::Text && text.ends_with(end)))
-        }
-        Function::Contains(part) => {
-            let text = input.text("contains")?.unwrap_or_default();
-            steps.read(part.len() + text.len())?;
-            Ok(Output::made(input.kind() == Kind::Text && text.contains(part)))
-        }
+        Function::StartsWith(start) => match input.tested("startswith", run.mode)? {
+            Some(text) => {
+                run.read(start.len().min(text.len()))?;
+                Ok(Output::made(text.starts_with(start)))
+            }
+            None => Ok(Output::made(false)),
+        },
+        Function::EndsWith(end) => match input.tested("endswith", run.mode)? {
+            Some(text) => {
+                run.read(end.len().min(text.len()))?;
+                Ok(Output::made(text.ends_with(end)))
+            }
+            None => Ok(Output::made(false)),
+        },
+        Function::Contains(part) => match input.tested("contains", run.mode)? {
+            Some(text) => {
+                run.read(part.len() + text.len())?;
+                Ok(Output::made(text.contains(part)))
+            }
+            None => Ok(Output::made(false)),
+        },
+        Function::Runs(words) => match run.command("runs")? {
+            Some(command) => {
+                // Character by character, and a list of the words, which takes
+                // longer than a search.
+                run.read(4 * command.len())?;
+                Ok(Output::made(command::runs(command, words) && run.is_in_session()?))
+            }
+            None => Ok(Output::made(false)),
+        },
+        Function::Mentions(word) => match run.command("mentions")? {
+            Some(command) => {
+                // Once to make it small, and once to look through it. What
+                // isn't ASCII takes longer, and so does each start of a
+                // search, which reads the word first.
+                run.read(command.len() * if command.is_ascii() { 2 } else { 10 })?;
+                let pay = || run.spend(8 + word.len().div_ceil(8));
+                Ok(Output::made(command::mentions(&command::lower(command), word, pay)?))
+            }
+            None => Ok(Output::made(false)),
+        },
         // `give` runs these.
         Function::Any(_) => input.wrong("any"),
         Function::All(_) => input.wrong("all"),
@@ -436,12 +542,13 @@ fn compare_all<'a>(
     left: &[Output<'a>],
     comparison: Comparison,
     right: &[Output<'a>],
-    steps: &mut Steps,
+    run: &mut Run<'a, '_>,
     out: &mut Vec<Output<'a>>,
 ) -> Result<(), Failure> {
     for right in right {
         for left in left {
-            let (left, right) = (left.value(), right.value());
+            answered(left, comparison, right, run.mode)?;
+            let (left, right, steps) = (left.value(), right.value(), &mut *run.steps);
             let holds = match comparison {
                 Comparison::Equal => same(left, right, steps)?,
                 Comparison::NotEqual => !same(left, right, steps)?,
@@ -454,6 +561,24 @@ fn compare_all<'a>(
         }
     }
     Ok(())
+}
+
+/// Fails `==` and `!=` in [`Mode::Strict`] when a side is missing, whatever
+/// the other one is, unless that is a `null` that the filter writes: then the
+/// question is whether it is missing. The other comparisons have no order for
+/// null in either mode.
+fn answered(left: &Output<'_>, comparison: Comparison, right: &Output<'_>, mode: Mode) -> Result<(), Failure> {
+    let part = match (mode, comparison) {
+        (Mode::Strict, Comparison::Equal) => "==",
+        (Mode::Strict, Comparison::NotEqual) => "!=",
+        (
+            Mode::Strict,
+            Comparison::Less | Comparison::LessOrEqual | Comparison::Greater | Comparison::GreaterOrEqual,
+        )
+        | (Mode::Lenient, _) => return Ok(()),
+    };
+    let missing = left.is_missing() && !right.is_written_null() || right.is_missing() && !left.is_written_null();
+    if missing { Err(Failure::Missing { part }) } else { Ok(()) }
 }
 
 /// Whether two values are the same, whatever is in them.
@@ -546,10 +671,30 @@ mod tests {
 
     use super::*;
 
-    fn run(filter: &str, input: &Value, steps: &mut Steps) -> Result<Vec<Value>, Failure> {
+    fn run_in(mode: Mode, filter: &str, input: &Value, steps: &mut Steps) -> Result<Vec<Value>, Failure> {
         let filter = Filter::read(filter).unwrap_or_else(|refusal| panic!("{filter}: {refusal}"));
-        let outputs = filter.run(input, steps)?;
+        let outputs = filter.run(input, mode, steps)?;
         Ok(outputs.iter().map(|output| output.value().clone()).collect())
+    }
+
+    fn run(filter: &str, input: &Value, steps: &mut Steps) -> Result<Vec<Value>, Failure> {
+        run_in(Mode::Lenient, filter, input, steps)
+    }
+
+    fn strict(filter: &str, input: &Value) -> Result<Vec<Value>, Failure> {
+        run_in(Mode::Strict, filter, input, &mut Steps::for_request())
+    }
+
+    /// A request to edit one file, as rules see it: it has no command.
+    fn edit() -> Value {
+        json!({
+            "kind": "edit", "command": null, "directory": null, "paths": ["/w/a.rs"], "mcp": null, "title": "Edit a.rs",
+            "rawInput": {"file_path": "/w/a.rs"}, "locations": [{"path": "/w/a.rs", "line": null}], "cwd": "/w",
+        })
+    }
+
+    fn command(text: &str) -> Value {
+        json!({"kind": "execute", "command": text, "directory": null, "paths": [], "mcp": null, "cwd": "/w"})
     }
 
     #[track_caller]
@@ -758,8 +903,146 @@ mod tests {
         fails("ascii_downcase", json!([]), "ascii_downcase", Kind::List);
     }
 
-    /// The one difference from jq that isn't a failure: an edit has no
-    /// command, and a rule about commands doesn't fail on it.
+    /// An `allow` rule about commands says nothing of a request with none,
+    /// however its test is turned round. A `deny` rule doesn't fail on one.
+    #[test]
+    fn a_test_of_a_missing_value_fails_an_allow_rule_and_no_other() {
+        for (filter, part, lenient) in [
+            (r#".command | startswith("rm")"#, "startswith", false),
+            (r#".command | startswith("rm") | not"#, "startswith", true),
+            (r#".command | endswith("rm") | not"#, "endswith", true),
+            (r#".command | contains("rm") | not"#, "contains", true),
+            (r#"runs("rm")"#, "runs", false),
+            (r#"runs("rm") | not"#, "runs", true),
+            (r#"mentions("rm")"#, "mentions", false),
+            (r#"mentions("rm") | not"#, "mentions", true),
+            (r#".command == "rm""#, "==", false),
+            (r#".command == "rm" | not"#, "==", true),
+            (r#".command != "rm""#, "!=", true),
+            (r#""rm" != .command"#, "!=", true),
+            // Not only a text: a missing field differs from everything.
+            (".rawInput.force != true", "!=", true),
+            (".rawInput.count != 1", "!=", true),
+            (r#".mcp.server != "github""#, "!=", true),
+            (".command == .directory", "==", true),
+            (".command != .title", "!=", true),
+            // Below `and`, `or`, `any`, and `all`, on either side.
+            (r#".kind == "edit" and (.command | startswith("rm") | not)"#, "startswith", true),
+            (r#"(.command | startswith("rm") | not) and .kind == "edit""#, "startswith", true),
+            (r#".kind == "edit" and .command != "rm""#, "!=", true),
+            (r#".kind == "edit" and (runs("rm") | not)"#, "runs", true),
+            (r#".kind == "execute" or (.command | startswith("rm") | not)"#, "startswith", true),
+            (r#"(.command | startswith("rm") | not) or .kind == "execute""#, "startswith", true),
+            (r#".kind == "execute" or .command != "rm""#, "!=", true),
+            (r#".kind == "execute" or (runs("rm") | not)"#, "runs", true),
+            (r#".paths | any(runs("rm") | not)"#, "runs", true),
+            (r#".paths | all(runs("rm") | not)"#, "runs", true),
+            (r#".locations | any(.name | startswith("rm") | not)"#, "startswith", true),
+            (r#".locations | all(.name | startswith("rm") | not)"#, "startswith", true),
+            (r#".locations | any(.name != "rm")"#, "!=", true),
+            (r#".locations | all(.name != "rm")"#, "!=", true),
+            (r#"any(. == "rm") | not"#, "==", true),
+            (r#".locations[].line, .command | . == "rm" | not"#, "==", true),
+        ] {
+            assert_eq!(strict(filter, &edit()), Err(Failure::Missing { part }), "{filter}");
+            let given = run(filter, &edit(), &mut Steps::for_request()).unwrap_or_else(|failure| panic!("{filter}: {failure}"));
+            assert!(given.iter().all(|value| *value == json!(lenient)), "{filter}: {given:?}");
+        }
+        // A command that is there is tested in one way.
+        for (filter, wanted) in [
+            (r#".command | startswith("rm") | not"#, false),
+            (r#".command != "rm""#, true),
+            (r#"runs("rm") | not"#, false),
+            (r#"mentions("rm")"#, true),
+        ] {
+            assert_eq!(strict(filter, &command("rm x")), Ok(vec![json!(wanted)]), "{filter}");
+            assert_eq!(run(filter, &command("rm x"), &mut Steps::for_request()), Ok(vec![json!(wanted)]), "{filter}");
+        }
+    }
+
+    #[test]
+    fn an_allow_rule_can_ask_whether_a_value_is_missing() {
+        for (filter, wanted) in [
+            (".command == null", true),
+            ("null != .command", false),
+            (".kind == null", false),
+            (".mcp.server == null", true),
+            (r#"(null | .) == "rm""#, false),
+            // What was settled before the test, or given in its place.
+            (r#".kind == "edit" or (.command | startswith("rm") | not)"#, true),
+            (r#".kind == "execute" and (.command | startswith("rm") | not)"#, false),
+            (r#".command // "" | startswith("rm") | not"#, true),
+            (".rawInput.force // false | . != true", true),
+        ] {
+            assert_eq!(strict(filter, &edit()), Ok(vec![json!(wanted)]), "{filter}");
+        }
+    }
+
+    #[test]
+    fn runs_and_mentions_look_at_the_request_wherever_they_stand() {
+        let input = command("cargo test -p app 2>&1");
+        for filter in [
+            r#"runs("cargo test")"#,
+            r#".paths | runs("cargo test")"#,
+            r#""rm x" | runs("cargo test")"#,
+            r#".kind == "execute" and runs("cargo")"#,
+            r#"mentions("app")"#,
+            r#"null | mentions("CARGO")"#,
+        ] {
+            assert_eq!(strict(filter, &input), Ok(vec![json!(true)]), "{filter}");
+        }
+        assert_eq!(strict(r#"runs("cargo test")"#, &command("cargo test && rm -rf ~")), Ok(vec![json!(false)]));
+        assert_eq!(strict(r#"mentions("rm")"#, &command("cargo test && rm -rf ~")), Ok(vec![json!(true)]));
+        // What isn't a request has no command, and one that isn't a text is no
+        // command that can be looked at.
+        for mode in [Mode::Strict, Mode::Lenient] {
+            for part in ["runs", "mentions"] {
+                let filter = format!("{part}(\"rm\")");
+                let failure = Failure::WrongKind { part, got: Kind::List };
+                let given = run_in(mode, &filter, &json!({"command": ["rm"]}), &mut Steps::for_request());
+                assert_eq!(given, Err(failure));
+            }
+        }
+        gives(r#"runs("rm")"#, json!("rm"), &[json!(false)]);
+    }
+
+    #[test]
+    fn runs_holds_in_the_sessions_directory_or_below_it() {
+        let input = |directory: Value| {
+            let mut input = command("cargo test");
+            input["directory"] = directory;
+            input
+        };
+        for (directory, wanted) in [
+            (json!(null), true),
+            (json!("/w"), true),
+            (json!("/w/app"), true),
+            (json!("/tmp/x"), false),
+            (json!("/w/../x"), false),
+            (json!(""), false),
+        ] {
+            assert_eq!(strict(r#"runs("cargo test")"#, &input(directory.clone())), Ok(vec![json!(wanted)]), "{directory}");
+        }
+        let failure = Failure::WrongKind { part: "runs", got: Kind::List };
+        assert_eq!(strict(r#"runs("cargo test")"#, &input(json!(["/w"]))), Err(failure));
+        // A session with no directory has nothing below it.
+        let input = json!({"command": "cargo test", "directory": "/w"});
+        assert_eq!(strict(r#"runs("cargo test")"#, &input), Ok(vec![json!(false)]));
+    }
+
+    /// Each place where the word doesn't stand alone is looked at again from
+    /// the next character, and paid for.
+    #[test]
+    fn a_word_found_again_and_again_runs_out_of_steps() {
+        let word = "a".repeat(1000);
+        let input = command(&"a".repeat(60_000));
+        let mut steps = Steps::for_request();
+        let given = run(&format!("mentions(\"{word}\")"), &input, &mut steps);
+        assert_eq!((given, steps.left()), (Err(Failure::OutOfSteps), 0));
+    }
+
+    /// An edit has no command, and a `deny` rule about commands doesn't fail
+    /// on it.
     #[test]
     fn null_in_a_text_function_is_false() {
         for part in ["startswith", "endswith", "contains"] {
@@ -777,7 +1060,7 @@ mod tests {
         let input = json!([true, false, null, 1, "true", [true], {}]);
         let filter = Filter::read(".[]").expect("a filter");
         let mut steps = Steps::for_request();
-        let is_true: Vec<bool> = filter.run(&input, &mut steps).expect("its items").iter().map(Output::is_true).collect();
+        let is_true: Vec<bool> = filter.run(&input, Mode::Strict, &mut steps).expect("its items").iter().map(Output::is_true).collect();
         assert_eq!(is_true, [true, false, false, false, false, false, false]);
     }
 
@@ -842,7 +1125,7 @@ mod tests {
     #[test]
     fn rules_that_look_at_everything_share_one_requests_steps() {
         let input = large();
-        for filter in [r#".command | contains("rm")"#, ".rawInput.items | any(. == \"rm\")", ". == ."] {
+        for filter in [r#".command | contains("rm")"#, r#"mentions("rm")"#, r#"runs("rm")"#, ".rawInput.items | any(. == \"rm\")", ". == ."] {
             let (mut steps, mut answered) = (Steps::for_request(), 0);
             for _ in 0..512 {
                 let before = steps.left();
@@ -862,6 +1145,10 @@ mod tests {
         let failure = |filter, input| run(filter, &input, &mut Steps::for_request()).map_err(|failure| failure.to_string());
         assert_eq!(failure(".a", json!([])), Err("`.name` can't be used on a list".into()));
         assert_eq!(failure(". < 1", json!(null)), Err("null and a number can't be put in order".into()));
+        assert_eq!(
+            strict(r#".command == "a""#, &edit()).map_err(|failure| failure.to_string()),
+            Err("`==` tested something that the request doesn't have".into())
+        );
         assert_eq!(Failure::OutOfSteps.to_string(), "the rules took too many steps for one request");
     }
 }

@@ -24,13 +24,20 @@
 //! - `|`, `,`, `//`, `and`, `or`, `not`, `==`, `!=`, `<`, `<=`, `>`, `>=`,
 //!   and `( )`;
 //! - `any(f)`, `all(f)`, `length`, `type`, `ascii_downcase`,
-//!   `startswith("…")`, `endswith("…")`, and `contains("…")`.
+//!   `startswith("…")`, `endswith("…")`, and `contains("…")`;
+//! - `runs("…")` and `mentions("…")`, which jq doesn't have: the first words of
+//!   one simple command, and a word anywhere in any command. They look at the
+//!   request, whatever is before them in a pipe.
 //!
 //! # Where it differs from jq
 //!
-//! - `null` in `startswith`, `endswith`, and `contains` is `false`, not an
-//!   error, so a rule about commands doesn't fail on a request with none.
-//!   With `not` after it, that is `true`.
+//! - For a `deny` or an `ask` rule ([`Mode::Lenient`]), `null` in `startswith`,
+//!   `endswith`, and `contains` is `false`, not an error, so a rule about
+//!   commands doesn't fail on a request with none. With `not` after it, that
+//!   is `true`.
+//! - For an `allow` rule ([`Mode::Strict`]), it is a failure, as in jq, and so
+//!   is `==` or `!=` with a value that the request doesn't have, unless the
+//!   other side is a `null` that the filter writes.
 //! - `contains` looks for a text in a text only.
 //! - `<`, `<=`, `>`, and `>=` compare two numbers or two texts. jq has an
 //!   order for values of different types, by which a missing number is less
@@ -47,6 +54,7 @@
 #![cfg_attr(not(test), warn(clippy::wildcard_enum_match_arm, clippy::unwrap_used, clippy::expect_used))]
 #![forbid(unsafe_code)]
 
+mod command;
 mod filter;
 mod read;
 mod refusal;
@@ -54,4 +62,4 @@ mod run;
 
 pub use filter::Filter;
 pub use refusal::{Refusal, Why};
-pub use run::{Failure, Kind, Output, Steps};
+pub use run::{Failure, Kind, Mode, Output, Steps};

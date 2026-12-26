@@ -70,4 +70,9 @@ pub(crate) enum Function {
     StartsWith(String),
     EndsWith(String),
     Contains(String),
+    /// The words that the request's command starts with, at least one.
+    Runs(Vec<String>),
+    /// The word to find in the request's command, as `command::one_word` gives
+    /// it.
+    Mentions(String),
 }

@@ -1,7 +1,7 @@
 //! Random filters over random values (railway R5): reading and running one
 //! always ends, within its steps, and never panics.
 
-use brindle_rules::{Failure, Filter, Steps, Why};
+use brindle_rules::{Failure, Filter, Mode, Steps, Why};
 use serde_json::{Value, json};
 
 /// A small generator of its own, so that a failure comes back on each run.
@@ -30,13 +30,14 @@ const TEXTS: [&str; 6] = ["\"\"", "\"a\"", "\"cargo test\"", "\"\\u00e9\\n\"", "
 /// A filter that a rule can have, `depth` levels deep at most.
 fn filter(random: &mut Random, depth: usize) -> String {
     if depth == 0 {
-        return match random.below(8) {
+        return match random.below(9) {
             0 => ".".into(),
             1 => random.one(&["0", "1", "2.5", "1e3", "18446744073709551615"]).into(),
             2 => random.one(&TEXTS).into(),
             3 => random.one(&["true", "false", "null"]).into(),
             4 => random.one(&["not", "type", "length", "ascii_downcase"]).into(),
             5 => format!("{}({})", random.one(&["startswith", "endswith", "contains"]), random.one(&TEXTS)),
+            6 => random.one(&["runs(\"cargo test\")", "runs(\"a\")", "mentions(\"A\")", "mentions(\"test\")"]).into(),
             _ => random.one(&NAMES).into(),
         };
     }
@@ -103,7 +104,8 @@ fn a_random_filter_over_a_random_value_ends_within_its_steps() {
             steps = Steps::for_request();
         }
         let before = steps.left();
-        match filter.run(&input, &mut steps) {
+        let mode = if random.below(2) == 0 { Mode::Strict } else { Mode::Lenient };
+        match filter.run(&input, mode, &mut steps) {
             // Whatever it gave was paid for.
             Ok(outputs) => {
                 answered += 1;
@@ -113,11 +115,46 @@ fn a_random_filter_over_a_random_value_ends_within_its_steps() {
                 ran_out += 1;
                 assert_eq!(steps.left(), 0, "{text} on {input}");
             }
+            Err(Failure::Missing { .. }) => {
+                failed += 1;
+                assert_eq!(mode, Mode::Strict, "{text} on {input}");
+            }
             Err(Failure::WrongKind { .. } | Failure::NoOrder(..)) => failed += 1,
         }
     }
     // Each end was reached, so none of this holds for nothing.
     assert!(answered > 1000 && failed > 1000 && ran_out > 5, "{answered} answered, {failed} failed, {ran_out} ran out");
+}
+
+/// The strict mode only takes answers away: it never gives another one, and
+/// never one where the lenient mode fails.
+#[test]
+fn a_strict_answer_is_the_lenient_one() {
+    let mut random = Random(0xD1B5_4A32_D192_ED03);
+    let (mut same, mut missing) = (0, 0);
+    for _ in 0..30_000 {
+        let depth = 1 + random.below(4);
+        let text = filter(&mut random, depth);
+        let Ok(filter) = Filter::read(&text) else { continue };
+        let input = json!({
+            "a": value(&mut random, 1), "b": value(&mut random, 0), "command": random.one(&["cargo test", "a; b", "a"]),
+        });
+        let input = if random.below(2) == 0 { input } else { value(&mut random, 2) };
+        let run = |mode| {
+            let mut steps = Steps::for_request();
+            // An output has no equality of its own; its form says all of it.
+            let given = filter.run(&input, mode, &mut steps).map(|outputs| format!("{outputs:?}"));
+            (given, steps.left())
+        };
+        let (strict, lenient) = (run(Mode::Strict), run(Mode::Lenient));
+        if let Err(Failure::Missing { .. }) = strict.0 {
+            missing += 1;
+        } else {
+            same += 1;
+            assert_eq!(strict, lenient, "{text} on {input}");
+        }
+    }
+    assert!(same > 1000 && missing > 1000, "{same} the same, {missing} missing");
 }
 
 /// Pieces of jq in any order, most of which is nothing.
@@ -139,7 +176,7 @@ fn random_pieces_of_jq_are_read_or_refused() {
         match Filter::read(&text) {
             Ok(filter) => {
                 read += 1;
-                let _ = filter.run(&input, &mut Steps::for_request());
+                let _ = filter.run(&input, Mode::Strict, &mut Steps::for_request());
             }
             Err(refusal) => {
                 assert!((1..=text.chars().count() + 1).contains(&refusal.place), "{text:?}: {refusal}");

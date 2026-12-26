@@ -70,6 +70,25 @@ An `allow` rule SHALL match only when its filter gives at least one value and ev
 - **WHEN** the rule deny `.paths[] | startswith("/etc/")` meets the same edit
 - **THEN** the agent receives the `reject_once` option
 
+### Requirement: An allow rule never matches by what a request lacks
+When the filter of an `allow` rule tests a value that the request doesn't have, by a function that looks at a text or a command, or by `==` or `!=`, the rule SHALL NOT match, whatever the filter makes of the test, unless it compares the value with a `null` that it writes. The log SHALL NOT name the rule as failed for that. In a `deny` or `ask` rule, such a function SHALL give `false`, and `==` and `!=` SHALL compare the value as `null`.
+
+#### Scenario: A test turned round
+- **WHEN** the rule allow `.command | startswith("rm") | not`, `.command != "rm"`, or `runs("rm") | not` meets an edit
+- **THEN** the request waits for a person
+
+#### Scenario: The same test below another
+- **WHEN** the rule allow `.kind == "edit" and (.command | startswith("rm") | not)` or `.paths | all(runs("rm") | not)` meets an edit
+- **THEN** the request waits for a person
+
+#### Scenario: A deny rule about commands and an edit
+- **WHEN** the lists hold deny `.command | contains("rm")` and allow `.kind == "edit"`, and the agent asks to edit a file in the session's directory
+- **THEN** the agent receives the `allow_once` option
+
+#### Scenario: Asked whether it is missing
+- **WHEN** the rule allow `.command == null and .kind == "edit"` meets an edit
+- **THEN** the agent receives the `allow_once` option
+
 ### Requirement: A failure never allows
 When a `deny` or `ask` rule fails while it is matched, by an error or by the limit on the work for one request, no rule SHALL allow that request. While either of the session's lists can't be used whole, no rule of either list SHALL allow a request. In both cases a `deny` rule that matches SHALL still deny. An `allow` rule that fails SHALL count as no match. The log SHALL name a rule that failed, once for each set of rules. A failure SHALL NOT end the session's handling, or another session's.
 
@@ -142,7 +161,7 @@ A rule SHALL see a request as one JSON object with `kind`, `command`, `directory
 - **THEN** the request waits for a person
 
 ### Requirement: Functions that look at a command
-A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple command whose first words are exactly those, run in the session's directory or below it, and `mentions("WORD")`, `true` for a command in which that word stands anywhere. A command SHALL count as simple only when it is words of letters, digits, and `_-./:=,@+`, quoted or not, with at most a final `2>&1`.
+A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple command whose first words are exactly those, run in the session's directory or below it, and `mentions("WORD")`, `true` for a command in which that word stands anywhere. `runs` SHALL be refused with a text that no simple command starts with, and `mentions` with anything but one word.
 
 #### Scenario: Whole words
 - **WHEN** the filter is `runs("cargo test")`
@@ -155,6 +174,17 @@ A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple
 #### Scenario: Hidden in a compound command
 - **WHEN** the command is `cd /tmp && rm -rf x`
 - **THEN** `mentions("rm")` is `true` and `runs("rm")` is `false`
+
+### Requirement: What a simple command is
+A command SHALL count as simple only when it is words of ASCII letters, digits, and `_-./:=,@+`, divided by spaces, with at most a final `2>&1`. A word after the first MAY be quoted whole, and then have spaces in it. A command that some shell could read in another way SHALL NOT count as simple.
+
+#### Scenario: A quoted argument
+- **WHEN** the command is `git commit -m "fix a b"`
+- **THEN** it is simple, and `runs("git commit")` is `true`
+
+#### Scenario: A line break or a character outside ASCII
+- **WHEN** the command is `cargo test` followed by a line break and `ls`, or holds a no-break space
+- **THEN** it isn't simple, and `runs("cargo test")` is `false`
 
 ### Requirement: A function that looks at paths
 A rule's filter SHALL be able to use `inside(DIR)`, `true` only when the request names a path and every path it names is in the directory by its names, with no `..`, and with no name below the directory that starts with a dot. It SHALL NOT follow links.

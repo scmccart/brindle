@@ -1613,6 +1613,7 @@ const PURE_MODULES: &[&str] = &[
     "transcript/src/picture.rs",
     "transcript/src/remote.rs",
     "transcript/src/sent.rs",
+    "rules/src/command.rs",
     "rules/src/filter.rs",
     "rules/src/read.rs",
     "rules/src/refusal.rs",

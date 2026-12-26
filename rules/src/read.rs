@@ -10,6 +10,7 @@ use jaq_core::ops::Cmp;
 use jaq_core::path::{Opt, Part, Path};
 use serde_json::{Number, Value};
 
+use crate::command;
 use crate::filter::{Comparison, Filter, Function, Join, Node, Step};
 use crate::refusal::{Refusal, Why};
 
@@ -144,6 +145,8 @@ enum Word {
     StartsWith,
     EndsWith,
     Contains,
+    Runs,
+    Mentions,
 }
 
 impl Word {
@@ -163,6 +166,8 @@ impl Word {
             "startswith" => Word::StartsWith,
             "endswith" => Word::EndsWith,
             "contains" => Word::Contains,
+            "runs" => Word::Runs,
+            "mentions" => Word::Mentions,
             _ => return None,
         })
     }
@@ -369,6 +374,14 @@ impl Walk<'_> {
             Word::StartsWith => Ok(Node::Call(Function::StartsWith(text()?))),
             Word::EndsWith => Ok(Node::Call(Function::EndsWith(text()?))),
             Word::Contains => Ok(Node::Call(Function::Contains(text()?))),
+            Word::Runs => match command::first_words(&text()?) {
+                Some(words) => Ok(Node::Call(Function::Runs(words))),
+                None => self.refused(name, Why::TakesACommand),
+            },
+            Word::Mentions => match command::one_word(&text()?) {
+                Some(word) => Ok(Node::Call(Function::Mentions(word))),
+                None => self.refused(name, Why::TakesAWord),
+            },
         }
     }
 
@@ -516,11 +529,26 @@ mod tests {
         is(r#"startswith("a")"#, Node::Call(Function::StartsWith("a".into())));
         is(r#"endswith("a")"#, Node::Call(Function::EndsWith("a".into())));
         is(r#"contains("a")"#, Node::Call(Function::Contains("a".into())));
+        is(r#"runs("cargo test")"#, Node::Call(Function::Runs(vec!["cargo".into(), "test".into()])));
+        is(r#"runs(" git  -C 'a b' ")"#, Node::Call(Function::Runs(vec!["git".into(), "-C".into(), "a b".into()])));
+        is(r#"mentions("RM")"#, Node::Call(Function::Mentions("rm".into())));
+    }
+
+    /// A rule that could never match, or that looks for more than one word
+    /// by its spaces, says so when it is written.
+    #[test]
+    fn runs_and_mentions_say_what_they_can_look_for() {
+        for text in ["", " ", "a; b", "cargo test && ls", "cargo test 2>&1", "'cargo' test", "ls *", "ls é", "$a", "ls\\n"] {
+            refused(&format!("runs(\"{text}\")"), 1, Why::TakesACommand);
+        }
+        for text in ["", " ", "rm -rf", "rm ", "a\\tb", "a\\nb", "\\u0000"] {
+            refused(&format!("mentions(\"{text}\")"), 1, Why::TakesAWord);
+        }
     }
 
     #[test]
     fn a_function_is_told_what_it_takes() {
-        for word in ["startswith", "endswith", "contains"] {
+        for word in ["startswith", "endswith", "contains", "runs", "mentions"] {
             for arguments in ["", "(.a)", "(1)", r#"("a", "b")"#] {
                 refused(&format!("{word}{arguments}"), 1, Why::TakesAText(word.into()));
             }
@@ -679,8 +707,6 @@ mod tests {
     /// The functions of later tasks are refused until they are there.
     #[test]
     fn a_function_that_is_not_there_yet_is_refused() {
-        refused(r#"runs("cargo test")"#, 1, not_for_rules("runs"));
-        refused(r#"mentions("rm")"#, 1, not_for_rules("mentions"));
         refused("inside(.cwd)", 1, not_for_rules("inside"));
     }
 }
