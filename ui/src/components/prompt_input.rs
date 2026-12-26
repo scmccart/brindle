@@ -8,6 +8,8 @@
 //!
 //! Brindle addition (G33): `PromptInput::set_line_edit`, the owner's edit of the current line on enter, tab and shift-tab (a Markdown list in an agent zone's prompt), and ctrl-enter always submitting.
 //!
+//! Brindle addition (G48): `FooterItem::Status`, a footer button that says whether something is on: its word with a dot before it while on, muted while off, muted with a turning spinner while it changes, its menu headed by the owner's words.
+//!
 //! Brindle addition (G39): `PromptInput::set_ghost`, the owner's predicted prompt as faded text in the empty input's place with a `Kbd` `Tab` after it; tab fills the input with it.
 //!
 //! `PromptInput`: AI Elements' prompt input, a [`Textarea`] with a submit
@@ -100,6 +102,7 @@ use crate::actions::{
     PromptGhostAccept, PromptLineEnter, PromptLineIndent, PromptLineOutdent, PromptStop, PromptSubmit, PromptSuggestionDown, PromptSuggestionEnter, PromptSuggestionEscape, PromptSuggestionTab,
     PromptSuggestionUp,
 };
+use crate::components::button::LabelTone;
 use crate::components::input_group::textarea_text;
 use crate::components::menu::{MenuEntry, MenuEvent, MenuItem};
 use crate::components::{
@@ -371,6 +374,24 @@ pub enum FooterItem {
         tone: FooterTone,
     },
     OnOff { key: SharedString, label: SharedString, on: bool, pending: bool },
+    /// Something that is on or not, as the owner's `mark` says (G48): the
+    /// button reads `label` with no value and no chevron, and `name` for
+    /// assistive technology, since the label says nothing of the state. A
+    /// press opens the menu of `choices` headed `heading`; with none it does
+    /// nothing.
+    Status { key: SharedString, label: SharedString, name: SharedString, heading: SharedString, mark: FooterMark, choices: Vec<MenuEntry> },
+}
+
+/// What a status item shows of its state (G48).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FooterMark {
+    /// Off, or not known: the label muted.
+    #[default]
+    Off,
+    /// On: a dot before the label.
+    On,
+    /// Changing: the label muted, a turning spinner before it.
+    Busy,
 }
 
 /// How a footer select's value reads.
@@ -391,46 +412,79 @@ pub const FOOTER_OFF: &str = "off";
 impl FooterItem {
     pub fn key(&self) -> &SharedString {
         match self {
-            Self::Select { key, .. } | Self::OnOff { key, .. } => key,
+            Self::Select { key, .. } | Self::OnOff { key, .. } | Self::Status { key, .. } => key,
         }
     }
 
     pub fn label(&self) -> &SharedString {
         match self {
+            Self::Select { label, .. } | Self::OnOff { label, .. } | Self::Status { label, .. } => label,
+        }
+    }
+
+    /// Its menu's heading: the label, or a status's own.
+    pub fn heading(&self) -> &SharedString {
+        match self {
             Self::Select { label, .. } | Self::OnOff { label, .. } => label,
+            Self::Status { heading, .. } => heading,
         }
     }
 
     pub fn pending(&self) -> bool {
         match self {
             Self::Select { pending, .. } | Self::OnOff { pending, .. } => *pending,
+            Self::Status { .. } => false,
         }
     }
 
-    /// How the value reads: a select's tone; an on/off item's is the
+    /// How the value reads: a select's tone; any other item's is the
     /// default.
     pub fn tone(&self) -> FooterTone {
         match self {
             Self::Select { tone, .. } => *tone,
-            Self::OnOff { .. } => FooterTone::Default,
+            Self::OnOff { .. } | Self::Status { .. } => FooterTone::Default,
         }
     }
 
     /// What the button reads after the label: a select's value, `On` or
-    /// `Off`.
+    /// `Off`, and nothing for a status.
     pub fn value(&self) -> SharedString {
         match self {
             Self::Select { value, .. } => value.clone(),
             Self::OnOff { on: true, .. } => "On".into(),
             Self::OnOff { on: false, .. } => "Off".into(),
+            Self::Status { .. } => "".into(),
         }
+    }
+
+    /// Its button, an outline `sm` one: the name muted, the value, and a
+    /// chevron; a status's label alone, as its mark says.
+    fn button(&self, id: gpui::ElementId) -> Button {
+        let button = match self {
+            Self::Select { label, .. } | Self::OnOff { label, .. } => {
+                let tone = match self.tone() {
+                    FooterTone::Default => LabelTone::Variant,
+                    FooterTone::Destructive => LabelTone::Destructive,
+                };
+                Button::new(id, self.value()).label_tone(tone).lead(label.clone()).trailing_icon(Icon::ChevronDown)
+            }
+            Self::Status { label, name, mark, .. } => {
+                let button = Button::new(id, label.clone()).name(name.clone());
+                match mark {
+                    FooterMark::On => button.dot(true),
+                    FooterMark::Off => button.label_tone(LabelTone::Muted),
+                    FooterMark::Busy => button.label_tone(LabelTone::Muted).icon(Icon::LoaderCircle),
+                }
+            }
+        };
+        button.variant(ButtonVariant::Outline).size(ButtonSize::Sm)
     }
 
     /// The menu's entries under its label: a select's choices, or `On` and
     /// `Off` with the current one checked. Empty: no menu.
     pub fn choices(&self) -> Vec<MenuEntry> {
         match self {
-            Self::Select { choices, .. } => choices.clone(),
+            Self::Select { choices, .. } | Self::Status { choices, .. } => choices.clone(),
             Self::OnOff { on, .. } => vec![
                 MenuEntry::Item(MenuItem::new("On").key(FOOTER_ON).checked(*on)),
                 MenuEntry::Item(MenuItem::new("Off").key(FOOTER_OFF).checked(!*on)),
@@ -442,8 +496,8 @@ impl FooterItem {
 /// A footer item's dropdown, kept by the item's key (`types R3`).
 struct FooterMenu {
     key: SharedString,
-    /// The trigger's label, which follows the item's.
-    label: Rc<RefCell<(SharedString, SharedString, FooterTone)>>,
+    /// The item, which the trigger draws and follows.
+    item: Rc<RefCell<FooterItem>>,
     menu: Entity<DropdownMenu>,
     _chosen: Subscription,
 }
@@ -1071,8 +1125,8 @@ impl PromptInput {
             let menu = match kept.iter().position(|menu| menu.key == *item.key()) {
                 Some(at) => kept.swap_remove(at),
                 None => {
-                    let label = Rc::new(RefCell::new((item.label().clone(), item.value(), item.tone())));
-                    let (label_cell, key) = (label.clone(), item.key().clone());
+                    let shown = Rc::new(RefCell::new(item.clone()));
+                    let (cell, key) = (shown.clone(), item.key().clone());
                     let id = gpui::ElementId::Name(format!("prompt-footer-menu-{key}").into());
                     // An outline `sm` Model Selector button with no stop
                     // (G9): the menu is for a pointer; the owner's actions
@@ -1080,14 +1134,7 @@ impl PromptInput {
                     let menu = cx.new(|_| {
                         DropdownMenu::new(
                             move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
-                                let (label, value, tone) = label_cell.borrow().clone();
-                                Button::new(id.clone(), value)
-                                    .dropdown(trigger)
-                                    .destructive_label(tone == FooterTone::Destructive)
-                                    .lead(label)
-                                    .trailing_icon(Icon::ChevronDown)
-                                    .variant(ButtonVariant::Outline)
-                                    .size(ButtonSize::Sm)
+                                cell.borrow().button(id.clone()).dropdown(trigger)
                             },
                             Vec::<MenuEntry>::new(),
                         )
@@ -1099,13 +1146,13 @@ impl PromptInput {
                             choice: choice.as_str().to_string().into(),
                         }),
                     });
-                    FooterMenu { key, label, menu, _chosen: chosen }
+                    FooterMenu { key, item: shown, menu, _chosen: chosen }
                 }
             };
-            *menu.label.borrow_mut() = (item.label().clone(), item.value(), item.tone());
+            *menu.item.borrow_mut() = item.clone();
             // Headed by its name (`DropdownMenuLabel`).
             let entries: Vec<MenuEntry> =
-                std::iter::once(MenuEntry::Label(item.label().clone())).chain(item.choices()).collect();
+                std::iter::once(MenuEntry::Label(item.heading().clone())).chain(item.choices()).collect();
             menu.menu.update(cx, |menu, cx| {
                 menu.set_entries(entries);
                 cx.notify();
@@ -1437,32 +1484,33 @@ impl PromptInput {
         let items = items.children(self.footer.iter().enumerate().map(|(ix, item)| {
             let key = item.key().clone();
             let selector: SharedString = format!("prompt-footer-{ix}").into();
-            // Its name muted, its value, a chevron.
-            let button = |id| {
-                Button::new(id, item.value())
-                    .destructive_label(item.tone() == FooterTone::Destructive)
-                    .lead(item.label().clone())
-                    .trailing_icon(Icon::ChevronDown)
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm)
-            };
             let target = PromptTarget::Option(key.clone());
             // A pending item is drawn disabled and asks nothing.
             if item.pending() {
-                let control = button(id_of(&selector)).disabled(true);
+                let control = item.button(id_of(&selector)).disabled(true);
                 return self.named(target, div().debug_selector(move || selector.to_string()).child(control));
             }
             // With choices: its dropdown takes the press itself.
             if let Some(menu) = self.footer_menu(&key) {
                 return self.named(target, div().debug_selector(move || selector.to_string()).child(menu.clone()));
             }
+            // A status with no choices asks nothing (G48).
+            let asks = !matches!(item, FooterItem::Status { .. });
             let press = cx.listener(move |_, _: &gpui::MouseDownEvent, window, cx| {
                 // The text area keeps focus: the press is the owner's.
                 window.prevent_default();
-                cx.emit(PromptInputEvent::Footer(key.clone()));
+                if asks {
+                    cx.emit(PromptInputEvent::Footer(key.clone()));
+                }
                 cx.stop_propagation();
             });
-            let control = button(id_of(&selector));
+            let control = item.button(id_of(&selector));
+            let control = match item {
+                FooterItem::Status { mark: FooterMark::Busy, .. } => control
+                    .with_animation("prompt-footer-spinner", Animation::new(SPIN).repeat(), |b, turn| b.icon_turn(turn))
+                    .into_any_element(),
+                FooterItem::Select { .. } | FooterItem::OnOff { .. } | FooterItem::Status { .. } => control.into_any_element(),
+            };
             self.named(
                 target,
                 div().debug_selector(move || selector.to_string()).on_mouse_down(gpui::MouseButton::Left, press).child(control),
@@ -3059,6 +3107,48 @@ mod tests {
         // Headed by the item's name (`DropdownMenuLabel`).
         let entries = menu.read_with(cx, |menu, _| menu.entries().to_vec());
         assert_eq!(entries.first(), Some(&MenuEntry::Label("Model".into())));
+    }
+
+    /// OpenSpec change `agents-remote-control` (G48): a status item reads
+    /// its word alone, with the dot while on and muted while not, its menu
+    /// headed by its own words; while it changes a press does nothing, and
+    /// it is no stop in any state.
+    #[test]
+    fn a_status_item_shows_its_state_and_opens_its_menu() {
+        let (_, input, events, cx) = host();
+        let status = |mark, heading: &'static str, choices: Vec<MenuEntry>| FooterItem::Status {
+            key: "remote".into(),
+            label: "Remote".into(),
+            name: "Remote Control".into(),
+            heading: heading.into(),
+            mark,
+            choices,
+        };
+        let row = |label: &'static str, key: &'static str| MenuEntry::Item(MenuItem::new(label).key(key));
+        let stops = input.read_with(cx, |input, _| (input.row_stops(), input.action_stops()));
+        let on = status(FooterMark::On, "Remote Control connected", vec![row("Copy", "copy"), row("Turn Off", "off")]);
+        update(&input, cx, |input, cx| input.set_footer(vec![on], cx));
+        let (dot, button) = (bounds("button-dot", cx).expect("the dot"), bounds("prompt-footer-0", cx).expect("shown"));
+        assert!(dot.left() >= button.left() && dot.right() <= button.right(), "{dot:?} in {button:?}");
+        assert!(bounds("button-label-muted", cx).is_none() && bounds("button-lead Remote", cx).is_none());
+        click("prompt-footer-0", cx);
+        let menu = input.read_with(cx, |input, _| input.footer_menu("remote").cloned()).expect("a menu");
+        assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+        let entries = menu.read_with(cx, |menu, _| menu.entries().to_vec());
+        assert_eq!(entries.first(), Some(&MenuEntry::Label("Remote Control connected".into())));
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(take(&events), [PromptInputEvent::FooterChoice { item: "remote".into(), choice: "copy".into() }]);
+
+        update(&input, cx, |input, cx| input.set_footer(vec![status(FooterMark::Busy, "Remote Control", Vec::new())], cx));
+        assert!(bounds("button-dot", cx).is_none() && bounds("button-label-muted", cx).is_some());
+        assert!(input.read_with(cx, |input, _| input.footer_menu("remote").is_none()));
+        click("prompt-footer-0", cx);
+        assert!(take(&events).is_empty(), "nothing to open");
+
+        let off = status(FooterMark::Off, "Remote Control", vec![row("Turn On", "on")]);
+        update(&input, cx, |input, cx| input.set_footer(vec![off], cx));
+        assert!(bounds("button-dot", cx).is_none() && bounds("button-label-muted", cx).is_some());
+        assert_eq!(input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())), stops, "no stops");
     }
 
     /// The spec's "A recommended choice" (G21): the marked item's menu row

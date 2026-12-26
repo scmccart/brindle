@@ -25,7 +25,7 @@ use std::rc::Rc;
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, Refineable, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas, div,
-    prelude::FluentBuilder,
+    prelude::FluentBuilder, rems,
 };
 
 use crate::a11y::{Assistive, Role, Semantic as _, Semantics, expand_request};
@@ -58,9 +58,10 @@ pub struct Button {
     focus: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
     tooltip: Option<TooltipHandler>,
-    /// The label in the destructive colour (a footer item's value tone,
-    /// `FooterTone::Destructive`); crate-internal.
-    destructive_label: bool,
+    /// The label's colour ([`LabelTone`]); crate-internal.
+    label_tone: LabelTone,
+    /// A dot before the label ([`Button::dot`]); crate-internal.
+    dot: bool,
     /// The accessible name, when it isn't the visible text: an icon-only
     /// button's, required by [`Button::icon_only`].
     name: Option<SharedString>,
@@ -74,6 +75,19 @@ pub struct Button {
     /// Where it says whether the wrapped label was cut ([`Button::cut`]).
     cut: Option<Cut>,
     style: StyleRefinement,
+}
+
+/// The colour of a button's label (not its lead), for the prompt input's
+/// footer items.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LabelTone {
+    /// The variant's.
+    #[default]
+    Variant,
+    /// The destructive colour (a value's tone, `FooterTone::Destructive`).
+    Destructive,
+    /// The lead's muted colour (a status that isn't on, `FooterMark`).
+    Muted,
 }
 
 /// Whether a wrapped label was cut at its last lines when it was last laid
@@ -125,7 +139,8 @@ impl Button {
             focus: None,
             on_click: None,
             tooltip: None,
-            destructive_label: false,
+            label_tone: LabelTone::default(),
+            dot: false,
             name: None,
             dropdown: None,
             collapsible_trigger: false,
@@ -264,9 +279,17 @@ impl Button {
         self
     }
 
-    /// The label (not the lead) in the destructive colour.
-    pub(crate) fn destructive_label(mut self, destructive: bool) -> Self {
-        self.destructive_label = destructive;
+    /// The label (not the lead) in `tone`.
+    pub(crate) fn label_tone(mut self, tone: LabelTone) -> Self {
+        self.label_tone = tone;
+        self
+    }
+
+    /// A dot before the label: shadcn's `AvatarBadge` at its small size, a
+    /// `size-2` round in the primary colour (G48; the prompt input's status
+    /// item).
+    pub(crate) fn dot(mut self, dot: bool) -> Self {
+        self.dot = dot;
         self
     }
 }
@@ -414,6 +437,11 @@ impl RenderOnce for Button {
             })
             .children(self.icon.map(|icon| {
                 let icon = icon.size(self.icon_size.unwrap_or(style.icon_size)).turn(self.icon_turn);
+                // A muted label's icon is muted with it.
+                let icon = match self.label_tone {
+                    LabelTone::Muted => icon.color(cx.ui_theme().muted_foreground),
+                    LabelTone::Variant | LabelTone::Destructive => icon,
+                };
                 match self.icon_min_stroke {
                     Some(width) => icon.min_stroke(width),
                     None => icon,
@@ -426,13 +454,28 @@ impl RenderOnce for Button {
                     .text_color(cx.ui_theme().muted_foreground)
                     .child(lead)
             }))
-            .children(self.label.map(|label| match self.destructive_label {
-                true => div()
+            .when(self.dot, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "button-dot".into())
+                        .flex_none()
+                        .size(rems(0.5))
+                        .rounded_full()
+                        .bg(cx.ui_theme().primary),
+                )
+            })
+            .children(self.label.map(|label| match self.label_tone {
+                LabelTone::Destructive => div()
                     .debug_selector(|| "button-label-destructive".into())
                     .text_color(cx.ui_theme().destructive)
                     .child(label)
                     .into_any_element(),
-                false => match wrap {
+                LabelTone::Muted => div()
+                    .debug_selector(|| "button-label-muted".into())
+                    .text_color(cx.ui_theme().muted_foreground)
+                    .child(label)
+                    .into_any_element(),
+                LabelTone::Variant => match wrap {
                     Some(lines) => {
                         let measure = self.cut.map(|cut| {
                             let text = label.clone();

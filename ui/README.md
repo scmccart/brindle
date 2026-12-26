@@ -546,7 +546,7 @@ rule, not a convenience.
     opening a `DropdownMenu` of the owner's `set_add_items`, each chosen one
     `PromptInputEvent::Add(key)`), the owner's items (`set_footer`) as
     outline `sm` Model Selector buttons (`FooterItem`, a closed enum of
-    `Select` and `OnOff`), each reading its label muted (`Button::lead`),
+    `Select`, `OnOff`, and `Status`, G48), a select and an on/off one reading its label muted (`Button::lead`),
     then its value (`On` or `Off` for an on/off one; a select's in the
     destructive colour with `FooterTone::Destructive`, G22) and a
     `chevron-down` (`Button::trailing_icon`); a pending one (the option an agent will take
@@ -2019,6 +2019,17 @@ forces it), an *approved gap* (naming the change and gap id), or a
   any item, focus stays in the menu, and `Menu::replace_entries` swaps the
   open menu's entries, highlighting the item named by its key. The look is
   the plain item's.
+- **G48, a status button in the prompt input's footer**
+  (`agents-remote-control`, approved by the user 2026-12-22 with the
+  change's mockup): the reference's Model Selector buttons name a choice,
+  and none says that something is on. `FooterItem::Status` is the same
+  outline `sm` button with its word alone and no chevron: while on, a dot
+  before it, shadcn's `AvatarBadge` at its small size (`size-2`, round, in
+  the primary colour) without the ring that sets it off from a picture;
+  while off, or not known, the word muted; while it changes, muted with a
+  turning `loader-circle`, and no menu. Its menu is a `DropdownMenu` as the
+  options' are, headed by the owner's words. Its accessible name is the
+  owner's too, since the word says nothing of the state.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`
@@ -2187,6 +2198,10 @@ the additions listed for it.
 - `FooterTone::Destructive` (G22): a footer select's value
   (`FooterItem::Select`'s `tone`) in the destructive colour, its label
   muted (an agent's full access mode, `agents-air-extensions`).
+- `FooterItem::Status` (G48): a footer button that says whether something
+  is on (`FooterMark::{Off, On, Busy}`): a dot before its word, the word
+  muted, or a turning spinner (an agent zone's `Remote`,
+  `agents-remote-control`).
 - `RadioGroup::on_focus_row` (G27): the group telling its owner the row
   its focus moves to, for a `ChoicePreview` (an agent's question,
   `agents-form-elicitation`).
