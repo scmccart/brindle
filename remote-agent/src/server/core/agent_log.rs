@@ -196,6 +196,7 @@ fn stop_words(stopped: Stopped) -> String {
         StopOf::Prompt => "the prompt's turn",
         StopOf::Own => "the agent's own turn",
         StopOf::Request => "a request waiting with no turn",
+        StopOf::RemoteControl => "a change of Remote Control",
     };
     match stopped.did {
         StopDid::Asked => format!("{of}; session/cancel sent"),

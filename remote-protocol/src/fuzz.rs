@@ -372,6 +372,13 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_WELCOME,
             format!(r#"{{"protocol":4,"core_version":"v","pid":1,"send_now":{value}}}"#),
         ));
+        // Remote Control (`agents-remote-control`).
+        cases.push((client::MSG_AGENT_REMOTE, format!(r#"{{"req":{value},"session":{value},"on":true}}"#)));
+        cases.push((client::MSG_AGENT_REMOTE, format!(r#"{{"req":1,"session":1,"on":{value}}}"#)));
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"remote":{value}}}"#),
+        ));
         cases.push((
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","conversation":{value}}}"#),

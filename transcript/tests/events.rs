@@ -44,6 +44,7 @@ use brindle_transcript::{
     Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
 };
 use brindle_transcript::AgentTurn;
+use brindle_transcript::{RemoteControl, RemoteLink};
 use brindle_transcript::{Point, PointUse};
 use brindle_transcript::{
     Ask, BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
@@ -82,7 +83,9 @@ macro_rules! forms {
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
     Conversation, Trimmed, Window, Commands, Options, Plan, PlanAppended, PlanRemoved, Cited, Revised,
-    Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound, Child, Asked, AskSettled, Cut, SentLooked, Task, TaskRemoved, Goal);
+    Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound, Child, Asked, AskSettled, Cut, SentLooked, Task, TaskRemoved, Goal,
+    RemoteControl);
+forms!(remote_control_form, REMOTE_CONTROL_FORMS, RemoteControl, "RemoteControl::": Off, On, Changing);
 forms!(sent_files_form, SENT_FILES_FORMS, SentFiles, "SentFiles::": Looking, Looked);
 forms!(sent_state_form, SENT_STATE_FORMS, SentState, "SentState::": There, NotShown);
 forms!(not_shown_form, NOT_SHOWN_FORMS, NotShown, "NotShown::": Missing, NotAFile, Unreadable, Network, TooSlow, Hidden);
@@ -219,6 +222,7 @@ fn expected_forms() -> Vec<&'static str> {
         TASK_STATE_FORMS,
         GOAL_STATUS_FORMS,
         GOAL_ACTION_FORMS,
+        REMOTE_CONTROL_FORMS,
         SENT_FILES_FORMS,
         SENT_STATE_FORMS,
         NOT_SHOWN_FORMS,
@@ -450,6 +454,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
                 forms.extend(goal.actions.iter().map(goal_action_form));
             }
         }
+        Event::RemoteControl { state } => forms.extend(state.as_ref().map(remote_control_form)),
         Event::Appended { .. }
         | Event::AskSettled { .. }
         | Event::TaskRemoved { .. }
@@ -2229,6 +2234,17 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ("goal-limited", Event::Goal { goal: Some(goal_of(GoalStatus::Limited)) }),
         ("goal-complete", Event::Goal { goal: Some(goal_of(GoalStatus::Complete)) }),
         ("goal-cleared", Event::Goal { goal: None }),
+        ("remote-control-off", Event::RemoteControl { state: Some(RemoteControl::Off) }),
+        ("remote-control-on", Event::RemoteControl { state: Some(RemoteControl::On { link: None }) }),
+        (
+            "remote-control-on-link",
+            Event::RemoteControl {
+                state: Some(RemoteControl::On { link: RemoteLink::parse("https://claude.ai/code/session_1") }),
+            },
+        ),
+        ("remote-control-turning-on", Event::RemoteControl { state: Some(RemoteControl::Changing { on: true }) }),
+        ("remote-control-turning-off", Event::RemoteControl { state: Some(RemoteControl::Changing { on: false }) }),
+        ("remote-control-unknown", Event::RemoteControl { state: None }),
         (
             "tool-backgrounded",
             added(

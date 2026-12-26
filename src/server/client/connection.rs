@@ -682,6 +682,9 @@ struct Negotiated {
     /// `WELCOME.small_pictures`: the core makes small pictures of sent images
     /// (OpenSpec change `agents-small-thumbnails`, decision 8).
     small_pictures: bool,
+    /// `WELCOME.remote`: the core takes `AGENT_REMOTE` (OpenSpec change
+    /// `agents-remote-control`, decision 5).
+    remote_control: bool,
     /// `WELCOME.home` of a remote endpoint, checked ([`Negotiated::remote`]):
     /// what `~` stands for there (OpenSpec change
     /// `agents-remote-home-paths`, decision 2). `None` when it wasn't said,
@@ -704,6 +707,7 @@ impl Negotiated {
             git: welcome.git,
             paced: welcome.paced,
             small_pictures: welcome.small_pictures,
+            remote_control: welcome.remote,
             home: None,
         }
     }
@@ -739,6 +743,7 @@ impl Negotiated {
             git: false,
             paced: false,
             small_pictures: false,
+            remote_control: false,
             home: None,
         }
     }
@@ -3207,6 +3212,7 @@ impl Connection {
             | ToCore::AgentUnqueue(AgentRequest { req, .. })
             | ToCore::AgentResend(AgentRequest { req, .. })
             | ToCore::AgentSendNow(AgentRequest { req, .. })
+            | ToCore::AgentRemote(client::AgentRemote { req, .. })
             | ToCore::AgentRestart(AgentRestart { req, .. })
             | ToCore::AgentLogin(client::AgentLogin { req, .. })
             | ToCore::AgentFetch(client::AgentFetch { req, .. })
@@ -3635,6 +3641,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentUnqueue(_)
         | ToCore::AgentResend(_)
         | ToCore::AgentSendNow(_)
+        | ToCore::AgentRemote(_)
         | ToCore::AgentRestart(_)
         | ToCore::AgentLogin(_)
         | ToCore::AgentFetch(_)
@@ -4071,6 +4078,35 @@ impl Running {
         state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
         self.conn.send(ToCore::AgentSendNow(AgentRequest { req, session }));
         Ok(req)
+    }
+
+    /// Asks the agent to turn its Remote Control on or off (`AGENT_REMOTE`,
+    /// OpenSpec change `agents-remote-control`): `OK` once the core asked it,
+    /// then its state as transcript events. Only on a link whose `WELCOME`
+    /// offered it, and never held for the next link, as
+    /// [`Running::send_now`].
+    pub fn change_remote_control(&self, on: bool) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        match state.link {
+            LinkPhase::Up(Negotiated { remote_control: true, .. }) => {}
+            LinkPhase::Up(Negotiated { remote_control: false, .. }) => return Err(NotSent::NotOffered),
+            LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
+        }
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
+        self.conn.send(ToCore::AgentRemote(client::AgentRemote { req, session, on }));
+        Ok(req)
+    }
+
+    /// Whether the session's core takes `AGENT_REMOTE`, as the link that is
+    /// up, or was last, said.
+    pub fn takes_remote_control(&self) -> bool {
+        match self.conn.state.lock().link {
+            LinkPhase::Up(Negotiated { remote_control, .. }) | LinkPhase::Down(Negotiated { remote_control, .. }) => remote_control,
+            LinkPhase::NeverUp => false,
+        }
     }
 
     /// Whether the session's core makes small pictures of sent images, as the
@@ -4715,6 +4751,7 @@ pub(super) mod fake {
             send_now: false,
             paced: false,
             small_pictures: false,
+            remote: false,
         }
     }
 
@@ -6381,6 +6418,42 @@ mod tests {
         assert!(connection.state.lock().requests.is_empty());
     }
 
+    /// `agents-remote-control` 4.1: `AGENT_REMOTE` goes only on a link whose
+    /// `WELCOME` offered `remote`, which an older core's doesn't, and is
+    /// never held for the next link.
+    #[test]
+    fn a_remote_control_change_goes_only_where_offered() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], |message, out| match message {
+            ToCore::AgentRemote(remote) => out.send(ToClient::Ok(client::Request { req: remote.req })),
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        // The fake core's WELCOME offers none, as an older one's.
+        assert!(!running.takes_remote_control());
+        assert_eq!(running.change_remote_control(true), Err(NotSent::NotOffered));
+        assert!(connection.state.lock().requests.is_empty(), "nothing waits");
+        let offers = client::Welcome { protocol: 4, remote: true, ..fake::welcome() };
+        assert_eq!(Negotiated::of(&offers), Negotiated { remote_control: true, ..Negotiated::on(4) });
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { remote_control: true, ..Negotiated::on(4) });
+        assert!(running.takes_remote_control());
+        for on in [true, false] {
+            let req = running.change_remote_control(on).expect("offered");
+            let ToCore::AgentRemote(sent) = far.next() else { panic!("not AGENT_REMOTE") };
+            assert_eq!((sent.req, sent.session, sent.on), (req, running.id(), on));
+            let seen_now = seen(&tab);
+            assert!(seen_now.starts_with(&format!("reply {req} ")), "{seen_now}");
+        }
+        connection.state.lock().link = LinkPhase::Down(Negotiated { remote_control: true, ..Negotiated::on(4) });
+        assert!(running.takes_remote_control(), "as the link last said");
+        assert_eq!(running.change_remote_control(true), Err(NotSent::LinkDown));
+        assert!(connection.state.lock().requests.is_empty());
+    }
+
     /// `agents-directory-picker` 4.1: a lookup goes only on a link whose
     /// `WELCOME` offered it, its `DIRS` is the request's answer (one for
     /// another request is ignored), and an `ERROR` is its failure.
@@ -6455,6 +6528,7 @@ mod tests {
             send_now: false,
             paced: false,
             small_pictures: false,
+            remote: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));

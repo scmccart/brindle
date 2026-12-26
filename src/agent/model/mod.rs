@@ -72,6 +72,7 @@ mod queue;
 mod question;
 mod quota;
 mod recovery;
+mod remote;
 mod held_key;
 mod request_places;
 mod selection;
@@ -142,6 +143,10 @@ pub use question::{
 };
 pub use queue::{QueueRow, Removal, Resend, SendNow, SendNowHow, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
+// Remote Control beside the options (`agents-remote-control`).
+pub use remote::{RemoteAct, RemoteDoes, RemoteLook, RemoteView};
+#[cfg(test)]
+pub use remote::REMOTE_WHILE_WORKING;
 pub use selection::{ChatPoint, Place};
 pub use limits::EpochSeconds;
 // The settings dialog's Usage section reads a ledger's limits and figures
@@ -294,6 +299,11 @@ pub struct ChatModel {
     /// transcript last had them (OpenSpec change `agents-commands`).
     commands: Vec<SlashCommand>,
     options: Vec<SessionOption>,
+    /// Whether Remote Control is on, as the transcript last had it, and
+    /// whether the session's core takes `AGENT_REMOTE` (its `WELCOME`'s
+    /// `remote`; OpenSpec change `agents-remote-control`).
+    remote: Option<crate::agent::transcript::RemoteControl>,
+    takes_remote: bool,
     /// The agent's plans and whether they show open (OpenSpec change
     /// `agents-plans`).
     plans: Plans,
@@ -406,6 +416,8 @@ impl ChatModel {
             choosing: Choosing::default(),
             commands: Vec::new(),
             options: Vec::new(),
+            remote: None,
+            takes_remote: false,
             plans: Plans::default(),
             draft: (String::new(), 0),
             draft_tokens: Vec::new(),

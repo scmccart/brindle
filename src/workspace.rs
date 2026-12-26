@@ -2731,6 +2731,9 @@ impl Workspace {
             .and_then(|t| t.zones()?.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .map(|view| view.read(cx).agent().read(cx).model().background_actions())
             .unwrap_or_default();
+        // Remote Control's commands, each while the zone's menu has its row
+        // (OpenSpec change `agents-remote-control`, decision 7).
+        let remote = self.active_agent(cx).map(|agent| agent.read(cx).model().remote_actions()).unwrap_or_default();
         // Show Sent File in Folder…, while there is one that leads there
         // (OpenSpec change `agents-mcp-server`, decision 14).
         let agent_sent_file = self.active_agent(cx).is_some_and(|agent| !agent.read(cx).sent_choices().is_empty());
@@ -2749,6 +2752,9 @@ impl Workspace {
             agent_pause_goal: background.pause_goal,
             agent_resume_goal: background.resume_goal,
             agent_clear_goal: background.clear_goal,
+            agent_remote_on: remote.on,
+            agent_remote_off: remote.off,
+            agent_remote_link: remote.copy,
             agent_sent_file,
             agent_sent_image,
             agent_options,

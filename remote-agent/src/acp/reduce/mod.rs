@@ -110,6 +110,7 @@ mod own_calls;
 mod permission;
 mod plans;
 mod question;
+mod remote;
 mod rename;
 mod restore;
 mod rewind;
@@ -728,9 +729,10 @@ impl AgentSession {
 
     /// Whether a request to its agent waits for an answer that would end a
     /// turn: a prompt running, or one whose cancel the agent hasn't
-    /// answered (decision 7, question 13).
+    /// answered (decision 7, question 13). A change of Remote Control is
+    /// one to the agent (`agents-remote-control`).
     pub fn unanswered(&self) -> bool {
-        self.rpc.outgoing().values().any(|purpose| *purpose == Purpose::Prompt)
+        self.rpc.remote_control().is_some() || self.rpc.outgoing().values().any(|purpose| *purpose == Purpose::Prompt)
     }
 
     /// Whether it waits for the agent's answer to the `session/new` that
@@ -1223,6 +1225,9 @@ pub enum Command {
     StopTask { req: RequestId, task: String },
     /// `AGENT_GOAL` `req`: `action` the agent's goal (decision 12).
     Goal { req: RequestId, action: GoalAction },
+    /// `AGENT_REMOTE`: turn the agent's Remote Control on or off (OpenSpec
+    /// change `agents-remote-control`, decision 4).
+    RemoteControl { on: bool },
 }
 
 impl Command {
@@ -1406,6 +1411,14 @@ pub enum Refused {
     NoGoal,
     /// An `AGENT_GOAL` of an action the agent didn't advertise.
     GoalActionNotOffered { action: GoalAction },
+    /// An `AGENT_REMOTE` of an agent that doesn't offer Remote Control
+    /// (`agents-remote-control`, decision 4).
+    RemoteNotOffered,
+    /// An `AGENT_REMOTE` while the agent works.
+    Working,
+    /// A request that can't go beside a change of Remote Control that is
+    /// out.
+    RemoteChanging,
 }
 
 impl fmt::Display for Refused {
@@ -1525,6 +1538,9 @@ impl fmt::Display for Refused {
             Self::GoalActionNotOffered { action } => {
                 write!(f, "the agent doesn't take a goal {}", action.name())
             }
+            Self::RemoteNotOffered => f.write_str("the agent has no Remote Control"),
+            Self::Working => f.write_str("the agent is working"),
+            Self::RemoteChanging => f.write_str("Remote Control is changing; try again once it has"),
         }
     }
 }
@@ -1571,6 +1587,9 @@ pub enum Moment {
     /// for or looked at (OpenSpec change `agents-mcp-server`, decision 5):
     /// kept ahead of the call's answer, so a new core answers it the same.
     Tools,
+    /// The agent answered a change of Remote Control (OpenSpec change
+    /// `agents-remote-control`, decision 6), or the person stopped one.
+    RemoteControl,
 }
 
 impl Moment {
@@ -2236,9 +2255,10 @@ impl Step<'_> {
 
     /// Whether a prompt sent now waits in the slot: while a turn runs, or
     /// a rewind is out (OpenSpec change `agents-air-session-management`,
-    /// decision 4), whose answer sends it.
+    /// decision 4) or a change of Remote Control
+    /// (`agents-remote-control`, decision 4), whose answer sends it.
     fn holds_prompts(&self) -> bool {
-        self.occupied() || self.s.rpc.rewinding().is_some()
+        self.occupied() || self.s.rpc.rewinding().is_some() || self.changing_remote()
     }
 
     fn prompt_awaited(&self) -> bool {
@@ -2438,6 +2458,7 @@ impl Step<'_> {
         let turn_lost = self.s.rpc.forget(Purpose::Prompt);
         if turn_lost {
             self.hold_unsent(HoldReason::OutputLost);
+            self.typed_remote_ended(None);
             self.cancel_lost_turn();
             self.s.process.run = None;
             self.turn(TurnState::failed(lost));
@@ -2446,6 +2467,8 @@ impl Step<'_> {
         // A rewind's answer lost with the tail: the log stays, and says so
         // (`agents-air-session-management`, decision 13).
         self.rewind_lost();
+        // So for a change of Remote Control (`agents-remote-control`).
+        self.remote_lost();
         // A clear's `session/new` answer lost with the tail: the running
         // agent goes on in the old conversation, uncut, and the clear can
         // be sent again (`agents-clear-rename`, decision 4).
@@ -2774,6 +2797,13 @@ impl Step<'_> {
         if let Update::Usage(usage) = update.update {
             return self.usage(&update.session_id, usage);
         }
+        // So is that Remote Control connected (`agents-remote-control`,
+        // decision 3).
+        if let Update::Notice(notice) = &update.update
+            && self.connects(&update.session_id, notice)
+        {
+            return;
+        }
         // So are the commands and options (`agents-commands`, decision
         // 12): applied, muted or shown, and never counted.
         let update = match update.update {
@@ -2805,6 +2835,7 @@ impl Step<'_> {
             | Update::TaskProgress(_)
             | Update::TaskState { .. }
             | Update::Unreadable { .. }
+            | Update::Notice(_)
             | Update::Ignored { .. }) => update,
         };
         // Antigravity's `update_steps` is the plan, muted replay or not
@@ -2833,10 +2864,14 @@ impl Step<'_> {
                 self.chunk(Thread::Main, kind, None, message.as_deref(), content);
                 self.identify(kind, message);
             }
+            // The answer to a change of Remote Control isn't the
+            // conversation's (`agents-remote-control`, decision 4).
+            Update::AgentChunk { content, .. } if self.heard_of_change(&content) => {}
             Update::AgentChunk { content, phase, message } => {
                 self.chunk(Thread::Main, RunKind::Agent, phase, message.as_deref(), content);
                 self.identify(RunKind::Agent, message);
             }
+            Update::Notice(notice) => self.agent_notice(Thread::Main, notice),
             Update::ThoughtChunk { content, message } => {
                 self.chunk(Thread::Main, RunKind::Thought, None, message.as_deref(), content);
                 self.identify(RunKind::Thought, message);
@@ -2970,7 +3005,8 @@ impl Step<'_> {
             // conversation to the agent, as an agent without `close` does
             // (`agents-clear-rename`, decision 3).
             Purpose::Close => {}
-            Purpose::Rewind { req, entry } => self.rewound(req, entry, result),
+            Purpose::Rewind { req, entry, connected } => self.rewound(req, entry, connected, result),
+            Purpose::RemoteControl(change) => self.remote_answered(change, result),
             Purpose::Fork { req } => self.forked(req, result),
             Purpose::Archive { req } => self.archive_answered(req, result),
             Purpose::Rename { req } => self.rename_answered(req, result),
@@ -3020,6 +3056,7 @@ impl Step<'_> {
             } => self.rename(req, &conversation, &title),
             Command::StopTask { req, task } => self.stop_task(req, &task),
             Command::Goal { req, action } => self.goal_action(req, action),
+            Command::RemoteControl { on } => self.change_remote(on),
         };
         self.out.reply = Some(reply);
     }
@@ -3070,7 +3107,8 @@ impl Step<'_> {
             | Event::SentLooked { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
-            | Event::Goal { .. } => return,
+            | Event::Goal { .. }
+            | Event::RemoteControl { .. } => return,
         };
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
@@ -3186,7 +3224,8 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::AskSettled { .. }
         | Event::Task { .. }
         | Event::TaskRemoved { .. }
-        | Event::Goal { .. } => None,
+        | Event::Goal { .. }
+        | Event::RemoteControl { .. } => None,
     };
     let rest = format!("is {len} bytes; one transcript event may be at most {limit}");
     match entry {

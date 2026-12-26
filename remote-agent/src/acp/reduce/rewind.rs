@@ -64,6 +64,9 @@ impl Step<'_> {
         if self.manage_busy() {
             return Err(Refused::ManageBusy);
         }
+        if self.changing_remote() {
+            return Err(Refused::RemoteChanging);
+        }
         if self.occupied() {
             return Err(Refused::StopTurnFirst);
         }
@@ -96,13 +99,20 @@ impl Step<'_> {
     /// The agent's answer to the rewind to before `entry`, for the
     /// client's request `req` when one waits: the cut and its notice, or a
     /// refusal in words; then a prompt that waited goes out.
-    pub(super) fn rewound(&mut self, req: Option<RequestId>, entry: EntryId, result: Answer<'_>) {
+    ///
+    /// A rewind ends what held Remote Control (OpenSpec change
+    /// `agents-remote-control`, decision 3), unless it was reported on again
+    /// meanwhile (`connected`).
+    pub(super) fn rewound(&mut self, req: Option<RequestId>, entry: EntryId, connected: bool, result: Answer<'_>) {
         let result = match result {
             // Its answer may have cut the agent's conversation: the log
             // stays and says so, as for one lost with the tail.
-            Answer::Unread(_) => return self.rewind_unknown(req, REWIND_UNREAD),
+            Answer::Unread(_) => return self.rewind_unknown(req, connected, REWIND_UNREAD),
             Answer::Result(value) => match rewind_answer(&value) {
                 RewindAnswer::Rewound => {
+                    if !connected {
+                        self.forget_remote();
+                    }
                     self.cut(entry);
                     Ok(Settled::Done)
                 }
@@ -118,7 +128,7 @@ impl Step<'_> {
             },
             Answer::Error(error) => match self.s.rpc.dialect().failure(error) {
                 Failure::AuthRequired => {
-                    self.rewind_needs_login(error);
+                    self.needs_login_here(error);
                     Err(Refused::LoginRequired.to_string())
                 }
                 failure @ (Failure::InvalidParams
@@ -169,9 +179,10 @@ impl Step<'_> {
         self.unblock();
     }
 
-    /// The agent needs a login to rewind (Claude's sign-in case): the login
-    /// flow, as for a prompt, back to ready in the same conversation.
-    fn rewind_needs_login(&mut self, error: &RpcError) {
+    /// The agent needs a login to rewind (Claude's sign-in case), or to
+    /// change Remote Control: the login flow, as for a prompt, back to ready
+    /// in the same conversation.
+    pub(super) fn needs_login_here(&mut self, error: &RpcError) {
         let Phase::Ready { session } = &self.s.phase else {
             return;
         };
@@ -190,16 +201,19 @@ impl Step<'_> {
     /// whether the agent rewound, so the log stays and says so, and a
     /// prompt that waited goes out.
     pub(super) fn rewind_lost(&mut self) {
-        let Some(req) = self.s.rpc.forget_rewind() else {
+        let Some((req, connected)) = self.s.rpc.forget_rewind() else {
             return;
         };
-        self.rewind_unknown(req, REWIND_LOST);
+        self.rewind_unknown(req, connected, REWIND_LOST);
     }
 
     /// A rewind whose outcome Brindle can't tell, for the client's request
     /// `req` when one waits: the log stays, `words` say why, the client
     /// gets them as its error, and a prompt that waited goes out.
-    fn rewind_unknown(&mut self, req: Option<RequestId>, words: &str) {
+    fn rewind_unknown(&mut self, req: Option<RequestId>, connected: bool, words: &str) {
+        if !connected {
+            self.forget_remote();
+        }
         self.notice(NoticeLevel::Warning, NoticeWeight::Normal, words.to_owned());
         if let Some(req) = req {
             self.out.managed.push(Managed {

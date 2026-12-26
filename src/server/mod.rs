@@ -172,6 +172,17 @@ impl AgentLink {
         self.0.offers_send_now()
     }
 
+    /// Asks the agent to turn its Remote Control on or off (`AGENT_REMOTE`),
+    /// as [`AgentLink::prompt`]; never to a core that doesn't take it.
+    pub fn change_remote_control(&self, on: bool) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.change_remote_control(on)
+    }
+
+    /// Whether the session's core takes `AGENT_REMOTE`.
+    pub fn takes_remote_control(&self) -> bool {
+        self.0.takes_remote_control()
+    }
+
     /// Answers the permission request in entry `entry` (`None`: cancelled),
     /// as [`AgentLink::prompt`].
     pub fn answer(&self, entry: u64, option: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
@@ -441,6 +452,14 @@ impl AgentLink {
     }
 
     pub fn offers_send_now(&self) -> bool {
+        match *self {}
+    }
+
+    pub fn change_remote_control(&self, _on: bool) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn takes_remote_control(&self) -> bool {
         match *self {}
     }
 

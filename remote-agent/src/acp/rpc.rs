@@ -16,6 +16,7 @@ use brindle_transcript::{EntryId, GoalAction, ThreadId};
 use super::dialect::Dialect;
 use super::envelope::Id;
 use super::forms::{Answer, Continued, ListStage, McpServer, OptionKey, PromptPart, Request};
+use super::remote_control;
 use super::share::Slot;
 
 /// The most requests an agent may have waiting on a person at once,
@@ -102,11 +103,20 @@ pub enum Purpose {
     /// `req` (OpenSpec change `agents-air-session-management`, decision 4):
     /// the agent's answer cuts the log from `entry` on. Checkpointed
     /// without `req` (decision 13), so a rewind out at a core restart still
-    /// cuts on its late answer, which then answers no client.
+    /// cuts on its late answer, which then answers no client. `connected`
+    /// once Remote Control was reported on while it is out: Claude's adapter
+    /// starts it again before it answers, and the cut doesn't take that
+    /// (OpenSpec change `agents-remote-control`, decision 3).
     Rewind {
         req: Option<RequestId>,
         entry: EntryId,
+        connected: bool,
     },
+    /// Remote Control's command, sent as a prompt (OpenSpec change
+    /// `agents-remote-control`, decision 4): its answer is the state, not a
+    /// turn's end. Awaited exactly while the transcript says it is
+    /// changing, and checkpointed with what the agent said so far.
+    RemoteControl(remote_control::Change),
     /// A fork, for the client's request `req` (decision 5). Never
     /// checkpointed, as a list isn't: its late answer is to no request.
     Fork { req: RequestId },
@@ -147,6 +157,7 @@ impl Purpose {
             | Self::SetOption { .. }
             | Self::Starting
             | Self::SetTitle { .. }
+            | Self::RemoteControl(_)
             | Self::Close => None,
         }
     }
@@ -418,7 +429,7 @@ impl Rpc {
     /// user entry `entry`, for the client's request `req`
     /// (`agents-air-session-management`, decision 4).
     pub fn rewind(&mut self, req: RequestId, entry: EntryId, session: &str, cursor: &str) -> Vec<u8> {
-        let id = self.request(Purpose::Rewind { req: Some(req), entry });
+        let id = self.request(Purpose::Rewind { req: Some(req), entry, connected: false });
         self.dialect.encode(Request::Rewind { id, session, cursor })
     }
 
@@ -426,7 +437,8 @@ impl Rpc {
     pub fn rewinding(&self) -> Option<EntryId> {
         self.outgoing.values().find_map(|purpose| match purpose {
             Purpose::Rewind { entry, .. } => Some(*entry),
-            Purpose::NewSession
+            Purpose::RemoteControl(_)
+            | Purpose::NewSession
             | Purpose::Prompt
             | Purpose::Steer { .. }
             | Purpose::Resume
@@ -446,11 +458,13 @@ impl Rpc {
     }
 
     /// Stops awaiting the rewind out, if one is: `Some` with its client
-    /// request, when one waits.
-    pub fn forget_rewind(&mut self) -> Option<Option<RequestId>> {
-        let (id, req) = self.outgoing.iter().find_map(|(id, purpose)| match purpose {
-            Purpose::Rewind { req, .. } => Some((*id, *req)),
-            Purpose::NewSession
+    /// request, when one waits, and whether Remote Control was reported on
+    /// meanwhile.
+    pub fn forget_rewind(&mut self) -> Option<(Option<RequestId>, bool)> {
+        let (id, forgotten) = self.outgoing.iter().find_map(|(id, purpose)| match purpose {
+            Purpose::Rewind { req, connected, .. } => Some((*id, (*req, *connected))),
+            Purpose::RemoteControl(_)
+            | Purpose::NewSession
             | Purpose::Prompt
             | Purpose::Steer { .. }
             | Purpose::Resume
@@ -468,7 +482,42 @@ impl Rpc {
             | Purpose::Goal { .. } => None,
         })?;
         self.outgoing.remove(&id);
-        Some(req)
+        Some(forgotten)
+    }
+
+    /// Remote Control was reported on: a rewind out doesn't take it.
+    pub fn connected_meanwhile(&mut self) {
+        for purpose in self.outgoing.values_mut() {
+            if let Purpose::Rewind { connected, .. } = purpose {
+                *connected = true;
+            }
+        }
+    }
+
+    /// Asks for `change` of Remote Control in conversation `session` by the
+    /// prompt `text`, when its line is at most `room` bytes; otherwise
+    /// `None`, and no id is taken.
+    pub fn change_remote_control(&mut self, session: &str, text: &str, change: remote_control::Change, room: u64) -> Option<Vec<u8>> {
+        let parts = [PromptPart::Text(text)];
+        self.within(Purpose::RemoteControl(change), |id| Request::Prompt { id, session, parts: &parts }, room)
+    }
+
+    /// The change of Remote Control out, if one is.
+    pub fn remote_control(&self) -> Option<&remote_control::Change> {
+        self.outgoing.values().find_map(|purpose| if let Purpose::RemoteControl(change) = purpose { Some(change) } else { None })
+    }
+
+    /// The same, to change.
+    pub fn remote_control_mut(&mut self) -> Option<&mut remote_control::Change> {
+        self.outgoing.values_mut().find_map(|purpose| if let Purpose::RemoteControl(change) = purpose { Some(change) } else { None })
+    }
+
+    /// Stops awaiting the change of Remote Control out, if one is, saying
+    /// whether one was.
+    pub fn forget_remote_control(&mut self) -> bool {
+        let before = self.outgoing.len();
+        self.outgoing.retain(|_, purpose| !matches!(purpose, Purpose::RemoteControl(_)));
+        self.outgoing.len() != before
     }
 
     /// Forks conversation `session` in `cwd` at its cursor `cursor`, or
@@ -553,6 +602,7 @@ impl Rpc {
             | Purpose::SetOption { .. }
             | Purpose::Starting
             | Purpose::SetTitle { .. }
+            | Purpose::RemoteControl(_)
             | Purpose::Close => true,
         });
         reqs
@@ -562,7 +612,8 @@ impl Rpc {
     pub fn listing(&self) -> Option<RequestId> {
         self.outgoing.values().find_map(|purpose| match purpose {
             Purpose::List { req, .. } => Some(*req),
-            Purpose::NewSession
+            Purpose::RemoteControl(_)
+            | Purpose::NewSession
             | Purpose::Prompt
             | Purpose::Steer { .. }
             | Purpose::Resume
@@ -1015,21 +1066,21 @@ mod tests {
         // (`agents-commands`), the plan one (`agents-plans`), and the
         // compaction, predicted prompt and AIR ones
         // (`agents-air-extensions`), and the session cursors and AIR's index
-        // and rewind (`agents-air-session-management`), with them added
-        // beside `auth`.
+        // and rewind (`agents-air-session-management`), and the session
+        // notices (`agents-remote-control`), with them added beside `auth`.
         let earlier = captured(CLAUDE_AUTH, r#"{"jsonrpc":"2.0","id":1,"method":"initialize""#);
         assert_eq!(
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
                 r#"{"auth":{"terminal":true}}"#,
-                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","asyncTasks","nativeSubagentSessions","backgroundSubagents"]}}}}"#
+                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{},"notices":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","asyncTasks","nativeSubagentSessions","backgroundSubagents"]}}}}"#
             )
         );
         assert_eq!(
             text(&Rpc::new().initialize("1.2.3")),
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\
              \"clientCapabilities\":{\"auth\":{\"terminal\":true},\
-             \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\
+             \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{},\"notices\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\
              \"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\
              \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\",\
              \"asyncTasks\",\"nativeSubagentSessions\",\"backgroundSubagents\"]}}}},\

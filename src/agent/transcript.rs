@@ -43,6 +43,9 @@ pub use brindle_transcript::{MessagePhase, SetsOption};
 /// A question, its form, its outcome and the answer check both sides share,
 /// and the agent's own turn (OpenSpec change `agents-form-elicitation`).
 pub use brindle_transcript::{AgentTurn, Field, FieldKind, Form, QuestionOutcome, TextFormat, form};
+/// Remote Control's state, its link, and whether an agent offers it
+/// (OpenSpec change `agents-remote-control`).
+pub use brindle_transcript::{RemoteControl, RemoteLink, offers_remote_control};
 /// What a user message's point allows (OpenSpec change
 /// `agents-air-session-management`, decision 3).
 pub use brindle_transcript::PointUse;

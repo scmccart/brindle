@@ -67,6 +67,9 @@ impl Step<'_> {
     /// The agent needs a login: the phase and the agent state, with its
     /// methods (`agents-login` decision 4). The caller marks the moment.
     pub(super) fn needs_login(&mut self, login: Login) {
+        // Claude's adapter ended what held it when the account signed out
+        // (`agents-remote-control`, decision 3).
+        self.forget_remote();
         let message = login.message.clone();
         self.s.phase = Phase::LoginRequired(login);
         self.agent(AgentState::LoginRequired {
@@ -754,7 +757,7 @@ mod tests {
             init["params"]["clientCapabilities"],
             json!({
                 "auth": {"terminal": true},
-                "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}, "cursors": {}},
+                "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}, "cursors": {}, "notices": {}},
                 "plan": {},
                 "elicitation": {"form": {}},
                 "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta", "sessionIndex", "sessionRewind", "asyncTasks", "nativeSubagentSessions", "backgroundSubagents"]}}}

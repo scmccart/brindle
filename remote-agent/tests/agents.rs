@@ -95,6 +95,8 @@ mod prompt_context;
 mod quota_status;
 #[path = "agents/recovery.rs"]
 mod recovery;
+#[path = "agents/remote_control.rs"]
+mod remote_control;
 #[cfg(target_os = "linux")]
 #[path = "agents/usage_antigravity.rs"]
 mod usage_antigravity;
@@ -249,7 +251,7 @@ fn agent_core(tag: &str, env: &[(&str, &str)]) -> (TempDir, TestClient) {
 fn capabilities() -> Value {
     json!({
         "auth": {"terminal": true},
-        "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}, "cursors": {}},
+        "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}, "cursors": {}, "notices": {}},
         "plan": {},
         "elicitation": {"form": {}},
         "_meta": {"jetbrains": {"air": {"version": 1,
@@ -422,6 +424,7 @@ fn shape(event: &Event) -> String {
         Event::Task { task } => format!("task {} {}", task.id, task.state.name()),
         Event::TaskRemoved { id } => format!("task removed {id}"),
         Event::Goal { goal } => format!("goal {:?}", goal.as_ref().map(|goal| goal.status)),
+        Event::RemoteControl { state } => format!("remote control {state:?}"),
     }
 }
 
@@ -651,6 +654,7 @@ fn kind(event: &Event) -> &'static str {
         Event::Task { .. } => "task",
         Event::TaskRemoved { .. } => "task_removed",
         Event::Goal { .. } => "goal",
+        Event::RemoteControl { .. } => "remote_control",
     }
 }
 

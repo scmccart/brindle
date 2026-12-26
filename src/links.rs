@@ -400,12 +400,17 @@ fn answered(result: Result<(), OpenError>) -> Opened {
 /// handler for it). A Windows file is shown in Explorer whatever the
 /// opener: it is never opened.
 pub fn open(uri: &str, opener: &Opener) -> Opened {
+    open_as(uri, uri, opener)
+}
+
+/// [`open`], the log calling the link `named`.
+fn open_as(uri: &str, named: &str, opener: &Opener) -> Opened {
     match plan_here(uri) {
         Plan::Refuse(refusal) => answered(Err(OpenError::Refused(refusal))),
         Plan::Reveal(path) => reveal(path),
         Plan::Open(link) => match opener {
-            Opener::Program(program) => open_with(program.clone(), link),
-            Opener::Desktop => open_default(link),
+            Opener::Program(program) => open_with(program.clone(), link, named.to_string()),
+            Opener::Desktop => open_default(link, named.to_string()),
         },
     }
 }
@@ -415,12 +420,23 @@ pub fn open(uri: &str, opener: &Opener) -> Opened {
 /// `None` when it opened or no answer came. Each owner shows the text where
 /// the link was clicked (a terminal, an agent zone, the link confirmation).
 pub fn open_reporting(uri: &str, opener: &Opener) -> impl Future<Output = Option<String>> + use<> {
-    let opened = open(uri, opener);
-    let uri = uri.to_string();
+    report(open(uri, opener), uri)
+}
+
+/// [`open_reporting`] for a link that goes to no log and into no notice,
+/// since whoever has it can use it (Remote Control's session link; OpenSpec
+/// change `agents-remote-control`, decision 7): both call it `named`.
+pub fn open_unnamed(uri: &str, named: &str, opener: &Opener) -> impl Future<Output = Option<String>> + use<> {
+    report(open_as(uri, named, opener), named)
+}
+
+/// What a failed open of the link called `named` says, once known.
+fn report(opened: Opened, named: &str) -> impl Future<Output = Option<String>> + use<> {
+    let named = named.to_string();
     async move {
         match opened.await {
             Ok(Err(error)) => {
-                let text = failure_text(&uri, &error);
+                let text = failure_text(&named, &error);
                 log::warn!("{text}");
                 Some(text)
             }
@@ -668,8 +684,8 @@ fn read_host() -> String {
 }
 
 #[cfg(not(windows))]
-fn open_default(uri: String) -> Opened {
-    open_with(DEFAULT_OPENER.into(), uri)
+fn open_default(uri: String, named: String) -> Opened {
+    open_with(DEFAULT_OPENER.into(), uri, named)
 }
 
 /// Only Windows shows a file in Explorer: [`plan`] gives a
@@ -677,15 +693,15 @@ fn open_default(uri: String) -> Opened {
 /// a link does.
 #[cfg(not(windows))]
 fn reveal(path: String) -> Opened {
-    open_default(path)
+    open_default(path.clone(), path)
 }
 
 /// Has the shell open `uri` with its default handler (the browser, for a
 /// web link), on its own thread: handlers can take a while to start.
 #[cfg(windows)]
-fn open_default(uri: String) -> Opened {
+fn open_default(uri: String, named: String) -> Opened {
     on_opener_thread(move || {
-        log::info!("opening {uri}");
+        log::info!("opening {named}");
         shell_execute(windows::core::w!("open"), &uri)
     })
 }
@@ -780,16 +796,17 @@ fn on_opener_thread(work: impl FnOnce() -> Result<(), OpenError> + Send + 'stati
 /// Runs `program uri` on its own thread (spawning and reaping it there).
 /// A uri with no scheme never reaches a program, whoever calls this: as
 /// an argument it could read as an option.
-fn open_with(program: String, uri: String) -> Opened {
+fn open_with(program: String, uri: String, named: String) -> Opened {
     if !has_scheme(&uri) {
         return answered(Err(OpenError::Refused(Refusal::NoScheme)));
     }
-    on_opener_thread(move || run_opener(&program, &uri))
+    on_opener_thread(move || run_opener(&program, &uri, &named))
 }
 
-/// Runs `program uri` and waits for it, with the uri as the one argument.
-fn run_opener(program: &str, uri: &str) -> Result<(), OpenError> {
-    log::info!("opening {uri} with {program}");
+/// Runs `program uri` and waits for it, with the uri as the one argument;
+/// the log calls it `named`.
+fn run_opener(program: &str, uri: &str, named: &str) -> Result<(), OpenError> {
+    log::info!("opening {named} with {program}");
     run_program(program, uri)
 }
 
@@ -956,11 +973,11 @@ mod tests {
 ", out.display())).unwrap();
 
         let uri = "https://example.com/a b?c=1&d='e'";
-        run_opener(&script.display().to_string(), uri).unwrap();
+        run_opener(&script.display().to_string(), uri, uri).unwrap();
         let recorded = std::fs::read_to_string(&out).unwrap();
         assert_eq!(recorded.trim_end(), format!("\"{uri}\"|"));
 
-        let mut refused = open_with(script.display().to_string(), "-rf".into());
+        let mut refused = open_with(script.display().to_string(), "-rf".into(), "-rf".into());
         assert!(matches!(refused.try_recv(), Ok(Some(Err(OpenError::Refused(Refusal::NoScheme))))));
     }
 
@@ -976,10 +993,10 @@ mod tests {
         );
 
         let uri = "https://example.com/a b?c=1&d='e'";
-        run_opener(&script.display().to_string(), uri).unwrap();
+        run_opener(&script.display().to_string(), uri, uri).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), format!("1|{uri}"));
 
-        let mut refused = open_with(script.display().to_string(), "-rf".into());
+        let mut refused = open_with(script.display().to_string(), "-rf".into(), "-rf".into());
         assert!(matches!(refused.try_recv(), Ok(Some(Err(OpenError::Refused(Refusal::NoScheme))))));
     }
 
@@ -1339,10 +1356,17 @@ mod tests {
         let dir = crate::test_support::TempDir::new("opener-fails");
         let script = dir.join("fail");
         crate::test_support::write_executable(&script, "#!/bin/sh\nexit 4\n");
-        let error = run_opener(&script.display().to_string(), "https://example.com").unwrap_err();
+        let link = "https://example.com";
+        let error = run_opener(&script.display().to_string(), link, link).unwrap_err();
         assert!(matches!(error, OpenError::Failed { code: Some(4), .. }), "{error:?}");
-        let error = run_opener(&dir.join("missing").display().to_string(), "https://example.com").unwrap_err();
+        let error = run_opener(&dir.join("missing").display().to_string(), link, link).unwrap_err();
         assert!(matches!(error, OpenError::NotStarted { .. }), "{error:?}");
+        // A link that isn't to be named isn't, in the words of a failure
+        // the log gets too (OpenSpec change `agents-remote-control`).
+        let program = script.display().to_string();
+        let failed = open_unnamed("https://claude.ai/code/session_1", "the session link", &Opener::Program(program.clone()));
+        let said = futures::executor::block_on(failed);
+        assert_eq!(said, Some(format!("couldn't open the session link: {program} exited with status 4")));
     }
 
     /// Links take ctrl without alt, whatever shift does: ctrl-alt is a

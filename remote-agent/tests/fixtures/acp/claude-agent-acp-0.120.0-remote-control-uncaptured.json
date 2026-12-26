@@ -1,0 +1,27 @@
+{
+  "_about": "NOT a recording: what claude-agent-acp says of Remote Control that no capture has, written by hand from its public source (src/remote-control.ts, src/adapter-command.ts, v0.120.0; the same words in v0.119.0 and v0.119.2). The reasons after the colons are made up. What was captured is in claude-agent-acp-0.119.2-remote-control.log and -rewind.log.",
+  "connected_without_a_link": {
+    "sessionUpdate": "notice",
+    "severity": "info",
+    "title": "Remote Control connected",
+    "description": "Claude Code did not return a session URL.\nRun /remote-control off to disconnect."
+  },
+  "could_not_start": {
+    "sessionUpdate": "notice",
+    "severity": "warning",
+    "title": "Could not start Remote Control",
+    "description": "Remote Control is disabled by policy"
+  },
+  "active_without_a_link": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {"type": "text", "text": "Remote Control is active, but Claude Code did not return a session URL."}
+  },
+  "start_refused": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {"type": "text", "text": "Could not start Remote Control: Remote Control is disabled by policy"}
+  },
+  "stop_refused": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {"type": "text", "text": "Could not stop Remote Control: Remote Control is disabled by policy"}
+  }
+}

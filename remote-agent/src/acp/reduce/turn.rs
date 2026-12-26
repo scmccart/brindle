@@ -59,6 +59,9 @@ pub enum StopOf {
     /// A request waiting on the person with no prompt out, as one that
     /// outlived its turn.
     Request,
+    /// A change of Remote Control, with no turn running (OpenSpec change
+    /// `agents-remote-control`, decision 4).
+    RemoteControl,
     Login,
     /// No turn ran.
     Nothing,
@@ -136,6 +139,9 @@ impl Step<'_> {
     /// one given to the turn waits for the agent's answer about it.
     pub(super) fn end_turn(&mut self, ending: Ending) {
         self.s.process.run = None;
+        // Before a waiting prompt is the log's last (`agents-remote-control`,
+        // decision 3).
+        self.typed_remote_ended(Some(&ending));
         // For the process's quota watch (`agents-quota-status`, decision
         // 4), before a waiting prompt starts the next turn.
         self.out.turn_ended = true;
@@ -308,6 +314,9 @@ impl Step<'_> {
         if self.s.rpc.rewinding().is_some() {
             return Err(Refused::ManageBusy);
         }
+        if self.changing_remote() {
+            return Err(Refused::RemoteChanging);
+        }
         match self.s.transcript.slot() {
             Slot::Empty => {}
             Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. } => return Err(Refused::AlreadyQueued),
@@ -381,9 +390,18 @@ impl Step<'_> {
     /// agent's to answer about. A stop with one of those out is kept beside
     /// it, also when the turn ended as the stop travelled: if the agent
     /// didn't take it, it starts no turn.
+    ///
+    /// With no turn running, a change of Remote Control that is out is
+    /// stopped (OpenSpec change `agents-remote-control`, decision 4): asked
+    /// once, a waiting prompt held, and over at the agent's answer, which
+    /// says nothing of what came of it.
     pub(super) fn cancel(&mut self) {
         if self.s.rpc.stop_steer() {
             self.mark(Moment::QueueChanged);
+        }
+        let change = self.stop_change();
+        if change {
+            self.mark(Moment::RemoteControl);
         }
         if let Phase::LoggingIn { login, .. } = &self.s.phase {
             let login = login.clone();
@@ -403,11 +421,15 @@ impl Step<'_> {
             (true | false, true) => StopOf::Own,
             (true, false) if self.prompt_awaited() || *self.s.transcript.turn() == TurnState::Working => StopOf::Prompt,
             (true, false) => StopOf::Request,
+            // A change is out only while no prompt's turn is.
+            (false, false) if change && self.s.transcript.agent_turn() == AgentTurn::Idle => StopOf::RemoteControl,
             (false, false) => {
                 let of = if *self.s.transcript.turn() == TurnState::Cancelling {
                     StopOf::Prompt
                 } else if self.s.transcript.agent_turn() == AgentTurn::Stopping {
                     StopOf::Own
+                } else if self.changing_remote() {
+                    StopOf::RemoteControl
                 } else {
                     StopOf::Nothing
                 };

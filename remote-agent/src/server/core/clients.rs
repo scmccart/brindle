@@ -219,6 +219,7 @@ impl<L: EventLoop> Core<L> {
                 send_now: policy::offers_send_now(protocol),
                 paced: policy::offers_paced(protocol),
                 small_pictures: policy::offers_small_pictures(protocol, platform::MAKES_PICTURES),
+                remote: policy::offers_remote_control(protocol),
             }),
         );
         let ClientOptions {
@@ -402,6 +403,9 @@ impl<L: EventLoop> Core<L> {
             }
             ToCore::AgentSendNow(request) => {
                 self.client_agent_command(client, AgentCommand::send_now(request))
+            }
+            ToCore::AgentRemote(remote) => {
+                self.client_agent_command(client, AgentCommand::remote_control(remote))
             }
             ToCore::AgentRestart(restart) => self.client_agent_restart(client, restart),
             ToCore::AgentLogin(login) => {
