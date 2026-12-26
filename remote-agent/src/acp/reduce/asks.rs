@@ -112,7 +112,8 @@ impl Step<'_> {
                         | Event::Task { .. }
                         | Event::TaskRemoved { .. }
                         | Event::Goal { .. }
-                        | Event::RemoteControl { .. } => false,
+                        | Event::RemoteControl { .. }
+                        | Event::Rules { .. } => false,
                     }
             })
         };

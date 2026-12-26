@@ -509,7 +509,8 @@ impl<L: EventLoop> Core<L> {
         let session = self.sessions.get_mut(&id)?;
         session.holder = holder;
         session.meta.share = Some(Share::Member { process: meta_key });
-        let meta = session.stored_meta().to_value();
+        let meta = self.meta_to_store(id, holder)?;
+        let session = self.sessions.get_mut(&id)?;
         if let Some(agent) = session.agent() {
             agent.process = Some(process);
             // Lines before it joined are never its own.
@@ -560,6 +561,7 @@ impl<L: EventLoop> Core<L> {
             owner: String::new(),
             policy: client::Policy::Detach,
             profile: start.profile.map(str::to_owned),
+            rules: None,
             scrollback: 0,
             share: Some(Share::Process),
             started: unix_now(),

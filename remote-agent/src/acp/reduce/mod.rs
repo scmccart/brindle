@@ -114,6 +114,7 @@ mod remote;
 mod rename;
 mod restore;
 mod rewind;
+mod rules;
 mod send_now;
 mod sent;
 mod starting;
@@ -143,6 +144,8 @@ pub(in crate::acp) use rewind::REWOUND;
 pub(in crate::acp) use rewind::REWIND_LOST;
 pub(in crate::acp) use instructions::Instructions;
 pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
+pub use rules::{GivenRules, Paused, RulesInput};
+pub(in crate::acp) use rules::{HeardCall, HeardCalls, MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, SessionRules};
 pub use restore::{KeptValue, brought_refusal, kept_from_value, kept_to_value};
 pub use list::{ListAnswer, ListCursor};
 pub use options::{MAX_OPTION_ID, MAX_OPTION_NAME};
@@ -542,6 +545,14 @@ pub struct AgentSession {
     /// The agent's calls of its tool that are held, by their structured
     /// names (decision 8). Checkpointed.
     pub(super) own_calls: OwnCalls,
+    /// The user's permission rules (OpenSpec change
+    /// `agents-permission-rules`), from [`Input::Rules`]. Never
+    /// checkpointed: the core keeps them in the session's meta, and steps
+    /// them in before it reads anything of the agent's.
+    pub(super) rules: SessionRules,
+    /// What was heard of the calls that run, beside what the log keeps
+    /// (its decision 5). Checkpointed.
+    pub(super) heard_calls: HeardCalls,
     /// What a start written by the next step may name (decision 3), its
     /// token fresh: set by the core's shell before a step that may write one
     /// ([`Self::may_start`]), none where the server can't be offered. Never
@@ -643,6 +654,8 @@ impl AgentSession {
             login: None,
             tools: Tools::default(),
             own_calls: OwnCalls::default(),
+            rules: SessionRules::default(),
+            heard_calls: HeardCalls::default(),
             tool_supply: None,
             instructions: Instructions::default(),
         }
@@ -1111,6 +1124,10 @@ pub enum Input<'a> {
     /// ([`AgentSession::to_look_at`]): every one that is done now in one
     /// step, since each step that completes any makes a checkpoint.
     ToolLooked(Vec<EntryLooked>),
+    /// What became of the session's permission rules (OpenSpec change
+    /// `agents-permission-rules`, decision 8): stepped before anything else
+    /// at a start and an adoption.
+    Rules(RulesInput<'a>),
 }
 
 /// A read of the agent's own files the core's shell runs for the reducer
@@ -1590,6 +1607,10 @@ pub enum Moment {
     /// The agent answered a change of Remote Control (OpenSpec change
     /// `agents-remote-control`, decision 6), or the person stopped one.
     RemoteControl,
+    /// The session's permission rules were replaced by others (OpenSpec
+    /// change `agents-permission-rules`, decision 9): the notice that says so
+    /// outlasts the core.
+    Rules,
 }
 
 impl Moment {
@@ -1826,6 +1847,7 @@ fn run_step(session: &mut AgentSession, input: Input<'_>, now: Instant, event_li
         now,
         event_limit,
         repeats: false,
+        doubled: false,
     };
     match input {
         Input::Joined { greeted } => step.joined(greeted),
@@ -1890,6 +1912,7 @@ fn run_step(session: &mut AgentSession, input: Input<'_>, now: Instant, event_li
             step.files_sent(sent);
         }
         Input::ToolLooked(looked) => looked.into_iter().for_each(|looked| step.files_looked_at(looked)),
+        Input::Rules(rules) => step.rules(rules),
     }
     step.finish()
 }
@@ -1906,6 +1929,10 @@ struct Step<'s> {
     /// The line being read has a key twice, so what it says can't be decided
     /// on ([`own_calls`]). Looked at only where that is.
     repeats: bool,
+    /// The line tells of a tool call or asks a permission, and has a key
+    /// twice, or is too long to look: no permission rule may go by it
+    /// ([`rules`]).
+    doubled: bool,
     /// The subagents' requests that waited before the step, which the main
     /// conversation was told of (OpenSpec change `agents-breadcrumb-menus`,
     /// decision 4).
@@ -1933,6 +1960,7 @@ impl Step<'_> {
         self.trim();
         self.trim_children();
         self.settle_own_calls();
+        self.settle_heard_calls();
         self.settle_asks(asks);
         self.out.wake = self.s.process.bad.map(|bad| bad.last + BAD_RUN_QUIET);
         self.out
@@ -2597,8 +2625,12 @@ impl Step<'_> {
     fn line(&mut self, line: &[u8]) {
         match envelope::decode(line) {
             Ok(message) => {
-                self.repeats =
-                    self.s.tools.is_on() && own_calls::decides(&message) && envelope::repeats_a_key(line);
+                let own = self.s.tools.is_on() && own_calls::decides(&message);
+                let call = self.tells_of_a_call(&message);
+                let short = line.len() <= rules::MAX_LOOKED_AT;
+                let twice = (own || (call && short)) && envelope::repeats_a_key(line);
+                self.repeats = own && twice;
+                self.doubled = call && (twice || !short);
                 self.message(message);
             }
             // An empty line is no message and no fault.
@@ -2631,6 +2663,17 @@ impl Step<'_> {
                 | Malformed::NotJsonRpc
                 | Malformed::BadShape,
             ) => self.bad_line(),
+        }
+    }
+
+    /// Whether `message` asks a permission, or tells of a tool call that one
+    /// may be asked for.
+    fn tells_of_a_call(&self, message: &Message) -> bool {
+        let dialect = self.s.rpc.dialect();
+        match message {
+            Message::Request { method, .. } => dialect.request_kind(method) == RequestKind::Permission,
+            Message::Notification { params, .. } => dialect.tells_of_a_call(params),
+            Message::Response { .. } | Message::Error { .. } => false,
         }
     }
 
@@ -3111,7 +3154,8 @@ impl Step<'_> {
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. }
-            | Event::RemoteControl { .. } => return,
+            | Event::RemoteControl { .. }
+            | Event::Rules { .. } => return,
         };
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
@@ -3228,7 +3272,8 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Task { .. }
         | Event::TaskRemoved { .. }
         | Event::Goal { .. }
-        | Event::RemoteControl { .. } => None,
+        | Event::RemoteControl { .. }
+        | Event::Rules { .. } => None,
     };
     let rest = format!("is {len} bytes; one transcript event may be at most {limit}");
     match entry {

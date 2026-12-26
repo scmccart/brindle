@@ -19,6 +19,7 @@ path = "src/fake_acp/main.rs"
 [dependencies]
 agent-client-protocol-schema = { version = "=1.22.0", default-features = false }
 brindle-remote-protocol = { path = "../remote-protocol" }
+brindle-rules = { path = "../rules" }
 brindle-term-core = { path = "../term-core" }
 brindle-transcript = { path = "../transcript" }
 similar = { version = "3.2.1", default-features = false, features = ["text"] }

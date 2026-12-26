@@ -31,7 +31,10 @@ pub(crate) fn is_patch_of(text: &str, paths: &[String], cwd: &str) -> bool {
 /// change of the mode, a link, a binary patch, and a second file leave a doubt.
 /// So does a removed line that starts with `-- ` right before an added one that
 /// starts with `++ `, which look like the heads of another file.
-pub(crate) fn is_diff_of(text: &str, paths: &[String], cwd: &str) -> bool {
+///
+/// The server asks it of a change that comes as a patch beside a path: it is a
+/// change of that path alone only when this holds.
+pub fn is_diff_of(text: &str, paths: &[String], cwd: &str) -> bool {
     // `a/` and `b/` stand before a path that may have lost its root.
     let is_file = |head: &str, side: &str| {
         let path = head.strip_prefix(side).unwrap_or(head);

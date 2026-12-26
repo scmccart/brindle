@@ -81,6 +81,7 @@ pub use decide::{
 };
 pub use filter::Filter;
 pub use lint::{Warning, lint};
+pub use patch::is_diff_of;
 pub use refusal::{Refusal, Why};
 pub use request::{
     Act, Asked, CommandForm, Facts, Location, McpTool, Offered, OptionKind, Reading, Request, TerminalCommand, ToolKind, Unclear,

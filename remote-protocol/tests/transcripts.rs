@@ -4271,7 +4271,7 @@ fn rules_transcripts() -> Vec<Transcript> {
             steps: vec![
                 hello_4(TOKEN),
                 s(client::ToClient::Welcome(client::Welcome { small_pictures: true, remote: true, rules: true, ..welcome })),
-                spawn(Some(whole())),
+                spawn(Some(Box::new(whole()))),
                 spawned(1, 1, 5000),
                 transcript(1, vec![state(json!({"allow": 1, "ask": 1, "deny": 1}))]),
                 transcript(1, vec![conversation("resume_and_load"), ready()]),

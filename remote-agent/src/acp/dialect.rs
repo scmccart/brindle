@@ -221,6 +221,14 @@ impl Dialect {
         }
     }
 
+    /// Whether a notification's `params` tell of a tool call, or change one
+    /// (OpenSpec change `agents-permission-rules`, decision 5).
+    pub fn tells_of_a_call(self, params: &Value) -> bool {
+        match self {
+            Self::V1 => v1::decode::tells_of_a_call(params),
+        }
+    }
+
     /// What a tool entry's raw input says it runs, read from the text the
     /// log keeps of it (OpenSpec change `agents-permission-command`,
     /// decision 1).

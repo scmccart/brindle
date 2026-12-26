@@ -44,8 +44,8 @@
 # builds both): it runs the terminal server, and SSH and container profiles
 # deploy it. For a binary in this checkout's target/, a helper older than
 # any file under remote-agent/src, remote-protocol/src, term-core/src,
-# transcript/src, or pictures/src, or than remote-agent/Cargo.toml or Cargo.lock, stops the
-# run: run cargo build. It builds nothing itself.
+# transcript/src, pictures/src, or rules/src, or than remote-agent/Cargo.toml or
+# Cargo.lock, stops the run: run cargo build. It builds nothing itself.
 #
 # This opens a window on your desktop and takes focus: don't start it
 # while typing elsewhere.
@@ -108,14 +108,14 @@ if [ ! -x "$helper" ]; then
     echo "run-throwaway: $helper is missing (cargo build builds it)" >&2
     exit 1
 fi
-# A helper built here must be no older than its inputs. The four directories
+# A helper built here must be no older than its inputs. The directories
 # are tests/common/server.rs `check_helper`'s, and scripts/linux-helper.ps1
 # checks the same list: change the three together. The manifest and the
 # lockfile catch a version bump or a dependency change that touches no source.
 case $bin in
     "$root"/target/*)
         newer=$(find "$root/remote-agent/src" "$root/remote-protocol/src" \
-            "$root/term-core/src" "$root/transcript/src" "$root/pictures/src" \
+            "$root/term-core/src" "$root/transcript/src" "$root/pictures/src" "$root/rules/src" \
             "$root/remote-agent/Cargo.toml" "$root/Cargo.lock" \
             -type f -newer "$helper" 2>/dev/null | head -n 1)
         if [ -n "$newer" ]; then

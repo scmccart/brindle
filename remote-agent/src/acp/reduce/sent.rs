@@ -187,6 +187,7 @@ impl AgentSession {
             now: std::time::Instant::now(),
             event_limit: brindle_transcript::MAX_EVENT,
             repeats: false,
+            doubled: false,
         };
         let entry = step.add_in(thread, Entry::Sent { caption: None, files: SentFiles::Looking { files } });
         (entry, step.finish())

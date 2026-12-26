@@ -576,11 +576,12 @@ fn shown(name: &str) -> String {
 
 /// What the request asks for, but for its options.
 fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
-    if facts.reading != Reading::Whole {
-        return Err(Unclear::NotReadWhole(facts.reading));
-    }
+    // First, since it says more than what else is wrong with the request.
     if facts.asked == Asked::Again {
         return Err(Unclear::AskedAgain);
+    }
+    if facts.reading != Reading::Whole {
+        return Err(Unclear::NotReadWhole(facts.reading));
     }
     let mut values = 0;
     each_text(inputs(facts), |_| values += 1);

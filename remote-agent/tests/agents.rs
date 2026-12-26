@@ -85,6 +85,8 @@ mod option_restore;
 mod option_restore_fresh;
 #[path = "agents/paced_transfers.rs"]
 mod paced_transfers;
+#[path = "agents/permission_rules.rs"]
+mod permission_rules;
 #[path = "agents/plans.rs"]
 mod plans;
 #[path = "agents/process_lifecycle.rs"]
@@ -425,6 +427,7 @@ fn shape(event: &Event) -> String {
         Event::TaskRemoved { id } => format!("task removed {id}"),
         Event::Goal { goal } => format!("goal {:?}", goal.as_ref().map(|goal| goal.status)),
         Event::RemoteControl { state } => format!("remote control {state:?}"),
+        Event::Rules { state } => format!("rules {state:?}"),
     }
 }
 
@@ -655,6 +658,7 @@ fn kind(event: &Event) -> &'static str {
         Event::TaskRemoved { .. } => "task_removed",
         Event::Goal { .. } => "goal",
         Event::RemoteControl { .. } => "remote_control",
+        Event::Rules { .. } => "rules",
     }
 }
 

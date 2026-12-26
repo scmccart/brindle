@@ -53,7 +53,7 @@ use brindle_remote_protocol::client::{
     self, Data, Exit, Kill, KillTarget, Policy, Request, Resize, SessionInfo, SpawnStart, Spawned,
     ToClient,
 };
-use brindle_remote_protocol::holder::{self as h1, HeldSession, MetaFault, SessionMeta, ToHolder};
+use brindle_remote_protocol::holder::{self as h1, HeldSession, KeptRules, MetaFault, SessionMeta, ToHolder};
 use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_term_core::emulator;
 
@@ -66,6 +66,7 @@ use super::policy::{
 };
 use super::policy::processes::ProcessId;
 use super::processes::{Hang, Start};
+use super::rules::length as rules_length;
 use super::screen::Screen;
 use super::{Core, log};
 use crate::acp::reduce::Input;
@@ -451,6 +452,12 @@ pub(super) struct Session {
     /// of bytes written: [`Core::holder_has`]), until the holder's socket
     /// has taken that much.
     storing: Option<u64>,
+    /// How many bytes of permission rules its holder keeps in its meta
+    /// ([`Core::meta_to_store`]).
+    pub(super) rules_stored: usize,
+    /// While it is being adopted, the rules its meta had before a client
+    /// replaced them ([`Core::adopt_rules`]).
+    pub(super) rules_before: Option<Option<KeptRules>>,
     /// A replay for its client, waiting for the rebuild or for `storing`.
     /// Its output meanwhile isn't forwarded: the replay has it.
     pub(super) pending_replay: Option<PendingReplay>,
@@ -635,6 +642,7 @@ impl Session {
         };
         let (mut meta, repaired) =
             adopt_meta(held.session, SessionMeta::from_value(&held.meta), session_key);
+        let rules_stored = meta.rules.as_ref().map_or(0, rules_length);
         let owner = ClientToken::from_wire(&std::mem::take(&mut meta.owner));
         // An agent session has no grid: it is 0×0 whatever its holder says.
         let (content, (cols, rows)) = match held.mode {
@@ -664,6 +672,8 @@ impl Session {
                 truncated: held.truncated,
             },
             storing: None,
+            rules_stored,
+            rules_before: None,
             pending_replay: None,
             active: false,
             active_at: now,
@@ -693,6 +703,7 @@ impl Session {
                     owner: String::new(),
                     policy: spawn.policy,
                     profile: spawn.profile.clone(),
+                    rules: None,
                     scrollback: spawn.scrollback,
                     share: None,
                     started: unix_now(),
@@ -712,6 +723,9 @@ impl Session {
                     owner: String::new(),
                     policy: spawn.policy,
                     profile: spawn.profile.clone(),
+                    // The core keeps the spawn's
+                    // ([`Core::keep_spawned_rules`]).
+                    rules: None,
                     scrollback: 0,
                     share: None,
                     started: unix_now(),
@@ -750,6 +764,8 @@ impl Session {
             paused: false,
             rebuild: Rebuild::Ready,
             storing: None,
+            rules_stored: 0,
+            rules_before: None,
             pending_replay: None,
             active: false,
             active_at: now,
@@ -951,6 +967,9 @@ impl<L: EventLoop> Core<L> {
             // change `agents-shared-process`, decision 2); a continue's state
             // is stored before its process can be told of it.
             SpawnRequest::Agent { spawn, cwd } => {
+                // In its record from the start (`agents-permission-rules`,
+                // decision 8).
+                self.keep_spawned_rules(id, &spawn);
                 let start = Start::spawn(&spawn, &cwd);
                 let running = self.admit(holder, id, &start);
                 if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
@@ -2021,7 +2040,9 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         let holder = session.holder;
-        let meta = session.stored_meta().to_value();
+        let Some(meta) = self.meta_to_store(id, holder) else {
+            return;
+        };
         match self.holders.get(&holder).and_then(|holder| holder.protocol()) {
             Some(protocol) if protocol >= 2 => {
                 // One that couldn't be sent leaves `storing` as it was: no

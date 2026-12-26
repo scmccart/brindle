@@ -172,7 +172,7 @@ flowchart TB
 
 ## Build view: which crate builds which container
 
-Eight workspace crates. The two binaries never reference each other, and the six shared crates never reference each other (`docs/architecture/README.md`, checked by `tests/architecture.rs`). Neither binary uses `brindle-rules` yet (OpenSpec change `agents-permission-rules`).
+Eight workspace crates. The two binaries never reference each other, and the six shared crates never reference each other (`docs/architecture/README.md`, checked by `tests/architecture.rs`).
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
@@ -221,10 +221,12 @@ flowchart LR
     brindle --> protocol
     brindle --> transcript
     brindle --> pictures
+    brindle --> rules
     brindle --> gpui
     helper --> termcore
     helper --> protocol
     helper --> transcript
+    helper --> rules
     helper -->|"Linux only"| pictures
     helper --> acp
     ui --> gpui

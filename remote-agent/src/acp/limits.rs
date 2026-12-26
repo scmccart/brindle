@@ -32,8 +32,9 @@
 //! | `Added` of sent files; `SentLooked` (`agents-mcp-server`, decision 9) | a [`MAX_SENT_CAPTION`] caption and [`MAX_SENT_FILES`] files of a [`MAX_SENT_NAME`] name, the [`MAX_PATH`] path given and the real one, a size and a time, and its copy's store, id and dimensions ([`SENT_COPY`], `agents-sent-files`) | [`SENT_EVENT`] |
 //! | `ToolItems` | items of at most T of `wire_len` together, or one larger item alone (at most [`LARGEST_ITEM`]) | [`TOOL_ITEMS_EVENT`] |
 //! | `ToolOutput` | a piece or the filter's held line, a [`SIGNAL_RESERVE`] name | 2T + 128 + F |
-//! | `Added` of a permission | call, title, an AIR description and a command of [`FIELD_LIMIT`], its [`MAX_PATH`] directory, a raw input of [`RAW_LIMIT`],[`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
-//! | `Answered` | an option id | 2 × [`MAX_PERMISSION_ID`] + F |
+//! | `Added` of a permission | call, title, an AIR description and a command of [`FIELD_LIMIT`], its [`MAX_PATH`] directory, a raw input of [`RAW_LIMIT`],[`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`], and why no rule may allow it ([`BY_HAND`]) or the rule that decided it ([`RULE_REF`]) (`agents-permission-rules`) | [`PERMISSION_EVENT`] |
+//! | `Answered` | an option id, and in a replay a rule | 2 × [`MAX_PERMISSION_ID`] + [`RULE_REF`] + F |
+//! | `Rules` (`agents-permission-rules`, decision 8) | three counts, a flag, and two lists' names | [`RULES_EVENT`] |
 //! | `Added` of a question (`agents-form-elicitation`, decision 6) | the entry measured within [`FORM_LIMIT`] (call, message of [`MAX_FORM_MESSAGE`], [`MAX_FORM_FIELDS`] fields of a [`MAX_FORM_KEY`] key, [`MAX_FORM_TITLE`] titles, [`MAX_FORM_DESCRIPTION`] descriptions, a [`MAX_FORM_PATTERN`] pattern, [`MAX_FORM_CHOICES`] options of a [`MAX_CHOICE_VALUE`] value and a [`MAX_FORM_PREVIEW`] preview), and in a replay its outcome: choice values within the form's encoding again, a [`MAX_ANSWER_TEXT`] typed value and its key a field | [`QUESTION_EVENT`] |
 //! | `Replied` | an outcome as above | [`REPLIED_EVENT`] |
 //! | `AgentTurn` (decision 14) | a state's name | [`AGENT_TURN_EVENT`] |
@@ -101,7 +102,9 @@
 //! [`CHILDREN_CHECKPOINT`]. The starts of Brindle's own MCP server, their
 //! tokens and last calls (`agents-mcp-server`, decision 5) are
 //! [`TOOLS_STATE`], under 8 KiB, and the calls of its tool that are held
-//! (decision 8) are [`OWN_CALLS_STATE`], under 1.5 MiB. The store of the
+//! (decision 8) are [`OWN_CALLS_STATE`], under 1.5 MiB. What was heard of the
+//! calls that run (`agents-permission-rules`, decision 5) is
+//! [`HEARD_CALLS_STATE`], under 40 KiB. The store of the
 //! files it sent (`agents-sent-files`) is a name and a number,
 //! [`SENT_STORE_STATE`]; what an entry says of each copy is in the log's own
 //! measure.
@@ -157,7 +160,7 @@ use super::remote_control::MAX_SAID;
 use super::rpc::MAX_WAITING;
 use super::scan::MAX_METHOD;
 use crate::usage::{MAX_SPENT, MAX_TEXT as USAGE_TEXT};
-use super::reduce::{MAX_LAST_CALLS, MAX_OPEN_OUTPUTS, MAX_OWN_CALL_ID, MAX_OWN_CALLS, MAX_SERVER_NAME};
+use super::reduce::{MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, MAX_LAST_CALLS, MAX_OPEN_OUTPUTS, MAX_OWN_CALL_ID, MAX_OWN_CALLS, MAX_SERVER_NAME};
 use super::reduce::attach::EMBED_LIMIT;
 
 /// The most the log keeps, measured (`agents-sessions` decision 14, each
@@ -386,6 +389,7 @@ pub const STATE_PARTS: usize = QUEUE_EVENT
     + INSTRUCTIONS_STATE
     + REMOTE_CONTROL_EVENT
     + REMOTE_CONTROL_CHANGE
+    + RULES_EVENT
     + (2 * (MAX_ID_LEN + MAX_METHOD) + 64)
     + MEMBER_STATE;
 
@@ -488,7 +492,24 @@ pub const PERMISSION_EVENT: usize = 2 * FIELD_LIMIT
     + MAX_PERMISSION_OPTIONS * (2 * MAX_PERMISSION_ID + 2 * MAX_PERMISSION_NAME + 48)
     + 2 * MAX_PERMISSION_ID
     + 48
+    + BY_HAND
+    + RULE_REF
     + EVENT_FIELDS;
+
+/// The most the rule that decided a request encodes to (OpenSpec change
+/// `agents-permission-rules`, decision 7): a name of at most 80 characters,
+/// a list, a number, and a decision, with their names.
+pub const RULE_REF: usize = 80 * 4 + 160;
+
+/// The most a request's `by_hand` encodes to (decision 11): a reason, and the
+/// name of a field, of which 40 characters are kept, each written out as at
+/// most `\u{10ffff}`, whose backslash JSON writes twice.
+pub const BY_HAND: usize = 40 * 11 + 64;
+
+/// The most a `Rules` event encodes to (decision 8).
+pub const RULES_EVENT: usize = EVENT_FIELDS + 64;
+
+const _: () = assert!(2 * MAX_PERMISSION_ID + RULE_REF + EVENT_FIELDS <= MAX_EVENT);
 
 /// The most fields a form shows, its custom-answer fields included
 /// (OpenSpec change `agents-form-elicitation`, decision 6): past it the
@@ -847,8 +868,15 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + LISTS_STATE
     + TOOLS_STATE
     + OWN_CALLS_STATE
+    + HEARD_CALLS_STATE
     + SENT_STORE_STATE
     + STATE_PARTS) as u64;
+
+/// The most the state's `heard_calls` encodes to (OpenSpec change
+/// `agents-permission-rules`, decision 5): [`MAX_HEARD_CALLS`] calls, each
+/// with its id and the names of its MCP server and tool, escaped, its thread,
+/// and three flags.
+pub const HEARD_CALLS_STATE: usize = MAX_HEARD_CALLS * (2 * (MAX_HEARD_ID + MAX_HEARD_MCP) + 96) + 32;
 
 /// The most the state's `tools` encodes to (OpenSpec change
 /// `agents-mcp-server`, decision 5): two starts, each with its token's 32
@@ -958,8 +986,9 @@ const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 // and the open message's mark (`agents-messaged-line-from-call`: 31 more),
 // and whether starts carry Brindle's instructions
 // (`agents-brindle-instructions`: 26 more), and Remote Control's state with
-// a change of it that is out (`agents-remote-control`: 12,544 more).
-const _: () = assert!(STATE_PARTS == 3_262_285);
+// a change of it that is out (`agents-remote-control`: 12,544 more), and the
+// permission rules' state (`agents-permission-rules`: 192 more).
+const _: () = assert!(STATE_PARTS == 3_262_477);
 // A shared process's connection checkpoint (`agents-shared-process`,
 // decision 14) is far under what a holder stores.
 const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 3);
@@ -988,7 +1017,7 @@ mod tests {
     use super::super::plain;
     use super::super::envelope::Id;
     use super::super::reduce::{
-        AgentSession, Command, CommandEvent, Input, Instructions, LastCalls, Missing, OpenOutput, OwnCall, OwnCalls, OwnStage, Resent,
+        AgentSession, Command, CommandEvent, HeardCall, HeardCalls, Input, Instructions, LastCalls, Missing, OpenOutput, OwnCall, OwnCalls, OwnStage, Resent,
         SentStore, Starts, Terminal, Told, ToolStart, Tools, greeted, step,
     };
     use brindle_transcript::{SentPath, Thread, ThreadId};
@@ -1150,6 +1179,36 @@ mod tests {
         let event = Event::RemoteControl { state: Some(brindle_transcript::RemoteControl::On { link }) };
         assert_fits("remote control", &event);
         assert!(event.encoded_len() <= REMOTE_CONTROL_EVENT, "{}", event.encoded_len());
+
+        // The rules' largest state, and the largest answer of one
+        // (`agents-permission-rules`).
+        let event = Event::Rules { state: Some(largest_rules_state()) };
+        assert_fits("rules", &event);
+        assert!(event.encoded_len() <= RULES_EVENT, "{}", event.encoded_len());
+        let answered = Event::Answered { id: EntryId(u64::MAX), outcome: largest_ruled() };
+        assert_fits("ruled", &answered);
+        assert!(answered.encoded_len() <= 2 * MAX_PERMISSION_ID + RULE_REF + EVENT_FIELDS, "{}", answered.encoded_len());
+        assert!(brindle_remote_protocol::serde_json::to_vec(&largest_by_hand()).expect("a value").len() <= BY_HAND);
+    }
+
+    fn largest_rules_state() -> brindle_transcript::RulesState {
+        use brindle_transcript::{RuleList, RulesState};
+        RulesState { allow: u32::MAX, ask: u32::MAX, deny: u32::MAX, paused: true, broken: vec![RuleList::Global, RuleList::Profile] }
+    }
+
+    /// A rule's answer with each part at its bound: a name of 80 characters
+    /// that take the most bytes.
+    fn largest_ruled() -> PermissionOutcome {
+        use brindle_transcript::{RuleDecision, RuleList, RuleRef};
+        let name = Some("\u{10ffff}".repeat(brindle_rules::NAME));
+        let rule = RuleRef { list: RuleList::Profile, number: u32::MAX, name, decision: RuleDecision::Allow };
+        PermissionOutcome::Ruled { option: quotes(MAX_PERMISSION_ID), rule }
+    }
+
+    /// The name of a field as `brindle-rules` makes it, with the characters
+    /// that take the most to write out.
+    fn largest_by_hand() -> brindle_transcript::ByHand {
+        brindle_transcript::ByHand::UnknownField { name: "\\u{10ffff}".repeat(40) }
     }
 
     /// What a request asked, at every bound (`agents-permission-command`).
@@ -1162,6 +1221,7 @@ mod tests {
                 cut: true,
             })),
             input: Some(quotes(RAW_LIMIT)),
+            by_hand: Some(largest_by_hand()),
         }
     }
 
@@ -1321,6 +1381,7 @@ mod tests {
         let state = brindle_transcript::RemoteControl::Changing { on: false };
         session.transcript.apply(&Event::RemoteControl { state: Some(state) }).expect("a state");
         session.rpc.change_remote_control("s", "/remote-control off", change, u64::MAX).expect("room");
+        session.transcript.apply(&Event::Rules { state: Some(largest_rules_state()) }).expect("a state");
         for n in 0..MAX_PLAN_FILES {
             session.plan_files.push_back((format!("{n}{}", "\"".repeat(MAX_PLAN_ID - 2)), quotes(MAX_PATH)));
         }
@@ -1444,6 +1505,7 @@ mod tests {
         session.modes = (0..MAX_OPTIONS).map(|n| (id(n), quotes(MAX_OPTION_ID))).collect();
         session.tools = largest_tools();
         session.own_calls = largest_own_calls();
+        session.heard_calls = largest_heard_calls();
         session.sent_store = Some(largest_sent_store());
         session.instructions = Instructions::LeftOut;
     }
@@ -1482,6 +1544,31 @@ mod tests {
             },
         };
         OwnCalls((0..MAX_OWN_CALLS).map(call).collect())
+    }
+
+    /// As many of the calls that run as are held, each with every field at
+    /// its bound.
+    fn largest_heard_calls() -> HeardCalls {
+        let call = |n: usize| HeardCall {
+            thread: Thread::Child(ThreadId(u32::MAX)),
+            call: format!("{n:02}{}", quotes(MAX_HEARD_ID - 2)),
+            mcp: Some((quotes(MAX_HEARD_MCP / 2), quotes(MAX_HEARD_MCP / 2))),
+            loose: true,
+            doubt: true,
+            asked: true,
+        };
+        HeardCalls((0..MAX_HEARD_CALLS).map(call).collect())
+    }
+
+    /// `agents-permission-rules`, decision 5: as the test below, for them.
+    #[test]
+    fn the_largest_heard_calls_fit_their_part() {
+        let mut session = AgentSession::ready_for_test();
+        let encoded = |session: &AgentSession| checkpoint::encode(session).expect("it fits").bytes.len();
+        let without = encoded(&session);
+        session.heard_calls = largest_heard_calls();
+        let added = encoded(&session) - without;
+        assert!(added <= HEARD_CALLS_STATE && added > HEARD_CALLS_STATE * 3 / 4, "{added} of {HEARD_CALLS_STATE}");
     }
 
     /// `agents-mcp-server`, decision 8: as the test below, for the calls.
@@ -1552,12 +1639,15 @@ mod tests {
         // message's mark (`agents-messaged-line-from-call`) 31, and whether
         // starts carry instructions (`agents-brindle-instructions`) 26, and
         // Remote Control with a change of it (`agents-remote-control`)
-        // 12,544.
+        // 12,544, and the permission rules' state
+        // (`agents-permission-rules`) 192, with what was heard of the calls
+        // that run.
         assert_eq!(TOOLS_STATE, 7_040);
         assert_eq!(OWN_CALLS_STATE, 1_469_472);
         assert_eq!(SENT_STORE_STATE, 96);
-        assert_eq!(LARGEST_CHECKPOINT, 85_016_046 + 7_040 + 1_469_472 + 96);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_170_642);
+        assert_eq!(HEARD_CALLS_STATE, 35_872);
+        assert_eq!(LARGEST_CHECKPOINT, 85_016_238 + 7_040 + 1_469_472 + 35_872 + 96);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_134_578);
     }
 
     /// OpenSpec change `agents-prompt-paste-attachment`, task 3.3: what a
@@ -2832,7 +2922,8 @@ mod tests {
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. }
-            | Event::RemoteControl { .. } => None,
+            | Event::RemoteControl { .. }
+            | Event::Rules { .. } => None,
         }
     }
 

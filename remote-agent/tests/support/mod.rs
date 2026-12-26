@@ -2756,6 +2756,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         alone: false,
         billing: client::BillingSetting::Auto,
         tools: false,
+        rules: None,
     }
 }
 

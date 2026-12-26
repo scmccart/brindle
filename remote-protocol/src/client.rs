@@ -1161,7 +1161,7 @@ pub struct SpawnAgent {
     /// `agents-permission-rules`, decision 8). Left out, it has none, and
     /// every request is a person's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rules: Option<RulesForm>,
+    pub rules: Option<Box<RulesForm>>,
 }
 
 debug_without_env_values!(SpawnAgent {
@@ -3473,7 +3473,7 @@ pub(crate) mod samples {
                 alone: false,
                 billing: BillingSetting::Auto,
                 tools: false,
-                rules: Some(crate::rules::samples::rules()),
+                rules: Some(Box::new(crate::rules::samples::rules())),
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -5470,7 +5470,7 @@ mod tests {
         // A start without rules is written as before.
         let spawn = |rules| ToCore::SpawnAgent(SpawnAgent { req: 1, rules, ..Default::default() }).encode().unwrap().payload;
         assert!(!String::from_utf8(spawn(None)).unwrap().contains("rules"));
-        assert!(String::from_utf8(spawn(Some(none()))).unwrap().ends_with(&format!(r#","rules":{lists}}}"#)));
+        assert!(String::from_utf8(spawn(Some(Box::new(none())))).unwrap().ends_with(&format!(r#","rules":{lists}}}"#)));
         assert_eq!(
             ToCore::QuotaRead(QuotaRead { req: 4, ..Default::default() }).encode().unwrap().payload,
             br#"{"req":4}"#

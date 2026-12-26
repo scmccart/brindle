@@ -1021,6 +1021,13 @@ pub struct McpWays {
     pub claude: McpSaid,
     pub codex: McpSaid,
     pub antigravity: McpSaid,
+    /// Whether a structured field of any of them has something of an MCP
+    /// call in it, read or not (OpenSpec change `agents-permission-rules`,
+    /// decision 5): one that can't be read is no plain call of another tool.
+    pub marked: bool,
+    /// Claude's joined name alone says which server and tool, and it could be
+    /// split in another place, or has no name on one side.
+    pub split_in_doubt: bool,
 }
 
 /// What a tool call's raw input says it runs (OpenSpec change
@@ -1142,6 +1149,14 @@ pub struct PermissionRequest {
     /// It is of one call, its input, and its options, and carries nothing
     /// else (OpenSpec change `agents-mcp-server`, decision 8).
     pub bare: bool,
+    /// Its call's raw input as it was sent, whether or not the call reads
+    /// (OpenSpec change `agents-permission-rules`, decision 5): permission
+    /// rules look at it before the log cuts it.
+    pub raw_input: Option<Value>,
+    /// Every field of the request, of its call, and of its options is one
+    /// that is known, and could be read. What `call` counts as unreadable is
+    /// beside it.
+    pub whole: bool,
 }
 
 /// A permission request's `toolCall`.

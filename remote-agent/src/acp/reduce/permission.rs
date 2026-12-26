@@ -14,6 +14,7 @@ use crate::acp::limits::{FIELD_LIMIT, MAX_PERMISSION_NAME, MAX_PERMISSION_OPTION
 use crate::acp::rpc::{self, Ask, Cancelled};
 
 use super::lifecycle::Phase;
+use super::rules::Ruled;
 use super::text::{bound, cut_at, raw_text, sendable_id};
 use super::{Moment, Refused, Step};
 
@@ -110,7 +111,7 @@ impl Step<'_> {
                 None => executes.then_some(AskedRun::Missing),
             },
         };
-        (run.is_some() || input.is_some()).then(|| Asked { run, input: input.clone() })
+        (run.is_some() || input.is_some()).then(|| Asked { run, input: input.clone(), by_hand: None })
     }
 
     /// `form` as the log keeps it: cleaned and bounded, saying what was
@@ -154,6 +155,15 @@ impl Step<'_> {
         // Decided before anyone is told of the request, and before any of
         // it is cut (`agents-mcp-server`, decision 8).
         let own = self.own_permission(thread, &request);
+        // The user's rules next, on what the agent sent
+        // (`agents-permission-rules`, decision 7).
+        let mut ruled = match own {
+            Some(_) => Ruled::default(),
+            None => self.ruled(thread, &request),
+        };
+        let answer = own
+            .map(|option| (option.clone(), PermissionOutcome::AllowedByBrindle { option }))
+            .or_else(|| ruled.answer.take());
         // At most `MAX_PERMISSION_OPTIONS`, each with an id an answer can
         // send back as it came (`agents-event-bounds` decision 3): one that
         // is empty, past `MAX_PERMISSION_ID` or holds a control character
@@ -202,7 +212,9 @@ impl Step<'_> {
             RequestedCall::Read(change) => (Some(*change), None),
             // Kept as it was sent, for the person to see
             // (`agents-permission-row-order`, decision 3).
-            RequestedCall::Unread(sent) => (None, Some(Asked { run: Some(AskedRun::Garbled), input: Some(raw_text(&sent)) })),
+            RequestedCall::Unread(sent) => {
+                (None, Some(Asked { run: Some(AskedRun::Garbled), input: Some(raw_text(&sent)), by_hand: None }))
+            }
             RequestedCall::Absent => (None, None),
         };
         let call = change.as_ref().map(|call| bound(clean(&call.call)));
@@ -220,6 +232,12 @@ impl Step<'_> {
             self.permission_tool(thread, change);
             self.what_asked(thread, call.as_deref()?, own, directory, held)
         });
+        // Why a rule can't allow it, for a person's row alone.
+        let by_hand = ruled.by_hand.take().filter(|_| answer.is_none());
+        let asks = match (asks, by_hand) {
+            (asks, None) => asks,
+            (asks, by_hand) => Some(Asked { by_hand, ..asks.unwrap_or_default() }),
+        };
         let title = call_title
             .or_else(|| {
                 let entry = self.tool(thread, call.as_deref()?)?;
@@ -248,6 +266,7 @@ impl Step<'_> {
         let shown = !options.is_empty();
         if let Some(call) = &call {
             self.own_asked(thread, call);
+            self.heard_asked(thread, call);
         }
         let entry = self.add_in(
             thread,
@@ -259,9 +278,10 @@ impl Step<'_> {
                 options,
                 // Answered as it is added, so no copy of the log shows it
                 // waiting.
-                outcome: own.clone().map(|option| PermissionOutcome::AllowedByBrindle { option }),
+                outcome: answer.as_ref().map(|(_, outcome)| outcome.clone()),
             },
         );
+        self.say_failed(ruled);
         if !unknown.is_empty() {
             self.notice_in(
                 thread,
@@ -281,7 +301,7 @@ impl Step<'_> {
                 ),
             );
         }
-        if let Some(option) = own {
+        if let Some((option, _)) = answer {
             let answer = Request::PermissionAnswer { id: &id, option: Some(&option) };
             self.out.stdin.extend(self.s.rpc.dialect().encode(answer));
         } else if !shown {
@@ -603,7 +623,8 @@ mod tests {
                 call: Some("call_1".into()),
                 title: "Write a file".into(),
                 description: None,
-                asks: None,
+                // Only a title, which the model words.
+                asks: Some(Asked { run: None, input: None, by_hand: Some(brindle_transcript::ByHand::Unread) }),
                 options: vec![
                     PermissionOption {
                         id: "allow-once".into(),
@@ -695,9 +716,13 @@ mod tests {
 
     // --- the command it asks to run (`agents-permission-command`) -------
 
+    /// What the last request asks, without why a person decides it
+    /// (`reduce/rules.rs` tests that).
     fn asks(agent: &Agent) -> Option<Asked> {
         match agent.last_permission().1 {
-            Entry::Permission { asks, .. } => asks,
+            Entry::Permission { asks, .. } => {
+                asks.map(|asked| Asked { by_hand: None, ..asked }).filter(|asked| *asked != Asked { run: None, input: None, by_hand: None })
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -831,7 +856,7 @@ mod tests {
         let mut agent = Agent::ready();
         agent.turn("one");
         ask_with(&mut agent, json!({"toolCallId": "c9", "title": "Run npm publish?", "kind": "execute"}));
-        assert_eq!(asks(&agent), Some(Asked { run: Some(AskedRun::Missing), input: None }));
+        assert_eq!(asks(&agent), Some(Asked { run: Some(AskedRun::Missing), input: None, by_hand: None }));
 
         // A call that runs nothing asks for no command, whatever its raw
         // input is; one that gave nothing says nothing.
@@ -840,7 +865,7 @@ mod tests {
         agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "apply_patch", "kind": "edit",
             "rawInput": "*** Begin Patch"})));
         ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Update file", "rawInput": {"fileName": "a"}}));
-        assert_eq!(asks(&agent), Some(Asked { run: None, input: Some("{\n  \"fileName\": \"a\"\n}".into()) }));
+        assert_eq!(asks(&agent), Some(Asked { run: None, input: Some("{\n  \"fileName\": \"a\"\n}".into()), by_hand: None }));
         ask_with(&mut agent, json!({"toolCallId": "c2", "title": "Write a file"}));
         assert_eq!(asks(&agent), None);
     }

@@ -1549,7 +1549,8 @@ mod tests {
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. }
-            | Event::RemoteControl { .. } => None,
+            | Event::RemoteControl { .. }
+            | Event::Rules { .. } => None,
         });
         assert!(matches!(last_agent, Some(AgentState::Failed { .. })));
     }
@@ -2989,6 +2990,7 @@ mod tests {
             now: agent.now,
             event_limit: MAX_EVENT,
             repeats: false,
+            doubled: false,
             asking: Vec::new(),
         };
         let next = step.s.transcript.next_id();

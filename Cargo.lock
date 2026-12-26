@@ -838,6 +838,7 @@ dependencies = [
  "agent-client-protocol-schema",
  "brindle-pictures",
  "brindle-remote-protocol",
+ "brindle-rules",
  "brindle-term-core",
  "brindle-transcript",
  "embed-resource",

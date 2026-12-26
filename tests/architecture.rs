@@ -46,6 +46,7 @@ const ALLOWED: [(&str, &[&str]); 7] = [
             "agent-client-protocol-schema",
             "brindle-pictures",
             "brindle-remote-protocol",
+            "brindle-rules",
             "brindle-term-core",
             "brindle-transcript",
             "embed-resource",
@@ -743,8 +744,6 @@ gpui = { path = "../gpui" }
 }
 
 /// ports R1: the positive direction, so the rule can't hold vacuously.
-/// `brindle-rules` joins both lists with the change that first uses it
-/// (OpenSpec change `agents-permission-rules`, its second pull request).
 #[test]
 fn the_app_and_the_helper_build_on_the_shared_crates() {
     let app = dependencies(".", &["dependencies"]);
@@ -758,7 +757,7 @@ fn the_app_and_the_helper_build_on_the_shared_crates() {
         assert!(app.contains(shared), "brindle must depend on {shared}");
     }
     let helper = dependencies("remote-agent", &["dependencies"]);
-    for shared in ["brindle-pictures", "brindle-term-core", "brindle-remote-protocol", "brindle-transcript"] {
+    for shared in ["brindle-pictures", "brindle-rules", "brindle-term-core", "brindle-remote-protocol", "brindle-transcript"] {
         assert!(
             helper.contains(shared),
             "brindle-remote-agent must depend on {shared}"
@@ -1843,6 +1842,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/share.rs",
     "remote-agent/src/acp/quota.rs",
     "remote-agent/src/acp/remote_control.rs",
+    "remote-agent/src/acp/reduce/rules.rs",
     "remote-agent/src/acp/reduce/mod.rs",
     "remote-agent/src/acp/reduce/attach.rs",
     "remote-agent/src/acp/reduce/lifecycle.rs",

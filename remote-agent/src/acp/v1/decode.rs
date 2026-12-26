@@ -2323,6 +2323,11 @@ fn tool_status(status: acp::ToolCallStatus) -> Option<ToolStatus> {
     }
 }
 
+/// Whether a session update's `params` tell of a tool call, or change one.
+pub fn tells_of_a_call(params: &Value) -> bool {
+    params.pointer("/update/toolCallId").is_some()
+}
+
 /// Decodes a permission request by hand, so an option kind Brindle doesn't
 /// know doesn't lose the request (the crate rejects it whole). An option
 /// missing its id, name or kind is left out; `options` that isn't a list
@@ -2346,6 +2351,8 @@ pub fn permission_request(mut params: Value) -> Result<PermissionRequest, BadPar
     let presentation = params.get("_meta").map_or(AirRecord::Absent, air::permission);
     // Before the call is taken out of the request.
     let bare = mcp::bare(&params);
+    let whole = mcp::whole(&params);
+    let raw_input = params.pointer("/toolCall/rawInput").filter(|input| !input.is_null()).cloned();
     let call = match params.get_mut("toolCall").map(Value::take) {
         None | Some(Value::Null) => RequestedCall::Absent,
         Some(call) => {
@@ -2360,6 +2367,8 @@ pub fn permission_request(mut params: Value) -> Result<PermissionRequest, BadPar
         options,
         presentation,
         bare,
+        raw_input,
+        whole,
     })
 }
 
@@ -5962,6 +5971,9 @@ pub(crate) mod tests {
                     ],
                     presentation: AirRecord::Absent,
                     bare: true,
+                    raw_input: None,
+                    // Its kind is none that is known.
+                    whole: false,
                 }),
                 Decoded::Permission(PermissionRequest {
                     session_id: "sess-1".into(),
@@ -5980,6 +5992,9 @@ pub(crate) mod tests {
                     ],
                     presentation: AirRecord::Absent,
                     bare: true,
+                    raw_input: None,
+                    // Its kind is none that is known.
+                    whole: false,
                 }),
                 Decoded::Stopped(StopReason::Other {
                     name: "paused_for_review".into()
@@ -6522,6 +6537,8 @@ pub(crate) mod tests {
                 ],
                 presentation: AirRecord::Absent,
                 bare: false,
+                raw_input: Some(json!({"path": "a.txt"})),
+                whole: true,
             })
         );
     }
