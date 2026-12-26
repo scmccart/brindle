@@ -1,5 +1,86 @@
 # Changelog
 
+## [0.5.0](https://github.com/scmccart/brindle/compare/v0.4.0...v0.5.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **agents:** put conversations and tasks on one line, and ask for subagents in main ([#342](https://github.com/scmccart/brindle/issues/342))
+* **agents:** send a queued message now and show the predicted prompt as ghost text ([#339](https://github.com/scmccart/brindle/issues/339))
+* **agents:** ask for the directory before listing conversations to continue ([#331](https://github.com/scmccart/brindle/issues/331))
+* **settings:** show the settings sections in a sidebar toggled with ctrl-shift-b ([#318](https://github.com/scmccart/brindle/issues/318))
+* **terminal:** give new Windows starts the user's current environment variables ([#317](https://github.com/scmccart/brindle/issues/317))
+* **secrets:** wait for an unlock, global secrets by name, and variable row editors ([#314](https://github.com/scmccart/brindle/issues/314))
+* **secrets:** ask for an unlock only when the user chooses Unlock ([#312](https://github.com/scmccart/brindle/issues/312))
+* **settings:** open settings in a tab of their own ([#309](https://github.com/scmccart/brindle/issues/309))
+* **agents:** read the agent's quota over ACP and show it in the zone and Usage ([#302](https://github.com/scmccart/brindle/issues/302))
+* **remotes:** name remotes in [remotes.<name>] tables ([#295](https://github.com/scmccart/brindle/issues/295))
+
+### Features
+
+* **agents:** ask Antigravity to keep its plan current ([#362](https://github.com/scmccart/brindle/issues/362)) ([51c35fc](https://github.com/scmccart/brindle/commit/51c35fc8c2264db8595c81cca4028b97e45ba4f1))
+* **agents:** ask for the directory before listing conversations to continue ([#331](https://github.com/scmccart/brindle/issues/331)) ([46eebd5](https://github.com/scmccart/brindle/commit/46eebd52ed2d598e16292bbe1b52fde09574eb43))
+* **agents:** attach a large paste, with a marker where it was pasted ([#355](https://github.com/scmccart/brindle/issues/355)) ([4c3f9cd](https://github.com/scmccart/brindle/commit/4c3f9cda6b3a4237b9220d9da7488a49402c93d1))
+* **agents:** continue and indent lists in the prompt input ([#301](https://github.com/scmccart/brindle/issues/301)) ([28f9530](https://github.com/scmccart/brindle/commit/28f9530adbd9a5198b05abf31cb3fbe322a748dc))
+* **agents:** copy an agent's table as Markdown or HTML ([#334](https://github.com/scmccart/brindle/issues/334)) ([6ec68ac](https://github.com/scmccart/brindle/commit/6ec68ace445a922b1c5a7c606fd3481749318bd2))
+* **agents:** hide finished subagents and tasks in the breadcrumb's menus ([#364](https://github.com/scmccart/brindle/issues/364)) ([90d81e2](https://github.com/scmccart/brindle/commit/90d81e27ee380f4f4fb7bd98ad162c767b5be88f))
+* **agents:** highlight code in agent conversations ([#349](https://github.com/scmccart/brindle/issues/349)) ([191cbf1](https://github.com/scmccart/brindle/commit/191cbf12bfd15218c9b7ca27f5690e18631eeb6d))
+* **agents:** ignore a click on a permission request that just moved ([#352](https://github.com/scmccart/brindle/issues/352)) ([a13e41f](https://github.com/scmccart/brindle/commit/a13e41f9c1b873bb45abfec7018dc91aab9536e1))
+* **agents:** let agents send files to their conversation ([#351](https://github.com/scmccart/brindle/issues/351)) ([3638b40](https://github.com/scmccart/brindle/commit/3638b40f2e5df9b30445aaa07aeceef92c3d69eb))
+* **agents:** mark a request's real command and wrap its long buttons ([#353](https://github.com/scmccart/brindle/issues/353)) ([89f7892](https://github.com/scmccart/brindle/commit/89f7892b60b5686d8a12a8466b6112c57523ba09))
+* **agents:** put a table's copy buttons under the table ([#371](https://github.com/scmccart/brindle/issues/371)) ([e0d124c](https://github.com/scmccart/brindle/commit/e0d124cf5fd568333231713f4f5327c36c994346))
+* **agents:** put conversations and tasks on one line, and ask for subagents in main ([#342](https://github.com/scmccart/brindle/issues/342)) ([8466fd1](https://github.com/scmccart/brindle/commit/8466fd1de2133fade55cf76ebfc9a3ae62779c26))
+* **agents:** read Antigravity's limits from its CLI and show them in the zone and Usage ([#303](https://github.com/scmccart/brindle/issues/303)) ([a4f1df7](https://github.com/scmccart/brindle/commit/a4f1df7f8ef5371a44bbe38f3f737a700c7d1082))
+* **agents:** read the agent's quota over ACP and show it in the zone and Usage ([#302](https://github.com/scmccart/brindle/issues/302)) ([6d3e5d0](https://github.com/scmccart/brindle/commit/6d3e5d0f4cafe13eca6bae4e6fffd095a5329c37))
+* **agents:** remember an enter pressed while the last prompt is being sent ([#358](https://github.com/scmccart/brindle/issues/358)) ([36ac1aa](https://github.com/scmccart/brindle/commit/36ac1aa7d01a769083f1ec65f5abfeb5402f9d37))
+* **agents:** send a queued message now and show the predicted prompt as ghost text ([#339](https://github.com/scmccart/brindle/issues/339)) ([3e13b31](https://github.com/scmccart/brindle/commit/3e13b31bbd979d83d9d666f30ec9d1d2b317d7e3))
+* **agents:** show and change Claude's Remote Control from the prompt ([#370](https://github.com/scmccart/brindle/issues/370)) ([900ef0b](https://github.com/scmccart/brindle/commit/900ef0bd86e8af1ec923e7c9c6f1d61eb208547f))
+* **agents:** show Antigravity's steps as its plan ([#345](https://github.com/scmccart/brindle/issues/345)) ([d17c5aa](https://github.com/scmccart/brindle/commit/d17c5aa9a420cc74b5a55fd0ddc972d2c674b363))
+* **agents:** show how each agent is paid for and keep billed cost apart from list price ([#324](https://github.com/scmccart/brindle/issues/324)) ([881b465](https://github.com/scmccart/brindle/commit/881b465d8d83a7d0f9e8b28707025e2768d402d2))
+* **agents:** show pictures agents send, and open files sent from a remote ([#354](https://github.com/scmccart/brindle/issues/354)) ([02da545](https://github.com/scmccart/brindle/commit/02da5450d8ba0c1a700c487802298e300c5f71fe))
+* **agents:** show the directory's git state below the breadcrumb ([#305](https://github.com/scmccart/brindle/issues/305)) ([f16080e](https://github.com/scmccart/brindle/commit/f16080e456e34b4a7b319a1b6f796461bd65fe55))
+* **agents:** show the git state beside the directory in the breadcrumb ([#368](https://github.com/scmccart/brindle/issues/368)) ([f3b674f](https://github.com/scmccart/brindle/commit/f3b674f5cee631f9f091c801452fe8c5bd63d4f9))
+* **agents:** show where an agent starts a subagent, and messages one ([#357](https://github.com/scmccart/brindle/issues/357)) ([5587fce](https://github.com/scmccart/brindle/commit/5587fce23cb7a35462f0f40d33e09323073130da))
+* **agents:** step through a question's fields with tabs and a review ([#300](https://github.com/scmccart/brindle/issues/300)) ([5909f3e](https://github.com/scmccart/brindle/commit/5909f3e4758c019d90422173be4188859d95d90e))
+* bundle an uninstall script that stops the terminal server ([#288](https://github.com/scmccart/brindle/issues/288)) ([0fb8590](https://github.com/scmccart/brindle/commit/0fb8590e49f030b7d208ab5d08a674dfb9b12879))
+* **profiles:** ask for a new zone's directory ([#306](https://github.com/scmccart/brindle/issues/306)) ([cf9b4b8](https://github.com/scmccart/brindle/commit/cf9b4b853055974446bba0a1b4b2b08844482e46))
+* **remotes:** default directory for a remote and home for no directory ([#296](https://github.com/scmccart/brindle/issues/296)) ([560022a](https://github.com/scmccart/brindle/commit/560022a6ad868de23d302e305cf68e5911f9fe0b))
+* **remotes:** keep typing quick while files go over a slow link ([#366](https://github.com/scmccart/brindle/issues/366)) ([2cca798](https://github.com/scmccart/brindle/commit/2cca798e4ec253177c8400625df99764d39706c8))
+* **remotes:** name remotes in [remotes.&lt;name&gt;] tables ([#295](https://github.com/scmccart/brindle/issues/295)) ([a97bab8](https://github.com/scmccart/brindle/commit/a97bab822f5fcb226631cc70cb62abdcba0ba3f8))
+* **remotes:** send small thumbnails of a remote agent's images ([#369](https://github.com/scmccart/brindle/issues/369)) ([5d2b342](https://github.com/scmccart/brindle/commit/5d2b3424eac4ed39449dd94d0807db38bacd404c))
+* **secrets:** keep env secrets in the OS store, mapped globally, per remote and per profile ([#310](https://github.com/scmccart/brindle/issues/310)) ([48a0536](https://github.com/scmccart/brindle/commit/48a0536decb59d232d008d9d8731f55c8f5a4b8a))
+* **secrets:** wait for an unlock, global secrets by name, and variable row editors ([#314](https://github.com/scmccart/brindle/issues/314)) ([fa49755](https://github.com/scmccart/brindle/commit/fa497557b9247636e7ed9ddf647963d2b7e6e55f))
+* **settings:** open settings in a tab of their own ([#309](https://github.com/scmccart/brindle/issues/309)) ([a8e78a3](https://github.com/scmccart/brindle/commit/a8e78a3ec5fea3845b7cb2b598f0ae1e75ad5d15))
+* **settings:** show the settings sections in a sidebar toggled with ctrl-shift-b ([#318](https://github.com/scmccart/brindle/issues/318)) ([26b3aab](https://github.com/scmccart/brindle/commit/26b3aaba81a0518c3155096e7c201e1b48f0e44f))
+* **terminal:** give new Windows starts the user's current environment variables ([#317](https://github.com/scmccart/brindle/issues/317)) ([f7ef39c](https://github.com/scmccart/brindle/commit/f7ef39cf89990c617901228ea91ef8d8cc760ba8))
+* **ui:** browse the component gallery by page behind a sidebar ([#320](https://github.com/scmccart/brindle/issues/320)) ([c96f021](https://github.com/scmccart/brindle/commit/c96f021e6782751a0d5bfa017d5900c8292f3d8c))
+
+
+### Bug Fixes
+
+* **agents:** draw a user message as one bubble ([#297](https://github.com/scmccart/brindle/issues/297)) ([4532815](https://github.com/scmccart/brindle/commit/453281570ba22ba8f4144ccb72b221617f8dd51c))
+* **agents:** end the agent's own turn at a second stop ([#367](https://github.com/scmccart/brindle/issues/367)) ([ab50737](https://github.com/scmccart/brindle/commit/ab50737cfa89c26aed2323156b4e4ad1c159e37e))
+* **agents:** give an open sheet the keys when text in it is pressed from another zone ([#333](https://github.com/scmccart/brindle/issues/333)) ([0575fe9](https://github.com/scmccart/brindle/commit/0575fe9bcb0efdff7d57b4712c166c84edaef0bd))
+* **agents:** keep a conversation cut with a permission request open ([#340](https://github.com/scmccart/brindle/issues/340)) ([98a6b23](https://github.com/scmccart/brindle/commit/98a6b230e0e74784532439650152dbd49376f8d2))
+* **agents:** keep a request's real command right above its buttons ([#350](https://github.com/scmccart/brindle/issues/350)) ([234ab6e](https://github.com/scmccart/brindle/commit/234ab6e4b544e98bec0c7a28569281206da22b85))
+* **agents:** keep a subagent's resumed generation in its first record ([#298](https://github.com/scmccart/brindle/issues/298)) ([cdf973b](https://github.com/scmccart/brindle/commit/cdf973bb7d74110a1952f2e867a8a5a359655734))
+* **agents:** keep the task a subagent was started with on its start line ([#361](https://github.com/scmccart/brindle/issues/361)) ([2a895d1](https://github.com/scmccart/brindle/commit/2a895d14b2c4ff2898d46b2d3252acbf682256d2))
+* **agents:** keep what is typed and attached while a prompt is being sent ([#341](https://github.com/scmccart/brindle/issues/341)) ([166b731](https://github.com/scmccart/brindle/commit/166b7312216b5b78eba28e4f8c7f40b8f359aef6))
+* **agents:** put Antigravity's Other answer on its question's page ([#344](https://github.com/scmccart/brindle/issues/344)) ([47685c0](https://github.com/scmccart/brindle/commit/47685c0c7e035990e5f04e45342e5d79cb85028c))
+* **agents:** read git state in a remote's ~ directories and show its home as ~ ([#330](https://github.com/scmccart/brindle/issues/330)) ([a702234](https://github.com/scmccart/brindle/commit/a702234f96fef7adb2c4375e97072645a47f0eec))
+* **agents:** send a held prompt sent again while its turn is still stopping ([#347](https://github.com/scmccart/brindle/issues/347)) ([d8a8c02](https://github.com/scmccart/brindle/commit/d8a8c02dc413164a380230a2ab31d595e5dbcab6))
+* **agents:** send a held prompt with the attachments of its enter ([#359](https://github.com/scmccart/brindle/issues/359)) ([85b20e9](https://github.com/scmccart/brindle/commit/85b20e93c72dc5262d7b7f5e4e5e2d24c3f68473))
+* **agents:** settle a queued first prompt when its reply comes after a login demand ([#299](https://github.com/scmccart/brindle/issues/299)) ([5e8dd0f](https://github.com/scmccart/brindle/commit/5e8dd0f28cbd9ebc81842ed07185937def7e3053))
+* **agents:** show every message to a subagent, and split messages by their id ([#360](https://github.com/scmccart/brindle/issues/360)) ([b479bc8](https://github.com/scmccart/brindle/commit/b479bc8bb0422c9c7f1b42cfc2b7856f32e16153))
+* **agents:** show the command and the whole input in a permission request ([#348](https://github.com/scmccart/brindle/issues/348)) ([b0fb902](https://github.com/scmccart/brindle/commit/b0fb902f8cb7342f29ba370c4c177baf18781e6b))
+* **release:** give the pictures dependency a version for release-please ([#372](https://github.com/scmccart/brindle/issues/372)) ([da4caf9](https://github.com/scmccart/brindle/commit/da4caf96c992286f67bcf9e3504fdf83adc62faf))
+* **secrets:** ask for an unlock only when the user chooses Unlock ([#312](https://github.com/scmccart/brindle/issues/312)) ([2335133](https://github.com/scmccart/brindle/commit/2335133b13105746757ac30057f687161aeb47f7))
+* **secrets:** put space around the locked secrets banner ([#329](https://github.com/scmccart/brindle/issues/329)) ([3e760c1](https://github.com/scmccart/brindle/commit/3e760c1edee981e2395ce956b9e749369e5dbe1d))
+* **server:** keep sessions when the kernel kills a program for want of memory ([#365](https://github.com/scmccart/brindle/issues/365)) ([e56e242](https://github.com/scmccart/brindle/commit/e56e242b9c349d77e48c30e12081bd7c1d915866))
+* **settings:** start with whatever text font is installed ([#356](https://github.com/scmccart/brindle/issues/356)) ([82bb905](https://github.com/scmccart/brindle/commit/82bb905bf38ece5052ff143ad8269a9db8fce009))
+* **terminal:** don't take a program older than its parent as a tab's program ([#327](https://github.com/scmccart/brindle/issues/327)) ([3f1f60f](https://github.com/scmccart/brindle/commit/3f1f60f0d09155434af044241dcf3e5944436c5b))
+* **ui:** stop clicks and hover from going through hover cards ([#336](https://github.com/scmccart/brindle/issues/336)) ([7c7260e](https://github.com/scmccart/brindle/commit/7c7260ecc9b4eaf038cb3de9ce5a416f38b648f5))
+
 ## [0.4.0](https://github.com/scmccart/brindle/compare/v0.3.0...v0.4.0) (2026-12-16)
 
 
