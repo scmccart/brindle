@@ -607,6 +607,47 @@ fn only_the_listed_patches_are_applied() {
     );
 }
 
+/// The path dependencies of `manifest`'s `[target.*]` tables whose `version`
+/// isn't the package's own, as `target: crate`.
+fn unversioned_target_paths(manifest: &toml::Table) -> Vec<String> {
+    let version = manifest.get("package").and_then(|package| package.get("version"));
+    let targets = manifest.get("target").and_then(|target| target.as_table());
+    targets
+        .into_iter()
+        .flatten()
+        .filter_map(|(target, tables)| Some((target, tables.as_table()?)))
+        .flat_map(|(target, tables)| {
+            EVERY_KIND
+                .iter()
+                .filter_map(|kind| tables.get(*kind)?.as_table())
+                .flatten()
+                .filter(|(_, entry)| entry.get("path").is_some() && entry.get("version") != version)
+                .map(move |(name, _)| format!("{target}: {name}"))
+        })
+        .collect()
+}
+
+/// release-please writes the new version into every path dependency under
+/// `[target.*]`, and fails on one that has none, which stops every release
+/// (docs/reference/ci.md).
+#[test]
+fn a_targets_path_dependencies_carry_the_version() {
+    let found: Vec<String> = CRATES
+        .iter()
+        .flat_map(|(dir, _)| {
+            unversioned_target_paths(&manifest(dir)).into_iter().map(move |name| format!("{dir}/Cargo.toml: {name}"))
+        })
+        .collect();
+    assert_none(found, "a path dependency under [target.*] needs `version`, the package's own, or release-please fails");
+    let planted = |entry: &str| -> toml::Table {
+        format!("[package]\nversion = \"1.2.3\"\n[target.'cfg(unix)'.dependencies]\nx = {entry}\n").parse().expect("a manifest")
+    };
+    assert_eq!(unversioned_target_paths(&planted("{ path = \"x\" }")), ["cfg(unix): x"]);
+    assert_eq!(unversioned_target_paths(&planted("{ path = \"x\", version = \"1.2.2\" }")), ["cfg(unix): x"]);
+    assert!(unversioned_target_paths(&planted("{ path = \"x\", version = \"1.2.3\" }")).is_empty());
+    assert!(unversioned_target_paths(&planted("\"1\"")).is_empty(), "from crates.io");
+}
+
 /// The manifest reading: a `{ workspace = true }` entry counts as the crate
 /// the root's `[workspace.dependencies]` names, its rename included.
 #[test]
