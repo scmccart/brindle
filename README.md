@@ -1822,7 +1822,8 @@ Control, with which claude.ai/code or the Claude mobile app goes on with it.
 The button has a dot while Remote Control is on, is muted while it is off,
 and turns a spinner while it changes. Its menu opens the session's link,
 copies it, and turns Remote Control on or off, which has to wait until
-Claude isn't working. The command palette has the same as Turn Agent Remote
+Claude isn't working. Escape stops a change that takes too long, and a second
+press ends one that Claude doesn't answer. The command palette has the same as Turn Agent Remote
 Control On, Turn Agent Remote Control Off, and Copy Remote Control Link (the
 actions `agent_remote_control_on`, `agent_remote_control_off`, and
 `copy_remote_control_link`; none has a default key), each while it applies.
