@@ -168,6 +168,94 @@ fn a_strict_answer_is_the_lenient_one() {
     assert!(same > 1000 && missing > 1000, "{same} the same, {missing} missing");
 }
 
+/// An `allow` filter that has no `null` and no `//`, and looks at no object as
+/// a whole.
+fn plain_filter(random: &mut Random, depth: usize) -> String {
+    const VALUES: [&str; 9] = [
+        ".kind", ".command", ".title", ".cwd", ".mcp.server", ".rawInput.a", ".rawInput.b.c", ".rawInput.list[0]", ".paths[0]",
+    ];
+    const LISTS: [&str; 3] = [".paths", ".rawInput.list", ".rawInput.empty"];
+    const TESTS: [&str; 9] = [
+        ". == \"/w/a\"", ". != \"a\"", "startswith(\"/w\")", "contains(\"a\")", "endswith(\"t\") | not", "length < 5", "type == \"string\"",
+        "not", ". < \"b\"",
+    ];
+    if depth == 0 {
+        return match random.below(8) {
+            0 => format!("({} | {}({}))", random.one(&LISTS), random.one(&["any", "all"]), random.one(&TESTS)),
+            1 => format!("({}[] | {})", random.one(&LISTS), random.one(&TESTS)),
+            2 => format!("(.locations | {}(.path | {}))", random.one(&["any", "all"]), random.one(&TESTS)),
+            3 => random.one(&["runs(\"cargo\")", "runs(\"rm\")", "mentions(\"test\")", "inside(.cwd)", "inside(.rawInput.b.c)", "true", "false"]).into(),
+            4 => format!("({} {} {})", random.one(&VALUES), random.one(&["==", "!=", "<", ">="]), random.one(&VALUES)),
+            5 => format!("({} | length < 3)", random.one(&LISTS)),
+            _ => format!("({} | {})", random.one(&VALUES), random.one(&TESTS)),
+        };
+    }
+    let mut part = || plain_filter(random, depth - 1);
+    let (left, right) = (part(), part());
+    match random.below(6) {
+        0 => format!("({left} | not)"),
+        1 => format!("({left} == false)"),
+        2 => format!("({left}, {right})"),
+        3 => format!("({left} == {right})"),
+        4 => format!("({left} or {right})"),
+        _ => format!("({left} and {right})"),
+    }
+}
+
+/// Taking a field away from a request never makes a match of an `allow` rule:
+/// what isn't there can't be what allows it. This holds for every filter with
+/// no `null` and no `//`, that looks at no object as a whole, and for every
+/// field but `directory`, without which a command runs in the session's.
+#[test]
+fn a_field_taken_away_never_makes_an_allow() {
+    let mut random = Random(0x0F1E_2D3C_4B5A_6978);
+    let matches = |filter: &Filter, request: &Value| match filter.run(request, Mode::Strict, &mut Steps::for_request()) {
+        Ok(Answer::Values(values)) => !values.is_empty() && values.iter().all(|value| value.is_true()),
+        Ok(Answer::Unanswered(_)) | Err(_) => false,
+    };
+    let (mut kept, mut lost, mut never) = (0, 0, 0);
+    for _ in 0..60_000 {
+        let depth = random.below(4);
+        let text = plain_filter(&mut random, depth);
+        let filter = match Filter::read(&text) {
+            Ok(filter) => filter,
+            Err(refusal) if refusal.why == Why::TooNested => continue,
+            Err(refusal) => panic!("{text}: {refusal}"),
+        };
+        let request = json!({
+            "kind": random.one(&["edit", "execute"]), "command": random.one(&["cargo test", "rm a", "a; b"]),
+            "directory": "/w", "cwd": "/w", "title": random.one(&["a", "/w/a"]),
+            "paths": (0..random.below(3)).map(|_| random.one(&["/w/a", "/etc/a", "a"])).collect::<Vec<_>>(),
+            "locations": (0..random.below(3)).map(|_| json!({"path": random.one(&["/w/a", "b"]), "line": 1})).collect::<Vec<_>>(),
+            "mcp": {"server": "a", "tool": "b"},
+            "rawInput": {"a": random.one(&["a", "b", ""]), "b": {"c": random.one(&["/w", "/w/a"])}, "list": ["a", "/w/t"], "empty": []},
+        });
+        const FIELDS: [&str; 17] = [
+            "/kind", "/command", "/cwd", "/title", "/paths", "/locations", "/locations/0/path", "/locations/1/path", "/mcp", "/mcp/server",
+            "/rawInput", "/rawInput/a", "/rawInput/b", "/rawInput/b/c", "/rawInput/list", "/rawInput/empty", "/rawInput/list/0",
+        ];
+        let field = random.one(&FIELDS);
+        let mut without = request.clone();
+        let gone = random.below(2) == 0;
+        let (holder, name) = field.rsplit_once('/').expect("a field");
+        match without.pointer_mut(holder) {
+            Some(Value::Object(fields)) if gone => drop(fields.remove(name)),
+            Some(_) => match without.pointer_mut(field) {
+                Some(value) => *value = Value::Null,
+                None => continue,
+            },
+            None => continue,
+        }
+        match (matches(&filter, &request), matches(&filter, &without)) {
+            (true, true) => kept += 1,
+            (true, false) => lost += 1,
+            (false, false) => never += 1,
+            (false, true) => panic!("{text} matches {without}, without {field}, and not {request}"),
+        }
+    }
+    assert!(kept > 1000 && lost > 1000 && never > 1000, "{kept} kept, {lost} lost, {never} never");
+}
+
 /// Whatever an agent sends, a request is made of it, decided, and given its
 /// suggestions, each of which allows it.
 #[test]
@@ -198,6 +286,7 @@ fn a_random_request_is_decided_and_each_suggestion_allows_it() {
             kind: KINDS[random.below(KINDS.len())],
             raw_input: input(&mut random),
             earlier_input: input(&mut random),
+            terminal: None,
             locations: (0..random.below(3)).map(|_| Location { path: text(&mut random), line: None }).collect(),
             changes: (0..random.below(2)).map(|_| text(&mut random)).collect(),
             mcp: (random.below(5) == 0).then(|| McpTool { server: text(&mut random), tool: text(&mut random) }),

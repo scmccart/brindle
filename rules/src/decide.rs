@@ -265,13 +265,17 @@ impl<'a> Matching<'a> {
             Decision::Allow => Mode::Strict,
             Decision::Ask | Decision::Deny => Mode::Lenient,
         };
-        let had_steps = self.steps.left() > 0;
-        match (rule.filter.run(self.request.json(), mode, &mut self.steps), rule.decision) {
+        let request = match rule.decision {
+            Decision::Allow => self.request.json_for_allow(),
+            Decision::Ask | Decision::Deny => self.request.json(),
+        };
+        match (rule.filter.run(request, mode, &mut self.steps), rule.decision) {
             (Ok(Answer::Values(values)), Decision::Allow) => !values.is_empty() && values.iter().all(Output::is_true),
             (Ok(Answer::Values(values)), Decision::Ask | Decision::Deny) => values.iter().any(Output::is_true),
             (Ok(Answer::Unanswered(_)), _) => false,
             (Err(failure), _) => {
-                if had_steps || failure != Failure::OutOfSteps {
+                let ran_out_before = self.failed.iter().any(|(_, failure)| *failure == Failure::OutOfSteps);
+                if failure != Failure::OutOfSteps || !ran_out_before {
                     self.failed.push((rule, failure));
                 }
                 false
@@ -285,7 +289,7 @@ impl<'a> Matching<'a> {
 fn may_allow(rule: &Rule, act: &Act) -> bool {
     match act {
         Act::Command { text, form: CommandForm::Compound } => names_whole(&rule.filter.0, text),
-        Act::Command { form: CommandForm::Simple, .. } | Act::Files | Act::Mcp(_) | Act::Other => true,
+        Act::Command { form: CommandForm::Simple, .. } | Act::Files | Act::Mcp(_) | Act::Fetch | Act::Search => true,
     }
 }
 
@@ -409,7 +413,7 @@ mod tests {
         }
         // A filter that gives nothing.
         let none = r#".rawInput.items[] | . == 1"#;
-        let empty = || Facts { raw_input: Some(serde_json::json!({"items": []})), ..facts(ToolKind::Fetch) };
+        let empty = || Facts { raw_input: Some(serde_json::json!({"items": []})), ..mcp("a", "b") };
         assert_eq!(verdict(&set(&[(Allow, none)], &[]), empty()), "no rule");
         assert_eq!(verdict(&set(&[(Deny, none), (Allow, "true")], &[]), empty()), "allow global 2");
     }
@@ -585,6 +589,85 @@ mod tests {
         let mut rules = vec![(Allow, slow); 200];
         rules.push((Deny, r#".command | startswith("a")"#));
         assert_eq!(verdict(&set(&rules, &[]), large), "deny global 201");
+    }
+
+    /// Only for files are the paths all there is to a request. An `allow` rule
+    /// sees none of another, and a `deny` rule sees them.
+    #[test]
+    fn a_rule_about_paths_allows_files_only() {
+        let at = |facts: Facts| Facts { locations: files(ToolKind::Read, &["/w/a"]).locations, ..facts };
+        let raw = |facts: Facts, raw: Value| Facts { raw_input: Some(raw), ..facts };
+        let others = [
+            at(command("rm -rf /home/u/x")),
+            at(command("cat /etc/shadow")),
+            at(fetch("https://example.com/")),
+            at(raw(facts(ToolKind::Search), serde_json::json!({"pattern": "a", "path": "/w/a"}))),
+            raw(mcp("github", "create_or_update_file"), serde_json::json!({"owner": "o", "path": "src/a.rs", "branch": "main"})),
+            raw(mcp("fs", "copy"), serde_json::json!({"path": "/w/a", "paths": ["/etc/shadow"], "destination": "/etc/x"})),
+        ];
+        for filter in [
+            "inside(.cwd)",
+            r#"inside("/w/secret") | not"#,
+            r#".paths | all(startswith("/w/"))"#,
+            r#".paths | all(startswith("src/"))"#,
+            r#".paths[] == "/w/a""#,
+            r#".paths[0] | startswith("/etc/") | not"#,
+            r#".locations | all(.path | startswith("/w/"))"#,
+            r#".locations[0].path == "/w/a""#,
+            ".paths | length < 5",
+        ] {
+            let rules = set(&[(Allow, filter)], &[]);
+            for request in &others {
+                let request = Request::new(request.clone());
+                let decided = decide(&rules, &request);
+                assert_eq!(decided.verdict, Verdict::Person(WhyAsked::NoRule), "{filter} on {request:?}");
+                assert_eq!(decided.failed, [], "{filter} on {request:?}");
+            }
+        }
+        for request in &others {
+            assert_eq!(verdict(&set(&[(Deny, ".paths[0] != null")], &[]), request.clone()), "deny global 1");
+            assert_eq!(verdict(&set(&[(Ask, ".paths[0] != null"), (Allow, "true")], &[]), request.clone()), "ask global 1");
+        }
+        assert_eq!(verdict(&set(&[(Allow, "inside(.cwd)")], &[]), files(ToolKind::Edit, &["/w/a"])), "allow global 1");
+    }
+
+    /// The program that the text excludes, by any other name or place.
+    #[test]
+    fn a_negated_runs_does_not_allow_what_it_names() {
+        let at = |text: &str, directory: &str| Facts { raw_input: Some(serde_json::json!({"command": text, "cwd": directory})), ..facts(ToolKind::Execute) };
+        for filter in [r#"runs("rm") | not"#, r#"runs("rm") == false"#, r#".kind == "execute" and (runs("rm") | not)"#] {
+            let rules = set(&[(Allow, filter)], &[]);
+            for request in [
+                command("rm x"), command("/bin/rm x"), command("RM x"), command("env rm x"), command("FOO=1 rm x"), command("bash -c 'rm x'"),
+                at("rm x", "/x"), at("rm x", "./x"),
+            ] {
+                assert_eq!(verdict(&rules, request.clone()), "no rule", "{filter} on {request:?}");
+            }
+            assert_eq!(verdict(&rules, command("make")), "allow global 1");
+        }
+        let git = set(&[(Allow, r#"runs("git") and (runs("git push") | not)"#)], &[]);
+        for (text, wanted) in [("git status", "allow global 1"), ("git push", "no rule"), ("git -C . push", "no rule")] {
+            assert_eq!(verdict(&git, command(text)), wanted, "{text}");
+        }
+    }
+
+    #[test]
+    fn options_that_share_an_id_are_never_chosen() {
+        let options = vec![offered(OptionKind::AllowOnce, "x"), offered(OptionKind::AllowAlways, "x"), offered(OptionKind::RejectOnce, "x")];
+        let shared = || Facts { options: options.clone(), ..command("ls") };
+        assert_eq!(verdict(&set(&[(Allow, "true")], &[]), shared()), "unclear");
+        assert_eq!(verdict(&set(&[(Deny, "true")], &[]), shared()), "no reject global 1");
+    }
+
+    /// A rule that takes the last step exactly leaves none for the next, which
+    /// then fails and is named.
+    #[test]
+    fn a_rule_with_no_step_left_has_failed() {
+        let rules = set(&[(Deny, "false"), (Deny, "false"), (Allow, "true")], &[]);
+        let request = Request::new(command("ls"));
+        let mut matching = Matching { request: &request, steps: Steps::of(1), failed: Vec::new() };
+        assert_eq!(matching.verdict(&rules), Verdict::Person(WhyAsked::RuleFailed));
+        assert_eq!(matching.failed.iter().map(|(rule, failure)| (rule.number, failure.clone())).collect::<Vec<_>>(), [(2, Failure::OutOfSteps)]);
     }
 
     /// Random sets over random requests: with a `deny` or an `ask` that

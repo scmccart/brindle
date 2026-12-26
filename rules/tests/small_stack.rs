@@ -8,7 +8,7 @@ use std::thread;
 use brindle_rules::{Answer, Decision, Failure, Filter, Mode, Steps, Why, lint};
 use serde_json::{Value, json};
 
-/// The deepest filters below take under half of it, measured on Linux.
+/// The deepest filters below take a little over half of it, measured on Linux.
 const MAIN_THREAD: usize = 1024 * 1024;
 
 fn on_a_small_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {

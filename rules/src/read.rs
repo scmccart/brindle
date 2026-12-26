@@ -101,6 +101,10 @@ fn not_lexed(text: &str, errors: &[lex::Error<&str>]) -> Refused {
         lex::Expect::Digit => Why::Expected("a digit".into()),
         lex::Expect::Ident => Why::Expected("a name".into()),
         lex::Expect::Escape => Why::Expected("an escape such as `\\n` or `\\\\`".into()),
+        // jaq reads no character that is written as two halves.
+        lex::Expect::Unicode if rest.bytes().take(4).filter(u8::is_ascii_hexdigit).count() == 4 => {
+            Why::Expected("a whole character after `\\u`: write it as itself".into())
+        }
         lex::Expect::Unicode => Why::Expected("four hexadecimal digits of a character".into()),
         _ => match next {
             Some(c @ (')' | ']' | '}')) => Why::Expected(format!("an opening bracket before `{c}`")),
@@ -663,7 +667,11 @@ mod tests {
         refused("1.", 3, expected("a digit"));
         refused("$", 2, expected("a name"));
         refused(r#""\x""#, 3, expected("an escape such as `\\n` or `\\\\`"));
-        refused(r#""\ud800""#, 4, expected("four hexadecimal digits of a character"));
+        refused(r#""\u12""#, 6, expected("four hexadecimal digits of a character"));
+        for halves in [r#""\ud800""#, r#""\ud83d\ude00""#] {
+            refused(halves, 4, expected("a whole character after `\\u`: write it as itself"));
+        }
+        is("\"😀\"", text("😀"));
         refused("1e999", 1, Why::NotANumber);
     }
 
@@ -694,6 +702,13 @@ mod tests {
             let more = Filter::read(&format!(".{}", format!("{joint}.").repeat(OPERATORS + 1)));
             assert_eq!(more.map_err(|refusal| refusal.why), Err(Why::TooManyOperators), "{joint}");
         }
+    }
+
+    /// The bounds themselves, on which the size of a stack rests
+    /// (`tests/small_stack.rs`).
+    #[test]
+    fn the_bounds_are_what_the_design_says() {
+        assert_eq!((LENGTH, NESTING, OPERATORS), (4096, 32, 128));
     }
 
     /// A quote that the bounds and jaq's lexer read differently would hide

@@ -63,11 +63,25 @@ A pending permission row SHALL offer `Always allow in Brindle…` after the agen
 
 #### Scenario: A command
 - **WHEN** a request to run `cargo test -p app` waits, and the user chooses `Always allow in Brindle…`
-- **THEN** the editor offers this command exactly and `cargo test` with any arguments, neither is chosen, its filter is empty, saving is disabled, and the request still waits
+- **THEN** the editor offers this exact command in this directory, and `cargo test` with any arguments, neither is chosen, its filter is empty, saving is disabled, and the request still waits
 
-#### Scenario: A program that runs what it is given
+#### Scenario: A program that Brindle doesn't know
 - **WHEN** the request is to run `python build.py`
 - **THEN** the editor offers the exact command only
+
+### Requirement: A suggestion allows no more than its label says
+What the agent picks for a request, and a suggestion doesn't pin, SHALL be in the suggestion's label. A suggestion for an exact command SHALL allow it in that directory only, and one for a relative path in the session's directory only.
+
+#### Scenario: The same command elsewhere
+- **WHEN** the user saved this exact command for `./build.sh` in `/w`, and the agent then asks to run `./build.sh` in `/tmp/x`, or a session in `/w2` asks to run it
+- **THEN** the request waits for the user
+
+#### Scenario: A page fetched
+- **WHEN** the user saved this exact URL, and the agent asks to send something to it
+- **THEN** the request waits for the user
+
+### Requirement: Always allow is off when no rule fits
+`Always allow in Brindle…` SHALL be disabled, and say why, for a request that no rule may allow and for one that Brindle has nothing to suggest for.
 
 #### Scenario: A request that can't be read whole
 - **WHEN** a request's raw input names its command as a list of arguments
@@ -75,6 +89,10 @@ A pending permission row SHALL offer `Always allow in Brindle…` after the agen
 
 ### Requirement: The rule editor
 The rule editor SHALL show the rule's name, its filter in the code font, and the list it is saved in: the zone's profile, or every agent. As the user types, it SHALL say whether the filter matches the request it was opened from. A filter that can't be read SHALL show where and why, and SHALL NOT be saved. A filter that allows more than it seems to, or that reads words the agent chose, SHALL show a warning and MAY be saved.
+
+#### Scenario: The server restarted meanwhile
+- **WHEN** the terminal server's core restarted while the request waited, and the user opens the editor
+- **THEN** it says that the request can't be read again, offers no suggestion, and a filter that is typed can be saved
 
 #### Scenario: A suggestion chosen
 - **WHEN** the user chooses `cargo test` with any arguments

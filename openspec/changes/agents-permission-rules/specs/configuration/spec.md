@@ -34,7 +34,18 @@ Saving the config SHALL give the agent sessions the new rules when they differ, 
 - **THEN** no session is given rules, and no notice speaks of them
 
 ### Requirement: Warnings about a permission rule
-When a config is read with an `allow` rule that reads only the start or a part of a command, that reads words the agent chooses, or that allows everything, the window's notice line SHALL say so once, naming the rule. It SHALL say so too for a `deny` or `ask` rule that fails on a request with no command, or whose `inside` misses a request with only some of its paths there. The rule SHALL apply.
+When a config is read with an `allow` rule that reads only a part of a command, that goes by a word anywhere in one, that goes by `runs` being false, that names a command and no directory, that reads words the agent chooses, or that allows everything, the window's notice line SHALL say so once, naming the rule. The rule SHALL apply.
+
+#### Scenario: The start of a command
+- **WHEN** the config is saved with the rule allow `.command | startswith("git ")`
+- **THEN** the notice line names the rule and suggests `runs`
+
+#### Scenario: Any command but one
+- **WHEN** the config is saved with the rule allow `runs("rm") | not`
+- **THEN** the notice line names the rule, and says that another name of the program passes it
+
+### Requirement: Warnings about a rule that denies or asks
+When a config is read with a `deny` or `ask` rule that fails on some requests, or whose `inside` misses or matches requests it seems not to, the window's notice line SHALL say so once, naming the rule. The rule SHALL apply. What a warning advises in its place SHALL do what the warning says of it.
 
 #### Scenario: A deny that fails on an edit
 - **WHEN** the config is saved with the rule deny `.command | ascii_downcase | contains("rm")`
@@ -44,6 +55,6 @@ When a config is read with an `allow` rule that reads only the start or a part o
 - **WHEN** the config is saved with the rule deny `inside("/w/secret")`
 - **THEN** the notice line names the rule, and says that it misses a request with only some of its paths inside
 
-#### Scenario: The start of a command
-- **WHEN** the config is saved with the rule allow `.command | startswith("git ")`
-- **THEN** the notice line names the rule and suggests `runs`
+#### Scenario: What is advised instead
+- **WHEN** the config is saved with the rule deny `.paths[] | ascii_downcase | contains("secret")`
+- **THEN** no warning is shown, and an edit of `secret/x`, `/w//secret/x`, or `/w/a` and `/w/secret/x` together receives the `reject_once` option

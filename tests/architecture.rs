@@ -1617,6 +1617,7 @@ const PURE_MODULES: &[&str] = &[
     "rules/src/decide.rs",
     "rules/src/filter.rs",
     "rules/src/lint.rs",
+    "rules/src/own.rs",
     "rules/src/path.rs",
     "rules/src/read.rs",
     "rules/src/refusal.rs",

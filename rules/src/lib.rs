@@ -43,11 +43,10 @@
 //!   `endswith`, and `contains` is `false`, not an error, so a rule about
 //!   commands doesn't fail on a request with none. With `not` after it, that
 //!   is `true`.
-//! - For an `allow` rule ([`Mode::Strict`]), the filter has no answer then
-//!   ([`Answer::Unanswered`]), so the rule doesn't match. Nor has it one for
-//!   `==` or `!=` with a value that the request doesn't have, unless the other
-//!   side is a `null` that the filter writes, or for `any` and `all` of a list
-//!   with nothing in it.
+//! - For an `allow` rule ([`Mode::Strict`]), whatever looks at a value that the
+//!   request doesn't have, or at the items of a list with none, has no answer
+//!   ([`Answer::Unanswered`]), so the rule doesn't match. Only `==` and `!=`
+//!   with a `null` that the filter writes, and `//`, are answered.
 //! - `contains` looks for a text in a text only.
 //! - `<`, `<=`, `>`, and `>=` compare two numbers or two texts. jq has an
 //!   order for values of different types, by which a missing number is less
@@ -68,6 +67,7 @@ mod command;
 mod decide;
 mod filter;
 mod lint;
+mod own;
 mod path;
 mod read;
 mod refusal;
@@ -82,7 +82,7 @@ pub use filter::Filter;
 pub use lint::{Warning, lint};
 pub use refusal::{Refusal, Why};
 pub use request::{
-    Act, Asked, CommandForm, Facts, Location, McpTool, Offered, OptionKind, Reading, Request, ToolKind, Unclear,
+    Act, Asked, CommandForm, Facts, Location, McpTool, Offered, OptionKind, Reading, Request, TerminalCommand, ToolKind, Unclear,
 };
 pub use run::{Answer, Failure, Kind, Mode, Output, Steps, Unanswered};
 pub use suggest::{Allows, Suggestion, suggest};

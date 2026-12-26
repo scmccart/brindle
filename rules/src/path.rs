@@ -62,6 +62,11 @@ pub(crate) fn place(path: &str, directory: &str, cwd: &str) -> Place {
     }
 }
 
+/// Whether `path` says by itself where it is, in a session that runs in `cwd`.
+pub(crate) fn is_whole(path: &str, cwd: &str) -> bool {
+    whole(path, if cwd.starts_with('/') { Style::Unix } else { Style::Windows }).is_some()
+}
+
 /// Whether a command that runs in `directory` runs in the session's directory
 /// `cwd` or below it. A relative one is in doubt: it may start from another.
 pub(crate) fn is_at_or_below(directory: &str, cwd: &str) -> bool {

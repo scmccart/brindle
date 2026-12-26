@@ -16,7 +16,8 @@ const ERRORS_TOO: &str = "2>&1";
 ///
 /// They are divided by spaces and made of ASCII letters, digits, and
 /// `_-./:=,@+`. A word after the first may stand in quotes, with spaces in it
-/// too. No shell gives any of these a meaning that starts something else. The
+/// too. No shell starts something else for any of these (zsh reads `=ls` as
+/// the path of `ls`, which is the same program). The
 /// first word takes no quotes: PowerShell reads a quoted one as a text, and
 /// `cmd` takes `'` as a part of the name.
 pub(crate) fn simple_words(command: &str) -> Option<Vec<&str>> {
@@ -63,9 +64,48 @@ pub(crate) fn first_words(text: &str) -> Option<Vec<String>> {
     Some(words.into_iter().map(str::to_owned).collect())
 }
 
-/// Whether `command` is one simple command whose first words are `words`.
-pub(crate) fn runs(command: &str, words: &[String]) -> bool {
-    simple_words(command).is_some_and(|given| given.len() >= words.len() && given.iter().zip(words).all(|(a, b)| a == b))
+/// Whether a command is one simple command that starts with a rule's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Runs {
+    Yes,
+    /// It is another command, as far as a text can say.
+    No,
+    /// It isn't simple, or the program stands in it in another way: by its
+    /// path (`/bin/rm`), in other letters, after a program that starts it
+    /// (`env rm`), or with an option before the next word (`git -C . push`).
+    InDoubt,
+}
+
+/// Whether `command` starts with `words`, of which there is one at least.
+pub(crate) fn runs(command: &str, words: &[String]) -> Runs {
+    let (Some(given), Some((program, _))) = (simple_words(command), words.split_first()) else {
+        return Runs::InDoubt;
+    };
+    let mut pairs = given.iter().zip(words);
+    let apart = pairs.find(|(given, wanted)| *given != wanted).map(|(given, _)| *given);
+    match apart {
+        None if given.len() >= words.len() => Runs::Yes,
+        // The program alone, or with fewer words.
+        None => Runs::No,
+        // The same program, and plainly another word after it.
+        Some(word) if given.first() == Some(&program.as_str()) && word.starts_with(|c: char| c.is_ascii_alphanumeric()) => Runs::No,
+        Some(_) => {
+            // In a quoted word too, which may be another command's text.
+            let mut parts = given.iter().flat_map(|word| word.split([' ', '=', ':', ',']));
+            let named = program_name(program);
+            if parts.any(|part| program_name(part).eq_ignore_ascii_case(named)) { Runs::InDoubt } else { Runs::No }
+        }
+    }
+}
+
+/// The name of a program, without its directories and the end that Windows lets
+/// a command leave out.
+fn program_name(program: &str) -> &str {
+    let name = program.rsplit('/').next().unwrap_or(program);
+    match name.rsplit_once('.') {
+        Some((short, end)) if !short.is_empty() && ["exe", "cmd", "bat", "com"].iter().any(|known| end.eq_ignore_ascii_case(known)) => short,
+        Some(_) | None => name,
+    }
 }
 
 /// `word` as [`mentions`] looks for it, when it is one: no spaces, and
@@ -167,7 +207,7 @@ mod tests {
         for rest in all.concat() {
             let command = format!("cargo test{rest}");
             assert_eq!(simple_words(&command), None, "{command:?}");
-            assert!(!runs(&command, &words(&["cargo", "test"])), "{command:?}");
+            assert_eq!(runs(&command, &words(&["cargo", "test"])), Runs::InDoubt, "{command:?}");
         }
         for command in ["", " ", "2>&1", " 2>&1", "\"cargo\" test", "'cargo' test", "\"cargo test\"", "\\cargo test", "& cargo test", "\u{feff}cargo test"] {
             assert_eq!(simple_words(command), None, "{command:?}");
@@ -189,13 +229,35 @@ mod tests {
     fn runs_takes_whole_first_words() {
         let test = words(&["cargo", "test"]);
         for command in ["cargo test", "cargo test -p app", "cargo test 2>&1", "cargo  test 'a b'", "cargo \"test\""] {
-            assert!(runs(command, &test), "{command}");
+            assert_eq!(runs(command, &test), Runs::Yes, "{command}");
         }
-        for command in ["cargo", "cargo testify", "cargo tes", "Cargo test", "cargo build test", "./cargo test", "cargo.exe test", "FOO=1 cargo test", "sudo cargo test", "cargo 'test a'", "cargo,test"] {
-            assert!(!runs(command, &test), "{command}");
+        for command in ["cargo", "cargo testify", "cargo tes", "cargo build test", "make", "ls cargotest", "cargo2 test", "cargo Test", "cargo 'test a'"] {
+            assert_eq!(runs(command, &test), Runs::No, "{command}");
         }
-        assert!(runs("git commit -m 'a b' c", &words(&["git", "commit", "-m", "a b"])));
-        assert!(!runs("git commit -m a b", &words(&["git", "commit", "-m", "a b"])));
+        assert_eq!(runs("git commit -m 'a b' c", &words(&["git", "commit", "-m", "a b"])), Runs::Yes);
+        assert_eq!(runs("git commit -m a b", &words(&["git", "commit", "-m", "a b"])), Runs::No);
+    }
+
+    /// The same program by another name, or in another place, isn't another
+    /// command, so `runs(…) | not` can't allow it.
+    #[test]
+    fn another_name_of_the_program_leaves_runs_in_doubt() {
+        for command in [
+            "/bin/rm x", "RM x", "rm.exe x", "C:/bin/Rm.EXE x", "env rm x", "sudo -u a rm x", "FOO=1 rm x", "FOO=rm x", "xargs rm",
+            "bash -c 'rm x'", "./rm", "rm x; ls", "ls | rm", "",
+        ] {
+            let wanted = if command == "rm x" { Runs::Yes } else { Runs::InDoubt };
+            assert_eq!(runs(command, &words(&["rm"])), wanted, "{command}");
+        }
+        let push = words(&["git", "push"]);
+        for command in ["git -C . push", "git --no-pager push", "git -c a=b status", "/usr/bin/git push", "GIT push", "env git push"] {
+            assert_eq!(runs(command, &push), Runs::InDoubt, "{command}");
+        }
+        for command in ["git status", "git", "ls push"] {
+            assert_eq!(runs(command, &push), Runs::No, "{command}");
+        }
+        assert_eq!(runs("cargo +nightly test", &words(&["cargo", "test"])), Runs::InDoubt);
+        assert_eq!(runs("npm test", &words(&["rm"])), Runs::No);
     }
 
     /// Every command that the captures of `remote-agent/tests/fixtures/acp/`
@@ -243,7 +305,7 @@ mod tests {
         );
         // One simple command to our shell, which runs another one's text.
         assert_eq!(simple_words("bash -lc 'python --version'"), Some(vec!["bash", "-lc", "python --version"]));
-        assert!(!runs("bash -lc 'python --version'", &words(&["python"])));
+        assert_eq!(runs("bash -lc 'python --version'", &words(&["python"])), Runs::InDoubt);
     }
 
     #[test]

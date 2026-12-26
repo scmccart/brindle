@@ -13,7 +13,7 @@ use std::fmt;
 
 use serde_json::{Number, Value};
 
-use crate::command;
+use crate::command::{self, Runs};
 use crate::filter::{Comparison, Filter, Function, Join, Node, Step};
 use crate::path::{self, Place};
 
@@ -39,6 +39,11 @@ impl Steps {
     /// The steps for one request, all its rules together.
     pub fn for_request() -> Steps {
         Steps { left: REQUEST }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(left: usize) -> Steps {
+        Steps { left }
     }
 
     /// How many are left. None are once a filter has run out of them, so no
@@ -69,12 +74,17 @@ impl Steps {
 /// command of an edit: a `null` that the filter doesn't write itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// For an `allow` rule. A test of a missing value fails, so nothing that
-    /// follows, such as `not`, can make a match of it. The tests are `==`,
-    /// `!=`, `startswith`, `endswith`, `contains`, `runs`, `mentions`, and
-    /// `inside`, which also gives none for a path that it is in doubt about,
-    /// and `any` and `all`, for a list with nothing in it. Those would be
-    /// `false` and `true` of any request without paths, a command included.
+    /// For an `allow` rule. Whatever looks at a missing value, or at the items
+    /// of a list with none, has no answer, so nothing that follows, such as
+    /// `not`, can make a match of it. Two things are answered, since the
+    /// filter says what it means by them: `==` and `!=` with a `null` that it
+    /// writes, and `//`, which gives a value in its place. `runs` and `inside`
+    /// have no answer when they are in doubt, either.
+    ///
+    /// So taking a field away from a request never makes a match of an
+    /// `allow` rule that has neither of the two, but for one that looks at an
+    /// object as a whole (`.[]`, `any`, `all`, `length`, and `==` of two), and
+    /// for `directory`: a command without one runs in the session's.
     Strict,
     /// For a `deny` or an `ask` rule. A missing value is no text, so it passes
     /// no test of one, and a rule about commands doesn't fail on every edit.
@@ -108,7 +118,7 @@ impl fmt::Display for Unanswered {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Unanswered::Missing { part } => write!(f, "`{part}` tested something that the request doesn't have"),
-            Unanswered::InDoubt { part } => write!(f, "`{part}` can't say for sure where all of the request's paths are"),
+            Unanswered::InDoubt { part } => write!(f, "`{part}` isn't sure about this request"),
         }
     }
 }
@@ -246,6 +256,14 @@ impl<'a> Output<'a> {
     /// Whether this is a value that the request doesn't have.
     fn is_missing(&self) -> bool {
         self.kind() == Kind::Null && !self.is_written_null()
+    }
+
+    /// Fails for a missing value in [`Mode::Strict`], where `part` looks at it.
+    fn present(&self, part: &'static str, mode: Mode) -> Result<(), Stop> {
+        match mode {
+            Mode::Strict if self.is_missing() => Err(Unanswered::Missing { part }.into()),
+            Mode::Strict | Mode::Lenient => Ok(()),
+        }
     }
 
     fn kind(&self) -> Kind {
@@ -494,11 +512,17 @@ fn follow<'a>(step: &Step, value: &Output<'a>, run: &mut Run<'a, '_>, out: &mut 
     run.spend(1)?;
     let found = match step {
         Step::Each => {
+            value.present(".[]", run.mode)?;
+            let before = out.len();
             for item in value.items(".[]")? {
                 run.spend(1)?;
                 out.push(Output::given(item));
             }
-            return Ok(());
+            // What the filter says of each would be left out of its answer.
+            return match run.mode {
+                Mode::Strict if out.len() == before => Err(Unanswered::Missing { part: ".[]" }.into()),
+                Mode::Strict | Mode::Lenient => Ok(()),
+            };
         }
         Step::Key(name) => {
             run.read(name.len())?;
@@ -536,8 +560,10 @@ fn logic<'a>(
     run: &mut Run<'a, '_>,
     out: &mut Vec<Output<'a>>,
 ) -> Result<(), Stop> {
+    let part = if goes_on { "and" } else { "or" };
     for value in all_of(left, input, run)? {
         run.spend(1)?;
+        value.present(part, run.mode)?;
         if value.holds() != goes_on {
             out.push(Output::made(!goes_on));
             continue;
@@ -546,6 +572,7 @@ fn logic<'a>(
         give(right, input, run, out)?;
         run.spend(out.len() - first)?;
         for value in &mut out[first..] {
+            value.present(part, run.mode)?;
             *value = Output::made(value.holds());
         }
     }
@@ -564,15 +591,12 @@ fn some<'a>(
     run: &mut Run<'a, '_>,
     out: &mut Vec<Output<'a>>,
 ) -> Result<(), Stop> {
-    if run.mode == Mode::Strict && input.is_missing() {
-        return Err(Unanswered::Missing { part }.into());
-    }
+    input.present(part, run.mode)?;
     let mut looked_at_none = true;
     for item in input.items(part)? {
         looked_at_none = false;
         run.spend(1)?;
-        let values = all_of(filter, &Output::given(item), run)?;
-        if values.iter().any(|value| value.holds() == wanted) {
+        if settles(all_of(filter, &Output::given(item), run)?, part, wanted, run.mode)? {
             out.push(Output::made(wanted));
             return Ok(());
         }
@@ -584,6 +608,14 @@ fn some<'a>(
             Ok(())
         }
     }
+}
+
+/// Whether one of an item's `values` settles `any` or `all`.
+fn settles(values: Vec<Output<'_>>, part: &'static str, wanted: bool, mode: Mode) -> Result<bool, Stop> {
+    for value in &values {
+        value.present(part, mode)?;
+    }
+    Ok(values.iter().any(|value| value.holds() == wanted))
 }
 
 /// `inside`, for each directory that its filter gives for the request.
@@ -600,6 +632,21 @@ fn inside<'a>(directory: &'a Node, run: &mut Run<'a, '_>, out: &mut Vec<Output<'
 
 /// The functions that run no filter.
 fn plain<'a>(function: &Function, input: &Output<'a>, run: &mut Run<'a, '_>) -> Result<Output<'a>, Stop> {
+    match function {
+        Function::Not => input.present("not", run.mode)?,
+        Function::Type => input.present("type", run.mode)?,
+        Function::Length => input.present("length", run.mode)?,
+        Function::Downcase => input.present("ascii_downcase", run.mode)?,
+        // These look for themselves, or at the request.
+        Function::StartsWith(_)
+        | Function::EndsWith(_)
+        | Function::Contains(_)
+        | Function::Runs(_)
+        | Function::Mentions(_)
+        | Function::Any(_)
+        | Function::All(_)
+        | Function::Inside(_) => {}
+    }
     match function {
         Function::Not => Ok(Output::made(!input.holds())),
         Function::Type => Ok(Output::made(input.kind().word())),
@@ -639,7 +686,16 @@ fn plain<'a>(function: &Function, input: &Output<'a>, run: &mut Run<'a, '_>) -> 
                 // Character by character, and a list of the words, which takes
                 // longer than a search.
                 run.read(4 * command.len())?;
-                Ok(Output::made(command::runs(command, words) && run.is_in_session()?))
+                let runs = match command::runs(command, words) {
+                    Runs::Yes if run.is_in_session()? => Some(true),
+                    Runs::Yes | Runs::InDoubt => None,
+                    Runs::No => Some(false),
+                };
+                match (runs, run.mode) {
+                    (Some(runs), _) => Ok(Output::made(runs)),
+                    (None, Mode::Lenient) => Ok(Output::made(false)),
+                    (None, Mode::Strict) => Err(Unanswered::InDoubt { part: "runs" }.into()),
+                }
             }
             None => Ok(Output::made(false)),
         },
@@ -699,22 +755,23 @@ fn compare_all<'a>(
     Ok(())
 }
 
-/// Fails `==` and `!=` in [`Mode::Strict`] when a side is missing, whatever
-/// the other one is, unless that is a `null` that the filter writes: then the
-/// question is whether it is missing. The other comparisons have no order for
-/// null in either mode.
+/// Has no answer in [`Mode::Strict`] when a side is missing, whatever the
+/// other one is, but for `==` and `!=` with a `null` that the filter writes:
+/// then the question is whether it is missing.
 fn answered(left: &Output<'_>, comparison: Comparison, right: &Output<'_>, mode: Mode) -> Result<(), Stop> {
-    let part = match (mode, comparison) {
-        (Mode::Strict, Comparison::Equal) => "==",
-        (Mode::Strict, Comparison::NotEqual) => "!=",
-        (
-            Mode::Strict,
-            Comparison::Less | Comparison::LessOrEqual | Comparison::Greater | Comparison::GreaterOrEqual,
-        )
-        | (Mode::Lenient, _) => return Ok(()),
+    let (part, asks) = match comparison {
+        Comparison::Equal => ("==", true),
+        Comparison::NotEqual => ("!=", true),
+        Comparison::Less => ("<", false),
+        Comparison::LessOrEqual => ("<=", false),
+        Comparison::Greater => (">", false),
+        Comparison::GreaterOrEqual => (">=", false),
     };
-    let missing = left.is_missing() && !right.is_written_null() || right.is_missing() && !left.is_written_null();
-    if missing { Err(Unanswered::Missing { part }.into()) } else { Ok(()) }
+    if asks && (left.is_written_null() || right.is_written_null()) {
+        return Ok(());
+    }
+    left.present(part, mode)?;
+    right.present(part, mode)
 }
 
 /// Whether two values are the same, whatever is in them.
@@ -1158,7 +1215,9 @@ mod tests {
         ] {
             assert_eq!(strict(filter, &input), Ok(vec![json!(true)]), "{filter}");
         }
-        assert_eq!(strict(r#"runs("cargo test")"#, &command("cargo test && rm -rf ~")), Ok(vec![json!(false)]));
+        let joined = command("cargo test && rm -rf ~");
+        assert_eq!(strict(r#"runs("cargo test")"#, &joined), Err(Unanswered::InDoubt { part: "runs" }.into()));
+        gives(r#"runs("cargo test")"#, joined, &[json!(false)]);
         assert_eq!(strict(r#"mentions("rm")"#, &command("cargo test && rm -rf ~")), Ok(vec![json!(true)]));
         // What isn't a request has no command, and one that isn't a text is no
         // command that can be looked at.
@@ -1188,13 +1247,75 @@ mod tests {
             (json!("/w/../x"), false),
             (json!(""), false),
         ] {
-            assert_eq!(strict(r#"runs("cargo test")"#, &input(directory.clone())), Ok(vec![json!(wanted)]), "{directory}");
+            let answer = if wanted { Ok(vec![json!(true)]) } else { Err(Unanswered::InDoubt { part: "runs" }.into()) };
+            assert_eq!(strict(r#"runs("cargo test")"#, &input(directory.clone())), answer, "{directory}");
+            assert_eq!(strict(r#"runs("cargo test") == false"#, &input(directory.clone())), answer.map(|_| vec![json!(false)]));
+            gives(r#"runs("cargo test")"#, input(directory.clone()), &[json!(wanted)]);
+            // Another command is another one anywhere.
+            assert_eq!(strict(r#"runs("make")"#, &input(directory)), Ok(vec![json!(false)]));
         }
         let failure = Stop::from(Failure::WrongKind { part: "runs", got: Kind::List });
         assert_eq!(strict(r#"runs("cargo test")"#, &input(json!(["/w"]))), Err(failure));
         // A session with no directory has nothing below it.
         let input = json!({"command": "cargo test", "directory": "/w"});
-        assert_eq!(strict(r#"runs("cargo test")"#, &input), Ok(vec![json!(false)]));
+        assert_eq!(strict(r#"runs("cargo test")"#, &input), Err(Unanswered::InDoubt { part: "runs" }.into()));
+    }
+
+    /// Whatever looks at a missing value has no answer for an `allow` rule,
+    /// and neither has a list with nothing in it.
+    #[test]
+    fn every_part_that_looks_at_a_missing_value_leaves_an_allow_rule_unanswered() {
+        for (filter, part) in [
+            (".command | length < 20", "length"),
+            (".command | length == 0", "length"),
+            (".rawInput.content | length < 100", "length"),
+            (r#".command | type != "x""#, "type"),
+            (".command | ascii_downcase | not", "ascii_downcase"),
+            (".command | not", "not"),
+            (".rawInput.force | not", "not"),
+            ("(.rawInput.a and .rawInput.b) == false", "and"),
+            ("(true and .rawInput.b) == false", "and"),
+            ("(.rawInput.a or true)", "or"),
+            ("(false or .rawInput.a) | not", "or"),
+            (".command < 1 | not", "<"),
+            ("1 >= .command", ">="),
+            (".rawInput.none[] | . == 1", ".[]"),
+            (".rawInput.empty[] | . == 1", ".[]"),
+            ("(.rawInput.empty[] | . == 1), true", ".[]"),
+            (".paths | any(.a) | not", "any"),
+            (r#".rawInput.edits | all(.files[] | startswith("/w/"))"#, ".[]"),
+            (r#".rawInput.edits | any(.files[] | startswith("/etc/")) | not"#, ".[]"),
+        ] {
+            let mut input = edit();
+            input["rawInput"] = json!({"empty": [], "edits": [{"files": []}, {"files": ["/w/a"]}]});
+            input["paths"] = json!([{}]);
+            assert_eq!(strict(filter, &input), Err(Unanswered::Missing { part }.into()), "{filter}");
+        }
+        // A `null` that the filter writes is a value like any other.
+        for (filter, wanted) in [("null | not", true), (r#"null | type == "null""#, true), ("null | length", false), ("(.command // null) | not", true)] {
+            assert_eq!(strict(filter, &edit()).map(|values| values == [json!(true)]), Ok(wanted), "{filter}");
+        }
+    }
+
+    /// What isn't covered by "taking a field away never makes a match", as
+    /// [`Mode::Strict`] says it.
+    #[test]
+    fn a_field_taken_away_makes_a_match_only_where_it_is_said() {
+        let with = json!({"a": "x", "o": {"b": 1, "c": 2}, "p": {"b": 1}, "command": "make", "directory": "/x", "cwd": "/w"});
+        let without = json!({"o": {"b": 1}, "p": {"b": 1}, "command": "make", "cwd": "/w"});
+        for filter in [
+            ".o == .p",
+            ".a == null",
+            r#"(.a // "y") == "y""#,
+            ".o[] | . == 1",
+            ".o | all(. == 1)",
+            ".o | any(. == 2) | not",
+            ".o | length == 1",
+            r#"runs("make")"#,
+        ] {
+            let matches = |input: &Value| strict(filter, input).is_ok_and(|values| values.iter().all(|value| *value == json!(true)));
+            assert_eq!((matches(&with), matches(&without)), (false, true), "{filter}");
+        }
     }
 
     /// A request that names `paths`, in a session that runs in `cwd`.
@@ -1351,6 +1472,13 @@ mod tests {
         // Only as much as the start needs.
         assert_eq!(steps_of(r#".text | startswith("b")"#, &input), steps_of(".text", &input) + 2 + 1);
         assert_eq!(steps_of(".text == .same", &input), 2 * steps_of(".text", &input) + 1 + 1 + 10);
+        // A path is taken apart, and paid for so, with both directories.
+        let long = format!("/w/{}", "a".repeat(637));
+        let paths = |count: usize| naming(&vec![long.as_str(); count], "/w");
+        let each = steps_of("inside(.cwd)", &paths(2)) - steps_of("inside(.cwd)", &paths(1));
+        assert_eq!(each, 1 + WHOLE_PATH * 644 / 64 + 1);
+        let runs = |text: &str| steps_of(r#"runs("b")"#, &command(text));
+        assert_eq!(runs(&"a".repeat(6400)) - runs(&"a".repeat(3200)), 4 * 50);
         // A text that a filter made is copied, and that is paid for too.
         assert_eq!(steps_of("ascii_downcase | ., .", &json!("a".repeat(640))), 5 + 3 * 10);
     }
@@ -1424,7 +1552,7 @@ mod tests {
         );
         assert_eq!(
             strict("inside(.cwd)", &naming(&["~"], "/w")).map_err(|failure| failure.to_string()),
-            Err("`inside` can't say for sure where all of the request's paths are".into())
+            Err("`inside` isn't sure about this request".into())
         );
         assert_eq!(Failure::OutOfSteps.to_string(), "the rules took too many steps for one request");
     }

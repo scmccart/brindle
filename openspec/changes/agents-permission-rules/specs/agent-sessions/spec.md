@@ -71,10 +71,10 @@ An `allow` rule SHALL match only when its filter gives at least one value and ev
 - **THEN** the agent receives the `reject_once` option
 
 ### Requirement: An allow rule never matches by what a request lacks
-When the filter of an `allow` rule tests a value that the request doesn't have, by a function that looks at a text or a command, or by `==` or `!=`, the rule SHALL NOT match, whatever the filter makes of the test, unless it compares the value with a `null` that it writes. The log SHALL NOT name the rule as failed for that. In a `deny` or `ask` rule, such a function SHALL give `false`, and `==` and `!=` SHALL compare the value as `null`.
+When the filter of an `allow` rule looks at a value that the request doesn't have, by any function, operator, or comparison, the rule SHALL NOT match, whatever the filter makes of it, unless it compares the value with a `null` that it writes or gives a value in its place with `//`. The log SHALL NOT name the rule as failed for that. In a `deny` or `ask` rule, a function that looks at a text or a command SHALL give `false`, and `==` and `!=` SHALL compare the value as `null`.
 
 #### Scenario: A test turned round
-- **WHEN** the rule allow `.command | startswith("rm") | not`, `.command != "rm"`, or `runs("rm") | not` meets an edit
+- **WHEN** the rule allow `.command | startswith("rm") | not`, `.command != "rm"`, `.command | length < 20`, or `runs("rm") | not` meets an edit
 - **THEN** the request waits for a person
 
 #### Scenario: The same test below another
@@ -148,8 +148,41 @@ No rule SHALL allow a request that the server couldn't read whole, that holds a 
 - **WHEN** a request's message holds two commands under one key, the last of them one a rule allows
 - **THEN** the request waits for a person
 
+#### Scenario: A call and a request that differ in form
+- **WHEN** a request's raw input is the text `rm -rf x`, its tool call's was `{"command": "ls"}`, and a rule allows `runs("ls")`
+- **THEN** the request waits for a person
+
+### Requirement: No rule allows a field the server doesn't know
+For a command, for files, for a fetch, and for a search, no rule SHALL allow a request whose raw input, or whose tool call's, has a field that the server doesn't know for that act. A fetch with a method or a body SHALL count as such. No rule SHALL allow a call of a kind for which the server knows no field, unless it is an MCP tool's.
+
+#### Scenario: A read that holds a command
+- **WHEN** the rule allow `inside(.cwd)` meets a read with the raw input `{"cmd": "rm -rf /home/u", "path": "/w/a"}`
+- **THEN** the request waits for a person
+
+#### Scenario: A fetch that sends something
+- **WHEN** the rule allow `.kind == "fetch" and .rawInput.url == "https://example.com/"` meets a fetch of that URL with `method` in its raw input or in its tool call's
+- **THEN** the request waits for a person
+
+### Requirement: Paths allow files only
+An `allow` rule SHALL see the paths and the locations of a request only when it asks to read, change, or delete files. For any other request they SHALL be missing for it. A `deny` and an `ask` rule SHALL see them for every request.
+
+#### Scenario: A command with a location
+- **WHEN** the rule allow `inside(.cwd)`, `inside("/x") | not`, or `.paths | all(startswith("/w/"))` meets a request to run `rm -rf /home/u/x` whose location is `/w/a`
+- **THEN** the request waits for a person
+
+#### Scenario: An MCP tool with a path
+- **WHEN** the rule allow `inside(.cwd)` meets a call of an MCP tool whose arguments hold `"path": "src/a.rs"`
+- **THEN** the request waits for a person
+
+### Requirement: Options that can't be told apart
+When two options of a request have one id, no rule SHALL allow it, and a rule SHALL NOT send an id that another option has.
+
+#### Scenario: Once and always under one id
+- **WHEN** a request offers `allow_once` and `allow_always` with the id `x`, and a rule allows it
+- **THEN** the request waits for a person
+
 ### Requirement: No rule allows files it isn't told of
-No rule SHALL allow a request to read, change, or delete files that names no path, that names one which may be somewhere else than it says, or that has a field for a path the server doesn't know. No rule SHALL allow a move.
+No rule SHALL allow a request to read, change, or delete files that names no path or that names one which may be somewhere else than it says. No rule SHALL allow a move.
 
 #### Scenario: An edit with no path
 - **WHEN** the rule allow `.kind == "edit"` meets an edit that names no file
@@ -160,7 +193,7 @@ No rule SHALL allow a request to read, change, or delete files that names no pat
 - **THEN** the request waits for a person
 
 ### Requirement: What is left to a person whatever the rules
-No rule SHALL allow a request that approves a plan, or that names a file of Brindle's own configuration or state. No rule SHALL decide a request that comes while the turn is being cancelled, while the agent isn't ready, or from an unknown or ended conversation.
+No rule SHALL allow a request that approves a plan, or that names a file of Brindle's own configuration or state, a directory around one, or another spelling of either. No rule SHALL decide a request that comes while the turn is being cancelled, while the agent isn't ready, or from an unknown or ended conversation.
 
 #### Scenario: A plan
 - **WHEN** the agent asks to leave its plan mode, and a rule's filter is `true`
@@ -194,19 +227,30 @@ A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple
 
 #### Scenario: Whole words
 - **WHEN** the filter is `runs("cargo test")`
-- **THEN** it is `true` for `cargo test -p app` and for `cargo test 2>&1`, and `false` for `cargo testify`, `cargo  test; ls`, and `cargo test $(id)`
+- **THEN** it is `true` for `cargo test -p app` and for `cargo test 2>&1`, and not for `cargo testify`, `cargo  test; ls`, and `cargo test $(id)`
 
 #### Scenario: Another directory
 - **WHEN** a session in `/w` asks to run `cargo test` in `/tmp/x`
-- **THEN** `runs("cargo test")` is `false`
+- **THEN** `runs("cargo test")` isn't `true`
 
 #### Scenario: Hidden in a compound command
 - **WHEN** the command is `cd /tmp && rm -rf x`
-- **THEN** `mentions("rm")` is `true` and `runs("rm")` is `false`
+- **THEN** `mentions("rm")` is `true` and `runs("rm")` isn't
 
 #### Scenario: A word that starts with a sign
 - **WHEN** the command is `tar -C/etc -x`
 - **THEN** `mentions("/etc")` is `true`, and it is `false` for `cat /etcetera`
+
+### Requirement: An allow rule never matches by a command in doubt
+In an `allow` rule, `runs("WORDS")` SHALL be `false` only for what is plainly another command. When the command isn't simple, when it has those words and runs in another directory, or when the program stands in it by another name or place, the rule SHALL NOT match, whatever its filter makes of it, and the log SHALL NOT name the rule as failed for that.
+
+#### Scenario: Not that program
+- **WHEN** the rule allow `runs("rm") | not` meets `rm x` in another directory, `/bin/rm x`, `RM x`, or `env rm x`
+- **THEN** the request waits for a person
+
+#### Scenario: Another program
+- **WHEN** the same rule meets `make`
+- **THEN** the agent receives the `allow_once` option
 
 ### Requirement: What a simple command is
 A command SHALL count as simple only when it is words of ASCII letters, digits, and `_-./:=,@+`, divided by spaces, with at most a final `2>&1`. A word after the first MAY be quoted whole, and then have spaces in it. A command that some shell could read in another way SHALL NOT count as simple.
@@ -217,7 +261,7 @@ A command SHALL count as simple only when it is words of ASCII letters, digits, 
 
 #### Scenario: A line break or a character outside ASCII
 - **WHEN** the command is `cargo test` followed by a line break and `ls`, or holds a no-break space
-- **THEN** it isn't simple, and `runs("cargo test")` is `false`
+- **THEN** it isn't simple, and `runs("cargo test")` isn't `true`
 
 ### Requirement: A function that looks at paths
 A rule's filter SHALL be able to use `inside(DIR)`, `true` only when the request names a path and every path it names is in the directory by its names, with no `..`, and with no name below the directory that starts with a dot. It SHALL NOT follow symbolic links, and Brindle's documentation SHALL say so.
