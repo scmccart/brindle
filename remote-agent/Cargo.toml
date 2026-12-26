@@ -26,7 +26,7 @@ similar = { version = "3.2.1", default-features = false, features = ["text"] }
 # The small pictures of sent images are made on Linux only (OpenSpec change
 # `agents-small-thumbnails`, decision 9), so Windows' helper has no decoder.
 [target.'cfg(target_os = "linux")'.dependencies]
-brindle-pictures = { path = "../pictures" }
+brindle-pictures = { version = "0.4.0", path = "../pictures" }
 libc = "0.2"
 
 # The holder's pseudoconsoles (`conpty`, which asks `ntdll` which console a

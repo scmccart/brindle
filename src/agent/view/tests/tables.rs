@@ -1,7 +1,8 @@
 //! A table's copy buttons and the two palette commands in a GPUI test
-//! window (OpenSpec change `agents-table-copy`, tasks 2.1 and 4.1): presses
-//! through the window's own dispatch, the clipboard read back, and what the
-//! header does to the rows the conversation measures.
+//! window (OpenSpec changes `agents-table-copy`, tasks 2.1 and 4.1, and
+//! `agents-table-copy-below`): presses through the window's own dispatch,
+//! the clipboard read back, and where the buttons sit under the table the
+//! conversation measures.
 
 use super::*;
 use crate::actions::{CopyLastTableHtml, CopyLastTableMarkdown};
@@ -111,11 +112,11 @@ fn a_table_in_a_list_and_one_in_a_thought_are_copied_too() {
     assert!(text(&mut f).is_some_and(|html| html.contains("<th>t</th>")), "the thought's first table");
 }
 
-/// The spec's "A long table": one table of 1,000 rows, its buttons once,
-/// above its header, however the view is scrolled; the press copies every
-/// row.
+/// The spec's "A long table" and "A long table's last part": one table of
+/// 1,000 rows, its buttons once, under its last part, however the view is
+/// scrolled; a press there copies every row, not the last part's.
 #[test]
-fn a_long_table_has_its_buttons_once_and_is_copied_whole() {
+fn a_long_table_has_its_buttons_once_at_its_end_and_is_copied_whole() {
     let mut f = Fixture::new();
     let mut table = String::from("| a | b |\n| - | - |\n");
     for n in 0..1000 {
@@ -125,24 +126,85 @@ fn a_long_table_has_its_buttons_once_and_is_copied_whole() {
     // The message is its first part's table pieces, one item each.
     let pieces = f.zone.agent.read_with(f.cx, |agent, _| agent.model().part_places(EntryId(2)).len());
     assert_eq!(pieces, 1000_usize.div_ceil(crate::agent::markdown::TABLE_ROWS));
-    let mut buttons = 0;
+    let mut with_buttons = Vec::new();
     for ix in 1..=pieces {
         f.view.update(f.cx, |view, cx| view.scroller.update(cx, |scroller, cx| scroller.reveal(ix, cx)));
         f.settle();
-        buttons += f.hit_names().iter().filter(|name| name.starts_with("copy-table-md:")).count();
+        if f.hit_names().iter().any(|name| name == "copy-table-md:2.0.0") {
+            with_buttons.push(ix);
+        }
     }
-    assert_eq!(buttons, 1, "the first piece alone has the buttons");
-    f.view.update(f.cx, |view, cx| view.scroller.update(cx, |scroller, cx| scroller.reveal(1, cx)));
+    assert_eq!(with_buttons, [pieces], "the last piece alone has the buttons");
+    // The buttons are under the last piece's rows, at the end.
+    f.view.update(f.cx, |view, cx| view.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx)));
     f.settle();
     f.press("copy-table-html:2.0.0");
     let html = text(&mut f).expect("copied");
     assert_eq!(html.matches("<table>").count(), 1);
     assert_eq!(html.matches("<tr>").count(), 1001, "the header and every row");
+    assert!(html.contains("<tr><td>r0</td><td>c0</td></tr>"), "the first rows, which the last part doesn't draw");
     assert!(html.contains("<tr><td>r999</td><td>c999</td></tr>"));
     f.press("copy-table-md:2.0.0");
     let markdown = text(&mut f).expect("copied");
     assert_eq!(markdown.lines().count(), 1002);
     assert!(markdown.starts_with("| a | b |\n| --- | --- |\n| r0 | c0 |\n"));
+}
+
+/// A long table's pointer targets name the table by its group, and a table
+/// before it in the same message is the group before's.
+#[test]
+fn a_long_tables_buttons_and_an_earlier_tables_are_named_by_their_groups() {
+    let mut f = Fixture::new();
+    let mut long = String::from("| a |\n| - |\n");
+    for n in 0..120 {
+        long.push_str(&format!("| r{n} |\n"));
+    }
+    conversation(&mut f, &format!("| z |\n| - |\n| 9 |\n\nBetween.\n\n{long}"));
+    let pieces = f.zone.agent.read_with(f.cx, |agent, _| agent.model().part_places(EntryId(2)).len());
+    assert_eq!(pieces, 2 + 3, "the small table, the paragraph, three pieces");
+    f.view.update(f.cx, |view, cx| view.scroller.update(cx, |scroller, cx| scroller.reveal(1, cx)));
+    f.settle();
+    f.press("copy-table-md:2.0.0");
+    assert_eq!(text(&mut f).as_deref(), Some("| z |\n| --- |\n| 9 |\n"), "the table before the long one");
+    f.view.update(f.cx, |view, cx| view.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx)));
+    f.settle();
+    let names = f.hit_names();
+    assert_eq!(names.iter().filter(|name| name.starts_with("copy-table-md:")).collect::<Vec<_>>(), ["copy-table-md:2.2.0"], "{names:?}");
+    f.press("copy-table-md:2.2.0");
+    let markdown = text(&mut f).expect("copied");
+    assert_eq!(markdown.lines().count(), 122, "the long table whole, from its last piece's button");
+    assert!(markdown.contains("| r0 |") && markdown.contains("| r119 |"));
+}
+
+/// The spec's "A streaming table": the buttons are under the last row
+/// drawn, whole while the table is whole, then on whichever piece is last,
+/// and a press copies every row that has come.
+#[test]
+fn a_streaming_tables_buttons_stay_under_the_last_row_drawn() {
+    let mut f = Fixture::new();
+    let rows = |from: usize, to: usize| (from..to).map(|n| format!("| r{n} |\n")).collect::<String>();
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, agent(&format!("| a |\n| - |\n{}", rows(0, 30))))]);
+    let after = |f: &mut Fixture| -> (usize, gpui::Bounds<Pixels>, gpui::Bounds<Pixels>) {
+        let pieces = f.zone.agent.read_with(f.cx, |agent, _| agent.model().part_places(EntryId(2)).len());
+        f.view.update(f.cx, |view, cx| view.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx)));
+        f.settle();
+        let frame = f.cx.debug_bounds("response-table-frame 0.0").expect("the last piece's frame");
+        f.record_hits();
+        let buttons = f.cx.update(|window, cx| brindle_ui::hit_targets(window, cx)).into_iter().find(|record| record.name == "copy-table-md:2.0.0");
+        (pieces, frame, buttons.expect("the buttons are drawn").bounds)
+    };
+    let (pieces, frame, buttons) = after(&mut f);
+    assert_eq!(pieces, 1);
+    assert!(buttons.top() >= frame.bottom() && buttons.top() - frame.bottom() < px(12.), "under the last row: {buttons:?} {frame:?}");
+    for (from, to, expected) in [(30, 70, 2), (70, 160, 4)] {
+        f.feed(&[Event::Appended { id: EntryId(2), text: rows(from, to) }]);
+        let (pieces, frame, buttons) = after(&mut f);
+        assert_eq!(pieces, expected, "rows to {to}");
+        assert!(buttons.top() >= frame.bottom() && buttons.top() - frame.bottom() < px(12.), "under the last row of {to}: {buttons:?} {frame:?}");
+    }
+    f.press("copy-table-md:2.0.0");
+    let markdown = text(&mut f).expect("copied");
+    assert!(markdown.contains("| r0 |") && markdown.lines().last().is_some_and(|line| line.starts_with("| r")), "{markdown}");
 }
 
 /// A table still streaming is copied as far as it has come; the buttons
@@ -248,19 +310,52 @@ fn the_palette_commands_copy_the_last_table_and_otherwise_leave_the_clipboard() 
     assert_eq!(text(&mut f).as_deref(), Some("| b |\n| :--- |\n| 2 |\n"), "the latest message that has one");
 }
 
-/// The header is a row of its own above the head, inside the part: the
-/// frame holds the header, then the head's cells (the `ui` test
-/// `without_an_owner_a_table_has_no_header` compares with a table drawn
-/// with no owner).
+/// The frame holds only the table, and the buttons lie under it, inside
+/// the part, their text at the frame's left edge (the `ui` test
+/// `without_an_owner_a_table_has_no_buttons_and_is_unchanged` compares with
+/// a table drawn with no owner).
 #[test]
-fn the_header_sits_above_the_head_inside_the_part() {
+fn the_buttons_sit_under_the_frame_inside_the_part() {
     let mut f = Fixture::new();
     conversation(&mut f, NAME_SIZE);
-    let header = f.cx.debug_bounds("response-table-header").expect("a header");
+    let frame = f.cx.debug_bounds("response-table-frame 0.0").expect("a frame");
     let cell = f.cx.debug_bounds("response-cell 0,0").expect("the head's first cell");
-    let table = f.cx.debug_bounds("agent-part 2-0").expect("the part");
-    assert!(header.bottom() <= cell.top() + px(1.), "the header sits above the head: {header:?} {cell:?}");
-    assert!(table.top() <= header.top() && table.bottom() >= cell.bottom(), "the header is inside the part: {table:?} {header:?}");
+    let part = f.cx.debug_bounds("agent-part 2-0").expect("the part");
+    assert!(f.cx.debug_bounds("response-table-header").is_none(), "no row above the head");
+    assert!((cell.top() - frame.top()).abs() <= px(1.5), "the head is the frame's first row: {cell:?} in {frame:?}");
+    f.record_hits();
+    let hits = f.cx.update(|window, cx| brindle_ui::hit_targets(window, cx));
+    for name in ["copy-table-md:2.0.0", "copy-table-html:2.0.0"] {
+        let button = hits.iter().find(|record| record.name == name).expect(name).bounds;
+        assert!(button.top() >= frame.bottom(), "{name} is under the frame: {button:?} {frame:?}");
+        assert!(part.bottom() >= button.bottom(), "{name} is inside the part: {part:?} {button:?}");
+    }
+    let markdown = hits.iter().find(|record| record.name == "copy-table-md:2.0.0").expect("markdown").bounds;
+    assert!((markdown.left() - frame.left()).abs() <= px(0.5), "its text at the frame's left edge: {markdown:?} {frame:?}");
+}
+
+/// A table in a quote and one in a list keep their buttons, under their own
+/// frames, at the frames' left edges, inside the quote's bar and the list's
+/// indent.
+#[test]
+fn a_nested_tables_buttons_sit_under_its_own_frame() {
+    let mut f = Fixture::new();
+    conversation(&mut f, "> Quoted:\n>\n> | q |\n> | - |\n> | 4 |\n");
+    let frame = f.cx.debug_bounds("response-table-frame 0.0").expect("the quoted table's frame");
+    f.record_hits();
+    let hits = f.cx.update(|window, cx| brindle_ui::hit_targets(window, cx));
+    let markdown = hits.iter().find(|record| record.name == "copy-table-md:2.0.0").expect("the quoted table's button").bounds;
+    assert!(markdown.top() >= frame.bottom(), "{markdown:?} under {frame:?}");
+    assert!((markdown.left() - frame.left()).abs() <= px(0.5), "{markdown:?} against {frame:?}");
+    f.press("copy-table-md:2.0.0");
+    assert_eq!(text(&mut f).as_deref(), Some("| q |\n| --- |\n| 4 |\n"), "no `>` in front of the rows");
+    let mut f = Fixture::new();
+    conversation(&mut f, "- item\n\n  | l |\n  | - |\n  | 3 |\n");
+    let frame = f.cx.debug_bounds("response-table-frame 0.0").expect("the listed table's frame");
+    f.record_hits();
+    let hits = f.cx.update(|window, cx| brindle_ui::hit_targets(window, cx));
+    let markdown = hits.iter().find(|record| record.name == "copy-table-md:2.0.0").expect("the listed table's button").bounds;
+    assert!(markdown.top() >= frame.bottom() && (markdown.left() - frame.left()).abs() <= px(0.5), "{markdown:?} against {frame:?}");
 }
 
 /// Streaming rows into a table the view is reading back in keeps the rows

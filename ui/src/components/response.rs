@@ -35,7 +35,7 @@
 //!   header row bold with a line under it, a line between body rows, each
 //!   column aligned from its [`ColumnAlign`], cells wrapping.
 //!
-//! Brindle addition (G38): `Response::on_copy_table`, a header above each table's head, inside its frame, on the `sidebar` surface, holding at its end two ghost `Copy Markdown` and `Copy HTML` buttons that ask the owner and take no focus.
+//! Brindle addition (G38): `Response::on_copy_table`, two `Copy Markdown` and `Copy HTML` buttons below each table's frame (a split table's last piece), outside it, as small muted text at its left edge, brighter under the pointer, that ask the owner and take no focus.
 //!
 //! **Texts.** Every paragraph, heading, table cell and code block's code is
 //! a [`SelectableText`] (OpenSpec change `agents-chat-selection`), numbered
@@ -84,14 +84,15 @@ use gpui::{
     TextRun, UnderlineStyle, Window, canvas, div, point, prelude::FluentBuilder, px, rems,
 };
 
-use crate::components::Button;
+use crate::a11y::{Role, Semantic as _, Semantics};
+use crate::components::{ACTIVATION_KEYS, activates};
 use crate::components::code_block::{CodeBlock, CodeHighlight, OnCopy, pointer_only};
 use crate::components::tooltip::Tooltip;
 use crate::icon::Icon;
 use crate::primitives::hit_targets::{HitTargetExt, hit_targets_enabled};
 use crate::text_input::TOKEN_CHAR;
 use crate::primitives::selectable::{SelectableText, SelectionFrame, TextPress};
-use crate::style::{ButtonSize, ButtonVariant, CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE, checkbox_style, popover_style};
+use crate::style::{CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE, checkbox_style, popover_style};
 use crate::theme::{ActiveTheme, Tokens};
 
 /// One block of rich text.
@@ -874,8 +875,8 @@ pub enum ResponseTarget {
     CopyCode { block: usize, index: usize },
     /// A table's copy button in one format: the `index`-th table of the
     /// block, counting every table drawn in document order, nested ones and
-    /// the pieces of a split table included (a button shows on a whole
-    /// table or a first piece only).
+    /// the pieces of a split table included (the buttons show under a whole
+    /// table or a last piece only).
     CopyTable { block: usize, index: usize, format: TableFormat },
     /// Recorded as the box of the link's first character, so its centre
     /// lies over the link.
@@ -1102,13 +1103,13 @@ impl Response {
         self
     }
 
-    /// Draws a header above each table's head, inside its frame, with two
-    /// ghost buttons at its end, `Copy Markdown` and `Copy HTML` (Brindle
-    /// addition G38). A press calls this with the table and the form; the
-    /// component writes no clipboard. The buttons are pointer-only, as a
-    /// code block's copy button is, so the owner gives the keyboard its own
-    /// path. A split table's first piece has the header and its other
-    /// pieces none. Without this, no table has a header.
+    /// Draws two buttons below each table's frame, outside it, `Copy
+    /// Markdown` and `Copy HTML` (Brindle addition G38): small muted text at
+    /// the frame's left edge, brighter under the pointer. A press calls this
+    /// with the table and the form; the component writes no clipboard. The
+    /// buttons are pointer-only, as a code block's copy button is, so the
+    /// owner gives the keyboard its own path. A split table's last piece has
+    /// them and its other pieces none. Without this, no table has buttons.
     pub fn on_copy_table(mut self, on_copy: impl Fn(TableCopy, &mut Window, &mut App) + 'static) -> Self {
         self.on_copy_table = Some(Rc::new(on_copy));
         self
@@ -1258,34 +1259,42 @@ impl Draw<'_> {
             .into_any_element()
     }
 
-    /// A table's header (Brindle addition G38): the two copy buttons at its
-    /// end, wrapping onto lines when the table is narrow, on the sidebar
-    /// surface as Streamdown's table wrapper has. The buttons take no focus,
-    /// and a press on them moves none.
-    fn table_header(&self, index: usize) -> Option<AnyElement> {
+    /// A table's two copy buttons (Brindle addition G38), in a row under
+    /// its frame: small muted text with no background or border, brighter
+    /// under the pointer, at the frame's left edge, wrapping onto lines
+    /// when the table is narrow. `Button` has no look like it (`ghost` fills
+    /// under the pointer and `link` is the primary colour), so each is a
+    /// node of its own, a button named by its label that takes no focus,
+    /// and a press on it moves none.
+    fn table_buttons(&self, index: usize) -> Option<AnyElement> {
         let on_copy = self.on_copy_table.clone()?;
         let block = self.top;
+        let (muted, bright) = (self.t.muted_foreground, self.t.foreground);
         let button = |format: TableFormat, selector: &'static str, key: &str| {
             let on_copy = on_copy.clone();
             let id = ElementId::Name(format!("response-table-{block}-{index}-{key}").into());
             let name = self.name_target.as_ref().map(|name| name(ResponseTarget::CopyTable { block, index, format }));
-            let button = Button::new(id, format.label())
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .on_click(move |_, window, cx| on_copy(TableCopy { block, index, format }, window, cx))
+            let label = div()
+                .id(id)
+                .semantics(&Semantics::new(Role::Button).name(format.label()))
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .py_0p5()
+                .text_size(rems(0.75))
+                .text_color(muted)
+                .hover(move |style| style.text_color(bright))
+                .child(format.label());
+            let label = activates(label, &ACTIVATION_KEYS, Box::new(move |_, window, cx| on_copy(TableCopy { block, index, format }, window, cx)))
                 .maybe_hit_target(name);
-            pointer_only(selector, button)
+            pointer_only(selector, label)
         };
         Some(
             div()
-                .debug_selector(|| "response-table-header".into())
+                .debug_selector(|| "response-table-copy".into())
                 .flex()
                 .flex_wrap()
-                .justify_end()
-                .gap_1()
-                .p_1()
+                .gap_x_3()
                 .w_full()
-                .bg(self.t.sidebar)
                 .child(button(TableFormat::Markdown, "response-table-copy-markdown", "markdown"))
                 .child(button(TableFormat::Html, "response-table-copy-html", "html"))
                 .into_any_element(),
@@ -1297,7 +1306,8 @@ impl Draw<'_> {
         // place among the block's tables.
         let index = self.tables;
         self.tables += 1;
-        let header = table.piece().edges().head.then(|| self.table_header(index)).flatten();
+        let block = self.top;
+        let buttons = table.piece().edges().bottom.then(|| self.table_buttons(index)).flatten();
         let width = table.width();
         let columns = u16::try_from(width).unwrap_or(u16::MAX);
         let piece = table.piece();
@@ -1330,7 +1340,8 @@ impl Draw<'_> {
             }
         }
         let radius = self.t.radius_md();
-        div()
+        let frame = div()
+            .debug_selector(move || format!("response-table-frame {block}.{index}"))
             .flex()
             .flex_col()
             .w_full()
@@ -1341,9 +1352,13 @@ impl Draw<'_> {
             .when(edges.top, |d| d.border_t_1().rounded_t(radius))
             .when(edges.bottom, |d| d.border_b_1().rounded_b(radius))
             .overflow_hidden()
-            .children(header)
-            .child(div().grid().grid_cols(columns).w_full().children(cells))
-            .into_any_element()
+            .child(div().grid().grid_cols(columns).w_full().children(cells));
+        // The buttons are under the frame, outside it; with none, the frame
+        // is the table as it was.
+        match buttons {
+            Some(buttons) => div().flex().flex_col().gap_1().w_full().min_w_0().child(frame).child(buttons).into_any_element(),
+            None => frame.into_any_element(),
+        }
     }
 
     /// A selectable text numbered `n` in the walk, with what every text
@@ -2780,19 +2795,20 @@ mod tests {
         assert!(cx.update(|window, _| elsewhere.is_focused(window)), "a press moved focus");
     }
 
-    /// The spec's "A table drawn in pieces": only the first has the
+    /// The spec's "A table drawn in pieces": only the last has the
     /// buttons, and every table is counted in its index.
     #[test]
-    fn only_a_whole_table_or_a_first_piece_has_the_header() {
+    fn only_a_whole_table_or_a_last_piece_has_the_buttons() {
         let blocks = vec![table(Piece::First), table(Piece::Middle), table(Piece::Last)];
         let (_, _, cx) = open_tables(blocks, px(400.), true);
         let names: Vec<String> = named(cx).into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names, ["table:0.0.Html", "table:0.0.Markdown"]);
-        let (_, _, cx) = open_tables(vec![table(Piece::Middle), table(Piece::Last)], px(400.), true);
-        assert!(named(cx).is_empty());
-        assert!(cx.debug_bounds("response-table-header").is_none());
-        // Within one block, a headless piece still takes its place in the
-        // count, so the owner's `index` is the table's place in the block.
+        assert_eq!(names, ["table:2.0.Html", "table:2.0.Markdown"], "on the last piece, which is block 2");
+        assert!(cx.debug_bounds("response-table-copy").is_some());
+        let (_, _, cx) = open_tables(vec![table(Piece::First), table(Piece::Middle)], px(400.), true);
+        assert!(named(cx).is_empty(), "a table still going on below has none yet");
+        assert!(cx.debug_bounds("response-table-copy").is_none());
+        // Within one block, a piece that has none still takes its place in
+        // the count, so the owner's `index` is the table's place in the block.
         let list = RichBlock::List {
             kind: ListKind::Bullet,
             items: vec![
@@ -2805,61 +2821,96 @@ mod tests {
         assert_eq!(names, ["table:0.1.Html", "table:0.1.Markdown"]);
     }
 
-    /// The spec's "No owner": the tables are drawn as before, with no
-    /// header above the head.
+    /// A long table's pieces, one under another as an agent zone lays them
+    /// out: the buttons sit once, under the last piece's frame and at the
+    /// left edge, and a press asks for the last piece's block.
     #[test]
-    fn without_an_owner_a_table_has_no_header() {
+    fn a_split_tables_buttons_show_once_under_its_last_piece() {
+        let blocks = vec![table(Piece::First), table(Piece::Middle), table(Piece::Last)];
+        let (asked, _, cx) = open_tables(blocks, px(400.), true);
+        let frames = [
+            cx.debug_bounds("response-table-frame 0.0").expect("first"),
+            cx.debug_bounds("response-table-frame 1.0").expect("middle"),
+            cx.debug_bounds("response-table-frame 2.0").expect("last"),
+        ];
+        let (markdown, html) = (cx.debug_bounds("response-table-copy-markdown").expect("markdown"), cx.debug_bounds("response-table-copy-html").expect("html"));
+        assert!(markdown.top() >= frames[2].bottom() && html.top() >= frames[2].bottom(), "under the last frame {frames:?}: {markdown:?}");
+        let at = named(cx).into_iter().find(|(name, _)| name == "table:2.0.Markdown").expect("the last piece's").1.center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(asked.borrow().as_slice(), &[TableCopy { block: 2, index: 0, format: TableFormat::Markdown }]);
+    }
+
+    /// The spec's "No owner": the tables are drawn as before, with no
+    /// buttons below them.
+    #[test]
+    fn without_an_owner_a_table_has_no_buttons_and_is_unchanged() {
         let (_, _, with) = open_tables(vec![table(Piece::Whole)], px(400.), true);
-        let headed = with.debug_bounds("response-cell 0,0").expect("drawn");
         let (_, _, without) = open_tables(vec![table(Piece::Whole)], px(400.), false);
-        assert!(without.debug_bounds("response-table-header").is_none());
+        assert!(without.debug_bounds("response-table-copy").is_none());
         assert!(named(without).is_empty());
-        let plain = without.debug_bounds("response-cell 0,0").expect("drawn");
-        let header = with.debug_bounds("response-table-header").expect("drawn");
-        // The header sits above the head inside the frame, and is all the
-        // difference.
-        assert_eq!(headed.top() - plain.top(), header.size.height);
-        assert_eq!(headed.size, plain.size);
+        let (framed, plain) = (with.debug_bounds("response-table-frame 0.0").expect("drawn"), without.debug_bounds("response-table-frame 0.0").expect("drawn"));
+        assert_eq!(framed, plain, "the frame is the same with and without the buttons");
+        assert_eq!(
+            with.debug_bounds("response-cell 0,0").expect("drawn"),
+            without.debug_bounds("response-cell 0,0").expect("drawn"),
+            "the head is the frame's first row, with nothing above it"
+        );
+    }
+
+    /// The spec's "Below the frame": the head is the frame's first row,
+    /// with nothing above it, and both buttons lie under the frame, outside
+    /// it, side by side, their text at the frame's left edge.
+    #[test]
+    fn the_buttons_lie_under_the_frame_with_their_text_at_its_left_edge() {
+        let (_, _, cx) = open_tables(vec![table(Piece::Whole)], px(600.), true);
+        let (frame, head, markdown, html) = (
+            cx.debug_bounds("response-table-frame 0.0").expect("frame"),
+            cx.debug_bounds("response-cell 0,0").expect("head"),
+            cx.debug_bounds("response-table-copy-markdown").expect("markdown"),
+            cx.debug_bounds("response-table-copy-html").expect("html"),
+        );
+        assert!((head.top() - frame.top()).abs() <= px(1.5), "the head is the frame's first row: {head:?} in {frame:?}");
+        for button in [markdown, html] {
+            assert!(button.top() >= frame.bottom(), "under the frame, outside it: {button:?} {frame:?}");
+            assert!(button.top() - frame.bottom() <= px(8.), "close under it: {button:?} {frame:?}");
+        }
+        assert!((markdown.left() - frame.left()).abs() <= px(0.5), "the first label at the frame's left edge: {markdown:?} {frame:?}");
+        assert!((markdown.top() - html.top()).abs() < px(0.5), "side by side: {markdown:?} {html:?}");
+        assert!(markdown.right() <= html.left());
+        assert!(markdown.size.height < px(24.), "small: {markdown:?}");
     }
 
     /// The spec's "A narrow zone": at 160 px both buttons show whole,
-    /// wrapped one under the other, inside the table's frame; wide, they sit
-    /// side by side at the header's end.
+    /// wrapped one under the other, below the frame and inside the width.
     #[test]
-    fn both_buttons_show_whole_in_a_narrow_table_and_sit_at_the_end_in_a_wide_one() {
+    fn both_buttons_show_whole_below_a_narrow_table() {
         let (_, _, cx) = open_tables(vec![table(Piece::Whole)], px(160.), true);
-        let (header, markdown, html) = (
-            cx.debug_bounds("response-table-header").expect("header"),
+        let (frame, row, markdown, html) = (
+            cx.debug_bounds("response-table-frame 0.0").expect("frame"),
+            cx.debug_bounds("response-table-copy").expect("row"),
             cx.debug_bounds("response-table-copy-markdown").expect("markdown"),
             cx.debug_bounds("response-table-copy-html").expect("html"),
         );
         for button in [markdown, html] {
-            assert!(header.contains(&button.origin) && header.contains(&point(button.right() - px(1.), button.bottom() - px(1.))), "{button:?} not in {header:?}");
+            assert!(button.top() >= frame.bottom(), "{button:?} under {frame:?}");
+            assert!(row.contains(&button.origin) && row.contains(&point(button.right() - px(1.), button.bottom() - px(1.))), "{button:?} not in {row:?}");
+            assert!(button.right() <= frame.right() + px(0.5), "{button:?} past the width {frame:?}");
         }
         assert!(html.top() >= markdown.bottom(), "one under the other: {markdown:?} {html:?}");
         // The label is whole: wider than its characters at the smallest
-        // size a character can be drawn, with the button's padding around it.
+        // size a character can be drawn.
         let labels = TableFormat::Markdown.label().len().max(TableFormat::Html.label().len()) as f32;
-        assert!(markdown.size.width > px(labels * 6.), "the label shows whole: {markdown:?}");
-        let (_, _, cx) = open_tables(vec![table(Piece::Whole)], px(600.), true);
-        let (header, markdown, html) = (
-            cx.debug_bounds("response-table-header").expect("header"),
-            cx.debug_bounds("response-table-copy-markdown").expect("markdown"),
-            cx.debug_bounds("response-table-copy-html").expect("html"),
-        );
-        assert!((markdown.top() - html.top()).abs() < px(0.5), "side by side: {markdown:?} {html:?}");
-        assert!(markdown.right() <= html.left());
-        assert!((header.right() - px(4.) - html.right()).abs() < px(1.), "at the end: {header:?} {html:?}");
+        assert!(markdown.size.width > px(labels * 4.), "the label shows whole: {markdown:?}");
     }
 
     /// The buttons take no keyboard focus and are named for assistive
     /// technology by their visible words.
     #[test]
     fn the_buttons_are_named_for_what_they_copy_and_take_no_focus() {
-        use crate::components::button::button_semantics;
         for format in [TableFormat::Markdown, TableFormat::Html] {
-            let label = SharedString::from(format.label());
-            assert_eq!(button_semantics(None, None, Some(&label)).name, Some(label));
+            let semantics = Semantics::new(Role::Button).name(format.label());
+            assert_eq!((semantics.role, semantics.name.as_deref()), (Role::Button, Some(format.label())));
         }
         let (_, elsewhere, cx) = open_tables(vec![table(Piece::Whole)], px(400.), true);
         // No tab stop: tab goes nowhere, so focus stays where it was.
