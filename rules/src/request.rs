@@ -8,13 +8,15 @@
 //! capture shows is known: each act that a rule may allow has a closed list of
 //! fields, and any other one leaves a doubt.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde_json::{Map, Value, json};
 
 use crate::command;
-use crate::own::Own;
+use crate::own::{self, Own};
+use crate::patch;
 use crate::path::{self, Place};
 
 /// The most text a request has in all, in bytes, for a rule to allow it.
@@ -40,12 +42,22 @@ const BESIDE_A_COMMAND: [&str; 12] = [
 /// Where agents put a path, in a raw input.
 const PATH: [&str; 4] = ["file_path", "fileName", "path", "Path"];
 
-/// The fields that stand beside a path in the captures of reads and edits, and
-/// name no other file: what to write, and which lines to read.
-const BESIDE_A_PATH: [&str; 14] = [
-    "content", "Content", "old_string", "new_string", "replace_all", "diff", "Target", "Replacement", "Overwrite", "offset",
-    "limit", "view_range", "StartLine", "EndLine",
-];
+/// The fields that stand beside a path in the captures of reads: which lines.
+const OF_A_READ: [&str; 5] = ["offset", "limit", "view_range", "StartLine", "EndLine"];
+
+/// The fields that stand beside a path in the captures of edits: what to write,
+/// or in place of what. A read or a delete that has one is something else than
+/// it says.
+const OF_AN_EDIT: [&str; 9] =
+    ["content", "Content", "old_string", "new_string", "replace_all", DIFF, "Target", "Replacement", "Overwrite"];
+
+/// Copilot's change, with its files named in it once more.
+const DIFF: &str = "diff";
+
+/// The most values and names of fields in all inputs, for a rule to allow the
+/// request. Each takes about 100 bytes while the request is kept, however short
+/// its text is. Captured ones have fewer than 30.
+const VALUES: usize = 4096;
 
 /// The fields of a fetch that say what is fetched, and what to do with it once
 /// it is there. A method or a body would make it another act. No capture holds
@@ -70,8 +82,9 @@ pub struct Facts {
     /// What the call said before the request.
     pub earlier_input: Option<Value>,
     /// The command of the terminal that the call holds, which counts when no
-    /// input has one. One that the caller can't read whole is
-    /// [`Reading::LeftOut`].
+    /// input has one. It is [`Reading::LeftOut`] when the text isn't exactly
+    /// what runs: when any of it was cut, cleaned, or quoted, or when the agent
+    /// gave the terminal any environment.
     pub terminal: Option<TerminalCommand>,
     pub locations: Vec<Location>,
     /// The paths of the file changes in the request's or its call's content.
@@ -253,8 +266,6 @@ impl fmt::Display for Unclear {
 #[derive(Clone, Debug)]
 pub struct Request {
     json: Value,
-    /// What an `allow` rule sees, when it isn't `json`.
-    for_allow: Option<Value>,
     act: Result<Act, Unclear>,
     allow_once: Option<String>,
     reject_once: Option<String>,
@@ -271,8 +282,7 @@ impl Request {
             (false, Some(_)) => Ok(act),
         });
         let json = json(facts, found, paths);
-        let for_allow = act.as_ref().ok().and_then(|act| for_allow(act, &json));
-        Request { json, for_allow, act, allow_once: options.allow_once, reject_once: options.reject_once }
+        Request { json, act, allow_once: options.allow_once, reject_once: options.reject_once }
     }
 
     /// The object that a filter sees, format 1.
@@ -283,9 +293,19 @@ impl Request {
     /// The object that an `allow` rule's filter sees: the same, but `paths` and
     /// `locations` are missing unless the request is for files. A command, an
     /// MCP call, and a fetch may name a path beside what they do, and a rule
-    /// about paths would allow the rest unseen.
-    pub fn json_for_allow(&self) -> &Value {
-        self.for_allow.as_ref().unwrap_or(&self.json)
+    /// about paths would allow the rest unseen. It is made when it is asked
+    /// for, so that a request that is kept isn't kept twice.
+    pub fn json_for_allow(&self) -> Cow<'_, Value> {
+        if self.act == Ok(Act::Files) {
+            return Cow::Borrowed(&self.json);
+        }
+        let mut seen = self.json.clone();
+        for name in ["paths", "locations"] {
+            if let Some(field) = seen.get_mut(name) {
+                *field = Value::Null;
+            }
+        }
+        Cow::Owned(seen)
     }
 
     /// What it asks for, or why no rule may allow it.
@@ -301,21 +321,6 @@ impl Request {
     /// The id of its one option that rejects once.
     pub(crate) fn reject_once(&self) -> Option<&str> {
         self.reject_once.as_deref()
-    }
-}
-
-fn for_allow(act: &Act, json: &Value) -> Option<Value> {
-    match act {
-        Act::Files => None,
-        Act::Command { .. } | Act::Mcp(_) | Act::Fetch | Act::Search => {
-            let mut seen = json.clone();
-            for name in ["paths", "locations"] {
-                if let Some(field) = seen.get_mut(name) {
-                    *field = Value::Null;
-                }
-            }
-            Some(seen)
-        }
     }
 }
 
@@ -449,7 +454,9 @@ fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
     if facts.asked == Asked::Again {
         return Err(Unclear::AskedAgain);
     }
-    if text_of(facts) > TEXT || paths.paths.len() > PATHS {
+    let mut values = 0;
+    each_text(inputs(facts), |_| values += 1);
+    if text_of(facts) > TEXT || values > VALUES || paths.paths.len() > PATHS {
         return Err(Unclear::TooLarge);
     }
     if facts.kind == ToolKind::SwitchMode {
@@ -492,12 +499,28 @@ fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
             ToolKind::Execute => return Err(Unclear::NotRead),
             ToolKind::Move => return Err(Unclear::Move),
             ToolKind::Read | ToolKind::Edit | ToolKind::Delete => {
-                only(&[&PATH[..], &BESIDE_A_PATH].concat())?;
+                let edits = facts.kind == ToolKind::Edit;
+                let beside_a_path = if edits {
+                    &OF_AN_EDIT[..]
+                } else if facts.kind == ToolKind::Read {
+                    &OF_A_READ[..]
+                } else {
+                    &[]
+                };
+                only(&[&PATH[..], beside_a_path].concat())?;
                 match &paths.unread {
                     Some(name) => return Err(Unclear::UnknownField(name.clone())),
+                    // A read that changes a file isn't one.
+                    None if has_changes && !edits => return Err(Unclear::MoreThanOne),
                     None if paths.paths.is_empty() => return Err(Unclear::NoPath),
-                    None => Act::Files,
+                    None => {}
                 }
+                for diff in inputs(facts).flat_map(fields).filter(|(name, _)| *name == DIFF).map(|(_, diff)| diff) {
+                    if !diff.as_str().is_some_and(|diff| patch::is_diff_of(diff, &paths.paths, &facts.cwd)) {
+                        return Err(Unclear::MoreThanOne);
+                    }
+                }
+                Act::Files
             }
             _ if has_changes => return Err(Unclear::MoreThanOne),
             ToolKind::Fetch => {
@@ -525,19 +548,14 @@ fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
 
 /// Takes the one input that isn't an object and that a capture shows: the call
 /// of an edit was a patch in words, and the request says as an object which
-/// file it is about. It must be the patch's only one.
+/// file it is about. It must be the patch's only one, by its whole path.
 fn read_patch(facts: &Facts, input: &Value, paths: &Paths) -> Result<(), Unclear> {
     let is_earlier = facts.earlier_input.as_ref() == Some(input) && facts.raw_input.as_ref().is_some_and(Value::is_object);
-    let patch = input.as_str().filter(|text| is_earlier && facts.kind == ToolKind::Edit && text.starts_with("*** Begin Patch\n"));
-    let Some(patch) = patch else {
-        return Err(Unclear::NotRead);
-    };
-    let mut heads = patch.lines().filter_map(|line| line.strip_prefix("*** ")).filter(|head| *head != "Begin Patch" && *head != "End Patch");
-    let last = |path: &str| path.rsplit(['/', '\\']).next().map(str::to_string);
-    let file = |head: &str| ["Add File: ", "Update File: "].iter().find_map(|start| head.strip_prefix(start)).and_then(last);
-    match (heads.next().and_then(file), heads.next()) {
-        (Some(file), None) if paths.paths.iter().all(|path| last(path).as_ref() == Some(&file)) => Ok(()),
-        (Some(_), _) | (None, _) => Err(Unclear::MoreThanOne),
+    let text = input.as_str().filter(|_| is_earlier && facts.kind == ToolKind::Edit);
+    match text.filter(|text| patch::is_patch(text)) {
+        Some(text) if patch::is_patch_of(text, &paths.paths, &facts.cwd) => Ok(()),
+        Some(_) => Err(Unclear::MoreThanOne),
+        None => Err(Unclear::NotRead),
     }
 }
 
@@ -598,9 +616,11 @@ fn own_files(facts: &Facts, found: &Found, paths: &Paths, act: &Act) -> Result<(
         // use of them.
         Act::Files => {}
         Act::Command { text, .. } => {
-            let directory = found.directory.as_deref().unwrap_or(cwd);
+            // The words are paths from the command's directory, which may
+            // itself be one from the session's.
+            let directory = own::joined(cwd, found.directory.as_deref().unwrap_or_default());
             // There, any name is one of its files.
-            reached = own.holds(directory, cwd) || own.is_named_in(text, directory);
+            reached = own.holds(&directory, cwd) || own.is_named_in(text, &directory);
             in_doubt = false;
         }
         Act::Mcp(_) | Act::Fetch | Act::Search => {
@@ -753,7 +773,7 @@ mod tests {
         is(input(facts(ToolKind::Read), json!({"command": "ls", "cwd": "/w"})), simple("ls"));
         is(input(exec(), json!({"command": "ls", "commands": ["ls"]})), simple("ls"));
         is(input(exec(), json!({"CommandLine": "ls", "WaitMsBeforeAsync": 5, "toolSummary": "List"})), simple("ls"));
-        for programs in [json!(["rm -rf /"]), json!("rm"), json!([["ls"]])] {
+        for programs in [json!(["rm -rf /"]), json!(["ls", "rm"]), json!("rm"), json!([["ls"]])] {
             unclear(input(exec(), json!({"command": "ls", "commands": programs})), Unclear::MoreThanOne);
         }
         is(command("ls | wc"), Act::Command { text: "ls | wc".into(), form: CommandForm::Compound });
@@ -779,10 +799,25 @@ mod tests {
             (patch.replace("a.py", "b.py"), Unclear::MoreThanOne),
             (patch.replace("@@", "*** Move to: /etc/x\n@@"), Unclear::MoreThanOne),
             (patch.replace("Update", "Delete"), Unclear::MoreThanOne),
+            // The same name in another directory.
+            (patch.replace("a.py", "C:\\x\\a.py"), Unclear::MoreThanOne),
+            (patch.replace("a.py", "sub/a.py"), Unclear::MoreThanOne),
             ("rm -rf x".into(), Unclear::NotRead),
         ] {
             unclear(Facts { cwd: "C:\\w".into(), ..copilot(&patch) }, wanted);
         }
+        // The patch counts only as what an edit's call said, beside a request
+        // that is an object.
+        let of = |facts: Facts| Facts { cwd: "C:\\w".into(), ..facts };
+        unclear(of(Facts { kind: ToolKind::Read, raw_input: Some(json!({"path": "C:\\w\\a.py"})), ..copilot(patch) }), Unclear::NotRead);
+        unclear(of(Facts { raw_input: None, ..copilot(patch) }), Unclear::NotRead);
+        unclear(of(Facts { raw_input: Some(json!([])), ..copilot(patch) }), Unclear::NotRead);
+        unclear(of(Facts { raw_input: Some(json!(patch)), ..copilot(patch) }), Unclear::NotRead);
+        // The diff is about that file too.
+        let diff = |diff: Value| input(files(ToolKind::Edit, &["/w/a"]), json!({"fileName": "/w/a", "diff": diff}));
+        is(diff(json!("\ndiff --git a/w/a b/w/a\n--- a/dev/null\n+++ b/w/a\n@@ -1,0 +1,1 @@\n+a\n")), Act::Files);
+        unclear(diff(json!("--- a/etc/x\n+++ b/etc/x\n+a\n")), Unclear::MoreThanOne);
+        unclear(diff(json!(["--- a/etc/x"])), Unclear::MoreThanOne);
         is(input(facts(ToolKind::Search), json!({"pattern": "a", "path": "/w"})), Act::Search);
         is(mcp("github", "get_issue"), Act::Mcp(McpTool { server: "github".into(), tool: "get_issue".into() }));
         is(fetch("https://example.com/"), Act::Fetch);
@@ -856,6 +891,10 @@ mod tests {
         unclear(of(TEXT + 1), Unclear::TooLarge);
         // A list of small values counts too, and so does each other text.
         unclear(input(command("ls"), json!({"command": "ls", "timeout": vec![0; TEXT]})), Unclear::TooLarge);
+        let values = |count: usize| input(command("ls"), json!({"command": "ls", "timeout": vec![0; count]}));
+        // The input, its two names, its command, and the list count too.
+        assert!(Request::new(values(VALUES - 5)).act().is_ok());
+        unclear(values(VALUES - 4), Unclear::TooLarge);
         unclear(Facts { title: "a".repeat(TEXT), ..command("ls") }, Unclear::TooLarge);
         unclear(Facts { earlier_input: Some(json!({"command": "a".repeat(TEXT)})), ..command("ls") }, Unclear::TooLarge);
         let many: Vec<String> = (0..=PATHS).map(|path| format!("/w/{path}")).collect();
@@ -889,8 +928,9 @@ mod tests {
     fn a_request_whose_files_are_not_all_known_is_unclear() {
         for kind in [ToolKind::Read, ToolKind::Edit, ToolKind::Delete] {
             unclear(facts(kind), Unclear::NoPath);
-            unclear(input(facts(kind), json!({"old_string": "a"})), Unclear::NoPath);
+            unclear(input(facts(kind), json!({"path": null})), Unclear::NoPath);
         }
+        unclear(input(facts(ToolKind::Edit), json!({"old_string": "a"})), Unclear::NoPath);
         unclear(files(ToolKind::Move, &["/w/a", "/w/b"]), Unclear::Move);
         let edit = || files(ToolKind::Edit, &["/w/a"]);
         unclear(input(edit(), json!({"notebook_path": "/etc/a"})), Unclear::UnknownField("notebook_path".into()));
@@ -904,6 +944,32 @@ mod tests {
         unclear(files(ToolKind::Delete, &["/home/u"]), Unclear::OwnFiles);
         for path in ["/w/../a", "~/a", "/"] {
             unclear(Facts { own: Vec::new(), ..files(ToolKind::Edit, &[path]) }, Unclear::PathInDoubt);
+        }
+    }
+
+    /// A rule that allows reads must not let a file be written.
+    #[test]
+    fn a_read_or_a_delete_that_writes_is_unclear() {
+        for kind in [ToolKind::Read, ToolKind::Delete] {
+            let request = || input(files(kind, &["/w/a"]), json!({"file_path": "/w/a"}));
+            is(request(), Act::Files);
+            for name in OF_AN_EDIT {
+                let raw = json!({"file_path": "/w/a", name: "x"});
+                let wanted = Unclear::UnknownField(name.into());
+                unclear(input(request(), raw.clone()), wanted.clone());
+                unclear(Facts { earlier_input: Some(raw), ..request() }, wanted);
+            }
+            unclear(Facts { changes: vec!["/w/a".into()], ..request() }, Unclear::MoreThanOne);
+        }
+        for name in OF_A_READ {
+            let raw = json!({"file_path": "/w/a", name: 1});
+            is(input(facts(ToolKind::Read), raw.clone()), Act::Files);
+            for kind in [ToolKind::Edit, ToolKind::Delete] {
+                unclear(input(facts(kind), raw.clone()), Unclear::UnknownField(name.into()));
+            }
+        }
+        for request in [fetch("a"), input(facts(ToolKind::Search), json!({"pattern": "a"}))] {
+            unclear(Facts { changes: vec!["/w/a".into()], ..request }, Unclear::MoreThanOne);
         }
     }
 
@@ -986,10 +1052,23 @@ mod tests {
         let there = "/home/u/.config/brindle";
         unclear(Facts { cwd: there.into(), ..command("rm config.toml") }, Unclear::OwnFiles);
         unclear(input(facts(ToolKind::Execute), json!({"command": "rm config.toml", "cwd": there})), Unclear::OwnFiles);
+        // Its directory may be one from the session's.
+        let from = |cwd: &str, directory: &str, text: &str| {
+            Facts { cwd: cwd.into(), ..input(facts(ToolKind::Execute), json!({"command": text, "cwd": directory})) }
+        };
+        unclear(from("/home/u", ".config", "rm brindle/config.toml"), Unclear::OwnFiles);
+        unclear(from("/home/u", ".config/brindle", "rm config.toml"), Unclear::OwnFiles);
+        unclear(from("/home/u", "x", "rm -r ../.config"), Unclear::OwnFiles);
+        unclear(from("/w", "/home/u/.config", "rm brindle/config.toml"), Unclear::OwnFiles);
+        unclear(from("/w", "~/.config", "rm brindle/config.toml"), Unclear::OwnFiles);
+        is(from("/home/u", "app", "go test ./..."), simple("go test ./..."));
+        is(Facts { cwd: "/home/u/app".into(), ..command("go test ./...") }, simple("go test ./..."));
         // At home, a command may run, whatever its locations are.
         let home = Facts { cwd: "/home/u".into(), ..command("ls") };
         is(Facts { locations: files(ToolKind::Read, &["/home/u"]).locations, ..home }, simple("ls"));
-        unclear(input(mcp("files", "read"), json!({"a": [{"b": "~/.config/brindle/a"}]})), Unclear::OwnFiles);
+        for text in ["~/.config/brindle/a", "/home/u/.config", "See /home/u/.config/x/../brindle"] {
+            unclear(input(mcp("files", "read"), json!({"a": [{"b": text}]})), Unclear::OwnFiles);
+        }
         unclear(fetch("file:///home/u/.config/brindle/a"), Unclear::OwnFiles);
         // Text about them in an edit of another file is no use of them.
         is(input(files(ToolKind::Edit, &["/w/a"]), json!({"content": "See ~/.config/brindle"})), Act::Files);

@@ -68,6 +68,7 @@ mod decide;
 mod filter;
 mod lint;
 mod own;
+mod patch;
 mod path;
 mod read;
 mod refusal;

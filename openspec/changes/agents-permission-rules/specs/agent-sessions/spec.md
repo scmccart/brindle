@@ -163,6 +163,31 @@ For a command, for files, for a fetch, and for a search, no rule SHALL allow a r
 - **WHEN** the rule allow `.kind == "fetch" and .rawInput.url == "https://example.com/"` meets a fetch of that URL with `method` in its raw input or in its tool call's
 - **THEN** the request waits for a person
 
+### Requirement: No rule allows a read that writes
+The fields that the server knows SHALL be the act's own: no rule SHALL allow a request to read or to delete files that holds what to write, or that comes with a change of a file.
+
+#### Scenario: A read that holds a content
+- **WHEN** the rule allow `.kind == "read" and inside(.cwd)` meets a read of `/w/a` whose raw input, or whose tool call's, also holds `content`, `new_string`, or `diff`, or that comes with a change of `/w/a`
+- **THEN** the request waits for a person
+
+### Requirement: No rule allows an edit whose parts name other files
+When an edit comes with a patch or a diff in words, no rule SHALL allow it unless that names one file only, and that is the file that the request names, by its whole path.
+
+#### Scenario: A patch of a file with the same name
+- **WHEN** the rule allow `inside(.cwd)` meets an edit of `/w/a.rs` whose tool call was a patch of `/etc/x/a.rs`, or a patch of `a.rs` that then changes a second file
+- **THEN** the request waits for a person
+
+#### Scenario: A patch of that file
+- **WHEN** the same rule meets an edit of `/w/a.rs` in a session in `/w`, whose tool call was a patch of `a.rs`
+- **THEN** the agent receives the `allow_once` option
+
+### Requirement: No rule allows a terminal's command that isn't all of it
+When a request's command is known from the terminal that its call holds alone, no rule SHALL allow it if the agent gave that terminal any environment, or if the command's text isn't exactly what runs.
+
+#### Scenario: Another program of the same name
+- **WHEN** a call holds a terminal that runs `cargo test` with `PATH` in its environment, its request names no command, and a rule allows `runs("cargo test")`
+- **THEN** the request waits for a person
+
 ### Requirement: Paths allow files only
 An `allow` rule SHALL see the paths and the locations of a request only when it asks to read, change, or delete files. For any other request they SHALL be missing for it. A `deny` and an `ask` rule SHALL see them for every request.
 
@@ -202,6 +227,14 @@ No rule SHALL allow a request that approves a plan, or that names a file of Brin
 #### Scenario: Brindle's own config
 - **WHEN** a session runs in the directory that holds Brindle's config file, a rule allows every edit there, and the agent asks to edit that file
 - **THEN** the request waits for a person
+
+#### Scenario: Brindle's own config from a relative directory
+- **WHEN** a session in the user's home, which holds Brindle's config in `.config/brindle`, asks to run `rm brindle/config.toml` in the directory `.config`, and a rule's filter is `true`
+- **THEN** the request waits for a person
+
+#### Scenario: A name made of dots
+- **WHEN** a session in the directory `app` of the user's home asks to run `go test ./...`, and a rule allows `runs("go test")`
+- **THEN** the agent receives the `allow_once` option
 
 #### Scenario: A stop
 - **WHEN** a request that a rule would allow arrives while the turn is being cancelled

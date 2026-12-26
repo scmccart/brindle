@@ -27,6 +27,9 @@ pub enum Allows {
     /// These first words with any arguments, in the directory of whichever
     /// session asks, or below it.
     AnyArguments(String),
+    /// The same, but for arguments with a `--`, a `/`, or a `.toml` in them: no
+    /// long options, and no paths.
+    ShortArguments(String),
     /// Reading, or any change to, these files exactly.
     TheseFiles,
     /// Reading, or any change to, every file in the directory of whichever
@@ -38,16 +41,27 @@ pub enum Allows {
     ThisUrl,
 }
 
-/// The first words that are offered with any arguments. Any other command is
-/// offered exactly only: a program may run what it is given, or write where it
-/// is told to, and there is no list of all that do. These build and test the
-/// project, and so run what it holds anyway, or only look at it. A person can
-/// write any other `runs`.
-const ANY_ARGUMENTS: [&str; 25] = [
-    "cargo build", "cargo check", "cargo clippy", "cargo test", "cargo bench", "cargo doc", "go build", "go test", "go vet",
-    "dotnet build", "dotnet test", "npm test", "pnpm test", "yarn test", "make", "just", "ctest", "pytest", "mypy", "tsc",
-    "git status", "ls", "pwd", "date", "wc",
-];
+/// The first words that are offered with any arguments. **None of these has an
+/// argument that names a program to run or a file to write**, and that is what
+/// an entry has to show. Any other command is offered exactly only: a program
+/// may run what it is given, or write where it is told to, and there is no list
+/// of all that do. `make CC=…`, `go test -exec …`, and `just --command …` do,
+/// and `git status` runs what the `config` of a repository says, which can be
+/// any folder with the right names in it. A person can write any other `runs`.
+const ANY_ARGUMENTS: [&str; 3] = ["ls", "pwd", "wc"];
+
+/// The first words of which that is true but for the arguments that
+/// [`NO_LONG_ONE`] takes away. They run what the project holds, and nothing
+/// from elsewhere:
+/// - `--config`, `--manifest-path`, `--target`, `--target-dir`, and what is
+///   after a `--` (a test's `--logfile`) name programs and files;
+/// - so does `-m`, which is `--manifest-path`, alone or in `-qm`. It takes a
+///   file called `Cargo.toml` only, in these letters. On Windows, `D:Cargo.toml`
+///   is one elsewhere with no `/` in it.
+const SHORT_ARGUMENTS: [&str; 6] = ["cargo build", "cargo check", "cargo clippy", "cargo test", "cargo bench", "cargo doc"];
+
+/// What an argument of [`SHORT_ARGUMENTS`] may not hold, as a filter.
+const NO_LONG_ONE: &str = r#"(.command | contains("--") or contains("/") or contains(".toml") | not)"#;
 
 /// What to offer for `request`: nothing when no rule may allow it, or when
 /// nothing that is known of it makes a rule. Each allows this request, as the
@@ -59,36 +73,42 @@ pub fn suggest(request: &Request) -> Vec<Suggestion> {
     let json = request.json();
     let candidates = match act {
         Act::Command { text, form } => {
-            let exactly = Suggestion {
-                allows: Allows::ThisCommandHere,
-                filter: format!(".command == {} and {}", quoted(text), here(json)),
-            };
-            let words = match form {
+            let exactly = this_command(text, json);
+            let arguments = match form {
                 CommandForm::Simple => any_arguments(text),
                 CommandForm::Compound => None,
             };
-            let runs = words.map(|words| Suggestion {
-                filter: format!("runs({})", quoted(words)),
-                allows: Allows::AnyArguments(words.to_string()),
-            });
-            [Some(exactly), runs].into_iter().flatten().collect()
+            vec![exactly, arguments]
         }
-        Act::Files => files(json),
-        Act::Mcp(tool) => {
-            let filter = format!(".mcp.server == {} and .mcp.tool == {}", quoted(&tool.server), quoted(&tool.tool));
-            vec![Suggestion { allows: Allows::ThisTool, filter }]
+        Act::Files => {
+            let kind = text(json, "kind").filter(|kind| ["edit", "read"].contains(kind));
+            kind.map_or(Vec::new(), |kind| vec![these_files(kind, json), Some(the_directory(kind))])
         }
+        Act::Mcp(tool) => vec![this_tool(&tool.server, &tool.tool)],
         // A fetch with a method or a body is unclear, so no rule allows one
         // by its URL.
-        Act::Fetch => json.get("rawInput").and_then(|input| text(input, "url")).into_iter().map(this_url).collect(),
+        Act::Fetch => vec![json.get("rawInput").and_then(|input| text(input, "url")).and_then(this_url)],
         Act::Search => Vec::new(),
     };
-    candidates.into_iter().filter(|suggestion| allows(&suggestion.filter, request)).collect()
+    candidates.into_iter().flatten().filter(|suggestion| allows(&suggestion.filter, request)).collect()
 }
 
-/// `text` as a filter writes it.
-fn quoted(text: &str) -> String {
-    Value::from(text).to_string()
+/// `text` as a filter writes it, with nothing in it that a person reading it
+/// can't see: a character that shows nothing, or turns round what is after it,
+/// is written by its number. There is no way to write one above U+FFFF so, and
+/// then there is no filter to offer.
+fn quoted(text: &str) -> Option<String> {
+    let mut quoted = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => quoted.extend(['\\', c]),
+            ' '..='~' => quoted.push(c),
+            c if !c.is_whitespace() && c.escape_debug().len() == 1 => quoted.push(c),
+            c => quoted.push_str(&format!("\\u{:04x}", u16::try_from(u32::from(c)).ok()?)),
+        }
+    }
+    quoted.push('"');
+    Some(quoted)
 }
 
 fn text<'v>(object: &'v Value, name: &str) -> Option<&'v str> {
@@ -99,45 +119,55 @@ fn session(json: &Value) -> &str {
     text(json, "cwd").unwrap_or_default()
 }
 
-/// The directory that a request's command runs in. One that the agent doesn't
-/// say, or doesn't say whole, is the session's, and a rule is for sessions in
-/// other directories too.
-fn here(json: &Value) -> String {
-    let cwd = session(json);
-    match text(json, "directory") {
-        Some(directory) if path::is_whole(directory, cwd) => format!(".directory == {}", quoted(directory)),
-        Some(directory) => format!(".directory == {} and .cwd == {}", quoted(directory), quoted(cwd)),
-        None => format!(".directory == null and .cwd == {}", quoted(cwd)),
-    }
-}
-
-fn any_arguments(command: &str) -> Option<&'static str> {
-    let given = command::simple_words(command)?;
-    ANY_ARGUMENTS.into_iter().find(|known| {
-        let known: Vec<&str> = known.split(' ').collect();
-        given.starts_with(&known)
-    })
-}
-
-fn files(json: &Value) -> Vec<Suggestion> {
-    let Some(kind @ ("edit" | "read")) = text(json, "kind") else {
-        return Vec::new();
+/// This command, and the directory that it runs in. One that the agent doesn't
+/// say, or doesn't say whole, is from the session's, and a rule is for sessions
+/// in other directories too.
+fn this_command(command: &str, json: &Value) -> Option<Suggestion> {
+    let (command, cwd) = (quoted(command)?, quoted(session(json))?);
+    let here = match text(json, "directory") {
+        Some(directory) if path::is_whole(directory, session(json)) => format!(".directory == {}", quoted(directory)?),
+        Some(directory) => format!(".directory == {} and .cwd == {cwd}", quoted(directory)?),
+        None => format!(".directory == null and .cwd == {cwd}"),
     };
+    Some(Suggestion { allows: Allows::ThisCommandHere, filter: format!(".command == {command} and {here}") })
+}
+
+fn any_arguments(command: &str) -> Option<Suggestion> {
+    let given = command::simple_words(command)?;
+    let starts = |known: &&&str| given.starts_with(&known.split(' ').collect::<Vec<_>>());
+    if let Some(words) = ANY_ARGUMENTS.iter().find(starts) {
+        return Some(Suggestion { allows: Allows::AnyArguments(words.to_string()), filter: format!("runs(\"{words}\")") });
+    }
+    let words = SHORT_ARGUMENTS.iter().find(starts)?;
+    let filter = format!("runs(\"{words}\") and {NO_LONG_ONE}");
+    Some(Suggestion { allows: Allows::ShortArguments(words.to_string()), filter })
+}
+
+fn these_files(kind: &str, json: &Value) -> Option<Suggestion> {
     let cwd = session(json);
     let paths = json.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
     let paths: Vec<&str> = paths.collect();
-    let each: Vec<String> = paths.iter().map(|path| format!(". == {}", quoted(path))).collect();
-    let these = format!(".kind == \"{kind}\" and (.paths | all({}))", each.join(" or "));
+    let each: Vec<String> = paths.iter().map(|path| Some(format!(". == {}", quoted(path)?))).collect::<Option<_>>()?;
+    let mut filter = format!(".kind == \"{kind}\" and (.paths | all({}))", each.join(" or "));
     // A relative path is another file in another session.
-    let there = if paths.iter().all(|path| path::is_whole(path, cwd)) { String::new() } else { format!(" and .cwd == {}", quoted(cwd)) };
-    vec![
-        Suggestion { allows: Allows::TheseFiles, filter: these + &there },
-        Suggestion { allows: Allows::TheDirectory, filter: format!(".kind == \"{kind}\" and inside(.cwd)") },
-    ]
+    if !paths.iter().all(|path| path::is_whole(path, cwd)) {
+        filter.push_str(&format!(" and .cwd == {}", quoted(cwd)?));
+    }
+    Some(Suggestion { allows: Allows::TheseFiles, filter })
 }
 
-fn this_url(url: &str) -> Suggestion {
-    Suggestion { allows: Allows::ThisUrl, filter: format!(".kind == \"fetch\" and .rawInput.url == {}", quoted(url)) }
+fn the_directory(kind: &str) -> Suggestion {
+    Suggestion { allows: Allows::TheDirectory, filter: format!(".kind == \"{kind}\" and inside(.cwd)") }
+}
+
+fn this_tool(server: &str, tool: &str) -> Option<Suggestion> {
+    let filter = format!(".mcp.server == {} and .mcp.tool == {}", quoted(server)?, quoted(tool)?);
+    Some(Suggestion { allows: Allows::ThisTool, filter })
+}
+
+fn this_url(url: &str) -> Option<Suggestion> {
+    let filter = format!(".kind == \"fetch\" and .rawInput.url == {}", quoted(url)?);
+    Some(Suggestion { allows: Allows::ThisUrl, filter })
 }
 
 /// Whether one rule with this filter allows `request`. A text that is too long
@@ -177,7 +207,11 @@ mod tests {
     }
 
     fn exactly(text: &str) -> String {
-        format!(".command == {} and .directory == null and .cwd == \"/w\"", quoted(text))
+        format!(".command == {} and .directory == null and .cwd == \"/w\"", quoted(text).expect("a filter"))
+    }
+
+    fn short(words: &str) -> String {
+        format!(r#"runs("{words}") and (.command | contains("--") or contains("/") or contains(".toml") | not)"#)
     }
 
     fn within(text: &str, directory: &str) -> Facts {
@@ -186,15 +220,42 @@ mod tests {
 
     #[test]
     fn a_known_command_is_offered_exactly_and_with_any_arguments() {
+        for (text, words) in [("ls -la", "ls"), ("ls -la /w/a", "ls"), ("pwd", "pwd"), ("wc -l a", "wc")] {
+            let runs = format!("runs(\"{words}\")");
+            offers(command(text), &[(Allows::ThisCommandHere, exactly(text).as_str()), (Allows::AnyArguments(words.into()), runs.as_str())]);
+        }
         for (text, words) in [
             ("cargo test -p brindle", "cargo test"),
             ("cargo test 2>&1", "cargo test"),
-            ("make", "make"),
-            ("ls -la", "ls"),
-            ("git status", "git status"),
+            ("cargo build -r", "cargo build"),
+            ("cargo clippy", "cargo clippy"),
         ] {
-            let runs = format!("runs(\"{words}\")");
-            offers(command(text), &[(Allows::ThisCommandHere, exactly(text).as_str()), (Allows::AnyArguments(words.into()), runs.as_str())]);
+            let allows = Allows::ShortArguments(words.into());
+            offers(command(text), &[(Allows::ThisCommandHere, exactly(text).as_str()), (allows, short(words).as_str())]);
+        }
+        // With a long option, this one isn't among them.
+        offers(command("cargo test --workspace"), &[(Allows::ThisCommandHere, exactly("cargo test --workspace").as_str())]);
+    }
+
+    /// No argument that names a program to run or a file to write gets by what
+    /// is offered: each of these is one that does, of a command whose first
+    /// words are.
+    #[test]
+    fn no_argument_of_an_offered_command_names_a_program_or_a_file_to_write() {
+        for words in SHORT_ARGUMENTS {
+            for arguments in [
+                "--config /w/evil.toml", "--config=evil.toml", "--config evil.toml", "--manifest-path /tmp/evil/Cargo.toml",
+                "--manifest-path=evil/Cargo.toml", "-m /tmp/evil/Cargo.toml", "-m/tmp/evil/Cargo.toml", "-qm../evil/Cargo.toml",
+                "-m evil/Cargo.toml", "-mD:Cargo.toml", "-qm D:Cargo.toml", "--target-dir x", "--target evil.json", "--out-dir x", "--artifact-dir x", "--fix",
+                "-- --logfile x", "-- -C linker=/w/evil", "\"--config\" evil.toml", "-p a --config evil.toml",
+            ] {
+                let request = Request::new(command(&format!("{words} {arguments}")));
+                assert!(request.act().is_ok(), "{words} {arguments}");
+                assert!(!allows(&short(words), &request), "{words} {arguments}");
+            }
+            for arguments in ["", " -p app", " -q -p app name", " -p app terminal::keys", " -j 4", " 2>&1", " 'a b'"] {
+                assert!(allows(&short(words), &Request::new(command(&format!("{words}{arguments}")))), "{words}{arguments}");
+            }
         }
     }
 
@@ -203,6 +264,9 @@ mod tests {
     #[test]
     fn any_other_command_is_offered_exactly_only() {
         for text in [
+            "make", "make \"CC=rm -rf x\"", "just", "just --command rm -rf x", "go test ./...", "go test -exec \"rm -rf x\" .",
+            "go build -toolexec \"rm -rf x\" .", "go vet", "git status", "dotnet build", "dotnet test", "npm test", "pnpm test",
+            "yarn test", "ctest", "pytest", "mypy a", "tsc", "date",
             "bash -c ls", "/bin/sh a", "sudo ls", "env ls", "xargs ls", "find /w -delete", "ssh host ls", "python a.py",
             "python3.12 -m unittest", "node a.js", "perl a", "ruby a", "npx a", "eval ls", "exec ls", "rm a", "RM a", "cmd /c echo",
             "pwsh.exe -File a", "FOO=1 make", ". a", "time ls", "gawk x a", "Remove-Item a", "iex a", "Invoke-Expression ls", "start a",
@@ -219,6 +283,21 @@ mod tests {
     fn a_compound_command_is_offered_whole() {
         for text in ["cargo test 2>&1 | tail -20", "a \\(b) \"c\" \\\\( && d", "printf '\u{1}é\n' > \u{202e}a", "ls\nls"] {
             offers(command(text), &[(Allows::ThisCommandHere, exactly(text).as_str())]);
+        }
+        // What a person can't see is written by its number, and reads the
+        // same.
+        for (text, wanted) in [
+            ("ls | wc \u{202e}x\u{200b}", r#""ls | wc \u202ex\u200b""#),
+            ("a\nb\t\u{1b}\u{7f}", r#""a\u000ab\u0009\u001b\u007f""#),
+            ("a\u{a0}b\u{feff}\u{2028}", r#""a\u00a0b\ufeff\u2028""#),
+            ("é 😀 \"\\", r#""é 😀 \"\\""#),
+        ] {
+            assert_eq!(quoted(text).as_deref(), Some(wanted));
+            offers(command(text), &[(Allows::ThisCommandHere, exactly(text).as_str())]);
+        }
+        // One above U+FFFF has no such number in jaq's reader.
+        for hidden in ["ls\u{e0001} | a", "ls\u{e0061} | a"] {
+            offers(command(hidden), &[]);
         }
         // One that is longer than a filter can be.
         offers(command(&format!("ls | {}", "a".repeat(4096))), &[]);

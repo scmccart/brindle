@@ -67,6 +67,16 @@ pub(crate) fn is_whole(path: &str, cwd: &str) -> bool {
     whole(path, if cwd.starts_with('/') { Style::Unix } else { Style::Windows }).is_some()
 }
 
+/// Whether two paths are plainly one, each from `cwd` when it is relative.
+pub(crate) fn is_same(left: &str, right: &str, cwd: &str) -> bool {
+    let style = if cwd.starts_with('/') { Style::Unix } else { Style::Windows };
+    let found = |path| whole(path, style).or_else(|| below(path, whole(cwd, style)?, style));
+    match (found(left), found(right)) {
+        (Some(left), Some(right)) => seen_from(&left, &right, style) == Place::Same,
+        (None, _) | (_, None) => false,
+    }
+}
+
 /// Whether a command that runs in `directory` runs in the session's directory
 /// `cwd` or below it. A relative one is in doubt: it may start from another.
 pub(crate) fn is_at_or_below(directory: &str, cwd: &str) -> bool {

@@ -48,7 +48,9 @@ impl fmt::Display for Warning {
             Warning::AgentsWords => "The agent words this, so it proves nothing",
             Warning::PartOfACommand => "This reads only a part of the command. Use `runs`, which takes one simple command",
             Warning::WordAnywhere => "Matches the word anywhere in a command. Use `runs`, which takes a command's first words",
-            Warning::NotRuns => "Another name of the program passes this. Use `mentions(\"…\") | not`",
+            Warning::NotRuns => {
+                "Another name of the program passes this. `mentions(\"…\") | not` lets fewer pass, and naming what is allowed lets none"
+            }
             Warning::AnyDirectory => {
                 "Allows this command in any directory, which the agent picks. Add `and .directory == null and .cwd == \"…\"`"
             }
@@ -96,7 +98,8 @@ pub fn lint(decision: Decision, filter: &Filter) -> Vec<Warning> {
     match decision {
         Decision::Allow => {
             warn(reads(&["title", "description", "toolSummary"]), Warning::AgentsWords);
-            warn(any(&looks_at_a_part), Warning::PartOfACommand);
+            let in_a_runs = goes_by(true, runs);
+            warn(any_part(node, false, &|part, turned| looks_at_a_part(part, turned, in_a_runs)), Warning::PartOfACommand);
             warn(goes_by(true, mentions), Warning::WordAnywhere);
             warn(goes_by(false, runs), Warning::NotRuns);
             warn(any(&names_a_command) && !reads(&["directory"]), Warning::AnyDirectory);
@@ -184,14 +187,17 @@ fn reads_a_command(node: &Node) -> bool {
     any_part(node, false, &|part, _| reads_any(part, &["command", "CommandLine"]))
 }
 
-/// Whether this pipes a command into a test of a part of a text.
-fn looks_at_a_part(node: &Node) -> bool {
+/// Whether this pipes a command into a test of a part of a text. With
+/// `in_a_runs`, one that the filter goes by when it is false doesn't count: it
+/// takes something away from what `runs` allows.
+fn looks_at_a_part(node: &Node, turned: bool, in_a_runs: bool) -> bool {
     match node {
         Node::Join(left, Join::Pipe, right) => {
-            let is_part = |node: &Node, _| {
+            let is_part = |node: &Node, turned: bool| {
                 matches!(node, Node::Call(Function::StartsWith(_) | Function::EndsWith(_) | Function::Contains(_)))
+                    && !(in_a_runs && turned)
             };
-            reads_a_command(left) && any_part(right, false, &is_part)
+            reads_a_command(left) && any_part(right, turned, &is_part)
         }
         Node::Input | Node::Literal(_) | Node::At(..) | Node::Join(..) | Node::Compare(..) | Node::Call(_) => false,
     }
@@ -305,8 +311,21 @@ mod tests {
         ] {
             warns(Decision::Allow, filter, &[Warning::PartOfACommand]);
         }
-        for filter in [r#"runs("cargo test")"#, r#".paths[] | startswith("/w/")"#] {
+        for filter in [
+            r#"runs("cargo test")"#,
+            r#".paths[] | startswith("/w/")"#,
+            // This takes away from what `runs` allows.
+            r#"runs("cargo test") and (.command | contains("--") | not)"#,
+            r#"runs("cargo test") and (.command | contains("--") or contains("/") | not)"#,
+        ] {
             warns(Decision::Allow, filter, &[]);
+        }
+        for filter in [
+            r#".command | contains("--") | not"#,
+            r#"runs("cargo test") or (.command | contains("--"))"#,
+            r#"runs("cargo test") and (.command | contains("--") | not | not)"#,
+        ] {
+            warns(Decision::Allow, filter, &[Warning::PartOfACommand]);
         }
     }
 

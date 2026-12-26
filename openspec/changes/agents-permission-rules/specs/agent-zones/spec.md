@@ -63,11 +63,25 @@ A pending permission row SHALL offer `Always allow in Brindle…` after the agen
 
 #### Scenario: A command
 - **WHEN** a request to run `cargo test -p app` waits, and the user chooses `Always allow in Brindle…`
-- **THEN** the editor offers this exact command in this directory, and `cargo test` with any arguments, neither is chosen, its filter is empty, saving is disabled, and the request still waits
+- **THEN** the editor offers this exact command in this directory, and `cargo test` with any arguments but long options and paths, neither is chosen, its filter is empty, saving is disabled, and the request still waits
 
-#### Scenario: A program that Brindle doesn't know
-- **WHEN** the request is to run `python build.py`
+### Requirement: Any arguments are offered only where none does harm
+A suggestion SHALL allow a command with other arguments than the request's only when no argument that it allows can name a program to run or a file to write. For any other command, the exact one SHALL be offered only.
+
+#### Scenario: A program that takes another as an argument
+- **WHEN** the request is to run `python build.py`, `make`, `go test ./...`, `npm test`, or `git status`
 - **THEN** the editor offers the exact command only
+
+#### Scenario: Another project's manifest
+- **WHEN** the user saved the suggestion for `cargo test` with other arguments, and the agent asks to run `cargo test --config x.toml`, `cargo test -qm ../x/Cargo.toml`, or `cargo test -- --logfile x`
+- **THEN** the request waits for the user
+
+### Requirement: A suggestion hides nothing
+A suggestion's filter SHALL show every character of the request that it holds. One that shows nothing, or that changes the order of the text after it, SHALL be written by its number, and where that can't be, the suggestion SHALL be left out.
+
+#### Scenario: A command with a character that turns the text round
+- **WHEN** the request's command holds U+202E
+- **THEN** the filter offered for it shows `\u202e` there, and allows that command
 
 ### Requirement: A suggestion allows no more than its label says
 What the agent picks for a request, and a suggestion doesn't pin, SHALL be in the suggestion's label. A suggestion for an exact command SHALL allow it in that directory only, and one for a relative path in the session's directory only.
@@ -95,8 +109,12 @@ The rule editor SHALL show the rule's name, its filter in the code font, and the
 - **THEN** it says that the request can't be read again, offers no suggestion, and a filter that is typed can be saved
 
 #### Scenario: A suggestion chosen
-- **WHEN** the user chooses `cargo test` with any arguments
-- **THEN** the filter is `runs("cargo test")`, and saving is enabled
+- **WHEN** the user chooses `ls` with any arguments
+- **THEN** the filter is `runs("ls")`, and saving is enabled
+
+#### Scenario: A filter that only the server refuses
+- **WHEN** the user types a filter that Brindle can read, and the session's server says that it can't
+- **THEN** the editor shows the server's reason, and doesn't say whether the filter matches
 
 #### Scenario: A filter typed without a choice
 - **WHEN** no suggestion is chosen, and the user types `.kind == "execute"`

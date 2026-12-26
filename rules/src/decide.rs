@@ -4,6 +4,7 @@
 //! Whatever fails, is missing, or isn't understood ends with a person: an
 //! `allow` is the last line of [`decide`], after every way to be asked.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use serde_json::Value;
@@ -216,18 +217,24 @@ pub struct Decided<'a> {
 
 /// Decides `request` by `rules`: decision 3's table, from the first line on.
 pub fn decide<'a>(rules: &'a RuleSet, request: &'a Request) -> Decided<'a> {
-    let mut matching = Matching { request, steps: Steps::for_request(), failed: Vec::new() };
+    let mut matching = Matching::new(request, Steps::for_request());
     let verdict = matching.verdict(rules);
     Decided { verdict, failed: matching.failed }
 }
 
 struct Matching<'a> {
     request: &'a Request,
+    /// What `allow` rules see, made for the first of them.
+    for_allow: Option<Cow<'a, Value>>,
     steps: Steps,
     failed: Vec<(&'a Rule, Failure)>,
 }
 
 impl<'a> Matching<'a> {
+    fn new(request: &'a Request, steps: Steps) -> Matching<'a> {
+        Matching { request, for_allow: None, steps, failed: Vec::new() }
+    }
+
     fn verdict(&mut self, rules: &'a RuleSet) -> Verdict<'a> {
         let request = self.request;
         // `deny` first, so that no other rule can take its steps.
@@ -266,7 +273,7 @@ impl<'a> Matching<'a> {
             Decision::Ask | Decision::Deny => Mode::Lenient,
         };
         let request = match rule.decision {
-            Decision::Allow => self.request.json_for_allow(),
+            Decision::Allow => &**self.for_allow.get_or_insert_with(|| self.request.json_for_allow()),
             Decision::Ask | Decision::Deny => self.request.json(),
         };
         match (rule.filter.run(request, mode, &mut self.steps), rule.decision) {
@@ -665,7 +672,7 @@ mod tests {
     fn a_rule_with_no_step_left_has_failed() {
         let rules = set(&[(Deny, "false"), (Deny, "false"), (Allow, "true")], &[]);
         let request = Request::new(command("ls"));
-        let mut matching = Matching { request: &request, steps: Steps::of(1), failed: Vec::new() };
+        let mut matching = Matching::new(&request, Steps::of(1));
         assert_eq!(matching.verdict(&rules), Verdict::Person(WhyAsked::RuleFailed));
         assert_eq!(matching.failed.iter().map(|(rule, failure)| (rule.number, failure.clone())).collect::<Vec<_>>(), [(2, Failure::OutOfSteps)]);
     }
@@ -708,7 +715,7 @@ mod tests {
                 let decided = decide(&rules, request);
                 // Each rule by itself, with steps of its own.
                 let alone = |rule: &Rule| {
-                    let mut matching = Matching { request, steps: Steps::for_request(), failed: Vec::new() };
+                    let mut matching = Matching::new(request, Steps::for_request());
                     let matches = rules.rules().iter().find(|other| *other == rule).is_some_and(|rule| matching.matches(rule));
                     (matches, matching.failed.is_empty())
                 };
