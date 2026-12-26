@@ -15,7 +15,7 @@ use std::fmt;
 use serde_json::{Map, Value, json};
 
 use crate::command;
-use crate::own::{self, Own};
+use crate::own::Own;
 use crate::patch;
 use crate::path::{self, Place};
 
@@ -753,12 +753,8 @@ fn own_files(facts: &Facts, found: &Found, paths: &Paths, act: &Act) -> Result<(
         Act::Command { .. } => {
             let others = [&found.before, &found.by_the_terminal].into_iter().filter(|other| **other != found.now);
             for run in [&found.now].into_iter().chain(others) {
-                // The words are paths from the command's directory, which may
-                // itself be one from the session's.
-                let directory = own::joined(cwd, run.directory.as_deref().unwrap_or_default());
-                // There, any name is one of its files.
-                let named = run.command.as_ref().is_some_and(|text| own.is_run_on(text, &directory));
-                reached |= named || own.holds(&directory, cwd);
+                let text = run.command.as_deref().unwrap_or_default();
+                reached |= own.is_run_on(text, run.directory.as_deref(), cwd);
             }
             in_doubt = false;
         }
@@ -1322,6 +1318,27 @@ mod tests {
         let windows = |facts: Facts| Facts { cwd: "C:\\w".into(), own: vec!["C:\\Users\\u\\AppData\\Roaming\\brindle".into()], ..facts };
         unclear(windows(files(ToolKind::Edit, &["c:/users/U/appdata/roaming/Brindle/config.toml"])), Unclear::OwnFiles);
         unclear(windows(command("type %APPDATA%\\..\\roaming\\brindle\\a")), Unclear::OwnFiles);
+        // A variable in the command's directory, in every spelling, and in
+        // the directory of the terminal.
+        let there = |text: &str, directory: &str| windows(input(facts(ToolKind::Execute), json!({"command": text, "cwd": directory})));
+        for (text, directory) in [
+            ("del config.toml", "%APPDATA%\\brindle"),
+            ("del config.toml", "${env:APPDATA}\\brindle"),
+            ("del brindle\\config.toml", "%APPDATA%"),
+            ("del a", "%CD%"),
+            ("del a", "%CD%\\.."),
+            ("del a", "${X:-b}/roaming/brindle"),
+        ] {
+            unclear(there(text, directory), Unclear::OwnFiles);
+            let terminal = Some(TerminalCommand { text: text.into(), directory: Some(directory.into()) });
+            unclear(windows(Facts { terminal, ..facts(ToolKind::Execute) }), Unclear::OwnFiles);
+        }
+        is(there("make", "%APPDATA%\\a"), simple("make"));
+        let at_config = |text: &str| input(facts(ToolKind::Execute), json!({"command": text, "cwd": "%USERPROFILE%\\.config"}));
+        unclear(at_config("rm brindle/config.toml"), Unclear::OwnFiles);
+        for text in ["type %CD%", "del %cd%\\brindle\\config.toml", "del %CD%\\..", "del %AB%\\brindle\\config.toml"] {
+            unclear(windows(command(text)), Unclear::OwnFiles);
+        }
     }
 
     #[test]
