@@ -1663,7 +1663,7 @@ While assistive technology is active, a sidebar menu SHALL be a list node of lis
 - **THEN** the focused node is still a button named `Home`
 
 ### Requirement: Response table copy buttons
-Given an owner that takes table copies, a response SHALL draw a header above each table's head, inside its frame, holding at its end two ghost buttons, `Copy Markdown` and `Copy HTML`, which ask the owner to copy that table in that form. The buttons SHALL take no keyboard focus, and SHALL wrap in a table narrower than both. Without such an owner, no header SHALL be drawn.
+Given an owner that takes table copies, a response SHALL draw two buttons below each table's frame, outside it, `Copy Markdown` and `Copy HTML`, which ask the owner to copy that table in that form. The frame SHALL hold only the table. The buttons SHALL be always shown, take no keyboard focus, and wrap in a table narrower than both. Without such an owner, none SHALL be drawn.
 
 #### Scenario: Asked of the owner
 - **WHEN** a response holds two tables and the user presses the second one's `Copy HTML`
@@ -1671,15 +1671,23 @@ Given an owner that takes table copies, a response SHALL draw a header above eac
 
 #### Scenario: A table drawn in pieces
 - **WHEN** a long table is drawn as several pieces
-- **THEN** only the first piece has the buttons
+- **THEN** only the last piece has the buttons, below its frame
+
+#### Scenario: Below the frame
+- **WHEN** a response holds a table and an owner for table copies
+- **THEN** the frame's first row is the table's head, and both buttons lie under the frame, small muted text with no background or border, their text at the frame's left edge
+
+#### Scenario: Under the pointer
+- **WHEN** the pointer is over a button
+- **THEN** its text is brighter and it has no background
 
 #### Scenario: No owner
 - **WHEN** a response is given no owner for table copies
-- **THEN** its tables are drawn as before, with no header above the head
+- **THEN** its tables are drawn as before, with no buttons below them
 
 #### Scenario: A narrow zone
 - **WHEN** a table is 160 pixels wide
-- **THEN** both buttons show whole, one under the other, inside the table's frame
+- **THEN** both buttons show whole, one under the other, below the table's frame
 
 ### Requirement: Prompt input ghost text
 As a Brindle addition, a prompt input SHALL take a predicted text from its owner and show it, in place of its placeholder, while it is editable and holds no text, no composition, and no attachment: faded as the placeholder is, on one line, each run of white space a space, ending in an ellipsis when it doesn't fit, followed by a `Kbd` `Tab`. The textarea SHALL be described by the prediction and its key, and SHALL never hold, copy, or submit it before it is filled in.

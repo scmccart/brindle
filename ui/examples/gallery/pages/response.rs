@@ -46,8 +46,8 @@ pub(crate) fn table_pieces() -> Vec<(&'static str, Arc<RichBlock>)> {
     ]
 }
 
-/// A small table, whole, for the copy buttons' header (OpenSpec change
-/// `agents-table-copy`).
+/// A small table, whole, for the copy buttons under it (OpenSpec changes
+/// `agents-table-copy` and `agents-table-copy-below`).
 pub(crate) fn copy_table() -> Arc<RichBlock> {
     let text = |s: &str| Inline::plain(s.to_string());
     Arc::new(RichBlock::Table(Table::new(
@@ -165,7 +165,8 @@ impl Gallery {
         };
         let weak = cx.weak_entity();
         let (on_link, on_copy, on_block_copy) = (log(&weak), log(&weak), log(&weak));
-        let (on_wide, on_narrow) = (log(&weak), log(&weak));
+        let (on_wide, on_narrow, on_piece) = (log(&weak), log(&weak), log(&weak));
+        let on_piece = std::rc::Rc::new(on_piece);
         // Selectable within one text, as an agent zone's first step: a press
         // anchors, a double click takes the word, a drag moves the head.
         self.response_frame.clear();
@@ -253,8 +254,25 @@ impl Gallery {
                             .child(div().flex().flex_col().children(table_pieces().into_iter().map(|(name, piece)| {
                                 recorded(Response::new(name, [piece]), name, &self.records)
                             })))
-                            // A whole table with its copy buttons, in this
-                            // column and in a 160px one.
+                            // A whole table with its copy buttons under it,
+                            // in this column and in a 160px one, and a long
+                            // table's pieces, each its own response as an
+                            // agent zone draws them, the last with the buttons.
+                            .child(recorded(
+                                div().flex().flex_col().children(table_pieces().into_iter().map(|(name, piece)| {
+                                    let on_piece = on_piece.clone();
+                                    Response::new(format!("copy-{name}"), [piece])
+                                        .on_copy_table(move |copy, _, cx| on_piece(format!("table:{name}:{:?}", copy.format), cx))
+                                        .hit_targets(move |target| match target {
+                                            brindle_ui::ResponseTarget::CopyTable { format, .. } => format!("{name}:{format:?}").into(),
+                                            brindle_ui::ResponseTarget::CopyCode { .. }
+                                            | brindle_ui::ResponseTarget::Link { .. }
+                                            | brindle_ui::ResponseTarget::Citation { .. } => SharedString::default(),
+                                        })
+                                })),
+                                "table-copy:pieces",
+                                &self.records,
+                            ))
                             .child(recorded(copy_table_response("table-copy-wide", on_wide), "table-copy:wide", &self.records))
                             .child(
                                 div()
@@ -321,18 +339,38 @@ pub(crate) async fn response_selects(c: &mut Checker) -> Check {
     Ok(())
 }
 
-/// OpenSpec change `agents-table-copy`: a table's two buttons sit in a
-/// header above its head, inside its frame, side by side at its end; in a
-/// 160px column both show whole, one under the other, inside the frame.
-pub(crate) async fn table_copy_header_places_its_buttons(c: &mut Checker) -> Check {
+/// The colour furthest from `background` in `pixels`: a label's ink.
+fn ink(pixels: &[[u8; 3]], background: [u8; 3]) -> [u8; 3] {
+    let far = |p: &[u8; 3]| p.iter().zip(background).map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>();
+    pixels.iter().copied().max_by_key(far).unwrap_or(background)
+}
+
+/// How far `colour` is from `background`, summed over the channels.
+fn distance(colour: [u8; 3], background: [u8; 3]) -> u32 {
+    colour.iter().zip(background).map(|(a, b)| u32::from(a.abs_diff(b))).sum()
+}
+
+/// OpenSpec change `agents-table-copy-below`: a table's two buttons sit
+/// under its frame, outside it, side by side, their text at the frame's
+/// left edge; in a 160px column both show whole inside the width, one under
+/// the other; the frame's bottom edge is drawn just above them.
+pub(crate) async fn table_copy_buttons_sit_below_the_table(c: &mut Checker) -> Check {
     let wide = c.reveal("table-copy:wide").await?;
     let (markdown, html) = (c.hit_target("table-copy-wide:Markdown")?, c.hit_target("table-copy-wide:Html")?);
     ensure!(
-        wide.contains(&markdown.origin) && wide.contains(&html.origin),
-        "the buttons ({markdown:?}, {html:?}) aren't inside the frame {wide:?}"
+        markdown.top() > wide.top() + wide.size.height * 0.6 && html.bottom() <= wide.bottom() + HALF,
+        "the buttons ({markdown:?}, {html:?}) aren't below the rows of {wide:?}"
     );
+    ensure!(markdown.size.height < px(24.), "the buttons aren't small: {markdown:?}");
+    ensure!((markdown.left() - wide.left()).abs() <= HALF, "the first label isn't at the table's left edge: {markdown:?} in {wide:?}");
     ensure!((markdown.top() - html.top()).abs() <= HALF && markdown.right() <= html.left(), "side by side in a wide table: {markdown:?} {html:?}");
-    ensure!(html.top() < wide.top() + wide.size.height / 2., "the buttons aren't in a header above the rows: {html:?} in {wide:?}");
+    // The frame's bottom line is drawn just over the gap above the buttons,
+    // which is the page's background.
+    let background = c.with(|_, _, cx| over(cx.ui_theme().background, cx.ui_theme().background))?;
+    let (edge, gap) = (point(wide.left() + wide.size.width / 2., markdown.top() - px(4.5)), point(wide.left() + wide.size.width / 2., markdown.top() - px(2.)));
+    let seen = c.pixels(&[edge, gap]).await?;
+    ensure!(!near(seen[0], background), "no frame edge just above the buttons at {edge:?}: {:?}", seen[0]);
+    ensure!(near(seen[1], background), "the gap under the frame isn't the page's background at {gap:?}: {:?}", seen[1]);
     let narrow = c.reveal("table-copy:narrow").await?;
     let (markdown, html) = (c.hit_target("table-copy-narrow:Markdown")?, c.hit_target("table-copy-narrow:Html")?);
     for button in [markdown, html] {
@@ -342,6 +380,56 @@ pub(crate) async fn table_copy_header_places_its_buttons(c: &mut Checker) -> Che
         );
     }
     ensure!(html.top() >= markdown.bottom(), "wrapped, one under the other: {markdown:?} {html:?}");
+    Ok(())
+}
+
+/// A button's text is muted, brighter under the pointer, and has no
+/// background in either state.
+pub(crate) async fn table_copy_buttons_are_muted_text_brighter_under_the_pointer(c: &mut Checker) -> Check {
+    pointer_away(c).await?;
+    c.reveal("table-copy:wide").await?;
+    let markdown = c.hit_target("table-copy-wide:Markdown")?;
+    let background = c.with(|_, _, cx| over(cx.ui_theme().background, cx.ui_theme().background))?;
+    let (muted, bright) = c.with(|_, _, cx| (over(cx.ui_theme().muted_foreground, cx.ui_theme().background), over(cx.ui_theme().foreground, cx.ui_theme().background)))?;
+    let corner = point(markdown.left() + px(0.5), markdown.top() + px(0.5));
+    let mut points = vec![corner];
+    let (width, height) = (f32::from(markdown.size.width) as usize, f32::from(markdown.size.height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            points.push(point(markdown.left() + px(x as f32), markdown.top() + px(y as f32)));
+        }
+    }
+    let resting = c.pixels(&points).await?;
+    ensure!(near(resting[0], background), "the resting button has a background: {:?}", resting[0]);
+    let resting_ink = ink(&resting[1..], background);
+    ensure!(
+        distance(resting_ink, background) <= distance(muted, background) + 12,
+        "the resting text {resting_ink:?} is brighter than muted {muted:?} over {background:?}"
+    );
+    c.hover(center(markdown)).await?;
+    let hovered = c.pixels(&points).await?;
+    ensure!(near(hovered[0], background), "the pointer gave the button a background: {:?}", hovered[0]);
+    let hovered_ink = ink(&hovered[1..], background);
+    ensure!(
+        distance(hovered_ink, background) > distance(resting_ink, background) + 30,
+        "the text isn't brighter under the pointer: {hovered_ink:?} against {resting_ink:?} (foreground {bright:?}, muted {muted:?})"
+    );
+    pointer_away(c).await?;
+    Ok(())
+}
+
+/// A long table's pieces, one response each: only the last has the buttons,
+/// under its frame.
+pub(crate) async fn a_split_tables_buttons_show_once_at_its_end(c: &mut Checker) -> Check {
+    let pieces = c.reveal("table-copy:pieces").await?;
+    ensure!(c.hit_target("table-piece:first:Markdown").is_err(), "the first piece has a button");
+    ensure!(c.hit_target("table-piece:middle:Html").is_err(), "the middle piece has a button");
+    let (markdown, html) = (c.hit_target("table-piece:last:Markdown")?, c.hit_target("table-piece:last:Html")?);
+    ensure!(
+        markdown.top() > pieces.top() + pieces.size.height * 0.6 && html.bottom() <= pieces.bottom() + HALF,
+        "the buttons ({markdown:?}, {html:?}) aren't at the end of {pieces:?}"
+    );
+    ensure!((markdown.left() - pieces.left()).abs() <= HALF, "not at the left edge: {markdown:?} in {pieces:?}");
     Ok(())
 }
 
