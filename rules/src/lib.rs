@@ -25,9 +25,11 @@
 //!   and `( )`;
 //! - `any(f)`, `all(f)`, `length`, `type`, `ascii_downcase`,
 //!   `startswith("…")`, `endswith("…")`, and `contains("…")`;
-//! - `runs("…")` and `mentions("…")`, which jq doesn't have: the first words of
-//!   one simple command, and a word anywhere in any command. They look at the
-//!   request, whatever is before them in a pipe.
+//! - `runs("…")`, `mentions("…")`, and `inside(f)`, which mean something else
+//!   than in jq or aren't there: the first words of one simple command, a word
+//!   anywhere in any command, and every path below a directory. They look at
+//!   the request, whatever is before them in a pipe. **`inside` doesn't follow
+//!   symbolic links**: it goes by the names in a path alone.
 //!
 //! # Where it differs from jq
 //!
@@ -56,6 +58,7 @@
 
 mod command;
 mod filter;
+mod path;
 mod read;
 mod refusal;
 mod run;

@@ -76,7 +76,8 @@ So the budget of proposal decision 8 can't be held around jaq's interpreter. Wha
   - It holds whatever the other side of `==` or `!=` is, not for a text alone. That is the simpler rule, and `.rawInput.force != true` and `.command == .directory` have the same gap.
   - A `null` that the filter writes is a question about the missing value, and is answered: `.command == null`.
   - `and`, `or`, `any`, and `all` still stop where they are settled, so `.kind == "execute" and (.command | startswith("rm") | not)` is `false` for an edit, not a failure. But `runs("make") or .mcp.server == "github"` fails for an MCP tool. Two rules say that, or `.kind == "mcp"` before it.
-  - This failure is ordinary: `.command == "make"` has it at each edit. It is a case of its own (`Failure::Missing`) and is never warned of (decision 3).
+  - `inside` fails there for a request with no path, and for one whose paths are in doubt (`Failure::InDoubt`, decision 4).
+  - These failures are ordinary: `.command == "make"` has one at each edit. They are cases of their own (`Failure::Missing` and `Failure::InDoubt`) and are never warned of (decision 3).
   - `deny` and `ask` rules are run in the lenient mode, as above.
 
 A prototype of 150 lines took 14 µs to read a rule and 0.1 ms for 512 over an ordinary request, and five million random programs gave no panic, the slowest 0.1 ms.
@@ -140,7 +141,7 @@ The rules run in that order, `deny` first, so a budget spent on `allow` rules ca
 
 **The same for a list.** The proposal says a list with a rule that doesn't parse applies no rules at all. The global list may hold the denials and a profile's the allowances, so dropping one alone could allow. A broken list applies nothing, **and nothing is allowed by the other list** while it is broken; a `deny` in the other still denies.
 
-A failing rule is named once in a warning in the conversation, until the rules are replaced, not at each request. An `allow` rule that failed only because the request doesn't have what it tests (`Failure::Missing`, decision 1) isn't named: it says nothing of such a request, and nothing is wrong with it.
+A failing rule is named once in a warning in the conversation, until the rules are replaced, not at each request. An `allow` rule that failed only because the request doesn't have what it tests, or because `inside` is in doubt about a path (`Failure::Missing` and `Failure::InDoubt`, decision 1), isn't named: it says nothing of such a request, and nothing is wrong with it.
 
 | Failure | What applies |
 | --- | --- |
@@ -158,7 +159,7 @@ A failing rule is named once in a warning in the conversation, until the rules a
 **`runs("cargo test")`, strict.** True when all of these hold:
 - the request has a command, and it is **one simple command**: words of `A-Z a-z 0-9 _ - . / : = , @ +`, divided by spaces. A word after the first may be in quotes, with the same characters and spaces in it; the first may not, since PowerShell reads a quoted one as a text and `cmd` takes `'` as a part of the name. A quote beside another character of a word (`car"go"`), and an empty one, make it not simple. A last `2>&1` is taken. Any other character makes it not simple: `;`, `&`, `|`, `<`, `>`, `$`, a backtick, `\`, `%`, `!`, `*`, `?`, `~`, `(`, `{`, `#`, `^`, a line break, or anything that isn't ASCII. One list serves bash, PowerShell, and `cmd`, since the request doesn't say which shell it is for;
 - its first words are exactly those given. Whole words: `runs("cargo test")` doesn't match `cargo testify`;
-- it runs in the session's directory or below it, or says no directory. The directory is compared as it is written, so another spelling (`c:/w` for `C:\w`) or a `..` is not in it.
+- it runs in the session's directory or below it, or says no directory. The directory is compared by its names, as `inside` does, but a relative one is not in it, since it may start from another directory. One below it by a hidden name is.
 
 The text given to `runs` must be the words of a simple command itself, else the rule is refused when it is read.
 
@@ -170,6 +171,10 @@ The text given to `runs` must be the words of a simple command itself, else the 
 - **false** when a name below the directory starts with a dot. `.git/hooks`, `.github`, `.claude`, `.envrc`, and `.vscode` decide what runs later;
 - on Windows: case ignored and either separator taken, but false for a device or `\\?\` path, a share the directory isn't on, `C:name`, a `:` after the drive (a stream), a short name (`PROGRA~1`), and a name that ends in a dot or a space;
 - **a symbolic link isn't followed**: the reducer does no IO. See "What isn't protected".
+
+In doubt too, and so not inside: the directory itself, a directory around it, a path that starts with `$` or `%`, a relative one with a `:` or, on Unix, a `\` (a URL, or the other style), one with a space at either end or a control character, and on Windows a wildcard, a rooted path with no drive, and a name that differs only in the case of a letter outside ASCII. A relative directory given to `inside` settles nothing.
+
+**In an `allow` rule, `inside` answers only when it is sure** (2026-12-26): `true` when every path is in the directory, and `false` when every path is plainly elsewhere. No path, a path in doubt, and some paths in and some out fail the rule, as a missing value does (decision 1). Else `inside("/w/secret") | not` would allow an edit of `/w/a/../secret/x`, or of two files of which one is in there. In a `deny` or `ask` rule each of these is `false`, so a `deny` had better be written `inside(.cwd) | not`, not `inside("/w/secret")`.
 
 The existing `dir_within` isn't used: it keeps `..`, so `/w/a/../../etc` is within `/w`.
 
@@ -340,7 +345,7 @@ The specs are written to the recommendations.
 1. **The matcher.** (a) jq's syntax, a subset, run by Brindle; (b) all of jq in a separate locked-down program, on Linux first; (c) plain keys such as `command = "cargo test"`, with no jq. **Answered: (a)** (user, 2026-12-26).
 2. **Compound commands.** (a) Allowed only when a rule names the whole text; (b) split, each part allowed by a rule, in this change. **Answered: (a)** (user, 2026-12-26). (b) is a later change with its own security review.
 3. **A new `allow` rule that appears in the file.** (a) Applies at once and is said in each conversation; (b) waits for a press in Brindle. **Recommended: (a).**
-4. **Edits by path, with links not seen.** (a) Offer `inside`, saying so; (b) no path rules for `allow` until links are followed. **Recommended: (a).**
+4. **Edits by path, with links not seen.** (a) Offer `inside`, saying so; (b) no path rules for `allow` until links are followed. **Answered: (a)** (user, 2026-12-26), with the limitation about symbolic links documented.
 5. **What "Always allow in Brindle…" has selected first.** (a) This exact command; (b) the command with any arguments. **Recommended: (a).**
 6. **After saving.** (a) Save and Allow Once, one press; (b) Save only, and the request still waits. **Recommended: (a).**
 7. **While a list has an error.** (a) Nothing is allowed by either list; (b) the other list goes on. **Recommended: (a).**

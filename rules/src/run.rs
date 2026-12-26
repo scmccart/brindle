@@ -15,6 +15,7 @@ use serde_json::{Number, Value};
 
 use crate::command;
 use crate::filter::{Comparison, Filter, Function, Join, Node, Step};
+use crate::path::{self, Place};
 
 /// The steps that all rules together have for one request. They take about
 /// 2 ms, and 10 ms for the texts and searches that are slowest.
@@ -22,6 +23,10 @@ const REQUEST: usize = 200_000;
 
 /// The bytes of a text that one step pays for.
 const PIECE: usize = 64;
+
+/// How often a path is paid for when it is taken apart into its names and
+/// they are compared, which takes longer than reading a text through.
+const WHOLE_PATH: usize = 12;
 
 /// The steps that are left for a request. Every rule of the request takes
 /// from the same ones.
@@ -66,10 +71,12 @@ impl Steps {
 pub enum Mode {
     /// For an `allow` rule. A test of a missing value fails, so nothing that
     /// follows, such as `not`, can make a match of it. The tests are `==`,
-    /// `!=`, `startswith`, `endswith`, `contains`, `runs`, and `mentions`.
+    /// `!=`, `startswith`, `endswith`, `contains`, `runs`, `mentions`, and
+    /// `inside`, which also fails for a path that it is in doubt about.
     Strict,
     /// For a `deny` or an `ask` rule. A missing value is no text, so it passes
     /// no test of one, and a rule about commands doesn't fail on every edit.
+    /// A path in doubt isn't inside.
     Lenient,
 }
 
@@ -81,6 +88,9 @@ pub enum Failure {
     /// This test got a value that the request doesn't have, in
     /// [`Mode::Strict`].
     Missing { part: &'static str },
+    /// This test's answer is in doubt, in [`Mode::Strict`]. Said as `false`,
+    /// it would be `true` after a `not`.
+    InDoubt { part: &'static str },
     /// A part of the filter got a value it does nothing with.
     WrongKind { part: &'static str, got: Kind },
     /// Two values that have no order.
@@ -92,6 +102,7 @@ impl fmt::Display for Failure {
         match self {
             Failure::OutOfSteps => write!(f, "the rules took too many steps for one request"),
             Failure::Missing { part } => write!(f, "`{part}` tested something that the request doesn't have"),
+            Failure::InDoubt { part } => write!(f, "`{part}` can't say for sure where all of the request's paths are"),
             Failure::WrongKind { part, got } => write!(f, "`{part}` can't be used on {}", got.named()),
             Failure::NoOrder(left, right) => {
                 write!(f, "{} and {} can't be put in order", left.named(), right.named())
@@ -279,8 +290,55 @@ impl<'a> Run<'a, '_> {
             return Ok(true);
         };
         let cwd = field("cwd")?.unwrap_or_default();
-        self.read(directory.len() + cwd.len())?;
-        Ok(command::is_at_or_below(directory, cwd))
+        self.read(WHOLE_PATH * (directory.len() + cwd.len()))?;
+        Ok(path::is_at_or_below(directory, cwd))
+    }
+
+    /// Whether every path that the request names, and there is one, is below
+    /// `directory`, with no hidden name on the way.
+    ///
+    /// **Symbolic links aren't followed**, since rules read no disk: a path
+    /// through a link in the directory counts as inside, wherever the link
+    /// goes ([`path`]).
+    ///
+    /// In [`Mode::Strict`] only a plain yes or no is an answer: all of them
+    /// below it, or all of them elsewhere. Otherwise `not` would allow an edit
+    /// of `/w/a/../secret`, or of two files of which one is in the directory.
+    fn is_inside(&mut self, directory: &str) -> Result<bool, Failure> {
+        const PART: &str = "inside";
+        let (request, mode) = (self.request, self.mode);
+        let field = |name| request.get(name).unwrap_or(&Value::Null);
+        let paths = match field("paths") {
+            Value::Array(paths) => paths.as_slice(),
+            Value::Null => &[],
+            other @ (Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => {
+                return Err(Failure::WrongKind { part: PART, got: Kind::of(other) });
+            }
+        };
+        if paths.is_empty() {
+            return tested(&Value::Null, PART, mode).map(|_| false);
+        }
+        let Some(cwd) = tested(field("cwd"), PART, mode)? else {
+            return Ok(false);
+        };
+        let (mut below, mut elsewhere) = (0, 0);
+        for path in paths {
+            let Value::String(path) = path else {
+                return Err(Failure::WrongKind { part: PART, got: Kind::of(path) });
+            };
+            self.spend(1)?;
+            self.read(WHOLE_PATH * (path.len() + directory.len() + cwd.len()))?;
+            match path::place(path, directory, cwd) {
+                Place::Below => below += 1,
+                Place::Elsewhere => elsewhere += 1,
+                Place::Same | Place::Hidden | Place::Doubtful => {}
+            }
+        }
+        match mode {
+            _ if below == paths.len() => Ok(true),
+            Mode::Strict if elsewhere < paths.len() => Err(Failure::InDoubt { part: PART }),
+            Mode::Strict | Mode::Lenient => Ok(false),
+        }
     }
 }
 
@@ -343,6 +401,7 @@ fn give<'a>(node: &'a Node, input: &Output<'a>, run: &mut Run<'a, '_>, out: &mut
         }
         Node::Call(Function::Any(filter)) => some(filter, "any", true, input, run, out),
         Node::Call(Function::All(filter)) => some(filter, "all", false, input, run, out),
+        Node::Call(Function::Inside(directory)) => inside(directory, run, out),
         Node::Call(
             function @ (Function::Not
             | Function::Type
@@ -463,6 +522,18 @@ fn some<'a>(
     Ok(())
 }
 
+/// `inside`, for each directory that its filter gives for the request.
+fn inside<'a>(directory: &'a Node, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<(), Failure> {
+    for directory in all_of(directory, &Output::given(run.request), run)? {
+        let is_inside = match directory.tested("inside", run.mode)? {
+            Some(directory) => run.is_inside(directory)?,
+            None => false,
+        };
+        out.push(Output::made(is_inside));
+    }
+    Ok(())
+}
+
 /// The functions that run no filter.
 fn plain<'a>(function: &Function, input: &Output<'a>, run: &mut Run<'a, '_>) -> Result<Output<'a>, Failure> {
     match function {
@@ -522,6 +593,7 @@ fn plain<'a>(function: &Function, input: &Output<'a>, run: &mut Run<'a, '_>) -> 
         // `give` runs these.
         Function::Any(_) => input.wrong("any"),
         Function::All(_) => input.wrong("all"),
+        Function::Inside(_) => input.wrong("inside"),
     }
 }
 
@@ -1030,6 +1102,112 @@ mod tests {
         assert_eq!(strict(r#"runs("cargo test")"#, &input), Ok(vec![json!(false)]));
     }
 
+    /// A request that names `paths`, in a session that runs in `cwd`.
+    fn naming(paths: &[&str], cwd: &str) -> Value {
+        json!({"kind": "edit", "command": null, "paths": paths, "cwd": cwd, "other": "/w/src"})
+    }
+
+    /// What an `allow` rule and a `deny` rule each make of `inside`, and of the
+    /// same turned round.
+    #[track_caller]
+    fn is_inside(paths: &[&str], filter: &str, input: &Value, wanted: Result<bool, Failure>) {
+        let values = |answer: bool| Ok(vec![json!(answer)]);
+        let turned = format!("{filter} | not");
+        let lenient = wanted == Ok(true);
+        assert_eq!(strict(filter, input), wanted.clone().and_then(values), "{filter} on {paths:?}");
+        assert_eq!(strict(&turned, input), wanted.and_then(|wanted| values(!wanted)), "{turned} on {paths:?}");
+        assert_eq!(run(filter, input, &mut Steps::for_request()), values(lenient), "{filter} on {paths:?}");
+        assert_eq!(run(&turned, input, &mut Steps::for_request()), values(!lenient), "{turned} on {paths:?}");
+    }
+
+    #[test]
+    fn inside_holds_when_every_path_is_in_the_directory() {
+        let doubt = || Err(Failure::InDoubt { part: "inside" });
+        let missing = || Err(Failure::Missing { part: "inside" });
+        for (paths, wanted) in [
+            (&["/w/a"][..], Ok(true)),
+            (&["/w/a", "b/c.rs"], Ok(true)),
+            (&["/etc/hosts"], Ok(false)),
+            (&["/etc/hosts", "/w2/a"], Ok(false)),
+            // One of two, and what isn't settled by the names.
+            (&["/w/a", "/etc/hosts"], doubt()),
+            (&["/w/../etc/hosts"], doubt()),
+            (&["~/a"], doubt()),
+            (&["/w/a", "/w/.git/hooks/pre-commit"], doubt()),
+            (&["/w"], doubt()),
+            (&["/"], doubt()),
+            // An edit that names no path.
+            (&[], missing()),
+        ] {
+            is_inside(paths, "inside(.cwd)", &naming(paths, "/w"), wanted);
+        }
+        for (path, wanted) in [
+            ("c:/W/src/a.rs", Ok(true)),
+            ("D:\\w\\a", Ok(false)),
+            ("C:\\w\\a.txt:hidden", doubt()),
+            ("\\\\?\\C:\\w\\a", doubt()),
+            ("C:a", doubt()),
+            ("C:\\w\\PROGRA~1\\a", doubt()),
+        ] {
+            is_inside(&[path], "inside(.cwd)", &naming(&[path], "C:\\w"), wanted);
+        }
+    }
+
+    #[test]
+    fn inside_takes_its_directory_from_the_request_or_the_filter() {
+        let input = naming(&["/w/src/a.rs"], "/w");
+        for (filter, wanted) in [
+            (r#"inside("/w/src")"#, vec![true]),
+            (r#"inside("/w/tests")"#, vec![false]),
+            ("inside(.other)", vec![true]),
+            // The request, whatever is before it in a pipe.
+            (".paths | inside(.cwd)", vec![true]),
+            (".paths[] | inside(.cwd)", vec![true]),
+            // One value for each directory.
+            (r#"inside(.cwd, "/tmp")"#, vec![true, false]),
+        ] {
+            let wanted: Vec<Value> = wanted.into_iter().map(Value::Bool).collect();
+            assert_eq!(strict(filter, &input), Ok(wanted), "{filter}");
+        }
+        // A directory that isn't there, isn't whole, or isn't a text.
+        let missing = Err(Failure::Missing { part: "inside" });
+        assert_eq!(strict("inside(.none)", &input), missing);
+        gives("inside(.none)", input.clone(), &[json!(false)]);
+        assert_eq!(strict(r#"inside("src")"#, &input), Err(Failure::InDoubt { part: "inside" }));
+        gives(r#"inside("src")"#, input.clone(), &[json!(false)]);
+        fails("inside(1)", input, "inside", Kind::Number);
+        // A request with no paths at all, or no directory, and one whose paths
+        // aren't a list of texts.
+        assert_eq!(strict(r#"inside("/w")"#, &json!({"cwd": "/w"})), missing);
+        assert_eq!(strict(r#"inside("/w")"#, &json!({"paths": ["/w/a"]})), missing);
+        assert_eq!(strict(r#"inside("/w") | not"#, &command("ls")), missing);
+        fails(r#"inside("/w")"#, json!({"paths": "/w/a", "cwd": "/w"}), "inside", Kind::Text);
+        fails(r#"inside("/w")"#, json!({"paths": ["/w/a", 1], "cwd": "/w"}), "inside", Kind::Number);
+    }
+
+    /// Below the other parts of a filter, as the tests of a text do.
+    #[test]
+    fn inside_in_doubt_fails_an_allow_rule_wherever_it_stands() {
+        for (paths, failure) in [
+            (&["/w/a/../../etc/x"][..], Failure::InDoubt { part: "inside" }),
+            (&[], Failure::Missing { part: "inside" }),
+        ] {
+            let input = naming(paths, "/w");
+            for filter in [
+                r#".kind == "edit" and (inside("/w/secret") | not)"#,
+                r#"(inside("/w/secret") | not) and .kind == "edit""#,
+                r#".kind == "read" or (inside("/w/secret") | not)"#,
+                r#""a", "b" | inside("/w/secret") | not"#,
+                r#"any(inside("/w/secret") | not)"#,
+                r#"all(inside("/w/secret") | not)"#,
+            ] {
+                assert_eq!(strict(filter, &input), Err(failure.clone()), "{filter} on {paths:?}");
+            }
+            // Settled before it.
+            assert_eq!(strict(r#".kind == "read" and inside(.cwd)"#, &input), Ok(vec![json!(false)]));
+        }
+    }
+
     /// Each place where the word doesn't stand alone is looked at again from
     /// the next character, and paid for.
     #[test]
@@ -1148,6 +1326,10 @@ mod tests {
         assert_eq!(
             strict(r#".command == "a""#, &edit()).map_err(|failure| failure.to_string()),
             Err("`==` tested something that the request doesn't have".into())
+        );
+        assert_eq!(
+            strict("inside(.cwd)", &naming(&["~"], "/w")).map_err(|failure| failure.to_string()),
+            Err("`inside` can't say for sure where all of the request's paths are".into())
         );
         assert_eq!(Failure::OutOfSteps.to_string(), "the rules took too many steps for one request");
     }

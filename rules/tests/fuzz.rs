@@ -37,7 +37,7 @@ fn filter(random: &mut Random, depth: usize) -> String {
             3 => random.one(&["true", "false", "null"]).into(),
             4 => random.one(&["not", "type", "length", "ascii_downcase"]).into(),
             5 => format!("{}({})", random.one(&["startswith", "endswith", "contains"]), random.one(&TEXTS)),
-            6 => random.one(&["runs(\"cargo test\")", "runs(\"a\")", "mentions(\"A\")", "mentions(\"test\")"]).into(),
+            6 => random.one(&["runs(\"cargo test\")", "runs(\"a\")", "mentions(\"A\")", "mentions(\"test\")", "inside(.b)", "inside(\"/w\")"]).into(),
             _ => random.one(&NAMES).into(),
         };
     }
@@ -115,7 +115,7 @@ fn a_random_filter_over_a_random_value_ends_within_its_steps() {
                 ran_out += 1;
                 assert_eq!(steps.left(), 0, "{text} on {input}");
             }
-            Err(Failure::Missing { .. }) => {
+            Err(Failure::Missing { .. } | Failure::InDoubt { .. }) => {
                 failed += 1;
                 assert_eq!(mode, Mode::Strict, "{text} on {input}");
             }
@@ -137,7 +137,11 @@ fn a_strict_answer_is_the_lenient_one() {
         let text = filter(&mut random, depth);
         let Ok(filter) = Filter::read(&text) else { continue };
         let input = json!({
-            "a": value(&mut random, 1), "b": value(&mut random, 0), "command": random.one(&["cargo test", "a; b", "a"]),
+            "a": value(&mut random, 1),
+            "b": random.one(&["/w", "a", "/w/a"]),
+            "command": random.one(&["cargo test", "a; b", "a"]),
+            "cwd": "/w",
+            "paths": (0..random.below(3)).map(|_| random.one(&["/w/a", "b", "/etc/a", "../a", "/w/.a"])).collect::<Vec<_>>(),
         });
         let input = if random.below(2) == 0 { input } else { value(&mut random, 2) };
         let run = |mode| {
@@ -147,7 +151,7 @@ fn a_strict_answer_is_the_lenient_one() {
             (given, steps.left())
         };
         let (strict, lenient) = (run(Mode::Strict), run(Mode::Lenient));
-        if let Err(Failure::Missing { .. }) = strict.0 {
+        if let Err(Failure::Missing { .. } | Failure::InDoubt { .. }) = strict.0 {
             missing += 1;
         } else {
             same += 1;

@@ -187,15 +187,26 @@ A command SHALL count as simple only when it is words of ASCII letters, digits, 
 - **THEN** it isn't simple, and `runs("cargo test")` is `false`
 
 ### Requirement: A function that looks at paths
-A rule's filter SHALL be able to use `inside(DIR)`, `true` only when the request names a path and every path it names is in the directory by its names, with no `..`, and with no name below the directory that starts with a dot. It SHALL NOT follow links.
+A rule's filter SHALL be able to use `inside(DIR)`, `true` only when the request names a path and every path it names is in the directory by its names, with no `..`, and with no name below the directory that starts with a dot. It SHALL NOT follow symbolic links, and Brindle's documentation SHALL say so.
 
 #### Scenario: Paths that leave the directory
 - **WHEN** a request in a session in `/w` names `/w/../etc/hosts`, `/w2/a`, `~/a`, or `/w/.git/hooks/pre-commit`
-- **THEN** `inside(.cwd)` is `false`
+- **THEN** `inside(.cwd)` isn't `true`
 
 #### Scenario: Windows paths
 - **WHEN** a session in `C:\w` names `c:/W/src/a.rs`, and then `C:\w\a.txt:hidden`, `\\?\C:\w\a`, `C:a`, and `C:\w\PROGRA~1\a`
-- **THEN** `inside(.cwd)` is `true` for the first and `false` for each of the others
+- **THEN** `inside(.cwd)` is `true` for the first and not for any of the others
+
+#### Scenario: A link in the directory
+- **WHEN** `/w/docs` is a symbolic link to `/etc`, and an agent in `/w` asks to edit `/w/docs/hosts`
+- **THEN** `inside(.cwd)` is `true`
+
+### Requirement: An allow rule never matches by a path in doubt
+In an `allow` rule, `inside(DIR)` SHALL be `false` only when every path of the request is plainly elsewhere. When the request names no path, when some paths are in the directory and some aren't, or when the names leave a doubt, the rule SHALL NOT match, whatever its filter makes of it, and the log SHALL NOT name the rule as failed for that.
+
+#### Scenario: Turned round
+- **WHEN** the rule allow `inside("/w/secret") | not` meets an edit of `/w/a/../secret/x`, an edit of `/w/secret/x` and `/w/a`, or an edit that names no path
+- **THEN** the request waits for a person
 
 ### Requirement: The log says which rule decided
 A request a rule decided SHALL be added to the log with its answer, which names the rule by its list, its number, and its name when it has one, and which SHALL NOT read as a person's choice. It SHALL never be shown as waiting, mark the session blocked, or notify, in any conversation.

@@ -12,6 +12,7 @@ You are editing the code that decides, with nobody there, whether an agent's req
 - Whatever fails, is missing, or isn't understood ends with the person asked. So a failure is a value (`Refusal`, `Failure`), never a default, and never `false` where jq has an error, but for the one case `lib.rs` names.
 - An `allow` rule runs in `Mode::Strict`. A new test of a value goes through `tested` or `answered`, so that a missing one fails there, and gets a line in `a_test_of_a_missing_value_fails_an_allow_rule_and_no_other`.
 - When in doubt whether a command is simple, it isn't: `simple_words` takes a new character only when bash, PowerShell, and `cmd` all leave it alone, in quotes and out. `mentions` errs the other way.
+- When in doubt where a path is, it is `Place::Doubtful`, never `Elsewhere`: `inside(…) | not` allows what is elsewhere. Links aren't followed, and each doc that explains `inside` says so.
 - A stack overflow or a failed allocation ends the server, and `catch_unwind` doesn't hold it. Nothing may recurse before the text is bounded, and every recursion is bounded by `NESTING` and `OPERATORS`. A larger bound or a new recursion must pass `tests/small_stack.rs` in a debug build, with room to spare.
 - `bounded` must see quotes where jaq's lexer does, or brackets hide from its count. A new version of `jaq-core` means reading its `lex.rs` and `parse.rs` again: what ends a text, what calls itself, and what panics.
 - jaq's interpreter is never named: a filter of 13 characters ends the process that runs it.

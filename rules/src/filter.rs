@@ -75,4 +75,7 @@ pub(crate) enum Function {
     /// The word to find in the request's command, as `command::one_word` gives
     /// it.
     Mentions(String),
+    /// Whether the request's paths are in the directory that this gives for
+    /// the request. Links aren't followed (`path`).
+    Inside(Box<Node>),
 }

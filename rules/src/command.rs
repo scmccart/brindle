@@ -68,31 +68,6 @@ pub(crate) fn runs(command: &str, words: &[String]) -> bool {
     simple_words(command).is_some_and(|given| given.len() >= words.len() && given.iter().zip(words).all(|(a, b)| a == b))
 }
 
-/// Whether `directory` is the session's directory `cwd` or below it, by its
-/// names as they are written. Another spelling of the same place isn't found
-/// to be it, so a person is asked.
-pub(crate) fn is_at_or_below(directory: &str, cwd: &str) -> bool {
-    // On Linux a `\` is a part of a name.
-    let unix = cwd.starts_with('/');
-    let divides = |c: char| c == '/' || (!unix && c == '\\');
-    if cwd.is_empty() {
-        return false;
-    }
-    let Some(below) = directory.strip_prefix(cwd.trim_end_matches(divides)) else {
-        return false;
-    };
-    let below = below.trim_end_matches(divides);
-    let Some(names) = below.strip_prefix(divides) else {
-        return below.is_empty();
-    };
-    names.split(divides).all(|name| {
-        // Windows drops dots and spaces at a name's end, so `.. ` may be `..`.
-        // `:` starts a stream, and `~` is in a short name.
-        let misleads = !unix && (name.ends_with(['.', ' ']) || name.contains([':', '~']));
-        !matches!(name, "" | "." | "..") && !misleads
-    })
-}
-
 /// `word` as [`mentions`] looks for it, when it is one: no spaces, and
 /// nothing that a line can't show.
 pub(crate) fn one_word(word: &str) -> Option<String> {
@@ -265,50 +240,6 @@ mod tests {
         // One simple command to our shell, which runs another one's text.
         assert_eq!(simple_words("bash -lc 'python --version'"), Some(vec!["bash", "-lc", "python --version"]));
         assert!(!runs("bash -lc 'python --version'", &words(&["python"])));
-    }
-
-    #[test]
-    fn a_directory_is_at_or_below_the_sessions_by_its_names() {
-        for (directory, cwd) in [
-            ("/w", "/w"),
-            ("/w/", "/w"),
-            ("/w", "/w/"),
-            ("/w/a/b", "/w"),
-            ("/w/.git", "/w"),
-            ("/a", "/"),
-            ("/", "/"),
-            ("C:\\w", "C:\\w"),
-            ("C:\\w\\a", "C:\\w"),
-            ("C:\\w/a", "C:\\w\\"),
-            ("C:\\a", "C:\\"),
-        ] {
-            assert!(is_at_or_below(directory, cwd), "{directory} in {cwd}");
-        }
-        for (directory, cwd) in [
-            ("", "/w"),
-            ("/", "/w"),
-            ("/w", ""),
-            ("/w2", "/w"),
-            ("/w\\a", "/w"),
-            ("/w/..", "/w"),
-            ("/w/a/../../etc", "/w"),
-            ("/w/./a", "/w"),
-            ("/w//a", "/w"),
-            ("/W", "/w"),
-            ("a", "/w"),
-            ("~", "/w"),
-            ("..", "/"),
-            ("/tmp/x", "/w"),
-            ("C:\\w2", "C:\\w"),
-            ("C:\\w\\..", "C:\\w"),
-            ("C:\\w\\.. ", "C:\\w"),
-            ("C:\\w\\...\\a", "C:\\w"),
-            ("C:\\w\\a:b", "C:\\w"),
-            ("C:\\w\\PROGRA~1", "C:\\w"),
-            ("C:/w", "C:\\w"),
-        ] {
-            assert!(!is_at_or_below(directory, cwd), "{directory} in {cwd}");
-        }
     }
 
     #[test]

@@ -147,6 +147,7 @@ enum Word {
     Contains,
     Runs,
     Mentions,
+    Inside,
 }
 
 impl Word {
@@ -168,6 +169,7 @@ impl Word {
             "contains" => Word::Contains,
             "runs" => Word::Runs,
             "mentions" => Word::Mentions,
+            "inside" => Word::Inside,
             _ => return None,
         })
     }
@@ -371,6 +373,7 @@ impl Walk<'_> {
             Word::Downcase => alone(Node::Call(Function::Downcase)),
             Word::Any => Ok(Node::Call(Function::Any(filter()?))),
             Word::All => Ok(Node::Call(Function::All(filter()?))),
+            Word::Inside => Ok(Node::Call(Function::Inside(filter()?))),
             Word::StartsWith => Ok(Node::Call(Function::StartsWith(text()?))),
             Word::EndsWith => Ok(Node::Call(Function::EndsWith(text()?))),
             Word::Contains => Ok(Node::Call(Function::Contains(text()?))),
@@ -526,6 +529,7 @@ mod tests {
         is("ascii_downcase", Node::Call(Function::Downcase));
         is("any(.a)", Node::Call(Function::Any(Box::new(at(&["a"])))));
         is("all(.)", Node::Call(Function::All(Box::new(Node::Input))));
+        is("inside(.cwd)", Node::Call(Function::Inside(Box::new(at(&["cwd"])))));
         is(r#"startswith("a")"#, Node::Call(Function::StartsWith("a".into())));
         is(r#"endswith("a")"#, Node::Call(Function::EndsWith("a".into())));
         is(r#"contains("a")"#, Node::Call(Function::Contains("a".into())));
@@ -553,7 +557,7 @@ mod tests {
                 refused(&format!("{word}{arguments}"), 1, Why::TakesAText(word.into()));
             }
         }
-        for word in ["any", "all"] {
+        for word in ["any", "all", "inside"] {
             refused(&format!(".a | {word}"), 6, Why::TakesAFilter(word.into()));
         }
         for word in ["null", "true", "false", "not", "type", "length", "ascii_downcase"] {
@@ -702,11 +706,5 @@ mod tests {
             assert_eq!(read.map_err(|refusal| refusal.why), Err(Why::TooNested), "{before}");
         }
         refused(&format!("# \"\n{many}"), 1, not_for_rules("#"));
-    }
-
-    /// The functions of later tasks are refused until they are there.
-    #[test]
-    fn a_function_that_is_not_there_yet_is_refused() {
-        refused("inside(.cwd)", 1, not_for_rules("inside"));
     }
 }

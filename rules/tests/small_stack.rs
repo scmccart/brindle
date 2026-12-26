@@ -26,7 +26,7 @@ fn filled(piece: &str) -> String {
 #[test]
 fn four_kib_of_any_opening_token_is_refused() {
     for piece in [
-        "(", "[", "{", "|", ".|", "-", "- ", "\"\\(", "any(", "f(", ".[", ".a[", "[(", "{a:", "{(", "{\"a\":", "$x[",
+        "(", "[", "{", "|", ".|", "-", "- ", "\"\\(", "any(", "inside(", "f(", ".[", ".a[", "[(", "{a:", "{(", "{\"a\":", "$x[",
         "def ", "def f: ", "def f(g): ", "if ", "if . then ", "if . then . else ", ". as $x | ", ". as [", ". as {a:",
         "reduce ", "reduce . as $x (", "foreach ", "foreach . as $x (", "try ", "try . catch ", "label $x | ",
         "@json \"\\(", ".,", ".//", ".==", ".<", ". and ", ". or ", ".=", ".|=", ".+", ".+=", ".//=", ".*",
@@ -62,6 +62,7 @@ fn the_deepest_filters_are_read_run_and_dropped() {
         (deepest("(", ")", "//."), json!(null)),
         (deepest("(", ")", "==."), json!(1)),
         (deepest("(", ")", "<=1"), json!(1)),
+        (deepest("inside(", ")", "//."), json!(null)),
         (deepest("any(", ")", ",."), list(32)),
         (deepest("all(", ")", "==."), list(32)),
         (deepest(".|", "", ",."), json!(1)),
