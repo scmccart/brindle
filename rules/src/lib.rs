@@ -17,6 +17,12 @@
 //!   [`Failure`]. No filter loops, recurses, reads the outside, or makes a
 //!   text longer than one it was given.
 //!
+//! What a session's rules make of a request is [`decide`]'s: both lists as a
+//! [`RuleSet`], what the agent sent as a [`Request`], and a [`Verdict`].
+//! Whatever is broken, missing, or in doubt on the way ends with a person.
+//! [`lint`] warns of what a rule may do that its writer didn't mean, and
+//! [`suggest`] makes rules from a request.
+//!
 //! # What a filter holds
 //!
 //! - texts, numbers of zero and up, `true`, `false`, and `null`;
@@ -37,9 +43,11 @@
 //!   `endswith`, and `contains` is `false`, not an error, so a rule about
 //!   commands doesn't fail on a request with none. With `not` after it, that
 //!   is `true`.
-//! - For an `allow` rule ([`Mode::Strict`]), it is a failure, as in jq, and so
-//!   is `==` or `!=` with a value that the request doesn't have, unless the
-//!   other side is a `null` that the filter writes.
+//! - For an `allow` rule ([`Mode::Strict`]), the filter has no answer then
+//!   ([`Answer::Unanswered`]), so the rule doesn't match. Nor has it one for
+//!   `==` or `!=` with a value that the request doesn't have, unless the other
+//!   side is a `null` that the filter writes, or for `any` and `all` of a list
+//!   with nothing in it.
 //! - `contains` looks for a text in a text only.
 //! - `<`, `<=`, `>`, and `>=` compare two numbers or two texts. jq has an
 //!   order for values of different types, by which a missing number is less
@@ -49,7 +57,7 @@
 //! - Every value of a filter is worked out, so an error after a `true` is
 //!   still an error. Only `any`, `all`, `and`, and `or` stop early, as in jq.
 //!
-//! All but the first fail where jq gives a value, and a failure never allows.
+//! All but the first give no value where jq gives one, and that never allows.
 
 // Types R2 and railway R3, R5, R9: a rule is a person's text and a request an
 // agent's, and neither may panic it.
@@ -57,12 +65,24 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod decide;
 mod filter;
+mod lint;
 mod path;
 mod read;
 mod refusal;
+mod request;
 mod run;
+mod suggest;
 
+pub use decide::{
+    Decided, Decision, Fault, FaultWhy, LIST_TEXT, List, ListForm, NAME, RULES, Rule, RuleForm, RuleSet, Verdict, WhyAsked, decide,
+};
 pub use filter::Filter;
+pub use lint::{Warning, lint};
 pub use refusal::{Refusal, Why};
-pub use run::{Failure, Kind, Mode, Output, Steps};
+pub use request::{
+    Act, Asked, CommandForm, Facts, Location, McpTool, Offered, OptionKind, Reading, Request, ToolKind, Unclear,
+};
+pub use run::{Answer, Failure, Kind, Mode, Output, Steps, Unanswered};
+pub use suggest::{Allows, Suggestion, suggest};

@@ -1,7 +1,10 @@
 //! Random filters over random values (railway R5): reading and running one
 //! always ends, within its steps, and never panics.
 
-use brindle_rules::{Failure, Filter, Mode, Steps, Why};
+use brindle_rules::{
+    Answer, Asked, Decision, Facts, Failure, Filter, ListForm, Location, McpTool, Mode, Offered, OptionKind, Reading, Request,
+    RuleForm, RuleSet, Steps, ToolKind, Verdict, Why, decide, lint, suggest,
+};
 use serde_json::{Value, json};
 
 /// A small generator of its own, so that a failure comes back on each run.
@@ -107,7 +110,7 @@ fn a_random_filter_over_a_random_value_ends_within_its_steps() {
         let mode = if random.below(2) == 0 { Mode::Strict } else { Mode::Lenient };
         match filter.run(&input, mode, &mut steps) {
             // Whatever it gave was paid for.
-            Ok(outputs) => {
+            Ok(Answer::Values(outputs)) => {
                 answered += 1;
                 assert!(outputs.len() <= before - steps.left(), "{text} on {input}");
             }
@@ -115,7 +118,7 @@ fn a_random_filter_over_a_random_value_ends_within_its_steps() {
                 ran_out += 1;
                 assert_eq!(steps.left(), 0, "{text} on {input}");
             }
-            Err(Failure::Missing { .. } | Failure::InDoubt { .. }) => {
+            Ok(Answer::Unanswered(_)) => {
                 failed += 1;
                 assert_eq!(mode, Mode::Strict, "{text} on {input}");
             }
@@ -147,11 +150,15 @@ fn a_strict_answer_is_the_lenient_one() {
         let run = |mode| {
             let mut steps = Steps::for_request();
             // An output has no equality of its own; its form says all of it.
-            let given = filter.run(&input, mode, &mut steps).map(|outputs| format!("{outputs:?}"));
+            let given = filter.run(&input, mode, &mut steps).map(|answer| match answer {
+                Answer::Values(outputs) => Some(format!("{outputs:?}")),
+                Answer::Unanswered(_) => None,
+            });
             (given, steps.left())
         };
         let (strict, lenient) = (run(Mode::Strict), run(Mode::Lenient));
-        if let Err(Failure::Missing { .. } | Failure::InDoubt { .. }) = strict.0 {
+        assert_ne!(lenient.0, Ok(None), "{text} on {input}");
+        if strict.0 == Ok(None) {
             missing += 1;
         } else {
             same += 1;
@@ -159,6 +166,69 @@ fn a_strict_answer_is_the_lenient_one() {
         }
     }
     assert!(same > 1000 && missing > 1000, "{same} the same, {missing} missing");
+}
+
+/// Whatever an agent sends, a request is made of it, decided, and given its
+/// suggestions, each of which allows it.
+#[test]
+fn a_random_request_is_decided_and_each_suggestion_allows_it() {
+    const KINDS: [ToolKind; 10] = [
+        ToolKind::Read, ToolKind::Edit, ToolKind::Delete, ToolKind::Move, ToolKind::Search, ToolKind::Execute, ToolKind::Think,
+        ToolKind::Fetch, ToolKind::SwitchMode, ToolKind::Other,
+    ];
+    const WORDS: [&str; 16] = [
+        "cargo", "test", " ", " ", "\"", "'", "\\", "\\(", "|", "2>&1", "é", "\n", "/w/a", "../b", "C:\\w", "~/.config/brindle/a",
+    ];
+    let mut random = Random(0x1234_5678_9ABC_DEF1);
+    let (mut suggested, mut allowed) = (0, 0);
+    for _ in 0..30_000 {
+        let text = |random: &mut Random| (0..random.below(6)).map(|_| random.one(&WORDS)).collect::<String>();
+        let input = |random: &mut Random| match random.below(4) {
+            0 => None,
+            1 => Some(value(random, 2)),
+            _ => {
+                let name = random.one(&["command", "CommandLine", "file_path", "path", "url", "cwd", "notebook_path"]);
+                Some(json!({name: text(random), "description": "a"}))
+            }
+        };
+        let facts = Facts {
+            reading: Reading::Whole,
+            asked: Asked::ForTheFirstTime,
+            title: text(&mut random),
+            kind: KINDS[random.below(KINDS.len())],
+            raw_input: input(&mut random),
+            earlier_input: input(&mut random),
+            locations: (0..random.below(3)).map(|_| Location { path: text(&mut random), line: None }).collect(),
+            changes: (0..random.below(2)).map(|_| text(&mut random)).collect(),
+            mcp: (random.below(5) == 0).then(|| McpTool { server: text(&mut random), tool: text(&mut random) }),
+            options: vec![
+                Offered { kind: OptionKind::AllowOnce, id: Some("yes".into()) },
+                Offered { kind: OptionKind::RejectOnce, id: Some("no".into()) },
+            ],
+            profile: "Agent".into(),
+            cwd: random.one(&["/w", "C:\\w", "", "/home/u"]).into(),
+            host: "local".into(),
+            own: vec!["/home/u/.config/brindle".into()],
+        };
+        let request = Request::new(facts);
+        let suggestions = suggest(&request);
+        assert!(suggestions.is_empty() || request.act().is_ok());
+        suggested += suggestions.len();
+        let rules = suggestions.into_iter().map(|one| one.filter).chain([filter(&mut random, 2)]);
+        for when in rules.collect::<Vec<_>>() {
+            let rule = |decision| RuleForm { number: 1, name: None, decision, when: when.clone() };
+            let (rules, _) = RuleSet::compile(ListForm::Ready(vec![rule(Decision::Allow)]), ListForm::Ready(Vec::new()));
+            if let Verdict::Allow { rule, .. } = decide(&rules, &request).verdict {
+                allowed += 1;
+                lint(rule.decision, &rule.filter);
+                assert!(request.act().is_ok(), "{when} on {request:?}");
+            }
+            // Beside the same filter as a `deny`, nothing is allowed.
+            let (rules, _) = RuleSet::compile(ListForm::Ready(vec![rule(Decision::Allow)]), ListForm::Ready(vec![rule(Decision::Deny)]));
+            assert!(!matches!(decide(&rules, &request).verdict, Verdict::Allow { .. }), "{when} on {request:?}");
+        }
+    }
+    assert!(suggested > 1000 && allowed >= suggested, "{suggested} suggested, {allowed} allowed");
 }
 
 /// Pieces of jq in any order, most of which is nothing.

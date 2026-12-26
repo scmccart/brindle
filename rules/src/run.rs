@@ -47,7 +47,7 @@ impl Steps {
         self.left
     }
 
-    fn spend(&mut self, steps: usize) -> Result<(), Failure> {
+    fn spend(&mut self, steps: usize) -> Result<(), Stop> {
         match self.left.checked_sub(steps) {
             Some(left) => {
                 self.left = left;
@@ -55,12 +55,12 @@ impl Steps {
             }
             None => {
                 self.left = 0;
-                Err(Failure::OutOfSteps)
+                Err(Failure::OutOfSteps.into())
             }
         }
     }
 
-    fn read(&mut self, bytes: usize) -> Result<(), Failure> {
+    fn read(&mut self, bytes: usize) -> Result<(), Stop> {
         self.spend(bytes.div_ceil(PIECE))
     }
 }
@@ -72,25 +72,71 @@ pub enum Mode {
     /// For an `allow` rule. A test of a missing value fails, so nothing that
     /// follows, such as `not`, can make a match of it. The tests are `==`,
     /// `!=`, `startswith`, `endswith`, `contains`, `runs`, `mentions`, and
-    /// `inside`, which also fails for a path that it is in doubt about.
+    /// `inside`, which also gives none for a path that it is in doubt about,
+    /// and `any` and `all`, for a list with nothing in it. Those would be
+    /// `false` and `true` of any request without paths, a command included.
     Strict,
     /// For a `deny` or an `ask` rule. A missing value is no text, so it passes
     /// no test of one, and a rule about commands doesn't fail on every edit.
-    /// A path in doubt isn't inside.
+    /// A path in doubt isn't inside. `any` and `all` of an empty list are what
+    /// they are in jq.
     Lenient,
 }
 
-/// Why a filter gave no answer.
+/// What a filter gives for a request, when nothing in it is broken.
+#[derive(Debug)]
+pub enum Answer<'a> {
+    /// Every value it gives, in order.
+    Values(Vec<Output<'a>>),
+    /// It has none for this request, only in [`Mode::Strict`].
+    Unanswered(Unanswered),
+}
+
+/// Why a filter that is fine has no answer for a request in
+/// [`Mode::Strict`]: it asks about something else. Not a [`Failure`], so that
+/// nobody is told of it as one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unanswered {
+    /// This test got a value that the request doesn't have.
+    Missing { part: &'static str },
+    /// This test's answer is in doubt. Said as `false`, it would be `true`
+    /// after a `not`.
+    InDoubt { part: &'static str },
+}
+
+impl fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unanswered::Missing { part } => write!(f, "`{part}` tested something that the request doesn't have"),
+            Unanswered::InDoubt { part } => write!(f, "`{part}` can't say for sure where all of the request's paths are"),
+        }
+    }
+}
+
+/// What stops a filter while it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Stop {
+    Unanswered(Unanswered),
+    Failed(Failure),
+}
+
+impl From<Unanswered> for Stop {
+    fn from(unanswered: Unanswered) -> Stop {
+        Stop::Unanswered(unanswered)
+    }
+}
+
+impl From<Failure> for Stop {
+    fn from(failure: Failure) -> Stop {
+        Stop::Failed(failure)
+    }
+}
+
+/// What is wrong with a filter, or with running it, whatever its rule decides.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// The request's steps ran out.
     OutOfSteps,
-    /// This test got a value that the request doesn't have, in
-    /// [`Mode::Strict`].
-    Missing { part: &'static str },
-    /// This test's answer is in doubt, in [`Mode::Strict`]. Said as `false`,
-    /// it would be `true` after a `not`.
-    InDoubt { part: &'static str },
     /// A part of the filter got a value it does nothing with.
     WrongKind { part: &'static str, got: Kind },
     /// Two values that have no order.
@@ -101,8 +147,6 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Failure::OutOfSteps => write!(f, "the rules took too many steps for one request"),
-            Failure::Missing { part } => write!(f, "`{part}` tested something that the request doesn't have"),
-            Failure::InDoubt { part } => write!(f, "`{part}` can't say for sure where all of the request's paths are"),
             Failure::WrongKind { part, got } => write!(f, "`{part}` can't be used on {}", got.named()),
             Failure::NoOrder(left, right) => {
                 write!(f, "{} and {} can't be put in order", left.named(), right.named())
@@ -215,12 +259,12 @@ impl<'a> Output<'a> {
 
     /// The text that the test `part` looks at, or `None` for null, which passes
     /// no test of a text. In [`Mode::Strict`], null fails.
-    fn tested(&self, part: &'static str, mode: Mode) -> Result<Option<&str>, Failure> {
+    fn tested(&self, part: &'static str, mode: Mode) -> Result<Option<&str>, Stop> {
         tested(self.value(), part, mode)
     }
 
     /// The items of the list or the values of the object that this is.
-    fn items(&self, part: &'static str) -> Result<Box<dyn Iterator<Item = &'a Value> + 'a>, Failure> {
+    fn items(&self, part: &'static str) -> Result<Box<dyn Iterator<Item = &'a Value> + 'a>, Stop> {
         match self.0 {
             Held::Given(Value::Array(items)) => Ok(Box::new(items.iter())),
             Held::Given(Value::Object(fields)) => Ok(Box::new(fields.values())),
@@ -228,11 +272,11 @@ impl<'a> Output<'a> {
         }
     }
 
-    fn wrong<T>(&self, part: &'static str) -> Result<T, Failure> {
-        Err(Failure::WrongKind { part, got: self.kind() })
+    fn wrong<T>(&self, part: &'static str) -> Result<T, Stop> {
+        Err(Failure::WrongKind { part, got: self.kind() }.into())
     }
 
-    fn copy(&self, steps: &mut Steps) -> Result<Output<'a>, Failure> {
+    fn copy(&self, steps: &mut Steps) -> Result<Output<'a>, Stop> {
         match &self.0 {
             Held::Given(value) => Ok(Output::given(value)),
             Held::Written(value) => Ok(Output(Held::Written(value))),
@@ -247,13 +291,13 @@ impl<'a> Output<'a> {
 }
 
 /// The text that a test of one looks at: see [`Output::tested`].
-fn tested<'v>(value: &'v Value, part: &'static str, mode: Mode) -> Result<Option<&'v str>, Failure> {
+fn tested<'v>(value: &'v Value, part: &'static str, mode: Mode) -> Result<Option<&'v str>, Stop> {
     match (value, mode) {
         (Value::String(text), _) => Ok(Some(text)),
         (Value::Null, Mode::Lenient) => Ok(None),
-        (Value::Null, Mode::Strict) => Err(Failure::Missing { part }),
+        (Value::Null, Mode::Strict) => Err(Unanswered::Missing { part }.into()),
         (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_), _) => {
-            Err(Failure::WrongKind { part, got: Kind::of(value) })
+            Err(Failure::WrongKind { part, got: Kind::of(value) }.into())
         }
     }
 }
@@ -268,22 +312,22 @@ struct Run<'a, 's> {
 }
 
 impl<'a> Run<'a, '_> {
-    fn spend(&mut self, steps: usize) -> Result<(), Failure> {
+    fn spend(&mut self, steps: usize) -> Result<(), Stop> {
         self.steps.spend(steps)
     }
 
-    fn read(&mut self, bytes: usize) -> Result<(), Failure> {
+    fn read(&mut self, bytes: usize) -> Result<(), Stop> {
         self.steps.read(bytes)
     }
 
     /// The request's command, for the test `part`.
-    fn command(&self, part: &'static str) -> Result<Option<&'a str>, Failure> {
+    fn command(&self, part: &'static str) -> Result<Option<&'a str>, Stop> {
         tested(self.request.get("command").unwrap_or(&Value::Null), part, self.mode)
     }
 
     /// Whether the command runs in the session's directory or below it, or
     /// doesn't say where. Both modes take a missing directory for that.
-    fn is_in_session(&mut self) -> Result<bool, Failure> {
+    fn is_in_session(&mut self) -> Result<bool, Stop> {
         let request = self.request;
         let field = |name| tested(request.get(name).unwrap_or(&Value::Null), "runs", Mode::Lenient);
         let Some(directory) = field("directory")? else {
@@ -304,7 +348,7 @@ impl<'a> Run<'a, '_> {
     /// In [`Mode::Strict`] only a plain yes or no is an answer: all of them
     /// below it, or all of them elsewhere. Otherwise `not` would allow an edit
     /// of `/w/a/../secret`, or of two files of which one is in the directory.
-    fn is_inside(&mut self, directory: &str) -> Result<bool, Failure> {
+    fn is_inside(&mut self, directory: &str) -> Result<bool, Stop> {
         const PART: &str = "inside";
         let (request, mode) = (self.request, self.mode);
         let field = |name| request.get(name).unwrap_or(&Value::Null);
@@ -312,7 +356,7 @@ impl<'a> Run<'a, '_> {
             Value::Array(paths) => paths.as_slice(),
             Value::Null => &[],
             other @ (Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => {
-                return Err(Failure::WrongKind { part: PART, got: Kind::of(other) });
+                return Err(Failure::WrongKind { part: PART, got: Kind::of(other) }.into());
             }
         };
         if paths.is_empty() {
@@ -324,7 +368,7 @@ impl<'a> Run<'a, '_> {
         let (mut below, mut elsewhere) = (0, 0);
         for path in paths {
             let Value::String(path) = path else {
-                return Err(Failure::WrongKind { part: PART, got: Kind::of(path) });
+                return Err(Failure::WrongKind { part: PART, got: Kind::of(path) }.into());
             };
             self.spend(1)?;
             self.read(WHOLE_PATH * (path.len() + directory.len() + cwd.len()))?;
@@ -336,22 +380,30 @@ impl<'a> Run<'a, '_> {
         }
         match mode {
             _ if below == paths.len() => Ok(true),
-            Mode::Strict if elsewhere < paths.len() => Err(Failure::InDoubt { part: PART }),
+            Mode::Strict if elsewhere < paths.len() => Err(Unanswered::InDoubt { part: PART }.into()),
             Mode::Strict | Mode::Lenient => Ok(false),
         }
     }
 }
 
 impl Filter {
-    /// Every value this gives for `request`, in order, or why it gave no
-    /// answer. The request is the JSON object that rules see (the change's
-    /// decision 6). `steps` are the request's, shared by all its rules.
-    pub fn run<'a>(&'a self, request: &'a Value, mode: Mode, steps: &mut Steps) -> Result<Vec<Output<'a>>, Failure> {
+    /// Every value this gives for `request`, in order, or why it gives none.
+    /// The request is the JSON object that rules see (the change's decision
+    /// 6). `steps` are the request's, shared by all its rules.
+    pub fn run<'a>(&'a self, request: &'a Value, mode: Mode, steps: &mut Steps) -> Result<Answer<'a>, Failure> {
+        match self.outputs(request, mode, steps) {
+            Ok(outputs) => Ok(Answer::Values(outputs)),
+            Err(Stop::Unanswered(unanswered)) => Ok(Answer::Unanswered(unanswered)),
+            Err(Stop::Failed(failure)) => Err(failure),
+        }
+    }
+
+    fn outputs<'a>(&'a self, request: &'a Value, mode: Mode, steps: &mut Steps) -> Result<Vec<Output<'a>>, Stop> {
         all_of(&self.0, &Output::given(request), &mut Run { request, mode, steps })
     }
 }
 
-fn all_of<'a>(node: &'a Node, input: &Output<'a>, run: &mut Run<'a, '_>) -> Result<Vec<Output<'a>>, Failure> {
+fn all_of<'a>(node: &'a Node, input: &Output<'a>, run: &mut Run<'a, '_>) -> Result<Vec<Output<'a>>, Stop> {
     let mut out = Vec::new();
     give(node, input, run, &mut out)?;
     Ok(out)
@@ -360,7 +412,7 @@ fn all_of<'a>(node: &'a Node, input: &Output<'a>, run: &mut Run<'a, '_>) -> Resu
 /// Puts what `node` gives for `input` after what is in `out`. It calls itself
 /// for the parts of `node`, so what each part needs is in a function of its
 /// own, off the stack while the next one runs.
-fn give<'a>(node: &'a Node, input: &Output<'a>, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<(), Failure> {
+fn give<'a>(node: &'a Node, input: &Output<'a>, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<(), Stop> {
     run.spend(1)?;
     match node {
         Node::Input => {
@@ -425,7 +477,7 @@ fn follow_all<'a>(
     from: Vec<Output<'a>>,
     run: &mut Run<'a, '_>,
     out: &mut Vec<Output<'a>>,
-) -> Result<(), Failure> {
+) -> Result<(), Stop> {
     let mut now = from;
     for step in path {
         let mut next = Vec::new();
@@ -438,7 +490,7 @@ fn follow_all<'a>(
     Ok(())
 }
 
-fn follow<'a>(step: &Step, value: &Output<'a>, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<(), Failure> {
+fn follow<'a>(step: &Step, value: &Output<'a>, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<(), Stop> {
     run.spend(1)?;
     let found = match step {
         Step::Each => {
@@ -467,7 +519,7 @@ fn follow<'a>(step: &Step, value: &Output<'a>, run: &mut Run<'a, '_>, out: &mut 
 }
 
 /// Moves what holds of `values` to `out`, and says whether anything did.
-fn keep_holding<'a>(values: Vec<Output<'a>>, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<bool, Failure> {
+fn keep_holding<'a>(values: Vec<Output<'a>>, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<bool, Stop> {
     run.spend(values.len())?;
     let before = out.len();
     out.extend(values.into_iter().filter(Output::holds));
@@ -483,7 +535,7 @@ fn logic<'a>(
     input: &Output<'a>,
     run: &mut Run<'a, '_>,
     out: &mut Vec<Output<'a>>,
-) -> Result<(), Failure> {
+) -> Result<(), Stop> {
     for value in all_of(left, input, run)? {
         run.spend(1)?;
         if value.holds() != goes_on {
@@ -501,7 +553,9 @@ fn logic<'a>(
 }
 
 /// `any` when `wanted` is true, else `all`: whether some item's filter gives a
-/// value that settles it, and if so no later item is looked at.
+/// value that settles it, and if so no later item is looked at. In
+/// [`Mode::Strict`], nothing settles it where there is no item, so the answer
+/// isn't one, whatever is made of it further on.
 fn some<'a>(
     filter: &'a Node,
     part: &'static str,
@@ -509,8 +563,13 @@ fn some<'a>(
     input: &Output<'a>,
     run: &mut Run<'a, '_>,
     out: &mut Vec<Output<'a>>,
-) -> Result<(), Failure> {
+) -> Result<(), Stop> {
+    if run.mode == Mode::Strict && input.is_missing() {
+        return Err(Unanswered::Missing { part }.into());
+    }
+    let mut looked_at_none = true;
     for item in input.items(part)? {
+        looked_at_none = false;
         run.spend(1)?;
         let values = all_of(filter, &Output::given(item), run)?;
         if values.iter().any(|value| value.holds() == wanted) {
@@ -518,12 +577,17 @@ fn some<'a>(
             return Ok(());
         }
     }
-    out.push(Output::made(!wanted));
-    Ok(())
+    match run.mode {
+        Mode::Strict if looked_at_none => Err(Unanswered::Missing { part }.into()),
+        Mode::Strict | Mode::Lenient => {
+            out.push(Output::made(!wanted));
+            Ok(())
+        }
+    }
 }
 
 /// `inside`, for each directory that its filter gives for the request.
-fn inside<'a>(directory: &'a Node, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<(), Failure> {
+fn inside<'a>(directory: &'a Node, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<(), Stop> {
     for directory in all_of(directory, &Output::given(run.request), run)? {
         let is_inside = match directory.tested("inside", run.mode)? {
             Some(directory) => run.is_inside(directory)?,
@@ -535,7 +599,7 @@ fn inside<'a>(directory: &'a Node, run: &mut Run<'a, '_>, out: &mut Vec<Output<'
 }
 
 /// The functions that run no filter.
-fn plain<'a>(function: &Function, input: &Output<'a>, run: &mut Run<'a, '_>) -> Result<Output<'a>, Failure> {
+fn plain<'a>(function: &Function, input: &Output<'a>, run: &mut Run<'a, '_>) -> Result<Output<'a>, Stop> {
     match function {
         Function::Not => Ok(Output::made(!input.holds())),
         Function::Type => Ok(Output::made(input.kind().word())),
@@ -597,7 +661,7 @@ fn plain<'a>(function: &Function, input: &Output<'a>, run: &mut Run<'a, '_>) -> 
     }
 }
 
-fn length(input: &Output<'_>, steps: &mut Steps) -> Result<usize, Failure> {
+fn length(input: &Output<'_>, steps: &mut Steps) -> Result<usize, Stop> {
     match input.value() {
         Value::Null => Ok(0),
         Value::String(text) => {
@@ -616,7 +680,7 @@ fn compare_all<'a>(
     right: &[Output<'a>],
     run: &mut Run<'a, '_>,
     out: &mut Vec<Output<'a>>,
-) -> Result<(), Failure> {
+) -> Result<(), Stop> {
     for right in right {
         for left in left {
             answered(left, comparison, right, run.mode)?;
@@ -639,7 +703,7 @@ fn compare_all<'a>(
 /// the other one is, unless that is a `null` that the filter writes: then the
 /// question is whether it is missing. The other comparisons have no order for
 /// null in either mode.
-fn answered(left: &Output<'_>, comparison: Comparison, right: &Output<'_>, mode: Mode) -> Result<(), Failure> {
+fn answered(left: &Output<'_>, comparison: Comparison, right: &Output<'_>, mode: Mode) -> Result<(), Stop> {
     let part = match (mode, comparison) {
         (Mode::Strict, Comparison::Equal) => "==",
         (Mode::Strict, Comparison::NotEqual) => "!=",
@@ -650,11 +714,11 @@ fn answered(left: &Output<'_>, comparison: Comparison, right: &Output<'_>, mode:
         | (Mode::Lenient, _) => return Ok(()),
     };
     let missing = left.is_missing() && !right.is_written_null() || right.is_missing() && !left.is_written_null();
-    if missing { Err(Failure::Missing { part }) } else { Ok(()) }
+    if missing { Err(Unanswered::Missing { part }.into()) } else { Ok(()) }
 }
 
 /// Whether two values are the same, whatever is in them.
-fn same(left: &Value, right: &Value, steps: &mut Steps) -> Result<bool, Failure> {
+fn same(left: &Value, right: &Value, steps: &mut Steps) -> Result<bool, Stop> {
     let mut pairs = vec![(left, right)];
     while let Some((left, right)) = pairs.pop() {
         steps.spend(1)?;
@@ -702,7 +766,7 @@ fn same(left: &Value, right: &Value, steps: &mut Steps) -> Result<bool, Failure>
 }
 
 /// The order of two numbers, or of two texts by their characters.
-fn order(left: &Value, right: &Value, steps: &mut Steps) -> Result<Ordering, Failure> {
+fn order(left: &Value, right: &Value, steps: &mut Steps) -> Result<Ordering, Stop> {
     steps.spend(1)?;
     let order = match (left, right) {
         (Value::Number(left), Value::Number(right)) => number_order(left, right),
@@ -712,7 +776,7 @@ fn order(left: &Value, right: &Value, steps: &mut Steps) -> Result<Ordering, Fai
         }
         _ => None,
     };
-    order.ok_or(Failure::NoOrder(Kind::of(left), Kind::of(right)))
+    order.ok_or_else(|| Failure::NoOrder(Kind::of(left), Kind::of(right)).into())
 }
 
 /// The order of two numbers, whole ones exactly: as floats, two that differ
@@ -743,17 +807,26 @@ mod tests {
 
     use super::*;
 
-    fn run_in(mode: Mode, filter: &str, input: &Value, steps: &mut Steps) -> Result<Vec<Value>, Failure> {
+    impl fmt::Display for Stop {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Stop::Unanswered(unanswered) => unanswered.fmt(f),
+                Stop::Failed(failure) => failure.fmt(f),
+            }
+        }
+    }
+
+    fn run_in(mode: Mode, filter: &str, input: &Value, steps: &mut Steps) -> Result<Vec<Value>, Stop> {
         let filter = Filter::read(filter).unwrap_or_else(|refusal| panic!("{filter}: {refusal}"));
-        let outputs = filter.run(input, mode, steps)?;
+        let outputs = filter.outputs(input, mode, steps)?;
         Ok(outputs.iter().map(|output| output.value().clone()).collect())
     }
 
-    fn run(filter: &str, input: &Value, steps: &mut Steps) -> Result<Vec<Value>, Failure> {
+    fn run(filter: &str, input: &Value, steps: &mut Steps) -> Result<Vec<Value>, Stop> {
         run_in(Mode::Lenient, filter, input, steps)
     }
 
-    fn strict(filter: &str, input: &Value) -> Result<Vec<Value>, Failure> {
+    fn strict(filter: &str, input: &Value) -> Result<Vec<Value>, Stop> {
         run_in(Mode::Strict, filter, input, &mut Steps::for_request())
     }
 
@@ -776,7 +849,7 @@ mod tests {
 
     #[track_caller]
     fn fails(filter: &str, input: Value, part: &'static str, got: Kind) {
-        let failure = Failure::WrongKind { part, got };
+        let failure = Stop::from(Failure::WrongKind { part, got });
         assert_eq!(run(filter, &input, &mut Steps::for_request()), Err(failure), "{filter} on {input}");
     }
 
@@ -908,9 +981,9 @@ mod tests {
             (json!([]), Kind::List, Kind::Number),
             (json!({}), Kind::Object, Kind::Number),
         ] {
-            assert_eq!(run(". < 1", &input, &mut Steps::for_request()), Err(Failure::NoOrder(left, right)));
+            assert_eq!(run(". < 1", &input, &mut Steps::for_request()), Err(Failure::NoOrder(left, right).into()));
         }
-        assert_eq!(run(". >= .", &json!(null), &mut Steps::for_request()), Err(Failure::NoOrder(Kind::Null, Kind::Null)));
+        assert_eq!(run(". >= .", &json!(null), &mut Steps::for_request()), Err(Failure::NoOrder(Kind::Null, Kind::Null).into()));
     }
 
     #[test]
@@ -1016,7 +1089,7 @@ mod tests {
             (r#"any(. == "rm") | not"#, "==", true),
             (r#".locations[].line, .command | . == "rm" | not"#, "==", true),
         ] {
-            assert_eq!(strict(filter, &edit()), Err(Failure::Missing { part }), "{filter}");
+            assert_eq!(strict(filter, &edit()), Err(Unanswered::Missing { part }.into()), "{filter}");
             let given = run(filter, &edit(), &mut Steps::for_request()).unwrap_or_else(|failure| panic!("{filter}: {failure}"));
             assert!(given.iter().all(|value| *value == json!(lenient)), "{filter}: {given:?}");
         }
@@ -1032,6 +1105,28 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn any_and_all_of_nothing_answer_no_allow_rule() {
+        for filter in [
+            ".paths | all(. == 1)",
+            ".paths | any(. == 1)",
+            ".paths | all(. == 1) | not",
+            ".paths | any(. == 1) | not",
+            ".object | all(. == 1)",
+            ".none | all(. == 1)",
+            ".none | any(. == 1) | not",
+            "(.paths | all(. == 1)) or true",
+            ".list | all(.paths | all(. == 1))",
+        ] {
+            let part = if filter.contains("any") { "any" } else { "all" };
+            let input = json!({"paths": [], "object": {}, "list": [{"paths": []}]});
+            assert_eq!(strict(filter, &input), Err(Unanswered::Missing { part }.into()), "{filter}");
+        }
+        // What isn't a list is a mistake in the filter, in both modes.
+        assert_eq!(strict("null | all(.)", &json!({})), Err(Failure::WrongKind { part: "all", got: Kind::Null }.into()));
+        assert_eq!(strict(".a | all(.)", &json!({"a": 1})), Err(Failure::WrongKind { part: "all", got: Kind::Number }.into()));
+    }
     #[test]
     fn an_allow_rule_can_ask_whether_a_value_is_missing() {
         for (filter, wanted) in [
@@ -1070,7 +1165,7 @@ mod tests {
         for mode in [Mode::Strict, Mode::Lenient] {
             for part in ["runs", "mentions"] {
                 let filter = format!("{part}(\"rm\")");
-                let failure = Failure::WrongKind { part, got: Kind::List };
+                let failure = Stop::from(Failure::WrongKind { part, got: Kind::List });
                 let given = run_in(mode, &filter, &json!({"command": ["rm"]}), &mut Steps::for_request());
                 assert_eq!(given, Err(failure));
             }
@@ -1095,7 +1190,7 @@ mod tests {
         ] {
             assert_eq!(strict(r#"runs("cargo test")"#, &input(directory.clone())), Ok(vec![json!(wanted)]), "{directory}");
         }
-        let failure = Failure::WrongKind { part: "runs", got: Kind::List };
+        let failure = Stop::from(Failure::WrongKind { part: "runs", got: Kind::List });
         assert_eq!(strict(r#"runs("cargo test")"#, &input(json!(["/w"]))), Err(failure));
         // A session with no directory has nothing below it.
         let input = json!({"command": "cargo test", "directory": "/w"});
@@ -1110,7 +1205,7 @@ mod tests {
     /// What an `allow` rule and a `deny` rule each make of `inside`, and of the
     /// same turned round.
     #[track_caller]
-    fn is_inside(paths: &[&str], filter: &str, input: &Value, wanted: Result<bool, Failure>) {
+    fn is_inside(paths: &[&str], filter: &str, input: &Value, wanted: Result<bool, Stop>) {
         let values = |answer: bool| Ok(vec![json!(answer)]);
         let turned = format!("{filter} | not");
         let lenient = wanted == Ok(true);
@@ -1122,8 +1217,8 @@ mod tests {
 
     #[test]
     fn inside_holds_when_every_path_is_in_the_directory() {
-        let doubt = || Err(Failure::InDoubt { part: "inside" });
-        let missing = || Err(Failure::Missing { part: "inside" });
+        let doubt = || Err(Unanswered::InDoubt { part: "inside" }.into());
+        let missing = || Err(Unanswered::Missing { part: "inside" }.into());
         for (paths, wanted) in [
             (&["/w/a"][..], Ok(true)),
             (&["/w/a", "b/c.rs"], Ok(true)),
@@ -1170,10 +1265,10 @@ mod tests {
             assert_eq!(strict(filter, &input), Ok(wanted), "{filter}");
         }
         // A directory that isn't there, isn't whole, or isn't a text.
-        let missing = Err(Failure::Missing { part: "inside" });
+        let missing = Err(Unanswered::Missing { part: "inside" }.into());
         assert_eq!(strict("inside(.none)", &input), missing);
         gives("inside(.none)", input.clone(), &[json!(false)]);
-        assert_eq!(strict(r#"inside("src")"#, &input), Err(Failure::InDoubt { part: "inside" }));
+        assert_eq!(strict(r#"inside("src")"#, &input), Err(Unanswered::InDoubt { part: "inside" }.into()));
         gives(r#"inside("src")"#, input.clone(), &[json!(false)]);
         fails("inside(1)", input, "inside", Kind::Number);
         // A request with no paths at all, or no directory, and one whose paths
@@ -1189,8 +1284,8 @@ mod tests {
     #[test]
     fn inside_in_doubt_fails_an_allow_rule_wherever_it_stands() {
         for (paths, failure) in [
-            (&["/w/a/../../etc/x"][..], Failure::InDoubt { part: "inside" }),
-            (&[], Failure::Missing { part: "inside" }),
+            (&["/w/a/../../etc/x"][..], Unanswered::InDoubt { part: "inside" }.into()),
+            (&[], Stop::from(Unanswered::Missing { part: "inside" })),
         ] {
             let input = naming(paths, "/w");
             for filter in [
@@ -1216,7 +1311,7 @@ mod tests {
         let input = command(&"a".repeat(60_000));
         let mut steps = Steps::for_request();
         let given = run(&format!("mentions(\"{word}\")"), &input, &mut steps);
-        assert_eq!((given, steps.left()), (Err(Failure::OutOfSteps), 0));
+        assert_eq!((given, steps.left()), (Err(Failure::OutOfSteps.into()), 0));
     }
 
     /// An edit has no command, and a `deny` rule about commands doesn't fail
@@ -1238,7 +1333,7 @@ mod tests {
         let input = json!([true, false, null, 1, "true", [true], {}]);
         let filter = Filter::read(".[]").expect("a filter");
         let mut steps = Steps::for_request();
-        let is_true: Vec<bool> = filter.run(&input, Mode::Strict, &mut steps).expect("its items").iter().map(Output::is_true).collect();
+        let is_true: Vec<bool> = filter.outputs(&input, Mode::Strict, &mut steps).expect("its items").iter().map(Output::is_true).collect();
         assert_eq!(is_true, [true, false, false, false, false, false, false]);
     }
 
@@ -1268,9 +1363,9 @@ mod tests {
         assert_eq!(run(filter, &input, &mut Steps { left: needed }), Ok(vec![json!(false)]));
         for left in 0..needed {
             let mut steps = Steps { left };
-            assert_eq!(run(filter, &input, &mut steps), Err(Failure::OutOfSteps), "{left} steps");
+            assert_eq!(run(filter, &input, &mut steps), Err(Failure::OutOfSteps.into()), "{left} steps");
             assert_eq!(steps.left(), 0);
-            assert_eq!(run("true", &input, &mut steps), Err(Failure::OutOfSteps));
+            assert_eq!(run("true", &input, &mut steps), Err(Failure::OutOfSteps.into()));
         }
     }
 
@@ -1309,7 +1404,7 @@ mod tests {
                 let before = steps.left();
                 match run(filter, &input, &mut steps) {
                     Ok(_) => answered += 1,
-                    Err(failure) => assert_eq!((failure, steps.left()), (Failure::OutOfSteps, 0), "{filter}"),
+                    Err(failure) => assert_eq!((failure, steps.left()), (Failure::OutOfSteps.into(), 0), "{filter}"),
                 }
                 assert!(steps.left() <= before);
             }

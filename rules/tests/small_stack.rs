@@ -5,7 +5,7 @@
 
 use std::thread;
 
-use brindle_rules::{Failure, Filter, Mode, Steps, Why};
+use brindle_rules::{Answer, Decision, Failure, Filter, Mode, Steps, Why, lint};
 use serde_json::{Value, json};
 
 /// The deepest filters below take under half of it, measured on Linux.
@@ -75,8 +75,12 @@ fn the_deepest_filters_are_read_run_and_dropped() {
             let read = Filter::read(&filter).unwrap_or_else(|refusal| panic!("{filter}: {refusal}"));
             assert_eq!(read, read.clone());
             match read.run(&input, Mode::Strict, &mut Steps::for_request()) {
-                Ok(outputs) => assert!(!outputs.is_empty(), "{filter}"),
-                Err(failure) => assert!(matches!(failure, Failure::NoOrder(..) | Failure::Missing { .. }), "{filter}: {failure}"),
+                Ok(Answer::Values(outputs)) => assert!(!outputs.is_empty(), "{filter}"),
+                Ok(Answer::Unanswered(_)) | Err(Failure::NoOrder(..)) => {}
+                Err(failure) => panic!("{filter}: {failure}"),
+            }
+            for decision in [Decision::Allow, Decision::Ask, Decision::Deny] {
+                lint(decision, &read);
             }
         });
     }
@@ -94,10 +98,10 @@ fn a_deep_value_is_compared_without_the_stack() {
     let same = on_a_small_stack(move || {
         let filter = Filter::read(".a == .b").expect("a filter");
         let mut steps = Steps::for_request();
-        let outputs = filter.run(&given, Mode::Strict, &mut steps).expect("an answer");
-        let same = outputs.iter().all(|output| output.is_true());
-        drop(outputs);
-        same
+        match filter.run(&given, Mode::Strict, &mut steps) {
+            Ok(Answer::Values(outputs)) => outputs.iter().all(|output| output.is_true()),
+            Ok(Answer::Unanswered(_)) | Err(_) => false,
+        }
     });
     assert!(same);
 }

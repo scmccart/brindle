@@ -89,8 +89,19 @@ When the filter of an `allow` rule tests a value that the request doesn't have, 
 - **WHEN** the rule allow `.command == null and .kind == "edit"` meets an edit
 - **THEN** the agent receives the `allow_once` option
 
+### Requirement: An allow rule never matches by an empty list
+When the filter of an `allow` rule asks `all` or `any` of a list or an object that is empty or that the request doesn't have, the rule SHALL NOT match, for any kind of request, whatever the filter makes of the answer. The log SHALL NOT name the rule as failed for that. In a `deny` or `ask` rule, `all` of an empty list SHALL be `true` and `any` SHALL be `false`, as in jq.
+
+#### Scenario: A rule about paths and a command
+- **WHEN** the rule allow `.paths | all(startswith("/w/"))` or `.paths | any(. == "/etc/x") | not` meets a request to run `make`
+- **THEN** the request waits for a person
+
+#### Scenario: A rule about paths and an edit
+- **WHEN** the same rules meet an edit of `/w/a`
+- **THEN** the agent receives the `allow_once` option
+
 ### Requirement: A failure never allows
-When a `deny` or `ask` rule fails while it is matched, by an error or by the limit on the work for one request, no rule SHALL allow that request. While either of the session's lists can't be used whole, no rule of either list SHALL allow a request. In both cases a `deny` rule that matches SHALL still deny. An `allow` rule that fails SHALL count as no match. The log SHALL name a rule that failed, once for each set of rules. A failure SHALL NOT end the session's handling, or another session's.
+When a `deny` or `ask` rule fails while it is matched, by an error or by the limit on the work for one request, no rule SHALL allow that request. A `deny` rule that matches SHALL still deny. An `allow` rule that fails SHALL count as no match. The log SHALL name a rule that failed, once for each set of rules. A failure SHALL NOT end the session's handling, or another session's.
 
 #### Scenario: A deny rule fails beside an allow rule
 - **WHEN** a `deny` rule fails on a request, and an `allow` rule matches it
@@ -100,9 +111,16 @@ When a `deny` or `ask` rule fails while it is matched, by an error or by the lim
 - **WHEN** matching a request reaches the limit in an `allow` rule, after every `deny` and `ask` rule was matched
 - **THEN** the request waits for a person, and the log names the rule
 
-#### Scenario: A broken list
+### Requirement: A list with an error allows nothing
+While either of the session's lists has an error, no rule of either list SHALL allow a request. The `deny` and `ask` rules of both lists that can be read SHALL go on.
+
+#### Scenario: The other list allows
 - **WHEN** the global list has a rule that can't be read, and the profile's list allows `runs("cargo test")`
 - **THEN** a request to run `cargo test` waits for a person
+
+#### Scenario: A deny beside the error
+- **WHEN** the global list holds deny `mentions("sudo")` and a rule that can't be read
+- **THEN** a request to run `sudo make` receives the `reject_once` option
 
 ### Requirement: No rule allows a compound command it doesn't name whole
 No rule SHALL allow a request to run anything but one simple command, unless the rule compares the command's whole text.
@@ -128,6 +146,17 @@ No rule SHALL allow a request that the server couldn't read whole, that holds a 
 
 #### Scenario: A field given twice
 - **WHEN** a request's message holds two commands under one key, the last of them one a rule allows
+- **THEN** the request waits for a person
+
+### Requirement: No rule allows files it isn't told of
+No rule SHALL allow a request to read, change, or delete files that names no path, that names one which may be somewhere else than it says, or that has a field for a path the server doesn't know. No rule SHALL allow a move.
+
+#### Scenario: An edit with no path
+- **WHEN** the rule allow `.kind == "edit"` meets an edit that names no file
+- **THEN** the request waits for a person
+
+#### Scenario: A field the server doesn't know
+- **WHEN** the rule allow `inside(.cwd)` meets an edit of `/w/a` whose raw input also holds `notebook_path`
 - **THEN** the request waits for a person
 
 ### Requirement: What is left to a person whatever the rules
@@ -174,6 +203,10 @@ A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple
 #### Scenario: Hidden in a compound command
 - **WHEN** the command is `cd /tmp && rm -rf x`
 - **THEN** `mentions("rm")` is `true` and `runs("rm")` is `false`
+
+#### Scenario: A word that starts with a sign
+- **WHEN** the command is `tar -C/etc -x`
+- **THEN** `mentions("/etc")` is `true`, and it is `false` for `cat /etcetera`
 
 ### Requirement: What a simple command is
 A command SHALL count as simple only when it is words of ASCII letters, digits, and `_-./:=,@+`, divided by spaces, with at most a final `2>&1`. A word after the first MAY be quoted whole, and then have spaces in it. A command that some shell could read in another way SHALL NOT count as simple.

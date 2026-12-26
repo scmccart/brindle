@@ -81,19 +81,23 @@ pub(crate) fn lower(text: &str) -> String {
     if text.is_ascii() { text.to_ascii_lowercase() } else { text.chars().flat_map(char::to_lowercase).collect() }
 }
 
-/// The places after which `word` stands in `command` as a word of its own:
-/// with no letter, digit, `_`, or `-` beside it. Both are [`lower`]ed.
+/// Whether `word` stands in `command` as a word of its own: with no letter,
+/// digit, `_`, or `-` beside it. An end of it that is another sign needs
+/// nothing beside it: `/etc` stands in `-C/etc`. Both are [`lower`]ed.
 /// `pay` is called before each search from a place in the text, and ends them
 /// by its error.
 pub(crate) fn mentions<E>(command: &str, word: &str, mut pay: impl FnMut() -> Result<(), E>) -> Result<bool, E> {
     let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+    let (first, last) = (joins(word.chars().next()), joins(word.chars().next_back()));
     let mut from = 0;
     loop {
         pay()?;
         let Some(at) = command[from..].find(word).map(|found| from + found) else {
             return Ok(false);
         };
-        if !joins(command[..at].chars().next_back()) && !joins(command[at + word.len()..].chars().next()) {
+        let longer_before = first && joins(command[..at].chars().next_back());
+        let longer_after = last && joins(command[at + word.len()..].chars().next());
+        if !longer_before && !longer_after {
             return Ok(true);
         }
         // Two places can overlap: `a.a` stands in `xa.a.a`.
@@ -256,6 +260,23 @@ mod tests {
         }
         assert!(mentioned("git push --force", "--force"));
         assert!(!mentioned("git push --force-with-lease", "--force"));
+        // An end that is a sign needs nothing beside it: it can't be the middle
+        // of a name. So more is found, never less.
+        for (command, word) in [
+            ("make -C/etc", "/etc"),
+            ("cat a/etc/x", "/etc"),
+            ("tar -C/etc/ x", "/etc/"),
+            ("cat /etc/passwd", "/etc/"),
+            ("cat x~/.ssh/id", "~/.ssh"),
+            ("a.sh", ".sh"),
+            ("echo $HOME_x", "$HOME_x"),
+            ("x=1;y", "=1;"),
+        ] {
+            assert!(mentioned(command, word), "{word} in {command}");
+        }
+        for (command, word) in [("cat /etcetera", "/etc"), ("cat /etc-old", "/etc"), ("a.shx", ".sh"), ("x--force", "--force")] {
+            assert!(!mentioned(command, word), "{word} in {command}");
+        }
         assert!(mentioned("cat ~/.ssh/id", "~/.ssh"));
         assert!(mentioned("cd ÄRGER", "ärger"));
         // A place that isn't one hides no later one, though they overlap.

@@ -59,11 +59,11 @@ The `Rules` menu and the command palette SHALL offer to pause the rules of the c
 - **THEN** the button reads `Rules paused`
 
 ### Requirement: Always allow in Brindle
-A pending permission row SHALL offer `Always allow in Brindle…` after the agent's own options, on a server that takes rules. It SHALL answer nothing by itself. It SHALL open the rule editor with a filter made from the request. When no rule could allow the request, it SHALL be disabled and say why.
+A pending permission row SHALL offer `Always allow in Brindle…` after the agent's own options, on a server that takes rules. It SHALL answer nothing by itself. It SHALL open the rule editor with suggestions made from the request, the narrowest first, none of them chosen, and an empty filter. When no rule could allow the request, it SHALL be disabled and say why.
 
 #### Scenario: A command
 - **WHEN** a request to run `cargo test -p app` waits, and the user chooses `Always allow in Brindle…`
-- **THEN** the editor holds `.command == "cargo test -p app"`, offers `runs("cargo test")` as the wider choice, and the request still waits
+- **THEN** the editor offers this command exactly and `cargo test` with any arguments, neither is chosen, its filter is empty, saving is disabled, and the request still waits
 
 #### Scenario: A program that runs what it is given
 - **WHEN** the request is to run `python build.py`
@@ -76,6 +76,18 @@ A pending permission row SHALL offer `Always allow in Brindle…` after the agen
 ### Requirement: The rule editor
 The rule editor SHALL show the rule's name, its filter in the code font, and the list it is saved in: the zone's profile, or every agent. As the user types, it SHALL say whether the filter matches the request it was opened from. A filter that can't be read SHALL show where and why, and SHALL NOT be saved. A filter that allows more than it seems to, or that reads words the agent chose, SHALL show a warning and MAY be saved.
 
+#### Scenario: A suggestion chosen
+- **WHEN** the user chooses `cargo test` with any arguments
+- **THEN** the filter is `runs("cargo test")`, and saving is enabled
+
+#### Scenario: A filter typed without a choice
+- **WHEN** no suggestion is chosen, and the user types `.kind == "execute"`
+- **THEN** saving is enabled, and no suggestion is marked as chosen
+
+#### Scenario: A suggestion changed
+- **WHEN** the user chooses a suggestion and then changes the filter, and then empties it
+- **THEN** no suggestion is marked as chosen from the first change on, and saving is disabled once the filter is empty
+
 #### Scenario: It doesn't match
 - **WHEN** the editor was opened from a request to run `cargo test`, and the user changes the filter to `runs("cargo build")`
 - **THEN** the editor says that the filter doesn't match this request
@@ -87,6 +99,13 @@ The rule editor SHALL show the rule's name, its filter in the code font, and the
 #### Scenario: A loose filter
 - **WHEN** the user types `.command | startswith("cargo test")`
 - **THEN** the editor warns that it reads only the start of the command, and names `runs`
+
+### Requirement: The rule editor saves only what the user chose
+Saving SHALL be disabled until the filter holds one that can be read, whether the user chose a suggestion or typed it. Choosing a suggestion SHALL put its text in the filter, in place of what is there. A suggestion SHALL be marked as chosen only while the filter is its text.
+
+#### Scenario: Nothing chosen
+- **WHEN** the editor opens and the user presses the key that saves
+- **THEN** nothing is written or answered, and the editor stays open
 
 ### Requirement: Saving a rule from a request
 Saving SHALL write the rule at the end of the chosen list in the config file, and then answer the request it was opened from with its `allow_once` option, as the user's own choice. The button SHALL say both. When the request no longer waits, saving SHALL only write the rule, and the button SHALL say that. When the rule can't be written, the editor SHALL stay open and say why, and nothing SHALL be answered.

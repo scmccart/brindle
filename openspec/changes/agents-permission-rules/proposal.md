@@ -3,7 +3,7 @@
 **Depends on:** `agents-sessions` (permission requests wait in the terminal server's log for a client's choice), `agents-profiles` and `agents-option-defaults` (an agent profile's settings travel to the server in `SPAWN_AGENT`), and `agents-mcp-server` (the server answers requests for its own tool), all archived, and `agents-remote-control` (PR #370, the footer's status button).
 **Next:** nothing depends on it.
 
-**Status: planned (2026-12-25), questions open.** The user raised this while dogfooding: permission rules set in Brindle, written as jq expressions, that approve or deny a permission prompt without asking. The user settled the proposal's open questions on 2026-12-08 (below). design.md, the specs, and tasks.md were written on 2026-12-25 against main at 5d2b3424 and PR #370. They keep the twelve decisions, and ask the user about the ones that no longer work as written:
+**Status: planned (2026-12-25), every question answered (user, 2026-12-26), the crate built.** The user raised this while dogfooding: permission rules set in Brindle, written as jq expressions, that approve or deny a permission prompt without asking. The user settled the proposal's open questions on 2026-12-08 (below). design.md, the specs, and tasks.md were written on 2026-12-25 against main at 5d2b3424 and PR #370. They keep the twelve decisions, but for two that no longer worked as written, which the user has settled since:
 
 - **Decision 1:** jaq's interpreter can't be held to any budget inside the server: a rule of 13 characters ends the process. The design keeps jq's syntax, as a subset, with jaq's parser (design.md, decision 1 and question 1).
 - **Decision 8:** "no match" for a `deny` that failed could let an `allow` through. The design keeps its purpose, that the request is shown, and says it exactly (design.md, decision 3).
@@ -29,7 +29,7 @@ An agent asks before each command or edit it isn't sure about, and most of those
   - Matching in the app was rejected: detached sessions would still wait, and two attached clients could send two answers.
 - **Which option is sent.** An `allow` sends the request's `allow_once` option, and a `deny` sends its `reject_once` option. When the request offers no option of the needed kind, the request is shown to the user.
 - **Shown, not hidden.** A request a rule decided leaves no pending row. The tool call's line says what was chosen and by which rule (the rule's name, or its number and the list it came from), the same way a person's choice is shown today. The transcript records that a rule decided the outcome, so a replay and a second client show the same thing. A change of the rules is said in each conversation that has them.
-- **Safety.** A rule that doesn't parse is a config error at its line, and the list it belongs to then applies no rules at all rather than some of them. While a list is in that state, no rule of the other list allows anything either, since what was lost may have been a denial. Nothing is approved automatically unless a rule says so.
+- **Safety.** A rule that doesn't parse is a config error at its line. While a list has one, no rule of either list allows anything, since what was lost may have been a denial. The `deny` and `ask` rules that can be read go on. Nothing is approved automatically unless a rule says so.
 - **What it isn't:** a sandbox. An allowed program can do anything the user can, `cargo test` included (design.md, "What isn't protected").
 
 **Decided (user, 2026-12-08):**
@@ -49,7 +49,18 @@ An agent asks before each command or edit it isn't sure about, and most of those
 11. **"Always allow in Brindle…" lets the user choose where to save:** the profile's entry or the global list. The rule is written through `config_edit`, which keeps the file's comments and layout.
 12. **The terminal server holds the per-conversation pause,** so it survives a detach and reattach, and every attached window shows the same state.
 
-The question these left open, vetting `jaq` and its budget, is answered in design.md, decision 1. What is open now is in design.md, "Questions for the user".
+The question these left open, vetting `jaq` and its budget, is answered in design.md, decision 1.
+
+**Decided (user, 2026-12-26), on the design's questions** (design.md, "Questions for the user"):
+- The matcher is jq's syntax, a subset, run by Brindle. This replaces decision 1.
+- A command joined to another is allowed only by a rule that names the whole text. Splitting it into its parts is a later change, with its own security review.
+- A new rule in the config applies at once, a new `allow` too, and each conversation says so.
+- Rules by path are offered with `inside`, and its limitation about symbolic links is documented.
+- "Always allow in Brindle…" opens the editor with nothing chosen and an empty filter, and saving is off until the user chooses. This replaces "holding a jq rule filled in" in decision 7.
+- One button, Save and Allow Once.
+- While either list has an error, nothing is allowed by either. The `deny` and `ask` rules that can be read keep working.
+- Detached sessions get the new rules too.
+- G49, a text area in the code font, is approved.
 
 Out of scope, each for a later change: the rules listed and edited in Settings, compound commands allowed by their parts, links followed for `inside`, "Always deny", regular expressions, and rules for questions or plans.
 
@@ -63,7 +74,7 @@ Out of scope, each for a later change: the rules listed and edited in Settings, 
 - `agent-zones`: "Nothing is answered for the user" gains an exception for the rules the user wrote. The tool call's line names the rule that decided it, and the zone gets the `Rules` button, its pause, and "Always allow in Brindle…" with its editor.
 - `profiles` and `configuration`: the global and per-profile rule lists, their limits, their config errors, and their warnings.
 - `terminal-server`: the core says whether it takes rules.
-- `ui-components`: a text area in the code font (G49, to be approved).
+- `ui-components`: a text area in the code font (G49, approved).
 
 ## Impact
 

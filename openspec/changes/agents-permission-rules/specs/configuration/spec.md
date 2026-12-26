@@ -12,11 +12,11 @@ The config SHALL accept `[[agent.rules]]`, a list of permission rules for every 
 - **THEN** the config line names the list, the rule, its line, and `range` as something a rule can't use
 
 ### Requirement: A permission rule that can't be used
-A rule with an unknown decision, an unknown key, or a filter that can't be read, and a list past its bounds, SHALL be named on the config line, with the list, the rule's number or name, and its line. The rest of the config SHALL load. No rule of that list SHALL apply, and no rule of any list SHALL allow a request in a session that has it, until the config is fixed.
+A rule with an unknown decision, an unknown key, or a filter that can't be read, and a list past its bounds, SHALL be named on the config line, with the list, the rule's number or name, and its line. The rest of the config SHALL load. Until the config is fixed, no rule of any list SHALL allow a request in a session that has that list. Its `deny` and `ask` rules that can be read SHALL apply.
 
 #### Scenario: One bad rule
 - **WHEN** the second of three rules in `[[agent.rules]]` has a filter with a missing bracket
-- **THEN** the config line names rule 2 of `agent.rules`, the theme, fonts, and profiles of the file are used, and every permission request is shown to the user
+- **THEN** the config line names rule 2 of `agent.rules`, the theme, fonts, and profiles of the file are used, and every permission request that no `deny` rule denies is shown to the user
 
 #### Scenario: The config can't be read at all
 - **WHEN** the user saves a config with a syntax error while an agent session with rules is attached
@@ -34,7 +34,15 @@ Saving the config SHALL give the agent sessions the new rules when they differ, 
 - **THEN** no session is given rules, and no notice speaks of them
 
 ### Requirement: Warnings about a permission rule
-When a config is read with an `allow` rule that reads only the start or a part of a command, that reads words the agent chooses, or that allows everything, the window's notice line SHALL say so once, naming the rule. The rule SHALL apply.
+When a config is read with an `allow` rule that reads only the start or a part of a command, that reads words the agent chooses, or that allows everything, the window's notice line SHALL say so once, naming the rule. It SHALL say so too for a `deny` or `ask` rule that fails on a request with no command, or whose `inside` misses a request with only some of its paths there. The rule SHALL apply.
+
+#### Scenario: A deny that fails on an edit
+- **WHEN** the config is saved with the rule deny `.command | ascii_downcase | contains("rm")`
+- **THEN** the notice line names the rule, and says that it fails on a request with no command
+
+#### Scenario: A deny that misses one file of two
+- **WHEN** the config is saved with the rule deny `inside("/w/secret")`
+- **THEN** the notice line names the rule, and says that it misses a request with only some of its paths inside
 
 #### Scenario: The start of a command
 - **WHEN** the config is saved with the rule allow `.command | startswith("git ")`

@@ -76,8 +76,9 @@ So the budget of proposal decision 8 can't be held around jaq's interpreter. Wha
   - It holds whatever the other side of `==` or `!=` is, not for a text alone. That is the simpler rule, and `.rawInput.force != true` and `.command == .directory` have the same gap.
   - A `null` that the filter writes is a question about the missing value, and is answered: `.command == null`.
   - `and`, `or`, `any`, and `all` still stop where they are settled, so `.kind == "execute" and (.command | startswith("rm") | not)` is `false` for an edit, not a failure. But `runs("make") or .mcp.server == "github"` fails for an MCP tool. Two rules say that, or `.kind == "mcp"` before it.
-  - `inside` fails there for a request with no path, and for one whose paths are in doubt (`Failure::InDoubt`, decision 4).
-  - These failures are ordinary: `.command == "make"` has one at each edit. They are cases of their own (`Failure::Missing` and `Failure::InDoubt`) and are never warned of (decision 3).
+  - `inside` has no answer there for a request with no path, and for one whose paths are in doubt (decision 4).
+  - `any` and `all` have none there for a list with nothing in it, or that is missing. In jq, `all` of an empty list is `true`, so `.paths | all(startswith("/w/"))` would allow every command, whose `paths` is empty, and `.paths | any(. == "/etc/x") | not` would too. It is closed here, and not by a check for requests without paths, because it then holds for every list, every kind of request, and any depth of `not`, `and`, and `or`.
+  - All of this is ordinary: `.command == "make"` has it at each edit. So it isn't an error: `Filter::run` gives `Ok(Answer::Unanswered)` for it, and `Err(Failure)` only for what is broken. Only a `Failure` can be warned of (decision 3).
   - `deny` and `ask` rules are run in the lenient mode, as above.
 
 A prototype of 150 lines took 14 µs to read a rule and 0.1 ms for 512 over an ordinary request, and five million random programs gave no panic, the slowest 0.1 ms.
@@ -139,13 +140,13 @@ The rules run in that order, `deny` first, so a budget spent on `allow` rules ca
 - A failed `allow` is no match. Another `allow` may still match.
 - A failed `deny` or `ask` is no match either, so it denies nothing, but no rule may then allow that request. It is shown.
 
-**The same for a list.** The proposal says a list with a rule that doesn't parse applies no rules at all. The global list may hold the denials and a profile's the allowances, so dropping one alone could allow. A broken list applies nothing, **and nothing is allowed by the other list** while it is broken; a `deny` in the other still denies.
+**The same for a list.** The proposal says a list with a rule that doesn't parse applies no rules at all. The global list may hold the denials and a profile's the allowances, so dropping one alone could allow. So **nothing is allowed by either list** while one is broken. Every `deny` and `ask` rule that can be read goes on, those of the broken list too (user, 2026-12-26, question 7): they only take away.
 
-A failing rule is named once in a warning in the conversation, until the rules are replaced, not at each request. An `allow` rule that failed only because the request doesn't have what it tests, or because `inside` is in doubt about a path (`Failure::Missing` and `Failure::InDoubt`, decision 1), isn't named: it says nothing of such a request, and nothing is wrong with it.
+A failing rule is named once in a warning in the conversation, until the rules are replaced, not at each request. An `allow` rule that has no answer for a request (`Answer::Unanswered`, decision 1) isn't named: it says nothing of such a request, and nothing is wrong with it. `decide` gives the failed rules beside its verdict (`Decided::failed`), and such a rule can't be among them. When the steps run out, only the rule they ran out in is.
 
 | Failure | What applies |
 | --- | --- |
-| The config can't be read on a reload (Brindle uses its defaults) | both lists are sent as broken: everything is asked, but nothing changes for an answered request |
+| The config can't be read on a reload (Brindle uses its defaults) | both lists are sent as broken, with no rule: everything is asked, but nothing changes for an answered request |
 | The profile is gone from the config | its list is broken |
 | The rules never reached the server | it has none: everything is asked |
 | An older server (no `rules` in `WELCOME`) | none are sent. The button says that this server doesn't take rules |
@@ -163,7 +164,7 @@ A failing rule is named once in a warning in the conversation, until the rules a
 
 The text given to `runs` must be the words of a simple command itself, else the rule is refused when it is read.
 
-**`mentions("rm")`, loose.** True when the word stands anywhere in the command, however compound, with no letter, digit, `_`, or `-` beside it, in any case of letters. `"r"m` still escapes it, and then no rule allows that command either, since it isn't simple. It takes one word: a text with a space in it is refused when it is read, since `git  push` would escape `mentions("git push")`.
+**`mentions("rm")`, loose.** True when the word stands anywhere in the command, however compound, with no letter, digit, `_`, or `-` beside it, in any case of letters. That holds for an end of the word that is itself one of those. An end that is another sign may have anything beside it, so `mentions("/etc")` finds `-C/etc` and `a/etc`, and not `/etcetera`: it is there to deny with, and errs towards matching. `"r"m` still escapes it, and then no rule allows that command either, since it isn't simple. It takes one word: a text with a space in it is refused when it is read, since `git  push` would escape `mentions("git push")`.
 
 **`inside(.cwd)`, strict, for paths.** True when the request names at least one path, and every path it names, in `locations`, its file changes, and `rawInput` (`file_path`, `fileName`, `path`, `Path`), is in the directory:
 - compared by whole names, after joining a relative path to the session's directory;
@@ -174,7 +175,7 @@ The text given to `runs` must be the words of a simple command itself, else the 
 
 In doubt too, and so not inside: the directory itself, a directory around it, a path that starts with `$` or `%`, a relative one with a `:` or, on Unix, a `\` (a URL, or the other style), one with a space at either end or a control character, and on Windows a wildcard, a rooted path with no drive, and a name that differs only in the case of a letter outside ASCII. A relative directory given to `inside` settles nothing.
 
-**In an `allow` rule, `inside` answers only when it is sure** (2026-12-26): `true` when every path is in the directory, and `false` when every path is plainly elsewhere. No path, a path in doubt, and some paths in and some out fail the rule, as a missing value does (decision 1). Else `inside("/w/secret") | not` would allow an edit of `/w/a/../secret/x`, or of two files of which one is in there. In a `deny` or `ask` rule each of these is `false`, so a `deny` had better be written `inside(.cwd) | not`, not `inside("/w/secret")`.
+**In an `allow` rule, `inside` answers only when it is sure** (2026-12-26): `true` when every path is in the directory, and `false` when every path is plainly elsewhere. No path, a path in doubt, and some paths in and some out fail the rule, as a missing value does (decision 1). Else `inside("/w/secret") | not` would allow an edit of `/w/a/../secret/x`, or of two files of which one is in there. In a `deny` or `ask` rule each of these is `false`, so a `deny` had better be written `inside(.cwd) | not`, not `inside("/w/secret")`, and `lint` says so (decision 6).
 
 The existing `dir_within` isn't used: it keeps `..`, so `/w/a/../../etc` is within `/w`.
 
@@ -191,7 +192,15 @@ Before any `allow` is looked at, the request must be **one plain thing**, a clos
 - **It doesn't offer exactly one `allow_once`**, with an id that can be sent back. A `deny` needs exactly one `reject_once` in the same way, else the person is asked. No `…_always` option is ever chosen (proposal decision 5).
 - **It isn't of a conversation that runs:** the agent isn't ready, the turn is being cancelled, the session named is unknown, or the subagent ended. What happens to such a request today still does.
 
-**To settle in task 2.5: an empty `.paths` under `all` must not lead to an allow.** `all` of an empty list is `true`, as in jq. So `.paths | all(startswith("/w/"))` would allow an edit that names no path, and also any simple command, whose `paths` is empty. `.paths | any(. == "/etc/x") | not` has the same gap. An edit without a path being `Unclear` closes only the first case. Failing `any` and `all` over an empty list in the strict mode (decision 1) would close all three.
+**Added when it was built (2026-12-26), each where the request leaves a doubt:**
+- A read, an edit, or a delete that names no path, that names one in doubt (decision 4), or that has a field with `path` in its name which no capture shows, such as `notebook_path`.
+- A move: no capture shows how an agent names both places.
+- A command or a fetch with no raw input, so with nothing but the title to go by.
+- More than 1,000 paths.
+
+The last reason, about a conversation that doesn't run, isn't in `Unclear`: the reducer answers such a request before it asks for a decision, so a `deny` doesn't decide it either.
+
+**How Brindle's own files are found.** A path is compared by its names, as for `inside`. A command names them when its text holds the last two names of such a directory (`.config/brindle`, so `~` and `$HOME` are found too), when one of its words leads there as a path, or when it runs there. An MCP call and anything else name them by those two names in any text of their raw input. The text of an edit doesn't count, only its paths.
 
 ### 6. The JSON a rule sees (proposal decision 10)
 
@@ -212,7 +221,9 @@ Format 1. It only gains fields.
 
 `command`, `directory`, `paths`, and `mcp` are new beside the proposal's list, so that no rule has to know that Antigravity writes `CommandLine`. Copilot's MCP calls have no known structure, so `mcp` is `null` for them and `kind` is Copilot's.
 
-**Warnings** (`lint`, pure) are shown in the editor and, for a rule in the file, once on the notice line when the config is read. They never stop a rule: an `allow` that reads `title`, `rawInput.description`, or `toolSummary` ("The agent words this"), that uses `startswith` or `contains` on a command ("Use `runs`"), whose filter reads nothing of the request ("Allows everything Brindle can read whole"), or that names an MCP server ("A project's own configuration can give a server this name"); and a `deny` that uses `runs` ("Use `mentions`, or `cd x && rm …` isn't denied"). A `deny` or an `ask` whose filter fails on a request with no command is warned of too, such as `.command | ascii_downcase | contains("rm")`: it fails at every edit, and then no rule allows that edit ("Fails on a request with no command, so each is asked. Put `.kind == \"execute\" and` before it, or use `mentions`"). `lint` finds it by running the filter over such a request.
+**Warnings** (`lint`, pure) are shown in the editor and, for a rule in the file, once on the notice line when the config is read. They never stop a rule: an `allow` that reads `title`, `rawInput.description`, or `toolSummary` ("The agent words this"), that uses `startswith` or `contains` on a command ("Use `runs`"), whose filter reads nothing of the request ("Allows everything Brindle can read whole"), or that names an MCP server ("A project's own configuration can give a server this name"); and a `deny` that uses `runs` ("Use `mentions`, or `cd x && rm …` isn't denied"). A `deny` or an `ask` whose filter fails on a request with no command is warned of too, such as `.command | ascii_downcase | contains("rm")`: it fails at every edit, and then no rule allows that edit ("Fails on a request with no command, so each is asked. Put `.kind == \"execute\" and` before it, or use `mentions`"). `lint` finds it by running the filter over an edit and a fetch. So is a `deny` or an `ask` that goes by `inside` being `true`, such as `inside("/w/secret")`: it is `false` for a request with only some of its paths there ("Misses a request with only some of its paths inside. Use `.paths[] | startswith(\"…\")`, or `inside(…) | not`"). An `allow` that reads only `profile`, `cwd`, `host`, or `options` counts as one that reads nothing, since those are the same for every request of a session.
+
+**How the kind is said:** `think` and `switch_mode` are `other`. A request that names both a command and an MCP tool is `execute`, and no rule allows it.
 
 ### 7. The answer, the log, and a person at the same moment
 
@@ -224,7 +235,7 @@ Format 1. It only gains fields.
 
 ### 8. Where the rules are kept, and how they get there
 
-- `SPAWN_AGENT` gains `rules`, and `WELCOME` gains `rules: bool`. Message 84, `AGENT_RULES { req, session?, profile, rules }`, replaces the whole set, and message 85, `AGENT_RULES_PAUSE { req, session, paused }`, pauses it. `RulesForm` is `{ host, own: [path], lists: [{ list, state: "ready", rules } | { list, state: "broken", why }] }`. A list is ready or broken, never both, and an unknown state reads as broken. Only the client that has the session attached may send either for it.
+- `SPAWN_AGENT` gains `rules`, and `WELCOME` gains `rules: bool`. Message 84, `AGENT_RULES { req, session?, profile, rules }`, replaces the whole set, and message 85, `AGENT_RULES_PAUSE { req, session, paused }`, pauses it. `RulesForm` is `{ host, own: [path], lists: [{ list, state: "ready", rules } | { list, state: "broken", why, rules }] }`. Each rule has its number in the config's list. A broken list has the `deny` and `ask` rules that could be read (decision 3), and an `allow` in it doesn't count. A list is ready or broken, never both, and an unknown state reads as broken, with no rule. Only the client that has the session attached may send either for it.
 - **When Brindle sends them:** at each start, at each attach (the config may have changed while Brindle was closed), and at each reload whose rules differ.
 - **Detached sessions too.** Without a `session`, `AGENT_RULES` is for every detached agent session of that profile on that server. A person who takes a rule away expects it gone, also from a session nobody watches. Two machines with a same-named profile on one remote share its detached sessions' rules; the last one to say wins.
 - **The core keeps them in the session's `meta`** in its holder, beside the policy and the layout, as `{ rules, paused }`. They are what the client told it, not what the agent said, and there they cost no segment of the checkpoint. The holder reads nothing of it (`process R1`).
@@ -244,7 +255,7 @@ An agent that can write the config can write a rule. Three things stand against 
 
 1. **No rule allows a request that names Brindle's own files:** the config's directory and Brindle's state directory, sent as `own` for a local session, and the server's runtime and state directories, which the core adds itself. A path in one, or a command whose text holds one, goes to the person (decision 5). A link counts by the name it was given.
 2. **A change of the rules is said.** When the set a conversation has is replaced by another, its log gets a notice, with the counts and the names of up to five rules that are new: `Permission rules changed: 1 new (allow "cargo test"). Now 4 allow, 1 ask, 2 deny.` It stays in the log and shows in every window. A reload also says it on the notice line.
-3. **Reloads apply at once** (proposal decision 2b), to later requests only (decision 9). Holding a new `allow` back until the user confirms it is question 3.
+3. **Reloads apply at once** (proposal decision 2b), to later requests only (decision 9), a new `allow` too, and each conversation says so (user, 2026-12-26, question 3).
 
 **What isn't protected**, said in the README in these words:
 - An allowed program can do anything the user can. `cargo test` runs the project's `build.rs`, its tests, and `.cargo/config.toml`, which the agent may be allowed to edit. Allowing edits in a project and one of its build commands is allowing any code.
@@ -273,7 +284,7 @@ An agent that can write the config can write a rule. Three things stand against 
 
 A last button on a pending permission row, after the agent's own options, on a server that takes rules. It answers nothing; it opens the editor. It is **disabled with the reason** when no rule could allow the request (decision 5), such as `Brindle can't read all of this request`. The server says why: `Asked` gains `mcp`, `paths`, and `by_hand: Option<Unclear>`, so the client never works it out again from cut text.
 
-**What it fills in** (`suggest(request) -> Vec<Suggestion>`, pure, never empty when the button is enabled, the narrowest first):
+**What it offers** (`suggest(request) -> Vec<Suggestion>`, pure, the narrowest first). Each was read and decided as the server would, so it allows this request by itself. When there is none, though the request is clear, the button is disabled too ("Brindle has no rule to suggest for this"):
 
 | Request | First | Also offered |
 | --- | --- | --- |
@@ -284,9 +295,15 @@ A last button on a pending permission row, after the agent's own options, on a s
 | An MCP tool | `.mcp.server == "github" and .mcp.tool == "get_issue"` | nothing |
 | Anything else | `.kind == "fetch" and .rawInput.url == "…"` for a URL, else the button is disabled | nothing |
 
-`runs` is offered with the program and its first argument when that is a plain word, else with the program alone. It isn't offered for a program that runs what it is given: shells, `sudo`, `env`, `xargs`, `find`, `ssh`, `python`, `node`, `perl`, `ruby`, `npx`, `eval`, `exec`, and `rm`. The list is in one place, and it only narrows what is suggested.
+`runs` is offered with the program and its first argument when that is a plain word, else with the program alone. It isn't offered for a program that runs what it is given: shells, `sudo`, `env`, `xargs`, `find`, `ssh`, `python`, `node`, `perl`, `ruby`, `npx`, `eval`, `exec`, and `rm`, and others of these kinds, with a version or `.exe` after the name or not. The list is in one place, and it only narrows what is suggested. An edit of several files is offered as `all(. == "a" or . == "b")`.
 
 **The dialog:** the rule's name, the suggestions as a radio group, the filter in a text area, the list to save in (this profile or every agent), and a line that says whether the filter matches this request, as the server would decide it alone. An invalid filter shows the place and the reason, and Save is disabled. Warnings show and don't disable.
+
+**It opens with nothing chosen** (user, 2026-12-26, question 5): no suggestion is marked, the filter is empty, and Save is disabled, so a rule is only ever one the user picked.
+- Choosing a suggestion puts its text in the filter, in place of what is there, and enables Save.
+- Typing without choosing works too: Save is enabled as soon as the filter can be read, and no suggestion is marked. Someone who writes a filter has chosen as much as one who presses a radio button.
+- Changing a suggestion's text unmarks it. A suggestion is marked only while the filter is its text.
+- An empty filter disables Save and shows no error.
 
 **Save and Allow Once** writes the rule through `config_edit` (proposal decision 11), then answers this request with its `allow_once`, as the user's own choice, recorded `Selected`. No rule is matched against a pending request (proposal decision 9), so without this the user would have to press twice. A write that fails shows why in the dialog and answers nothing. If the request was answered meanwhile, the button reads Save, and only saves.
 
@@ -320,7 +337,7 @@ No platform seam changes: a path's style is a value (`ports R4`).
 | Pause and Resume | items of that menu, as Remote Control's Turn On and Turn Off | none. The proposal says "a switch"; a Switch in a menu has no counterpart |
 | The editor | Dialog, https://ui.shadcn.com/docs/components/dialog, with Field, https://ui.shadcn.com/docs/components/field | none |
 | The suggestions | Radio Group, https://ui.shadcn.com/docs/components/radio-group | none |
-| The filter | Textarea, https://ui.shadcn.com/docs/components/textarea | **gap to approve, G49:** `Textarea::code_font`, the text in the code font. shadcn does it with a class (`font-mono`), which a component here must offer |
+| The filter | Textarea, https://ui.shadcn.com/docs/components/textarea | **approved gap G49** (user, 2026-12-26): `Textarea::code_font`, the text in the code font. shadcn does it with a class (`font-mono`), which a component here must offer |
 | Where to save | Select, https://ui.shadcn.com/docs/components/select | none |
 | Matches, or not | FieldDescription; an error is FieldError | none |
 | A warning | Alert, https://ui.shadcn.com/docs/components/alert | none |
@@ -340,17 +357,17 @@ Proposal decision 7 puts the editor in the first version, so the change is archi
 
 ## Questions for the user
 
-The specs are written to the recommendations.
+All are answered (user, 2026-12-26), and the decisions and the specs follow the answers.
 
 1. **The matcher.** (a) jq's syntax, a subset, run by Brindle; (b) all of jq in a separate locked-down program, on Linux first; (c) plain keys such as `command = "cargo test"`, with no jq. **Answered: (a)** (user, 2026-12-26).
 2. **Compound commands.** (a) Allowed only when a rule names the whole text; (b) split, each part allowed by a rule, in this change. **Answered: (a)** (user, 2026-12-26). (b) is a later change with its own security review.
-3. **A new `allow` rule that appears in the file.** (a) Applies at once and is said in each conversation; (b) waits for a press in Brindle. **Recommended: (a).**
+3. **A new `allow` rule that appears in the file.** (a) Applies at once and is said in each conversation; (b) waits for a press in Brindle. **Answered: (a)** (user, 2026-12-26).
 4. **Edits by path, with links not seen.** (a) Offer `inside`, saying so; (b) no path rules for `allow` until links are followed. **Answered: (a)** (user, 2026-12-26), with the limitation about symbolic links documented.
-5. **What "Always allow in Brindle…" has selected first.** (a) This exact command; (b) the command with any arguments. **Recommended: (a).**
-6. **After saving.** (a) Save and Allow Once, one press; (b) Save only, and the request still waits. **Recommended: (a).**
-7. **While a list has an error.** (a) Nothing is allowed by either list; (b) the other list goes on. **Recommended: (a).**
-8. **Detached sessions at a change of the config.** (a) They get the new rules too; (b) they keep theirs until opened. **Recommended: (a).**
-9. **G49**, a text area in the code font. **Recommended: approve.**
+5. **What "Always allow in Brindle…" has selected first.** (a) This exact command; (b) the command with any arguments. **Answered: neither** (user, 2026-12-26). Nothing is chosen, and saving is off until the user chooses (decision 11).
+6. **After saving.** (a) Save and Allow Once, one press; (b) Save only, and the request still waits. **Answered: (a)** (user, 2026-12-26).
+7. **While a list has an error.** (a) Nothing is allowed by either list; (b) the other list goes on. **Answered: (a)** (user, 2026-12-26). The `deny` and `ask` rules that can be read keep working.
+8. **Detached sessions at a change of the config.** (a) They get the new rules too; (b) they keep theirs until opened. **Answered: (a)** (user, 2026-12-26).
+9. **G49**, a text area in the code font. **Approved** (user, 2026-12-26).
 
 ## Risks / Trade-offs
 

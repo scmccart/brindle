@@ -1,0 +1,655 @@
+//! What the rules of a session decide about a request (OpenSpec change
+//! `agents-permission-rules`, decisions 2 and 3).
+//!
+//! Whatever fails, is missing, or isn't understood ends with a person: an
+//! `allow` is the last line of [`decide`], after every way to be asked.
+
+use std::fmt;
+
+use serde_json::Value;
+
+use crate::filter::{Comparison, Filter, Join, Node, Step};
+use crate::refusal::Refusal;
+use crate::request::{Act, CommandForm, Request, Unclear};
+use crate::run::{Answer, Failure, Mode, Output, Steps};
+
+/// The most rules in a list, and the most text in all their names and filters
+/// (proposal decision 8, and decision 2).
+pub const RULES: usize = 256;
+pub const LIST_TEXT: usize = 64 * 1024;
+
+/// The most characters of a rule's name.
+pub const NAME: usize = 80;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Ask,
+    Deny,
+}
+
+/// Which list a rule is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    /// The one for every agent profile.
+    Global,
+    /// The session's profile's.
+    Profile,
+}
+
+/// A rule as it is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleForm {
+    /// Its place in the list as the user sees it, from 1.
+    pub number: u32,
+    pub name: Option<String>,
+    pub decision: Decision,
+    /// Its filter's text.
+    pub when: String,
+}
+
+/// A list as it is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListForm {
+    /// Every rule of the list.
+    Ready(Vec<RuleForm>),
+    /// The rules that could be read of a list with an error. What was lost
+    /// may have been a denial.
+    Broken(Vec<RuleForm>),
+}
+
+/// A rule whose filter was read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rule {
+    pub list: List,
+    pub number: u32,
+    pub name: Option<String>,
+    pub decision: Decision,
+    pub filter: Filter,
+}
+
+/// What is wrong with a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fault {
+    pub list: List,
+    /// The rule it is about, or `None` for the list as a whole.
+    pub number: Option<u32>,
+    pub why: FaultWhy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FaultWhy {
+    TooManyRules,
+    TooMuchText,
+    BadName,
+    Filter(Refusal),
+}
+
+impl fmt::Display for FaultWhy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FaultWhy::TooManyRules => write!(f, "a list has at most {RULES} rules"),
+            FaultWhy::TooMuchText => write!(f, "a list has at most 64 KiB of names and filters"),
+            FaultWhy::BadName => write!(f, "a name has 1 to {NAME} characters, and no control character"),
+            FaultWhy::Filter(refusal) => refusal.fmt(f),
+        }
+    }
+}
+
+/// The rules of a session, which only [`RuleSet::compile`] makes, so that one
+/// that couldn't be read is never taken for no rule.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleSet {
+    /// The global list's and then the profile's, in their order. A broken list
+    /// has no `allow` here.
+    rules: Vec<Rule>,
+    broken: Vec<List>,
+}
+
+impl RuleSet {
+    /// Reads both lists. One with a fault is broken: its `deny` and `ask`
+    /// rules that can be read still count, and no rule of either list allows
+    /// anything (decision 3).
+    pub fn compile(global: ListForm, profile: ListForm) -> (RuleSet, Vec<Fault>) {
+        let (mut set, mut faults) = (RuleSet::default(), Vec::new());
+        for (list, form) in [(List::Global, global), (List::Profile, profile)] {
+            let (forms, mut broken) = match form {
+                ListForm::Ready(forms) => (forms, false),
+                ListForm::Broken(forms) => (forms, true),
+            };
+            let (mut rules, before) = (Vec::new(), faults.len());
+            let mut fault = |number, why| faults.push(Fault { list, number, why });
+            let mut text = 0;
+            for (index, form) in forms.into_iter().enumerate() {
+                text += form.when.len() + form.name.as_ref().map_or(0, String::len);
+                if index >= RULES {
+                    fault(None, FaultWhy::TooManyRules);
+                    break;
+                }
+                if text > LIST_TEXT {
+                    fault(None, FaultWhy::TooMuchText);
+                    break;
+                }
+                let number = form.number;
+                match read(list, form) {
+                    Ok(rule) => rules.push(rule),
+                    Err(why) => fault(Some(number), why),
+                }
+            }
+            broken |= faults.len() > before;
+            if broken {
+                rules.retain(|rule| rule.decision != Decision::Allow);
+                set.broken.push(list);
+            }
+            set.rules.append(&mut rules);
+        }
+        (set, faults)
+    }
+
+    /// The rules that count, which leaves out every `allow` of a broken list.
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    /// The lists with an error. While there is one, nothing is allowed.
+    pub fn broken(&self) -> &[List] {
+        &self.broken
+    }
+
+    fn of(&self, decision: Decision) -> impl Iterator<Item = &Rule> {
+        self.rules.iter().filter(move |rule| rule.decision == decision)
+    }
+}
+
+fn read(list: List, form: RuleForm) -> Result<Rule, FaultWhy> {
+    let RuleForm { number, name, decision, when } = form;
+    let good = |name: &String| {
+        let length = name.chars().count();
+        (1..=NAME).contains(&length) && !name.contains(char::is_control)
+    };
+    if !name.as_ref().is_none_or(good) {
+        return Err(FaultWhy::BadName);
+    }
+    let filter = Filter::read(&when).map_err(FaultWhy::Filter)?;
+    Ok(Rule { list, number, name, decision, filter })
+}
+
+/// What becomes of a request.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verdict<'a> {
+    /// The rule allows it, by the option with this id.
+    Allow { rule: &'a Rule, option: &'a str },
+    /// The rule denies it, by the option with this id.
+    Deny { rule: &'a Rule, option: &'a str },
+    /// A person is asked.
+    Person(WhyAsked<'a>),
+}
+
+/// Why a person is asked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WhyAsked<'a> {
+    /// This `deny` rule matches, but the request doesn't offer exactly one way
+    /// to reject it once.
+    NoRejectOnce(&'a Rule),
+    /// A `deny` or an `ask` rule failed, so it isn't known what it would say.
+    RuleFailed,
+    /// A list has an error.
+    ListBroken,
+    /// This `ask` rule matches.
+    Rule(&'a Rule),
+    /// No rule may allow the request.
+    Unclear(&'a Unclear),
+    /// No rule matches.
+    NoRule,
+}
+
+/// A verdict, and what went wrong on the way to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decided<'a> {
+    pub verdict: Verdict<'a>,
+    /// The rules that are broken for this request, to be named once in the
+    /// log. When the steps run out, it is the rule that they ran out in, and
+    /// not each one after it. An `allow` rule that just isn't about this
+    /// request ([`crate::Unanswered`]) is never here.
+    pub failed: Vec<(&'a Rule, Failure)>,
+}
+
+/// Decides `request` by `rules`: decision 3's table, from the first line on.
+pub fn decide<'a>(rules: &'a RuleSet, request: &'a Request) -> Decided<'a> {
+    let mut matching = Matching { request, steps: Steps::for_request(), failed: Vec::new() };
+    let verdict = matching.verdict(rules);
+    Decided { verdict, failed: matching.failed }
+}
+
+struct Matching<'a> {
+    request: &'a Request,
+    steps: Steps,
+    failed: Vec<(&'a Rule, Failure)>,
+}
+
+impl<'a> Matching<'a> {
+    fn verdict(&mut self, rules: &'a RuleSet) -> Verdict<'a> {
+        let request = self.request;
+        // `deny` first, so that no other rule can take its steps.
+        if let Some(rule) = rules.of(Decision::Deny).find(|rule| self.matches(rule)) {
+            return match request.reject_once() {
+                Some(option) => Verdict::Deny { rule, option },
+                None => Verdict::Person(WhyAsked::NoRejectOnce(rule)),
+            };
+        }
+        let asks = rules.of(Decision::Ask).find(|rule| self.matches(rule));
+        if !self.failed.is_empty() {
+            return Verdict::Person(WhyAsked::RuleFailed);
+        }
+        if !rules.broken.is_empty() {
+            return Verdict::Person(WhyAsked::ListBroken);
+        }
+        if let Some(rule) = asks {
+            return Verdict::Person(WhyAsked::Rule(rule));
+        }
+        let (act, option) = match (request.act(), request.allow_once()) {
+            (Ok(act), Some(option)) => (act, option),
+            (Ok(_), None) => return Verdict::Person(WhyAsked::Unclear(&Unclear::NoAllowOnce)),
+            (Err(unclear), _) => return Verdict::Person(WhyAsked::Unclear(unclear)),
+        };
+        match rules.of(Decision::Allow).find(|rule| may_allow(rule, act) && self.matches(rule)) {
+            Some(rule) => Verdict::Allow { rule, option },
+            None => Verdict::Person(WhyAsked::NoRule),
+        }
+    }
+
+    /// Whether `rule` matches. An `allow` needs a value, and all of them to be
+    /// `true`; the others need one that is (decision 2).
+    fn matches(&mut self, rule: &'a Rule) -> bool {
+        let mode = match rule.decision {
+            Decision::Allow => Mode::Strict,
+            Decision::Ask | Decision::Deny => Mode::Lenient,
+        };
+        let had_steps = self.steps.left() > 0;
+        match (rule.filter.run(self.request.json(), mode, &mut self.steps), rule.decision) {
+            (Ok(Answer::Values(values)), Decision::Allow) => !values.is_empty() && values.iter().all(Output::is_true),
+            (Ok(Answer::Values(values)), Decision::Ask | Decision::Deny) => values.iter().any(Output::is_true),
+            (Ok(Answer::Unanswered(_)), _) => false,
+            (Err(failure), _) => {
+                if had_steps || failure != Failure::OutOfSteps {
+                    self.failed.push((rule, failure));
+                }
+                false
+            }
+        }
+    }
+}
+
+/// Whether `rule` may allow `act` if it matches: a compound command only when
+/// the rule names it whole.
+fn may_allow(rule: &Rule, act: &Act) -> bool {
+    match act {
+        Act::Command { text, form: CommandForm::Compound } => names_whole(&rule.filter.0, text),
+        Act::Command { form: CommandForm::Simple, .. } | Act::Files | Act::Mcp(_) | Act::Other => true,
+    }
+}
+
+/// Whether `.command == "…"`, with all of `command`, is a part of the filter
+/// that must hold for it to be `true`: the filter itself, or a side of an
+/// `and`.
+fn names_whole(filter: &Node, command: &str) -> bool {
+    let is_command = |node: &Node| match node {
+        Node::At(from, steps) => **from == Node::Input && *steps == [Step::Key("command".into())],
+        Node::Input | Node::Literal(_) | Node::Join(..) | Node::Compare(..) | Node::Call(_) => false,
+    };
+    let is_text = |node: &Node| *node == Node::Literal(Value::String(command.into()));
+    match filter {
+        Node::Join(left, Join::And, right) => names_whole(left, command) || names_whole(right, command),
+        Node::Compare(left, Comparison::Equal, right) => {
+            is_command(left) && is_text(right) || is_text(left) && is_command(right)
+        }
+        Node::Input
+        | Node::Literal(_)
+        | Node::At(..)
+        | Node::Join(_, Join::Pipe | Join::Comma | Join::Alternative | Join::Or, _)
+        | Node::Compare(..)
+        | Node::Call(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::samples::{command, facts, fetch, files, mcp, offered};
+    use crate::request::{Facts, OptionKind, Reading, ToolKind};
+    use crate::run::Kind;
+
+    use Decision::{Allow, Ask, Deny};
+
+    fn forms(rules: &[(Decision, &str)]) -> Vec<RuleForm> {
+        let form = |(index, (decision, when)): (usize, &(Decision, &str))| RuleForm {
+            number: index as u32 + 1,
+            name: None,
+            decision: *decision,
+            when: (*when).to_string(),
+        };
+        rules.iter().enumerate().map(form).collect()
+    }
+
+    fn set(global: &[(Decision, &str)], profile: &[(Decision, &str)]) -> RuleSet {
+        let (set, faults) = RuleSet::compile(ListForm::Ready(forms(global)), ListForm::Ready(forms(profile)));
+        assert_eq!(faults, []);
+        set
+    }
+
+    /// The verdict in short: `allow global 1`, `ask profile 2`, or why.
+    fn verdict(rules: &RuleSet, facts: Facts) -> String {
+        let rule = |rule: &Rule| format!("{} {}", if rule.list == List::Global { "global" } else { "profile" }, rule.number);
+        match decide(rules, &Request::new(facts)).verdict {
+            Verdict::Allow { rule: by, option } => {
+                assert_eq!(option, "yes");
+                format!("allow {}", rule(by))
+            }
+            Verdict::Deny { rule: by, option } => {
+                assert_eq!(option, "no");
+                format!("deny {}", rule(by))
+            }
+            Verdict::Person(WhyAsked::Rule(by)) => format!("ask {}", rule(by)),
+            Verdict::Person(WhyAsked::NoRejectOnce(by)) => format!("no reject {}", rule(by)),
+            Verdict::Person(WhyAsked::RuleFailed) => "failed".into(),
+            Verdict::Person(WhyAsked::ListBroken) => "broken".into(),
+            Verdict::Person(WhyAsked::Unclear(_)) => "unclear".into(),
+            Verdict::Person(WhyAsked::NoRule) => "no rule".into(),
+        }
+    }
+
+    const FAILS: &str = ".kind.a";
+
+    /// Decision 3's table, a line at a time: each set also has what every
+    /// later line needs.
+    #[test]
+    fn the_first_line_that_holds_decides() {
+        let unclear = || Facts { reading: Reading::LeftOut, ..command("ls") };
+        let global = [(Allow, "true"), (Ask, "true"), (Deny, FAILS), (Deny, "true")];
+        assert_eq!(verdict(&set(&global, &[]), unclear()), "deny global 4");
+        assert_eq!(verdict(&set(&global[..3], &[]), unclear()), "failed");
+        assert_eq!(verdict(&set(&[(Allow, "true"), (Ask, FAILS), (Ask, "true")], &[]), unclear()), "failed");
+        let (broken, _) = RuleSet::compile(ListForm::Ready(forms(&global[..2])), ListForm::Broken(Vec::new()));
+        assert_eq!(verdict(&broken, unclear()), "broken");
+        assert_eq!(verdict(&set(&global[..2], &[]), unclear()), "ask global 2");
+        assert_eq!(verdict(&set(&global[..1], &[]), unclear()), "unclear");
+        assert_eq!(verdict(&set(&global[..1], &[]), command("ls")), "allow global 1");
+        assert_eq!(verdict(&set(&[(Allow, "false")], &[]), command("ls")), "no rule");
+        assert_eq!(verdict(&set(&[], &[]), command("ls")), "no rule");
+    }
+
+    #[test]
+    fn deny_goes_over_ask_and_ask_over_allow_in_either_list() {
+        for (global, profile, wanted) in [
+            (&[(Allow, "true")][..], &[(Deny, "true")][..], "deny profile 1"),
+            (&[(Deny, "true")], &[(Allow, "true")], "deny global 1"),
+            (&[(Allow, "true")], &[(Ask, "true")], "ask profile 1"),
+            (&[(Ask, "true")], &[(Allow, "true")], "ask global 1"),
+            (&[(Ask, "true")], &[(Deny, "true")], "deny profile 1"),
+            (&[(Allow, "false")], &[(Ask, "false"), (Allow, "true")], "allow profile 2"),
+        ] {
+            assert_eq!(verdict(&set(global, profile), command("ls")), wanted);
+        }
+    }
+
+    #[test]
+    fn an_allow_needs_every_value_true_and_the_others_one() {
+        let two = || files(ToolKind::Edit, &["/w/a", "/x/hosts"]);
+        for (filter, allow, other) in [
+            (r#".paths[] | startswith("/w/")"#, false, true),
+            (r#".paths[] | startswith("/")"#, true, true),
+            (r#".paths[] | startswith("/y/")"#, false, false),
+            // What jq would take for true.
+            ("1", false, false),
+            (r#""true""#, false, false),
+        ] {
+            assert_eq!(verdict(&set(&[(Allow, filter)], &[]), two()) == "allow global 1", allow, "allow {filter}");
+            assert_eq!(verdict(&set(&[(Ask, filter)], &[]), two()) == "ask global 1", other, "ask {filter}");
+            assert_eq!(verdict(&set(&[(Deny, filter)], &[]), two()) == "deny global 1", other, "deny {filter}");
+        }
+        // A filter that gives nothing.
+        let none = r#".rawInput.items[] | . == 1"#;
+        let empty = || Facts { raw_input: Some(serde_json::json!({"items": []})), ..facts(ToolKind::Fetch) };
+        assert_eq!(verdict(&set(&[(Allow, none)], &[]), empty()), "no rule");
+        assert_eq!(verdict(&set(&[(Deny, none), (Allow, "true")], &[]), empty()), "allow global 2");
+    }
+
+    /// `all` and `any` say nothing of a list with nothing in it, so no kind of
+    /// request without paths is allowed by them, turned round or below
+    /// another part.
+    #[test]
+    fn an_empty_list_leads_to_no_allow() {
+        let without_paths = [
+            command("rm -rf x"),
+            mcp("github", "get_issue"),
+            fetch("https://example.com/"),
+            facts(ToolKind::Edit),
+            facts(ToolKind::Execute),
+        ];
+        for filter in [
+            r#".paths | all(startswith("/w/"))"#,
+            r#".paths | all(startswith("/w/")) | not | not"#,
+            r#".paths | any(. == "/etc/x") | not"#,
+            r#".paths | any(. == "/etc/x") == false"#,
+            r#".paths | all(false)"#,
+            r#".host == "local" and (.paths | all(startswith("/w/")))"#,
+            r#"(.paths | all(startswith("/w/"))) or true"#,
+            r#".host == "A8" or (.paths | all(startswith("/w/")))"#,
+            // A list that isn't there.
+            r#".rawInput.none | all(true)"#,
+            r#".rawInput.none | any(true) | not"#,
+            r#".locations | all(.path | startswith("/w/"))"#,
+            "inside(.cwd) | not",
+        ] {
+            for request in &without_paths {
+                let made = Request::new(request.clone());
+                let rules = set(&[(Allow, filter)], &[]);
+                let decided = decide(&rules, &made);
+                assert!(!matches!(decided.verdict, Verdict::Allow { .. }), "{filter} on {request:?}");
+                assert_eq!(decided.failed, [], "{filter} on {request:?}");
+            }
+        }
+        // With paths, they answer.
+        let edit = || files(ToolKind::Edit, &["/w/a"]);
+        for filter in [r#".paths | all(startswith("/w/"))"#, r#".paths | any(. == "/etc/x") | not"#] {
+            assert_eq!(verdict(&set(&[(Allow, filter)], &[]), edit()), "allow global 1", "{filter}");
+        }
+        // A `deny` keeps jq's answer.
+        assert_eq!(verdict(&set(&[(Deny, r#".paths | all(false)"#)], &[]), command("ls")), "deny global 1");
+    }
+
+    #[test]
+    fn a_compound_command_is_allowed_only_by_a_rule_that_names_it_whole() {
+        let text = r#"cargo test 2>&1 | grep "a\b" && ls"#;
+        let quoted = Value::from(text).to_string();
+        let whole = format!(".command == {quoted}");
+        for filter in [
+            whole.clone(),
+            format!("{quoted} == .command"),
+            format!("(({whole}))"),
+            format!(".host == \"local\" and {whole}"),
+            format!("{whole} and .kind == \"execute\" and true"),
+        ] {
+            assert_eq!(verdict(&set(&[(Allow, &filter)], &[]), command(text)), "allow global 1", "{filter}");
+        }
+        for filter in [
+            "true".to_string(),
+            r#".kind == "execute""#.into(),
+            r#".command | startswith("cargo test")"#.into(),
+            r#"mentions("cargo")"#.into(),
+            r#".command != "a""#.into(),
+            format!("{whole} or true"),
+            format!("{whole} | ."),
+            format!(".rawInput.command == {quoted}"),
+            format!(".command == ({quoted}, {quoted})"),
+            format!("(.command | ascii_downcase) == {quoted}"),
+            r#".command == .rawInput.command"#.into(),
+            r#"runs("cargo test")"#.into(),
+        ] {
+            assert_eq!(verdict(&set(&[(Allow, &filter)], &[]), command(text)), "no rule", "{filter}");
+        }
+        // It holds for no rule but an `allow`.
+        assert_eq!(verdict(&set(&[(Deny, r#"mentions("ls")"#)], &[]), command(text)), "deny global 1");
+        assert_eq!(verdict(&set(&[(Allow, r#".command | startswith("cargo test")"#)], &[]), command("cargo test -q")), "allow global 1");
+    }
+
+    #[test]
+    fn a_broken_list_allows_nothing_in_either_and_still_denies() {
+        let bad = [(Deny, r#"mentions("rm")"#), (Allow, "true"), (Ask, r#"mentions("ls")"#), (Allow, "def f: f; f")];
+        let good = [(Allow, "true"), (Deny, r#"mentions("sudo")"#)];
+        for swapped in [false, true] {
+            let (one, other) = (ListForm::Ready(forms(&bad)), ListForm::Ready(forms(&good)));
+            let (rules, faults) = if swapped { RuleSet::compile(other, one) } else { RuleSet::compile(one, other) };
+            let (list, name, second) = if swapped { (List::Profile, "profile", "global") } else { (List::Global, "global", "profile") };
+            assert_eq!(rules.broken(), [list]);
+            assert_eq!(faults.len(), 1);
+            assert_eq!((faults[0].list, faults[0].number), (list, Some(4)));
+            assert_eq!(faults[0].why.to_string(), "`def` isn't something a rule can use (at 1)");
+            assert_eq!(verdict(&rules, command("make")), "broken");
+            assert_eq!(verdict(&rules, command("ls")), "broken");
+            assert_eq!(verdict(&rules, command("rm x")), format!("deny {name} 1"));
+            assert_eq!(verdict(&rules, command("sudo make")), format!("deny {second} 2"));
+            assert!(rules.rules().iter().all(|rule| rule.list != list || rule.decision != Allow));
+        }
+        // One that the config says is broken, whatever it still has.
+        let (rules, faults) = RuleSet::compile(ListForm::Broken(forms(&good)), ListForm::Ready(forms(&good)));
+        assert_eq!((rules.broken(), faults), (&[List::Global][..], vec![]));
+        assert_eq!(verdict(&rules, command("make")), "broken");
+        assert_eq!(verdict(&rules, command("sudo make")), "deny global 2");
+    }
+
+    #[test]
+    fn a_list_past_a_bound_is_broken() {
+        let fault = |form: Vec<RuleForm>| {
+            let (rules, faults) = RuleSet::compile(ListForm::Ready(form), ListForm::Ready(Vec::new()));
+            assert_eq!(rules.broken().is_empty(), faults.is_empty());
+            faults.into_iter().map(|fault| (fault.number, fault.why)).collect::<Vec<_>>()
+        };
+        let many = |count: usize| forms(&vec![(Allow, "true"); count]);
+        assert_eq!(fault(many(RULES)), []);
+        assert_eq!(fault(many(RULES + 1)), [(None, FaultWhy::TooManyRules)]);
+        let long = format!("\"{}\"", "a".repeat(4094));
+        assert_eq!(fault(forms(&[(Allow, long.as_str()); 16])), []);
+        assert_eq!(fault(forms(&[(Allow, long.as_str()); 17])), [(None, FaultWhy::TooMuchText)]);
+        let named = |name: &str| vec![RuleForm { name: Some(name.into()), ..forms(&[(Allow, "true")]).remove(0) }];
+        assert_eq!(fault(named(&"é".repeat(NAME))), []);
+        for name in ["", "a\nb", "\u{1b}", &"a".repeat(NAME + 1)] {
+            assert_eq!(fault(named(name)), [(Some(1), FaultWhy::BadName)], "{name:?}");
+        }
+        // Every rule at fault is named.
+        assert_eq!(fault(forms(&[(Allow, "["), (Allow, "true"), (Deny, "]")])).len(), 2);
+    }
+
+    #[test]
+    fn a_deny_needs_one_way_to_reject_and_no_allow_takes_its_place() {
+        let rules = set(&[(Deny, "true"), (Allow, "true")], &[]);
+        for options in [
+            vec![offered(OptionKind::AllowOnce, "yes")],
+            vec![offered(OptionKind::AllowOnce, "yes"), offered(OptionKind::RejectAlways, "never")],
+            vec![offered(OptionKind::AllowOnce, "yes"), offered(OptionKind::RejectOnce, "no"), offered(OptionKind::RejectOnce, "not")],
+        ] {
+            assert_eq!(verdict(&rules, Facts { options, ..command("ls") }), "no reject global 1");
+        }
+        // A `deny` doesn't need a request that is clear.
+        assert_eq!(verdict(&rules, Facts { options: vec![offered(OptionKind::RejectOnce, "no")], ..facts(ToolKind::SwitchMode) }), "deny global 1");
+    }
+
+    /// What is broken is told apart from what just isn't about the request.
+    #[test]
+    fn only_a_rule_that_is_broken_is_named_as_failed() {
+        let failed = |rules: &[(Decision, &str)], facts: Facts| {
+            let rules = set(rules, &[]);
+            let request = Request::new(facts);
+            decide(&rules, &request).failed.into_iter().map(|(rule, failure)| (rule.number, failure)).collect::<Vec<_>>()
+        };
+        let broken = Failure::WrongKind { part: ".name", got: Kind::Text };
+        let edit = || files(ToolKind::Edit, &["/w/a"]);
+        let ordinary = [
+            (Allow, r#".command == "make""#), (Allow, r#"runs("make")"#), (Allow, r#".command | startswith("a") | not"#),
+            (Allow, r#"inside("/x") | not"#), (Allow, r#".rawInput.none | all(true)"#), (Deny, r#"mentions("rm")"#),
+        ];
+        assert_eq!(failed(&ordinary, edit()), []);
+        assert_eq!(failed(&ordinary, files(ToolKind::Edit, &["/w/a", "/w/.git/x"])), []);
+        assert_eq!(failed(&[(Allow, FAILS), (Allow, "true")], edit()), [(1, broken.clone())]);
+        assert_eq!(failed(&[(Deny, FAILS), (Ask, FAILS), (Allow, FAILS)], edit()), [(1, broken.clone()), (2, broken.clone())]);
+        assert_eq!(failed(&[(Deny, FAILS), (Deny, "true")], edit()), [(1, broken)]);
+        // The rule that the steps ran out in, and none after it.
+        let large = command(&"a".repeat(60_000));
+        let slow = r#"mentions("b")"#;
+        let rules = vec![(Deny, slow); 200];
+        let out = failed(&rules, large.clone());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].1, Failure::OutOfSteps);
+        assert!(out[0].0 > 1);
+        // `deny` rules go first: an `allow` before them takes none of theirs.
+        let mut rules = vec![(Allow, slow); 200];
+        rules.push((Deny, r#".command | startswith("a")"#));
+        assert_eq!(verdict(&set(&rules, &[]), large), "deny global 201");
+    }
+
+    /// Random sets over random requests: with a `deny` or an `ask` that
+    /// failed, a broken list, or a request that isn't clear, nothing is ever
+    /// allowed, and what is allowed was allowed by a rule that matches.
+    #[test]
+    fn nothing_uncertain_is_ever_allowed() {
+        const FILTERS: [&str; 20] = [
+            "true", "false", FAILS, r#"mentions("rm")"#, r#"runs("cargo")"#, r#"runs("cargo") | not"#, "inside(.cwd)",
+            r#"inside("/w/secret") | not"#, r#".kind == "edit""#, r#".kind == "execute""#, r#".paths | all(startswith("/w/"))"#,
+            r#".paths | any(. == "/etc/x") | not"#, r#".command | startswith("rm") | not"#, ".command | ascii_downcase",
+            r#".command == "ls | wc""#, r#".mcp.server == "github""#, ".paths[] | . < 1", "def f: f; f", "(", "null",
+        ];
+        let requests = [
+            command("cargo test"), command("rm x"), command("ls | wc"), command("cargo test && rm x"),
+            files(ToolKind::Edit, &["/w/a"]), files(ToolKind::Edit, &["/w/a", "/etc/x"]), files(ToolKind::Edit, &[]),
+            files(ToolKind::Read, &["/w/secret/../a"]), files(ToolKind::Edit, &["/home/u/.config/brindle/config.toml"]),
+            mcp("github", "get_issue"), fetch("https://example.com/"), facts(ToolKind::SwitchMode),
+            Facts { reading: Reading::KeyTwice, ..command("cargo test") }, Facts { options: Vec::new(), ..command("cargo test") },
+        ];
+        let requests: Vec<Request> = requests.into_iter().map(Request::new).collect();
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 16) as usize % bound
+        };
+        let (mut allowed, mut denied, mut asked) = (0, 0, 0);
+        for _ in 0..20_000 {
+            let mut list = || {
+                let rules: Vec<_> = (0..below(4)).map(|_| ([Allow, Allow, Ask, Deny][below(4)], FILTERS[below(FILTERS.len())])).collect();
+                if below(12) == 0 { ListForm::Broken(forms(&rules)) } else { ListForm::Ready(forms(&rules)) }
+            };
+            let (global, profile) = (list(), list());
+            let (rules, _) = RuleSet::compile(global.clone(), profile.clone());
+            for request in &requests {
+                let decided = decide(&rules, request);
+                // Each rule by itself, with steps of its own.
+                let alone = |rule: &Rule| {
+                    let mut matching = Matching { request, steps: Steps::for_request(), failed: Vec::new() };
+                    let matches = rules.rules().iter().find(|other| *other == rule).is_some_and(|rule| matching.matches(rule));
+                    (matches, matching.failed.is_empty())
+                };
+                let others = || rules.rules().iter().filter(|rule| rule.decision != Allow);
+                match decided.verdict {
+                    Verdict::Allow { rule, .. } => {
+                        allowed += 1;
+                        assert_eq!(rule.decision, Allow);
+                        assert_eq!(alone(rule), (true, true));
+                        assert!(rules.broken().is_empty() && request.act().is_ok());
+                        assert!(others().all(|rule| alone(rule) == (false, true)), "{global:?} {profile:?}");
+                    }
+                    Verdict::Deny { rule, .. } => {
+                        denied += 1;
+                        assert_eq!((rule.decision, alone(rule)), (Deny, (true, true)));
+                    }
+                    Verdict::Person(_) => {
+                        asked += 1;
+                        let denies = others().any(|rule| rule.decision == Deny && alone(rule).0);
+                        assert!(!denies || request.reject_once().is_none());
+                    }
+                }
+            }
+        }
+        assert!(allowed > 1000 && denied > 1000 && asked > 1000, "{allowed} allowed, {denied} denied, {asked} asked");
+    }
+}
