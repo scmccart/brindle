@@ -143,6 +143,7 @@ use serde::{Deserialize, Serialize};
 use crate::Frame;
 use crate::wire::{self, SessionId};
 
+pub use crate::rules::KeptRules;
 pub use crate::version::{NegotiationError, VersionRange, negotiate};
 
 /// The H1 versions this build speaks.
@@ -982,6 +983,13 @@ pub struct SessionMeta {
     pub policy: crate::client::Policy,
     /// The client's name for what started it (a profile).
     pub profile: Option<String>,
+    /// For an agent session, the user's permission rules and whether they
+    /// are paused, as its client gave them (OpenSpec change
+    /// `agents-permission-rules`, decision 8). Left out when it has none, so
+    /// a meta without it encodes as before. One that can't be read is
+    /// [`KeptRules::Lost`], and no malformed field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<KeptRules>,
     /// The emulator's scrollback limit, in lines.
     pub scrollback: u32,
     /// For an agent session, its part in an agent process (OpenSpec change
@@ -1036,6 +1044,7 @@ impl SessionMeta {
             owner: meta_field(object, "owner", &mut malformed),
             policy: meta_field(object, "policy", &mut malformed),
             profile: meta_field(object, "profile", &mut malformed),
+            rules: meta_field(object, "rules", &mut malformed),
             scrollback: meta_field(object, "scrollback", &mut malformed),
             share: meta_field(object, "share", &mut malformed),
             started: meta_field(object, "started", &mut malformed),
@@ -1388,6 +1397,7 @@ mod tests {
             owner: "4f1c9a".into(),
             policy: crate::client::Policy::Detach,
             profile: Some("Shell".into()),
+            rules: None,
             scrollback: 10_000,
             share: None,
             started: 1_794_000_000,
@@ -1459,6 +1469,32 @@ mod tests {
         // `null` is none, as for every optional field.
         let none = serde_json::json!({"share": null, "owner": "o"});
         assert_eq!(SessionMeta::from_value(&none).unwrap().share, None);
+    }
+
+    /// `agents-permission-rules` decision 8: the rules sit in sorted order
+    /// and read back, and ones that can't be read are lost, never none, and
+    /// cost the rest of the meta nothing.
+    #[test]
+    fn a_meta_keeps_an_agents_rules() {
+        let rules = crate::rules::samples::rules();
+        let written = serde_json::to_string(&rules).unwrap();
+        let meta = |kept| SessionMeta { key: "m1".into(), owner: "o".into(), rules: Some(kept), ..SessionMeta::default() };
+        for (paused, said) in [(false, ""), (true, r#""paused":true,"#)] {
+            let meta = meta(KeptRules::Whole { paused, rules: rules.clone() });
+            assert_eq!(
+                serde_json::to_string(&meta.to_value()).unwrap(),
+                format!(r#"{{"command":"","cwd":null,"key":"m1","owner":"o","policy":"kill","profile":null,"rules":{{{said}"rules":{written}}},"scrollback":0,"started":0}}"#)
+            );
+            assert_eq!(SessionMeta::from_value(&meta.to_value()), Ok(meta));
+        }
+        let lost = meta(KeptRules::Lost);
+        assert_eq!(SessionMeta::from_value(&lost.to_value()), Ok(lost.clone()));
+        for odd in [serde_json::json!(7), serde_json::json!({"rules": {"lists": []}}), serde_json::json!("x")] {
+            let value = serde_json::json!({"key": "m1", "owner": "o", "rules": odd});
+            assert_eq!(SessionMeta::from_value(&value), Ok(lost.clone()), "{odd}");
+        }
+        let none = serde_json::json!({"rules": null});
+        assert_eq!(SessionMeta::from_value(&none).unwrap().rules, None);
     }
 
     /// A malformed `share` is named and the rest of the meta kept.

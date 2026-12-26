@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::Output;
 use crate::background::{Ask, BackgroundTask, Child, Goal, ThreadId};
 use crate::remote::RemoteControl;
+use crate::rules::{ByHand, RuleDecision, RuleRef, RulesState};
 use crate::billing::{Login, SpentCost};
 use crate::quota::QuotaSnapshot;
 use crate::sent::{SentFile, SentFiles};
@@ -327,6 +328,10 @@ pub struct Asked {
     /// when neither had any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// Why no permission rule may allow it (OpenSpec change
+    /// `agents-permission-rules`, decision 11); left out when one may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_hand: Option<ByHand>,
 }
 
 /// What a permission request asks to run.
@@ -1536,15 +1541,24 @@ pub enum PermissionOutcome {
     /// 8). A variant and not a mark on [`PermissionOutcome::Selected`], so
     /// no reader can take it for a person's choice.
     AllowedByBrindle { option: String },
+    /// A permission rule of the user's decided it as it came (OpenSpec
+    /// change `agents-permission-rules`, decision 7), and the server sent the
+    /// option with this id. No person chose it for this request either.
+    Ruled { option: String, rule: RuleRef },
 }
 
 impl PermissionOutcome {
     /// Whether what was asked for, with `options` to choose from, may not
-    /// run: the request was cancelled, or a reject option was chosen.
+    /// run: the request was cancelled, a reject option was chosen, or a rule
+    /// denied it, whatever its options say.
     pub fn refused(&self, options: &[PermissionOption]) -> bool {
         match self {
             Self::Cancelled => true,
             Self::AllowedByBrindle { .. } => false,
+            Self::Ruled { rule, .. } => match rule.decision {
+                RuleDecision::Allow => false,
+                RuleDecision::Deny => true,
+            },
             Self::Selected { option } => options.iter().any(|own| {
                 own.id == *option
                     && match own.kind {
@@ -2779,6 +2793,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<RemoteControl>,
     },
+    /// What a client shows of the session's permission rules (OpenSpec
+    /// change `agents-permission-rules`, decision 8); left out, it has none.
+    Rules {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<RulesState>,
+    },
 }
 
 impl Event {
@@ -2850,6 +2870,7 @@ impl Event {
             Self::TaskRemoved { .. } => "task_removed",
             Self::Goal { .. } => "goal",
             Self::RemoteControl { .. } => "remote_control",
+            Self::Rules { .. } => "rules",
         }
     }
 

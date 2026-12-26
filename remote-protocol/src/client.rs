@@ -60,7 +60,9 @@
 //! |   81 | `QUOTA_READ`    | client → core | `req, session?, readers?: [{profile, program, env}]` (protocol 4) |
 //! |   82 | `AGENT_SEND_NOW` | client → core | `req, session` (protocol 4)                                  |
 //! |   83 | `AGENT_REMOTE`  | client → core | `req, session, on` (protocol 4)                                |
-//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?, home?, send_now?, paced?, small_pictures?, remote?` |
+//! |   84 | `AGENT_RULES`   | client → core | `req, session?, profile, rules: {host, lists: [{list, state, rules: [{number, name?, decision, when}], why?}], own?}` (protocol 4) |
+//! |   85 | `AGENT_RULES_PAUSE` | client → core | `req, session, paused` (protocol 4)                        |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?, home?, send_now?, paced?, small_pictures?, remote?, rules?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message, picture?`                            |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -450,6 +452,22 @@
 //!   agent doesn't offer it, isn't ready, or is working; only the client
 //!   that has the session attached may send it. The transcript gains the
 //!   `remote_control` event, which this crate carries without reading.
+//! - Permission rules (OpenSpec change `agents-permission-rules`, its design
+//!   decision 8, amending the released protocol 4 in place by the same
+//!   rule): a core that takes them says so with `WELCOME`'s `rules`, set only
+//!   on a connection that negotiated 4, and a client sends `SPAWN_AGENT`'s
+//!   `rules` and the two messages below only to such a core. The `rules` of
+//!   a session are both of the user's lists, each `ready` with its rules or
+//!   `broken` with why and those that could be read ([`RulesForm`]); what
+//!   can't be read breaks its list. `AGENT_RULES` → `OK` or `ERROR` replaces
+//!   all the rules of a session, which only the client that has it attached
+//!   may do, or, with no `session`, those of every detached agent session
+//!   that the profile `profile` started. `AGENT_RULES_PAUSE` → `OK` or
+//!   `ERROR` pauses or resumes the rules of a session, from that client
+//!   too. The transcript gains the `rules` event, the outcome `ruled`, and
+//!   what a request asked its `by_hand`, which this crate carries without
+//!   reading. A core from before it ignores `SPAWN_AGENT`'s `rules`, and
+//!   asks about everything.
 //! - Managing conversations (OpenSpec change
 //!   `agents-air-session-management`, its design decision 13, amending
 //!   protocol 4 in place before it shipped): a core that takes the four
@@ -548,6 +566,7 @@ use serde::{Deserialize, Serialize};
 use crate::Frame;
 use crate::wire::{self, RequestId, SessionId};
 
+pub use crate::rules::{RuleDecision, RuleForm, RuleListForm, RulesForm};
 pub use crate::version::{NegotiationError, VersionRange, negotiate};
 
 /// The client protocol versions this build speaks.
@@ -638,6 +657,10 @@ pub const MSG_AGENT_SEND_NOW: u8 = 82;
 /// Protocol 4 (`agents-remote-control`), sent only to a core whose
 /// `WELCOME` has `remote`.
 pub const MSG_AGENT_REMOTE: u8 = 83;
+/// Protocol 4 (`agents-permission-rules`), sent only to a core whose
+/// `WELCOME` has `rules`, as is the next one.
+pub const MSG_AGENT_RULES: u8 = 84;
+pub const MSG_AGENT_RULES_PAUSE: u8 = 85;
 /// Protocol 4 (`agents-air-session-management`), sent only to a core whose
 /// `WELCOME` has `manage`, as are the next three.
 pub const MSG_AGENT_REWIND: u8 = 70;
@@ -791,6 +814,11 @@ pub struct Welcome {
     /// `agents-remote-control`); set only on a connection that negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub remote: bool,
+    /// The core takes permission rules (protocol 4, OpenSpec change
+    /// `agents-permission-rules`); set only on a connection that negotiated
+    /// 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rules: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1129,11 +1157,16 @@ pub struct SpawnAgent {
     /// none.
     #[serde(default, skip_serializing_if = "is_false")]
     pub tools: bool,
+    /// The user's permission rules for the session (OpenSpec change
+    /// `agents-permission-rules`, decision 8). Left out, it has none, and
+    /// every request is a person's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<RulesForm>,
 }
 
 debug_without_env_values!(SpawnAgent {
     req, command, args, cwd, policy, profile, conversation, start, attachments_dir, attachments_keep_days, options, terminals,
-    cwd_required, suggestions, alone, billing, tools,
+    cwd_required, suggestions, alone, billing, tools, rules,
 });
 
 /// How an agent profile says its agent is paid for (its `billing`;
@@ -2583,6 +2616,29 @@ pub struct AgentRemote {
     pub on: bool,
 }
 
+/// `AGENT_RULES` (protocol 4, `agents-permission-rules`, decision 8):
+/// `rules` replace all the rules of a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRules {
+    pub req: RequestId,
+    /// The session, which the client has attached; left out, every agent
+    /// session of `profile` that no client has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// The client's name for what started it, as [`SpawnAgent::profile`].
+    pub profile: String,
+    pub rules: RulesForm,
+}
+
+/// `AGENT_RULES_PAUSE` (protocol 4, `agents-permission-rules`, decision 8):
+/// no rule of the session decides anything while they are paused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRulesPause {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub paused: bool,
+}
+
 /// `TRANSCRIPT` (protocol 4): a session's transcript events, each a JSON
 /// object `brindle-transcript` gives meaning to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2949,6 +3005,11 @@ pub enum ToCore {
     /// Protocol 4, to a core that offers it: turn the agent's Remote
     /// Control on or off.
     AgentRemote(AgentRemote),
+    /// Protocol 4, to a core that offers it: replace a session's
+    /// permission rules, or those of a profile's detached ones.
+    AgentRules(AgentRules),
+    /// Protocol 4, to a core that offers it: pause or resume them.
+    AgentRulesPause(AgentRulesPause),
     /// Protocol 4: run an ended agent again to continue its conversation.
     AgentRestart(AgentRestart),
     /// Protocol 4: log in an agent that needs a login.
@@ -3035,6 +3096,8 @@ impl ToCore {
             Self::AgentResend(m) => wire::json(MSG_AGENT_RESEND, m),
             Self::AgentSendNow(m) => wire::json(MSG_AGENT_SEND_NOW, m),
             Self::AgentRemote(m) => wire::json(MSG_AGENT_REMOTE, m),
+            Self::AgentRules(m) => wire::json(MSG_AGENT_RULES, m),
+            Self::AgentRulesPause(m) => wire::json(MSG_AGENT_RULES_PAUSE, m),
             Self::AgentRestart(m) => wire::json(MSG_AGENT_RESTART, m),
             Self::AgentLogin(m) => wire::json(MSG_AGENT_LOGIN, m),
             Self::AgentFetch(m) => wire::json(MSG_AGENT_FETCH, m),
@@ -3091,6 +3154,8 @@ impl ToCore {
             MSG_AGENT_RESEND => Self::AgentResend(wire::from_json("AGENT_RESEND", frame)?),
             MSG_AGENT_SEND_NOW => Self::AgentSendNow(wire::from_json("AGENT_SEND_NOW", frame)?),
             MSG_AGENT_REMOTE => Self::AgentRemote(wire::from_json("AGENT_REMOTE", frame)?),
+            MSG_AGENT_RULES => Self::AgentRules(wire::from_json("AGENT_RULES", frame)?),
+            MSG_AGENT_RULES_PAUSE => Self::AgentRulesPause(wire::from_json("AGENT_RULES_PAUSE", frame)?),
             MSG_AGENT_RESTART => Self::AgentRestart(wire::from_json("AGENT_RESTART", frame)?),
             MSG_AGENT_LOGIN => Self::AgentLogin(wire::from_json("AGENT_LOGIN", frame)?),
             MSG_AGENT_FETCH => Self::AgentFetch(wire::from_json("AGENT_FETCH", frame)?),
@@ -3408,6 +3473,7 @@ pub(crate) mod samples {
                 alone: false,
                 billing: BillingSetting::Auto,
                 tools: false,
+                rules: Some(crate::rules::samples::rules()),
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -3437,6 +3503,7 @@ pub(crate) mod samples {
                 alone: true,
                 billing: BillingSetting::Subscription,
                 tools: true,
+                rules: None,
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
             ToCore::AgentUploadBegin(AgentUploadBegin {
@@ -3527,6 +3594,20 @@ pub(crate) mod samples {
             }),
             ToCore::AgentRemote(AgentRemote { req: 50, session: 9, on: true }),
             ToCore::AgentRemote(AgentRemote { req: 51, session: 9, on: false }),
+            ToCore::AgentRules(AgentRules {
+                req: 52,
+                session: Some(9),
+                profile: "Claude".into(),
+                rules: crate::rules::samples::rules(),
+            }),
+            ToCore::AgentRules(AgentRules {
+                req: 53,
+                session: None,
+                profile: "Claude".into(),
+                rules: crate::rules::samples::rules(),
+            }),
+            ToCore::AgentRulesPause(AgentRulesPause { req: 54, session: 9, paused: true }),
+            ToCore::AgentRulesPause(AgentRulesPause { req: 55, session: 9, paused: false }),
             ToCore::AgentRestart(AgentRestart {
                 req: 16,
                 session: 9,
@@ -3820,6 +3901,7 @@ pub(crate) mod samples {
                 paced: false,
                 small_pictures: false,
                 remote: false,
+                rules: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -3840,6 +3922,7 @@ pub(crate) mod samples {
                 paced: true,
                 small_pictures: true,
                 remote: true,
+                rules: true,
             }),
             ToClient::AgentUploadGot(AgentUploadGot { session: 7, upload: 12, got: 65_536 }),
             ToClient::Error(ErrorMessage {
@@ -4170,7 +4253,7 @@ mod tests {
             .chain([MSG_AGENT_RETRY, MSG_AGENT_CLEAR, MSG_AGENT_REPLY, MSG_USAGE])
             .chain(MSG_AGENT_REWIND..=MSG_AGENT_RENAME)
             .chain(MSG_AGENT_WATCH..=MSG_AGENT_GOAL)
-            .chain([MSG_GIT_STATUS, MSG_QUOTA_READ, MSG_AGENT_SEND_NOW, MSG_AGENT_REMOTE])
+            .chain([MSG_GIT_STATUS, MSG_QUOTA_READ, MSG_AGENT_SEND_NOW, MSG_AGENT_REMOTE, MSG_AGENT_RULES, MSG_AGENT_RULES_PAUSE])
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -4600,7 +4683,7 @@ mod tests {
 
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, MSG_GIT, MSG_AGENT_UPLOAD_GOT, 63, 66, 80, 255] {
+        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, MSG_GIT, MSG_AGENT_UPLOAD_GOT, 63, 66, 80, 86, 255] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             let error = ToCore::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -4628,6 +4711,8 @@ mod tests {
             MSG_GIT_STATUS,
             MSG_AGENT_SEND_NOW,
             MSG_AGENT_REMOTE,
+            MSG_AGENT_RULES,
+            MSG_AGENT_RULES_PAUSE,
             MSG_AGENT_REWIND,
             MSG_AGENT_RENAME,
             MSG_AGENT_WATCH,
@@ -5227,6 +5312,7 @@ mod tests {
             paced: false,
             small_pictures: false,
             remote: false,
+            rules: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -5355,6 +5441,36 @@ mod tests {
         for payload in [&br#"{"req":4,"session":5}"#[..], br#"{"req":4,"on":true}"#, br#"{"req":4,"session":5,"on":1}"#, b"[]"] {
             assert!(ToCore::decode(&Frame::new(MSG_AGENT_REMOTE, payload.to_vec()).unwrap()).is_err());
         }
+        // `rules` (`agents-permission-rules`) likewise. A `session` is left
+        // out for the detached ones, and never by mistake: `profile` and
+        // `rules` are always said.
+        let rules = ToClient::Welcome(Welcome { rules: true, ..welcome(false) }).encode().unwrap();
+        assert!(rules.payload.ends_with(br#","holder_protocols":[3],"rules":true}"#));
+        assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { rules: false, .. })));
+        let none = || RulesForm { host: "local".into(), global: RuleListForm::none(), profile: RuleListForm::none(), own: Vec::new() };
+        let lists = r#"{"host":"local","lists":[{"list":"global","rules":[],"state":"ready"},{"list":"profile","rules":[],"state":"ready"}]}"#;
+        for (session, said) in [(Some(5), r#""session":5,"#), (None, "")] {
+            let give = ToCore::AgentRules(AgentRules { req: 4, session, profile: "Claude".into(), rules: none() });
+            let frame = give.encode().unwrap();
+            assert_eq!(frame.msg_type, 84);
+            assert_eq!(frame.payload, format!(r#"{{"req":4,{said}"profile":"Claude","rules":{lists}}}"#).as_bytes());
+        }
+        let pause = ToCore::AgentRulesPause(AgentRulesPause { req: 4, session: 5, paused: false }).encode().unwrap();
+        assert_eq!((pause.msg_type, &pause.payload[..]), (85, &br#"{"req":4,"session":5,"paused":false}"#[..]));
+        for (kind, payload) in [
+            (MSG_AGENT_RULES, r#"{"req":4,"session":5,"profile":"Claude"}"#),
+            (MSG_AGENT_RULES, r#"{"req":4,"session":5,"rules":{"host":"local"}}"#),
+            (MSG_AGENT_RULES, r#"{"req":4,"session":"5","profile":"Claude","rules":{"host":"local"}}"#),
+            (MSG_AGENT_RULES_PAUSE, r#"{"req":4,"session":5}"#),
+            (MSG_AGENT_RULES_PAUSE, r#"{"req":4,"paused":true}"#),
+            (MSG_AGENT_RULES_PAUSE, r#"{"req":4,"session":5,"paused":1}"#),
+        ] {
+            assert!(ToCore::decode(&Frame::new(kind, payload.as_bytes().to_vec()).unwrap()).is_err(), "{payload}");
+        }
+        // A start without rules is written as before.
+        let spawn = |rules| ToCore::SpawnAgent(SpawnAgent { req: 1, rules, ..Default::default() }).encode().unwrap().payload;
+        assert!(!String::from_utf8(spawn(None)).unwrap().contains("rules"));
+        assert!(String::from_utf8(spawn(Some(none()))).unwrap().ends_with(&format!(r#","rules":{lists}}}"#)));
         assert_eq!(
             ToCore::QuotaRead(QuotaRead { req: 4, ..Default::default() }).encode().unwrap().payload,
             br#"{"req":4}"#

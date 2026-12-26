@@ -3,7 +3,7 @@ use std::fmt;
 use crate::output::output_fields_len;
 use crate::{
     AgentState, AgentTurn, Ask, BackgroundTask, Child, ChildState, Conversation, Entry, EntryId, Event, Goal, Kept, ListPage, MAX_CITATIONS,
-    MAX_LIST_PAGES, MoreChoices, OptionControl, Pending, Plan, PlanBody, RemoteControl, SentFiles, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ThreadId, ToolItem, Transcript, Trim, TurnState, Window,
+    MAX_LIST_PAGES, MoreChoices, OptionControl, Pending, Plan, PlanBody, RemoteControl, RulesState, SentFiles, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ThreadId, ToolItem, Transcript, Trim, TurnState, Window,
 };
 
 /// An event [`Transcript::apply`] couldn't apply. The log is unchanged.
@@ -394,7 +394,8 @@ impl Transcript {
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. }
-            | Event::RemoteControl { .. } => {}
+            | Event::RemoteControl { .. }
+            | Event::Rules { .. } => {}
         }
         self.apply_other(event)?;
         Ok(Folded::default())
@@ -762,6 +763,7 @@ impl Transcript {
             Event::TaskRemoved { id } => self.tasks.retain(|held| held.id != *id),
             Event::Goal { goal } => self.goal.clone_from(goal),
             Event::RemoteControl { state } => self.remote.clone_from(state),
+            Event::Rules { state } => self.rules.clone_from(state),
             Event::Window { from, earlier } => {
                 if !self.entries.is_empty() {
                     return Err(FoldError::WindowAfterEntries);
@@ -1085,6 +1087,12 @@ impl Transcript {
         self.remote.as_ref()
     }
 
+    /// What a client shows of the session's permission rules; `None` when it
+    /// has none (OpenSpec change `agents-permission-rules`).
+    pub fn rules(&self) -> Option<&RulesState> {
+        self.rules.as_ref()
+    }
+
     /// The plan with id `id`, if the session holds one.
     pub fn plan(&self, id: &str) -> Option<&Plan> {
         self.plans.iter().find(|plan| plan.id == id)
@@ -1227,6 +1235,7 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::TaskRemoved { .. }
         | Event::Goal { .. }
         | Event::RemoteControl { .. }
+        | Event::Rules { .. }
         | Event::Window { .. } => None,
     }
 }
@@ -2899,6 +2908,58 @@ mod tests {
         assert!(!server.replay().iter().any(|event| matches!(event, Event::RemoteControl { .. })));
     }
 
+    /// OpenSpec change `agents-permission-rules`, task 3.1: the rules' state
+    /// is replaced whole and adds no entry, a replay and a page carry it and a
+    /// fetch doesn't, and it is the session's: a clear and a rewind leave it.
+    #[test]
+    fn the_rules_state_is_replaced_whole_and_outlasts_the_conversation() {
+        let states = [
+            RulesState { allow: 4, ask: 1, deny: 2, ..Default::default() },
+            RulesState { allow: 4, ask: 1, deny: 2, paused: true, broken: Vec::new() },
+            RulesState { deny: 2, broken: vec![RuleList::Global, RuleList::Profile], ..Default::default() },
+        ];
+        let mut server = Transcript::new();
+        for n in 1..=10 {
+            server.apply(&added(n, agent(&"x".repeat(100)))).unwrap();
+        }
+        assert_eq!(server.rules(), None);
+        for state in states {
+            let event = Event::Rules { state: Some(state.clone()) };
+            server.apply(&event).unwrap();
+            assert_eq!((server.rules(), server.entries().count()), (Some(&state), 10));
+            let replay = server.replay();
+            assert_eq!(replay.last(), Some(&event));
+            assert_eq!(fold(&replay).unwrap(), server);
+            let copy = fold(&server.page(150)).unwrap();
+            assert_eq!(copy.rules(), Some(&state));
+            assert!(!server.fetch(copy.window().unwrap().from, 1 << 20).events.contains(&event));
+            let mut rewound = server.clone();
+            rewound.apply(&Event::Rewound { from: EntryId(3) }).unwrap();
+            assert_eq!(rewound.rules(), Some(&state));
+            let mut cleared = server.clone();
+            cleared.apply(&Event::Cleared { through: EntryId(10), listed: false }).unwrap();
+            assert_eq!(cleared.rules(), Some(&state));
+        }
+        server.apply(&Event::Rules { state: None }).unwrap();
+        assert_eq!(server.rules(), None);
+        assert!(!server.replay().iter().any(|event| matches!(event, Event::Rules { .. })));
+    }
+
+    /// Whether a rule refused a request is the rule's to say, whatever the
+    /// options of the entry are.
+    #[test]
+    fn a_ruled_request_is_refused_when_the_rule_denied_it() {
+        let options = |kind| [PermissionOption { id: "a".into(), name: "A".into(), kind, cut: false }];
+        for (decision, refused) in [(RuleDecision::Allow, false), (RuleDecision::Deny, true)] {
+            let rule = RuleRef { list: RuleList::Global, number: 1, name: None, decision };
+            let outcome = PermissionOutcome::Ruled { option: "a".into(), rule };
+            assert_eq!(outcome.refused(&[]), refused);
+            for kind in [PermissionKind::AllowOnce, PermissionKind::RejectOnce] {
+                assert_eq!(outcome.refused(&options(kind)), refused);
+            }
+        }
+    }
+
     /// Task 1.3: a clear cuts the subagents, the tasks and the goal with
     /// the rest of the cleared conversation.
     #[test]
@@ -3071,6 +3132,10 @@ mod tests {
             agent("another kind"),
             with_outcome(PermissionOutcome::Cancelled),
             with_outcome(PermissionOutcome::AllowedByBrindle { option: "allow".into() }),
+            with_outcome(PermissionOutcome::Ruled {
+                option: "allow".into(),
+                rule: RuleRef { list: RuleList::Global, number: 1, name: None, decision: RuleDecision::Allow },
+            }),
             with_outcome(PermissionOutcome::Selected { option: "allow".into() }),
         ] {
             let cut = Event::Cut { id: EntryId(2), entry };

@@ -379,6 +379,24 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_WELCOME,
             format!(r#"{{"protocol":4,"core_version":"v","pid":1,"remote":{value}}}"#),
         ));
+        // Permission rules (`agents-permission-rules`).
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"rules":{value}}}"#),
+        ));
+        cases.push((client::MSG_AGENT_RULES, format!(r#"{{"req":{value},"session":{value},"profile":{value},"rules":{value}}}"#)));
+        cases.push((client::MSG_AGENT_RULES, format!(r#"{{"req":1,"profile":"a","rules":{{"host":{value},"lists":{value},"own":{value}}}}}"#)));
+        cases.push((client::MSG_AGENT_RULES_PAUSE, format!(r#"{{"req":{value},"session":{value},"paused":{value}}}"#)));
+        cases.push((client::MSG_AGENT_RULES_PAUSE, format!(r#"{{"req":1,"session":1,"paused":{value}}}"#)));
+        cases.push((client::MSG_SPAWN_AGENT, format!(r#"{{"req":1,"command":"a","rules":{value}}}"#)));
+        for list in [
+            format!(r#"{{"list":{value},"state":{value},"rules":{value},"why":{value}}}"#),
+            format!(r#"{{"list":"global","state":"ready","rules":[{value}]}}"#),
+            format!(r#"{{"list":"global","state":"ready","rules":[{{"number":{value},"name":{value},"decision":{value},"when":{value}}}]}}"#),
+        ] {
+            cases.push((client::MSG_AGENT_RULES, format!(r#"{{"req":1,"profile":"a","rules":{{"host":"a","lists":[{list}]}}}}"#)));
+            cases.push((client::MSG_SPAWN_AGENT, format!(r#"{{"req":1,"command":"a","rules":{{"host":"a","lists":[{list}]}}}}"#)));
+        }
         cases.push((
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","conversation":{value}}}"#),
@@ -1094,7 +1112,7 @@ fn skip_preamble_finds_the_first_marker_or_fails_within_its_bound() {
 }
 
 /// `SessionMeta`'s field names, so random objects hit its parsers.
-const META_FIELDS: [&str; 10] = [
+const META_FIELDS: [&str; 11] = [
     "command",
     "cwd",
     "key",
@@ -1102,6 +1120,7 @@ const META_FIELDS: [&str; 10] = [
     "owner",
     "policy",
     "profile",
+    "rules",
     "scrollback",
     "share",
     "started",

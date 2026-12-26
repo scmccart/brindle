@@ -47,6 +47,8 @@ fn asked_within(asks: &Asked, room: usize) -> Asked {
     Asked {
         run,
         input: asks.input.as_deref().map(|input| start_within(input, room / 4)),
+        // Bounded by what makes it: a word and, at most, a field's name.
+        by_hand: asks.by_hand.clone(),
     }
 }
 
@@ -654,6 +656,7 @@ mod tests {
                         cut: false,
                     })),
                     input: Some(quotes(RAW_LIMIT)),
+                    by_hand: Some(ByHand::UnknownField { name: quotes(400) }),
                 }),
                 options: options.clone(),
                 outcome: outcome.clone(),
@@ -665,7 +668,7 @@ mod tests {
                 panic!("{cut:?}");
             };
             // What it asked says that it was cut.
-            let Asked { run: Some(AskedRun::Command(command)), input: Some(input) } = asks else { panic!("{asks:?}") };
+            let Asked { run: Some(AskedRun::Command(command)), input: Some(input), by_hand: Some(_) } = asks else { panic!("{asks:?}") };
             assert!(command.cut && command.text.starts_with("rm ") && input.ends_with('…'), "{asks:?}");
             assert!(command.cwd.as_ref().is_some_and(|cwd| cwd.path.ends_with('…')), "{asks:?}");
             assert!(title.starts_with("rm ") && title.ends_with('…'));
@@ -898,6 +901,7 @@ mod tests {
                         })),
                     },
                     input: Some(sized(rng, RAW_LIMIT)),
+                    by_hand: None,
                 }),
                 options: (0..rng.below(17))
                     .map(|_| PermissionOption {

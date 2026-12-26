@@ -98,12 +98,38 @@ fn outcome(rng: &mut XorShift) -> PermissionOutcome {
         let option = text(rng);
         // From what was drawn, so the generator's stream stays as it was
         // (`agents-mcp-server`).
-        if option.len() % 4 == 1 {
-            PermissionOutcome::AllowedByBrindle { option }
-        } else {
-            PermissionOutcome::Selected { option }
+        match option.len() % 4 {
+            1 => PermissionOutcome::AllowedByBrindle { option },
+            2 => {
+                let rule = rule(&option);
+                PermissionOutcome::Ruled { option, rule }
+            }
+            _ => PermissionOutcome::Selected { option },
         }
     }
+}
+
+/// A rule, from a text that was drawn (`agents-permission-rules`).
+fn rule(drawn: &str) -> RuleRef {
+    let odd = drawn.len() % 8 == 2;
+    RuleRef {
+        list: if odd { RuleList::Global } else { RuleList::Profile },
+        number: drawn.len() as u32,
+        name: odd.then(|| drawn.chars().take(80).collect()),
+        decision: if odd { RuleDecision::Deny } else { RuleDecision::Allow },
+    }
+}
+
+/// The state of a session's rules, or none.
+fn rules(rng: &mut XorShift) -> Option<RulesState> {
+    let lists = [RuleList::Global, RuleList::Profile];
+    (!rng.chance(5)).then(|| RulesState {
+        allow: rng.next() as u32,
+        ask: rng.below(9) as u32,
+        deny: rng.below(9) as u32,
+        paused: rng.chance(2),
+        broken: lists.into_iter().filter(|_| rng.chance(3)).collect(),
+    })
 }
 
 /// What was found of a sent file (`agents-mcp-server`).
@@ -1109,6 +1135,13 @@ fn asked(rng: &mut XorShift) -> Asked {
             })),
         },
         input: rng.chance(2).then(|| text(rng)),
+        // From a copy, as in [`background_event`].
+        by_hand: match XorShift(rng.0).below(5) {
+            0 => Some(ByHand::Unread),
+            1 => Some(ByHand::UnknownField { name: "cmd".into() }),
+            2 => Some(ByHand::Unknown),
+            _ => None,
+        },
     }
 }
 
@@ -1198,8 +1231,8 @@ fn remote_control(rng: &mut XorShift) -> Option<RemoteControl> {
     }
 }
 
-/// A `Child`, `Asked`, `AskSettled`, `Task`, `TaskRemoved`, `Goal` or
-/// `RemoteControl`: each applies to any log.
+/// A `Child`, `Asked`, `AskSettled`, `Task`, `TaskRemoved`, `Goal`,
+/// `RemoteControl`, or `Rules`: each applies to any log.
 fn background_event(rng: &mut XorShift) -> Event {
     match rng.below(6) {
         4 => {
@@ -1223,10 +1256,10 @@ fn background_event(rng: &mut XorShift) -> Event {
             // Chosen from a copy of the generator, so the logs' other events,
             // which the properties count forms of, are drawn as before.
             let mut aside = XorShift(rng.0);
-            if aside.chance(2) {
-                Event::RemoteControl { state: remote_control(&mut aside) }
-            } else {
-                Event::Goal { goal }
+            match aside.below(4) {
+                0 => Event::Rules { state: rules(&mut aside) },
+                1 | 2 => Event::RemoteControl { state: remote_control(&mut aside) },
+                _ => Event::Goal { goal },
             }
         }
     }
@@ -1550,6 +1583,15 @@ const WORDS: &[&str] = &[
     "changing",
     "link",
     "https://claude.ai/code/session_1",
+    "rules",
+    "ruled",
+    "rule",
+    "list",
+    "broken",
+    "paused",
+    "by_hand",
+    "why",
+    "unknown_field",
     "subagent",
     "backgrounded",
     "steered",
@@ -2359,7 +2401,8 @@ fn live_points_and_rewinds_after_a_page_keep_the_copy_equal_to_the_servers_suffi
                 | Event::Task { .. }
                 | Event::TaskRemoved { .. }
                 | Event::Goal { .. }
-                | Event::RemoteControl { .. } => {}
+                | Event::RemoteControl { .. }
+                | Event::Rules { .. } => {}
             }
             assert_eq!(copy, log.suffix(held_from(&copy)), "{event:?}");
         }

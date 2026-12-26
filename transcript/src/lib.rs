@@ -71,11 +71,15 @@
 //!   the same rule: [`ToolHint::Message`], and a [`Entry::SubagentMessage`]
 //!   without the name and call it had;
 //!   `agents-remote-control`, its design decision 2, by the same rule:
-//!   [`Event::RemoteControl`]).
+//!   [`Event::RemoteControl`];
+//!   `agents-permission-rules`, its design decisions 7 and 8, by the same
+//!   rule: [`Event::Rules`], [`PermissionOutcome::Ruled`], and the optional
+//!   `by_hand` on an [`Asked`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
-//!   kind or value is a [`DecodeError`].
+//!   kind or value is a [`DecodeError`], but for a [`ByHand`], whose unknown
+//!   values read as one without a reason.
 //!
 //! The encoding: every enum that carries data is an object tagged by a
 //! field of its own (`event`, `type` for an [`Entry`], `turn`, `agent`,
@@ -103,6 +107,7 @@ mod page;
 mod picture;
 mod quota;
 mod remote;
+mod rules;
 mod sent;
 
 #[cfg(test)]
@@ -147,6 +152,7 @@ pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};
 pub use picture::{MAX_PICTURE_PIXELS, PICTURE_HEAD, Picture, image_size};
 pub use remote::{MAX_REMOTE_LINK, REMOTE_CONTROL_COMMAND, RemoteControl, RemoteLink, offers_remote_control};
+pub use rules::{ByHand, RuleDecision, RuleList, RuleRef, RulesState};
 pub use sent::{
     MAX_SENT_BYTES, MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, NotKept, NotShown, Original, SentCopy, SentFile,
     SentFiles, SentId, SentPath, SentState, StoreName, path_refusal, plain_path, sent_caption,
@@ -240,6 +246,10 @@ pub struct Transcript {
     /// Set by [`Event::RemoteControl`]: whether Remote Control is on
     /// (OpenSpec change `agents-remote-control`); `None` is not known.
     remote: Option<RemoteControl>,
+    /// Set by [`Event::Rules`]: the session's permission rules (OpenSpec
+    /// change `agents-permission-rules`); `None` when it has none. A clear
+    /// and a rewind leave it.
+    rules: Option<RulesState>,
 }
 
 impl Default for Transcript {
@@ -267,6 +277,7 @@ impl Default for Transcript {
             tasks: Vec::new(),
             goal: None,
             remote: None,
+            rules: None,
         }
     }
 }

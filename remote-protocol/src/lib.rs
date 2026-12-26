@@ -43,6 +43,7 @@ pub mod holder;
 pub mod hresult;
 pub mod ready;
 pub mod relay;
+pub mod rules;
 #[cfg(unix)]
 pub mod scope;
 pub mod server_dir;
