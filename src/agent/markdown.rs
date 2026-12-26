@@ -1352,10 +1352,10 @@ fn table_align(align: &Alignment) -> Align {
 }
 
 /// How many tables with copy buttons `block` draws, at any depth: the
-/// whole tables and first pieces, which have the header.
+/// whole tables and last pieces, which have the buttons under them.
 pub fn table_count(block: &RichBlock) -> usize {
     match block {
-        RichBlock::Table(table) => usize::from(table.piece().edges().head),
+        RichBlock::Table(table) => usize::from(table.piece().edges().bottom),
         RichBlock::List { items, .. } => items.iter().flat_map(|item| &item.blocks).map(table_count).sum(),
         RichBlock::Quote(blocks) => blocks.iter().map(table_count).sum(),
         RichBlock::Paragraph(_) | RichBlock::Heading { .. } | RichBlock::Code(_) | RichBlock::Rule => 0,
@@ -2260,9 +2260,22 @@ mod tests {
         }
         let places = part_places(&render(&source));
         assert_eq!(places.iter().map(|place| place.tables).collect::<Vec<_>>(), [0, 1]);
-        // A long table's later pieces have no header: they add none.
+        // A long table's buttons are under its last piece, so no piece
+        // before it adds one, and the table after it starts its group.
         let places = part_places(&render(&format!("{}\n| z |\n| - |\n| 1 |\n", long_table(120))));
-        assert_eq!(places.iter().map(|place| (place.group, place.tables)).collect::<Vec<_>>(), [(0, 0), (0, 1), (0, 1), (1, 0)]);
+        assert_eq!(places.iter().map(|place| (place.group, place.tables)).collect::<Vec<_>>(), [(0, 0), (0, 0), (0, 0), (1, 0)]);
+    }
+
+    /// The buttons are under a whole table's and a split table's last
+    /// piece, counted at any depth.
+    #[test]
+    fn the_tables_with_buttons_are_the_whole_ones_and_the_last_pieces() {
+        let parts = render(&long_table(120));
+        let counts: Vec<usize> = parts.iter().map(|part| table_count(&part.block)).collect();
+        assert_eq!(counts, [0, 0, 1], "the first and the middle have none, the last has them: {parts:#?}");
+        assert_eq!(render_whole(&long_table(120)).iter().map(|part| table_count(&part.block)).collect::<Vec<_>>(), [1]);
+        let nested = render("- | l |\n  | - |\n  | 3 |\n\n> | q |\n> | - |\n> | 2 |\n");
+        assert_eq!(nested.iter().map(|part| table_count(&part.block)).collect::<Vec<_>>(), [1, 1]);
     }
 
     /// Streaming a message in chunks gives the tables a whole render gives.

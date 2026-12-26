@@ -799,14 +799,15 @@ rule, not a convenience.
     head and the frame's top only in the first, the bottom only in the
     last, and a line under every row but the table's last, so the pieces
     read as one grid. With `.on_copy_table(|TableCopy, …|)` (Brindle
-    addition G38) each whole table and first piece has a header above its
-    head, inside the frame, on `sidebar`, holding two ghost `Sm` buttons
-    at its end, `Copy Markdown` and `Copy HTML` (`TableFormat`, `label`),
+    addition G38) each whole table and last piece has a row of two buttons
+    under its frame, outside it, `Copy Markdown` and `Copy HTML`
+    (`TableFormat`, `label`): small muted text with no background or border
+    at the frame's left edge, the foreground colour under the pointer,
     wrapping onto lines in a narrow table; a press reports the table
     (`block`, and `index` among the block's tables, every one counted, the
     pieces of a split one too) and the form, takes no focus and leaves it
     where it was, and the response writes no clipboard. Without the
-    owner no header is drawn. Every paragraph, heading, table cell and code
+    owner no buttons are drawn. Every paragraph, heading, table cell and code
     block's code is a `SelectableText` (OpenSpec change
     `agents-chat-selection`), numbered in the walk `text_leaves(blocks)`
     gives (each text's index, shown string and place); `leaf_copy_text`
@@ -1906,15 +1907,21 @@ forces it), an *approved gap* (naming the change and gap id), or a
   `Inline` size through `token_rows::chip_box`, which the text area's token
   shares, so there is no second layout or styling. It adds no keyboard stop,
   and a press on it opens the sheet as the listed attachment does.
-- **G38, a header with two copy buttons above a table**
-  (`agents-table-copy`, approved by the user in the mockup of 2026-12-22):
-  AI Elements' Response has no control on a table of its own; Streamdown,
-  which it renders through, wraps a table in a `bg-sidebar` frame with a
-  row of muted icon controls above it. The header follows that row's place
-  and surface (`Response::on_copy_table`, "Brindle additions") with two
-  ghost `Sm` text buttons, since two forms need telling apart, shown
-  always and pointer-only as a code block's copy button is, with the
-  keyboard's path two palette commands for the last table.
+- **G38, two copy buttons under a table**
+  (`agents-table-copy`, approved by the user in the mockup of 2026-12-22,
+  and moved by `agents-table-copy-below`, approved in the mockup of
+  2026-12-26): AI Elements' Response has no control on a table of its own;
+  Streamdown, which it renders through, wraps a table in a `bg-sidebar`
+  frame with a row of muted icon controls above it. The first answer drew
+  that row, with two ghost `Sm` text buttons in it; the user found it read
+  as the table's own header row. The buttons now sit below the frame,
+  outside it (`Response::on_copy_table`, "Brindle additions"), as small
+  muted text with no background or border, brighter under the pointer,
+  shown always and pointer-only as a code block's copy button is, with the
+  keyboard's path two palette commands for the last table. `Button` has no
+  variant with that look (`ghost` fills under the pointer and `link` is the
+  primary colour), so `Response` draws the two labels itself as button
+  nodes and `Button` gains no option.
 - **G32, a form's step tabs and review** (`agents-question-steps`,
   approved by the user 2026-12-18): option (a), a row of badges, one per
   question labelled with its short title, the current one highlighted,
@@ -2246,18 +2253,22 @@ the additions listed for it.
   icon and its title alone, no taller than the line and cut at its width (an
   inline token, and a placed attachment in a sent message's text,
   `ChipText`).
-- `Response::on_copy_table` (G38): a header above each table's head,
-  inside its frame, on the `sidebar` surface, with two ghost `Sm` text
-  buttons at its end, `Copy Markdown` and `Copy HTML`, that ask the owner
-  and take no focus (`agents-table-copy`). Streamdown's table wrapper has
-  the same shape (a `bg-sidebar` frame with a row of controls, justified
-  to the end, above the table) but its controls are muted icon buttons, a
-  copy menu of Markdown, CSV and TSV that also writes a `text/html`
-  flavour, a download menu and a fullscreen button, disabled while a
-  message streams. Ours are two text buttons for the two forms the user
-  asked for (no CSV, TSV, download or fullscreen), plain text only
-  (gpui 0.3.0 can't write an HTML flavour), and live while a message
-  streams; the user approved this in the mockup of 2026-12-22.
+- `Response::on_copy_table` (G38): two buttons under each table's frame
+  (a split table's last piece), outside it, `Copy Markdown` and `Copy
+  HTML`, as small muted text with no background or border at the frame's
+  left edge, brighter under the pointer, that ask the owner and take no
+  focus (`agents-table-copy`, `agents-table-copy-below`). They are two
+  button nodes `Response` draws itself, since `Button`'s `ghost` fills
+  under the pointer and its `link` is the primary colour. Streamdown's
+  table wrapper has a `bg-sidebar` frame with a row of controls above the
+  table, which the user found read as the table's own header row, so ours
+  sit below; its controls are muted icon buttons, a copy menu of Markdown,
+  CSV and TSV that also writes a `text/html` flavour, a download menu and a
+  fullscreen button, disabled while a message streams. Ours are two text
+  buttons for the two forms the user asked for (no CSV, TSV, download or
+  fullscreen), plain text only (gpui 0.3.0 can't write an HTML flavour),
+  and live while a message streams; the user approved this in the mockups
+  of 2026-12-22 and 2026-12-26.
 - `ItemGroup::listbox` (G34): an item group that is a listbox named by the
   owner, its options in a vertical column (the settings dialog's Remotes
   list, `remotes-named`).

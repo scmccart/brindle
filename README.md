@@ -1411,10 +1411,11 @@ Last Agent Message, copies its Markdown source; Copy Last Code Block
 (`copy_last_code_block`, no default key) copies the last code block of the
 latest message that has one. Every table drawn as a grid in a message or
 thought (not one of more than 32 columns, which is drawn as code with its own
-copy button, nor one in tool output or a plan) has a header with two buttons,
-Copy Markdown and Copy HTML, that copy the whole table as the agent wrote
-it (a long table is copied whole, not by the parts it is drawn in, and a
-table still streaming as far as it has come, rows not yet drawn included).
+copy button, nor one in tool output or a plan) has two small buttons under
+it, Copy Markdown and Copy HTML, that copy the whole table as the agent wrote
+it (a long table shows them once, under its end, and is copied whole, not by
+the parts it is drawn in, and a table still streaming as far as it has come,
+rows not yet drawn included).
 The Markdown is the table's own cells, with a delimiter row for its
 alignment; a reference link's label is kept as written and its definition,
 elsewhere in the message, isn't copied. The HTML is a plain
