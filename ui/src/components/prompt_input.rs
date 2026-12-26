@@ -1168,7 +1168,7 @@ impl PromptInput {
     }
 
     /// Closes the open dropdowns that went ([`Self::closing`]), once this
-    /// frame is drawn: a dropped one would keep the focus and its layer.
+    /// frame is drawn: with a dropped one the focus would be gone.
     fn close_gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing.is_empty() {
             return;
