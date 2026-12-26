@@ -1,0 +1,219 @@
+## MODIFIED Requirements
+
+### Requirement: Permission requests wait for the client's choice
+A permission request from the agent SHALL be added to the log with its options and mark the turn blocked. The server SHALL answer it only with the option an attached client chose, or `cancelled` on a cancel, never on its own, except a request for Brindle's own tool and a request that a permission rule of the user's decides. With no client attached it SHALL wait, however long. An answer to a request already answered, or naming an option the request does not offer, SHALL be refused with an error.
+
+#### Scenario: Allowed by the client
+- **WHEN** the agent asks permission with options `allow-once` and `reject-once`, and the attached client chooses `allow-once`
+- **THEN** the agent receives outcome `selected` with option `allow-once`, the entry records it, and the turn is working again
+
+#### Scenario: No client attached
+- **WHEN** the agent asks permission in a detached session, no rule decides it, and no client attaches for a minute
+- **THEN** the agent has received no answer, and the session is listed as blocked
+
+#### Scenario: Answered after attaching
+- **WHEN** a client attaches a session whose agent is waiting on a permission request, and chooses `reject-once`
+- **THEN** the replay showed the pending request, and the agent receives outcome `selected` with option `reject-once`
+
+#### Scenario: Answered twice
+- **WHEN** a client answers a permission request that was already answered
+- **THEN** it gets an error naming the request, and the agent receives nothing more
+
+#### Scenario: Too many options
+- **WHEN** the agent asks permission with 20 options, each named with 64 KiB of text
+- **THEN** the attached client is shown the request with its first 16 options, each name cut at 4 KiB, the log says 4 options were left out, and choosing one sends the agent that option's id
+
+#### Scenario: An option id too long to send back
+- **WHEN** the agent asks permission with options `allow-once` and a second option whose id is 2 KiB
+- **THEN** the request is shown with `allow-once` only, and the log says one option was left out
+
+#### Scenario: Pending at a restart for a login
+- **WHEN** a permission request waits as entry 7, the agent then answers the turn's prompt with `-32000`, and the client restarts the agent after a terminal login
+- **THEN** entry 7 is recorded as cancelled before the agent is shown starting, the new agent receives no answer to it, and a client attaching afterwards gets a replay that starts at the newest page, not at entry 7
+
+#### Scenario: Pending at a handling fault
+- **WHEN** a permission request waits and the session's ACP handling fails
+- **THEN** the request is recorded as cancelled, and the agent, which still runs, receives outcome `cancelled` for it
+
+## ADDED Requirements
+
+### Requirement: Permission rules decide requests
+The server SHALL match each permission request against the session's rules as it arrives, with or without a client attached. Among the rules that match, `deny` SHALL win over `ask`, and `ask` over `allow`, whatever their order or list. A request that no rule decides SHALL wait for a person.
+
+#### Scenario: Allowed with no client attached
+- **WHEN** a detached session has the rule allow `runs("cargo test")`, and its agent asks to run `cargo test -p app` with options `allow_once`, `allow_always`, and `reject_once`
+- **THEN** the agent receives the `allow_once` option at once, and the session isn't listed as blocked
+
+#### Scenario: Deny wins
+- **WHEN** the profile's list allows `runs("git push")`, the global list denies `mentions("push")`, and the agent asks to run `git push`
+- **THEN** the agent receives the `reject_once` option
+
+#### Scenario: Ask makes an exception
+- **WHEN** the rules are allow `runs("git")` and ask `runs("git push")`, and the agent asks to run `git push`
+- **THEN** the request waits for a person
+
+### Requirement: The option a rule chooses
+An `allow` SHALL be answered with the request's `allow_once` option and a `deny` with its `reject_once` option. A request that doesn't offer exactly one option of that kind SHALL wait for a person. A rule SHALL NOT choose an option that decides later requests.
+
+#### Scenario: Only a lasting option
+- **WHEN** a request that an `allow` rule matches offers `allow_always` and `reject_once` alone
+- **THEN** the request waits for a person
+
+### Requirement: What makes a rule match
+An `allow` rule SHALL match only when its filter gives at least one value and every value it gives is `true`. A `deny` or `ask` rule SHALL match when any value its filter gives is `true`. No other value SHALL count as `true`.
+
+#### Scenario: One file of two is elsewhere
+- **WHEN** the rule allow `.paths[] | startswith("/w/")` meets an edit of `/w/a` and `/etc/hosts`
+- **THEN** the request waits for a person
+
+#### Scenario: A deny on one file of two
+- **WHEN** the rule deny `.paths[] | startswith("/etc/")` meets the same edit
+- **THEN** the agent receives the `reject_once` option
+
+### Requirement: A failure never allows
+When a `deny` or `ask` rule fails while it is matched, by an error or by the limit on the work for one request, no rule SHALL allow that request. While either of the session's lists can't be used whole, no rule of either list SHALL allow a request. In both cases a `deny` rule that matches SHALL still deny. An `allow` rule that fails SHALL count as no match. The log SHALL name a rule that failed, once for each set of rules. A failure SHALL NOT end the session's handling, or another session's.
+
+#### Scenario: A deny rule fails beside an allow rule
+- **WHEN** a `deny` rule fails on a request, and an `allow` rule matches it
+- **THEN** the request waits for a person, and the log has a warning that names the `deny` rule
+
+#### Scenario: Too much work
+- **WHEN** matching a request reaches the limit in an `allow` rule, after every `deny` and `ask` rule was matched
+- **THEN** the request waits for a person, and the log names the rule
+
+#### Scenario: A broken list
+- **WHEN** the global list has a rule that can't be read, and the profile's list allows `runs("cargo test")`
+- **THEN** a request to run `cargo test` waits for a person
+
+### Requirement: No rule allows a compound command it doesn't name whole
+No rule SHALL allow a request to run anything but one simple command, unless the rule compares the command's whole text.
+
+#### Scenario: A compound command
+- **WHEN** the rule allow `.command | startswith("cargo test")` meets the command `cargo test && rm -rf ~`
+- **THEN** the request waits for a person
+
+#### Scenario: A compound command named whole
+- **WHEN** the rule allow `.command == "cargo test 2>&1 | tail -20"` meets exactly that command
+- **THEN** the agent receives the `allow_once` option
+
+### Requirement: No rule allows a request that isn't one plain thing
+No rule SHALL allow a request that the server couldn't read whole, that holds a field twice, that is too large to match, that asks for a command together with something else, that isn't the first for its tool call, or whose command has a parameter the server doesn't know, in the request or in its tool call.
+
+#### Scenario: A parameter that changes what runs
+- **WHEN** the tool call's raw input held `dangerouslyDisableSandbox`, the request holds only its command `cargo test`, and a rule allows `runs("cargo test")`
+- **THEN** the request waits for a person
+
+#### Scenario: Asked twice
+- **WHEN** a rule allowed a call, and the agent asks for the same call again
+- **THEN** the second request waits for a person
+
+#### Scenario: A field given twice
+- **WHEN** a request's message holds two commands under one key, the last of them one a rule allows
+- **THEN** the request waits for a person
+
+### Requirement: What is left to a person whatever the rules
+No rule SHALL allow a request that approves a plan, or that names a file of Brindle's own configuration or state. No rule SHALL decide a request that comes while the turn is being cancelled, while the agent isn't ready, or from an unknown or ended conversation.
+
+#### Scenario: A plan
+- **WHEN** the agent asks to leave its plan mode, and a rule's filter is `true`
+- **THEN** the request waits for a person
+
+#### Scenario: Brindle's own config
+- **WHEN** a session runs in the directory that holds Brindle's config file, a rule allows every edit there, and the agent asks to edit that file
+- **THEN** the request waits for a person
+
+#### Scenario: A stop
+- **WHEN** a request that a rule would allow arrives while the turn is being cancelled
+- **THEN** it is answered `cancelled`
+
+### Requirement: What a rule sees of a request
+A rule SHALL see a request as one JSON object with `kind`, `command`, `directory`, `paths`, `mcp`, `title`, `rawInput`, `locations`, `options`, `profile`, `cwd`, and `host`, before any of it is cut for the log. `kind` SHALL be `execute` for every request that names a command and `mcp` for a call whose MCP tool the agent names in a structured field, whatever kind the agent gives. `mcp` SHALL never come from a title. `host` SHALL be `local` or the remote's name. The format SHALL only gain fields.
+
+#### Scenario: A command called a read
+- **WHEN** Codex gives a tool call that runs `Get-Content notes.txt` the kind `read`, and a rule allows `.kind == "read"`
+- **THEN** the request waits for a person
+
+#### Scenario: Another agent's name for a command
+- **WHEN** Antigravity asks permission with the raw input `{"CommandLine": "seq 1 4"}`
+- **THEN** `command` is `seq 1 4`
+
+#### Scenario: One host
+- **WHEN** the rule allow `runs("make") and .host == "A8"` is in the config, and an agent on this machine asks to run `make`
+- **THEN** the request waits for a person
+
+### Requirement: Functions that look at a command
+A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple command whose first words are exactly those, run in the session's directory or below it, and `mentions("WORD")`, `true` for a command in which that word stands anywhere. A command SHALL count as simple only when it is words of letters, digits, and `_-./:=,@+`, quoted or not, with at most a final `2>&1`.
+
+#### Scenario: Whole words
+- **WHEN** the filter is `runs("cargo test")`
+- **THEN** it is `true` for `cargo test -p app` and for `cargo test 2>&1`, and `false` for `cargo testify`, `cargo  test; ls`, and `cargo test $(id)`
+
+#### Scenario: Another directory
+- **WHEN** a session in `/w` asks to run `cargo test` in `/tmp/x`
+- **THEN** `runs("cargo test")` is `false`
+
+#### Scenario: Hidden in a compound command
+- **WHEN** the command is `cd /tmp && rm -rf x`
+- **THEN** `mentions("rm")` is `true` and `runs("rm")` is `false`
+
+### Requirement: A function that looks at paths
+A rule's filter SHALL be able to use `inside(DIR)`, `true` only when the request names a path and every path it names is in the directory by its names, with no `..`, and with no name below the directory that starts with a dot. It SHALL NOT follow links.
+
+#### Scenario: Paths that leave the directory
+- **WHEN** a request in a session in `/w` names `/w/../etc/hosts`, `/w2/a`, `~/a`, or `/w/.git/hooks/pre-commit`
+- **THEN** `inside(.cwd)` is `false`
+
+#### Scenario: Windows paths
+- **WHEN** a session in `C:\w` names `c:/W/src/a.rs`, and then `C:\w\a.txt:hidden`, `\\?\C:\w\a`, `C:a`, and `C:\w\PROGRA~1\a`
+- **THEN** `inside(.cwd)` is `true` for the first and `false` for each of the others
+
+### Requirement: The log says which rule decided
+A request a rule decided SHALL be added to the log with its answer, which names the rule by its list, its number, and its name when it has one, and which SHALL NOT read as a person's choice. It SHALL never be shown as waiting, mark the session blocked, or notify, in any conversation.
+
+#### Scenario: A client that attaches later
+- **WHEN** a rule allowed a request in a detached session, and a client attaches
+- **THEN** the replay holds the request, already answered, with the rule's list and name
+
+#### Scenario: A subagent's request
+- **WHEN** a rule allows a request that a subagent makes
+- **THEN** no client is told of a waiting request, and the subagent's log holds the request with the rule
+
+### Requirement: Rules are given to a session
+A session SHALL start with the rules in its spawn request, and the client that has it attached SHALL be able to replace them all. A replacement SHALL apply to later requests only. A client SHALL be able to replace the rules of every detached agent session of one profile on the server. When the server can't use a list it was given, it SHALL hold that list as broken, never the one it had before.
+
+#### Scenario: Replaced while a request waits
+- **WHEN** a request to run `make` waits, and the client then gives the session the rule allow `runs("make")`
+- **THEN** that request still waits, and the next one to run `make` is allowed
+
+#### Scenario: A rule taken away
+- **WHEN** a session of the profile `Claude` is detached with the rule allow `runs("make")`, and a client replaces the rules of that profile's detached sessions by none
+- **THEN** the session's next request to run `make` waits for a person
+
+### Requirement: A change of the rules is in the log
+When a session's rules change, its log SHALL get a notice with how many rules of each kind there are now and the names of up to five new ones.
+
+#### Scenario: A rule added outside Brindle
+- **WHEN** an agent, allowed by the user, adds the rule allow `runs("make")`, named `make`, to Brindle's config file, and Brindle reloads it
+- **THEN** each conversation that has the rule gets a notice that names `make` as new
+
+#### Scenario: The same rules again
+- **WHEN** a client attaches a session and gives it the rules it has
+- **THEN** the log gets no notice
+
+### Requirement: Rules can be paused
+The client that has a session attached SHALL be able to pause and resume its rules. While they are paused, no rule SHALL decide a request, `deny` included. The pause SHALL be the server's: it SHALL last through a detach, and every client SHALL be told of it. Resuming SHALL NOT decide a request that already waits.
+
+#### Scenario: Paused and detached
+- **WHEN** a client pauses a session's rules and detaches it, and the agent then asks for something a rule allows
+- **THEN** the request waits, and a client that attaches is told that the rules are paused
+
+### Requirement: Rules last with the session
+A session's rules and its pause SHALL last through a core restart, an upgrade, a continue, a clear, and a rewind, and a fork SHALL have those of its session. A request read again after a core restart SHALL be decided by the same rules. Rules that can't be read after a restart SHALL count as broken, with a notice.
+
+#### Scenario: A core killed while no client is attached
+- **WHEN** a detached session has rules and its core is killed
+- **THEN** the next core decides the agent's next request by those rules
+
+#### Scenario: A fork while paused
+- **WHEN** a session whose rules are paused is forked
+- **THEN** the new session has the rules, paused

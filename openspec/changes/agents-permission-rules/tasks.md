@@ -1,0 +1,67 @@
+# Tasks
+
+Before starting:
+- The questions in design.md are answered by the user, and the design and specs follow the answers. G49 is approved before 7.1.
+- `agents-remote-control` (PR #370) is on main: this change uses its footer button, its message numbers, and its pattern.
+- Protocol 4, the transcript, and the checkpoint are amended in place, by the user's standing decision as their only consumer.
+- Never run `cargo fmt`. Never run a real agent: fixtures and the fake ACP agent only.
+- Three PRs land in order: groups 1 and 2, groups 3 to 6, and groups 7 and 8 (design, "Landing"). The change is archived in the third.
+
+## 1. The crate (first PR)
+
+- [ ] 1.1 Add `brindle-rules` (`rules/`) with `jaq-core` (`default-features = false`) and `serde_json`: its place in the README's dependency rule and `ports R1` and `R3`, `CRATES` and `ALLOWED` in `tests/architecture.rs`, the restriction lints, its files in `PURE_MODULES` and `fcis`'s table, and a path-scoped rule in `.agents/rules/`. Put back by hand every line of `Cargo.lock` that cargo moves beside the new crates. Verify with the architecture test, `cargo metadata --locked`, and a diff of `Cargo.lock` that only adds.
+
+## 2. Pure code (`brindle-rules`)
+
+- [ ] 2.1 Read a filter (decision 1): the pass before the parser, the parser, and the closed `Filter`, each refusal with its place and word. Verify with unit tests of each part taken and each left out, and of 4 KiB of each opening token on a thread with a 1 MiB stack, in a debug build.
+- [ ] 2.2 Evaluate it with counted steps (decision 1). Verify with unit tests of each operator and function, `null` in the text functions, 512 rules over a request of 64 KiB and 5,000 items inside the limit, and a fuzz test of random filters over random values that ends and never panics.
+- [ ] 2.3 Add the simple command, `runs`, and `mentions` (decision 4). Verify with a table of commands for bash, PowerShell, and `cmd`: each separator, redirect, substitution, quote, line break, and character outside ASCII, and every command in the captures.
+- [ ] 2.4 Add `inside` (decision 4). Verify with a table for each path style: `..`, `~`, relative, a sibling with the same start, hidden names, and each Windows form of the design.
+- [ ] 2.5 Add `Request`, `Act`, `Unclear`, and `decide` (decisions 3, 5, and 6). Verify with a unit test of each line of decision 3's table, each reason of decision 5, and a property test over random sets: with a failed `deny` or `ask` rule, a broken list, or an unclear request, the verdict is never `Allow`.
+- [ ] 2.6 Add `lint` (decision 6) and `suggest` (decision 11). Verify with unit tests of each warning, and that every suggestion matches its own request, has no warning but the one about an MCP server's name, and is absent for the programs that run what they are given.
+
+## 3. Shared contracts (second PR)
+
+- [ ] 3.1 Add `PermissionOutcome::Ruled`, `RuleRef`, `Event::Rules`, `RulesState`, and `Asked`'s `mcp`, `paths`, and `by_hand` to `brindle-transcript`, with their rows in `acp/limits.rs`. Verify with event fixtures of each form, the fold, `refused()`, and the fuzz test.
+- [ ] 3.2 Add `SPAWN_AGENT.rules`, `AGENT_RULES`, `AGENT_RULES_PAUSE`, `WELCOME.rules`, and `SessionMeta.rules` to `brindle-remote-protocol` (decision 8), with the module's docs. Verify with transcripts of each, with and without `session`, a ready and a broken list, the welcome with and without `rules`, a meta without the field encoding as before, and the fuzz test.
+
+## 4. The server (second PR)
+
+- [ ] 4.1 Make a `Request` from an ACP request before its cuts, with the call's earlier input, in `acp/reduce/rules.rs`, and look for a key given twice when the session has rules. Verify with a unit test for each captured request of the design's table: its `kind`, `command`, `paths`, and `mcp`.
+- [ ] 4.2 Decide in `Step::permission` after Brindle's own tool, and add the entry with its answer (decision 7). Verify with reducer tests: allowed, denied, a missing or a second `allow_once`, a subagent's, one while cancelling, one after the subagent ended, one for an unknown session, a second for its call, more than 16, and that no event ever shows it waiting.
+- [ ] 4.3 Take `Input::Rules` and the pause: the state's event, the notice of a change, and the warning that names a failed rule once. Verify with reducer tests, the same rules again, and a pending request that stays.
+- [ ] 4.4 Take the two messages in the core, check them in `policy.rs`, keep both in the meta, and step them in before the holder's tail at an adoption (decision 8). Copy them at a fork. Verify with real-process tests using the fake agent: a decision with no client attached, a replacement while running, detached sessions of one profile, another client's refused, a pause through a detach, SIGKILL of the core before a request is checkpointed, a meta that can't be read, and a fork.
+- [ ] 4.5 Write the second exception into `process R19` with its bounds, and the new message and meta into the tables of the protocol's docs. Verify by an architecture review of the diff.
+
+## 5. The config and Brindle's client (second PR)
+
+- [ ] 5.1 Read `[[agent.rules]]` and `[[profiles.rules]]` in `src/config.rs` with their bounds and findings (decision 2). Verify with unit tests: each error with its line, the rest of the config loading, a terminal profile, and a profile saved by the settings dialog keeping its rules and comments.
+- [ ] 5.2 Make the form a session gets, broken lists and `own` paths included, and send it at a start, an attach, and a reload that changed it, only to a core that says `rules` (decision 8). Verify with unit tests of the pure choice, of an unreadable config and a missing profile, and against an older core's welcome.
+- [ ] 5.3 Say a change of the rules and the warnings on the notice line. Verify with a Workspace test in a GPUI test window.
+
+## 6. The conversation (second PR)
+
+- [ ] 6.1 Say the rule on the call's line (trace line, as for `AllowedByBrindle`), and in the dump. Verify with unit tests of each wording, a name with control characters, and a view test.
+- [ ] 6.2 Add `src/agent/model/rules.rs` and draw the `Rules` button with its menu (`FooterItem::Status`, G48, Dropdown Menu, https://ui.shadcn.com/docs/components/dropdown-menu), and the two palette commands (decision 10). Verify with unit tests of each row of the design's table and view tests of pausing and resuming.
+- [ ] 6.3 Add the e2e case `agent-permission-rules`: a config with one rule of each decision, a detached session whose request is allowed, and the config changed while it runs, by the dump.
+- [ ] 6.4 Document the rules in README: the keys, the fields, the functions, what each agent does after a deny, and "What isn't protected" in the design's words. Update `docs/code-map.md`, `docs/reference/debug-hooks.md`, and the C4 component diagram. Verify every example in README by a test that reads them.
+
+## 7. The editor (third PR)
+
+- [ ] 7.1 Add `Textarea::code_font` (Textarea, https://ui.shadcn.com/docs/components/textarea, G49), marked in its module's doc and listed in `ui/README.md`, and its gallery page. Verify with the gallery's test and the architecture test.
+- [ ] 7.2 Add `ConfigEdit::AddRule`. Verify with unit tests: a first rule and a later one in each list, an implicit profile, inline profiles, comments kept, a filter with both kinds of quotes, a full list, a broken list, and a file that isn't TOML.
+- [ ] 7.3 Add the rule editor's model and its dialog (Dialog, Field, Radio Group, Textarea, Select, and Alert) in `src/rule_editor.rs` (decision 11). Verify with unit tests of the model's states and view tests: typing, an invalid filter, a warning, a filter that doesn't match, the tab order, escape, and its accessibility tree.
+- [ ] 7.4 Add `Always allow in Brindle…` to a pending row (Confirmation, https://ui.shadcn.com/docs/ai-elements/radix/confirmation), a subagent's in the main conversation included, with the moved-request guard. Verify with view tests: its place after the options, disabled with each reason, and absent on an older server.
+- [ ] 7.5 Save and answer. Verify with a Workspace test: the file, the answer, the next request decided by the rule, a write that fails, and a request answered while the editor is open.
+
+## 8. Docs and integration (third PR)
+
+- [ ] 8.1 Add the button and the editor to README and `docs/code-map.md`. Verify by reading them against the code.
+- [ ] 8.2 Add a manual check to `docs/manual-checks/README.md`: with a real Claude profile, save a rule from a request, see the next one decided, pause the rules, and see it asked again; and with Codex, a denied command ending the turn.
+- [ ] 8.3 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. Verify both pass.
+
+## Workflow follow-up
+
+- A security review of the first two PRs before the second lands, on decisions 3 to 5 and 9.
+- Archive the change in the third PR, syncing its deltas.
+- Proposal-only follow-ups, if the user wants them: the rules in Settings, compound commands by their parts, links followed for `inside`, and capture requests for a fetch and for an MCP tool's permission request from Claude, Codex, and Copilot.

@@ -1,0 +1,104 @@
+## MODIFIED Requirements
+
+### Requirement: Nothing is answered for the user
+An agent zone SHALL NOT answer a permission request or a question on its own, by a timeout, or by opening. Only a permission rule the user wrote SHALL decide a permission request without them, and only as the request arrives. A pending request or a waiting question SHALL NOT take keyboard focus from where it is when it arrives.
+
+#### Scenario: Typing when a request arrives
+- **WHEN** the user is typing in the prompt input and a permission request arrives
+- **THEN** the typed text goes on into the prompt input, and the request stays pending
+
+#### Scenario: Typing when a question arrives
+- **WHEN** the user is typing in the prompt input and the agent asks a question
+- **THEN** the typed text goes on into the prompt input, and the question stays waiting
+
+#### Scenario: A rule added while a request waits
+- **WHEN** a request to run `make` is pending, and the user saves a rule that allows `make`
+- **THEN** the request stays pending until the user answers it
+
+## ADDED Requirements
+
+### Requirement: A permission a rule decided
+A tool call whose permission a rule decided SHALL show no permission row and SHALL NOT mark the zone or its tab as needing attention. The call's line SHALL say, in place of an option's name, that it was allowed or denied by a rule, with the rule's name, or its number and list when it has none, in words that nothing the agent sends can change. A denied call SHALL look as one the user rejected.
+
+#### Scenario: Allowed by a named rule
+- **WHEN** the rule named `cargo test` allowed the call `cargo test -p app`
+- **THEN** the call's line reads `cargo test -p app` and `Allowed by rule "cargo test"`
+
+#### Scenario: Denied by a rule with no name
+- **WHEN** the third rule of the profile `Claude`, which has no name, denied a call
+- **THEN** the call's line says `Denied by rule 3 (Claude)`, with the look of a rejected call
+
+### Requirement: The rules button
+While its session's rules hold at least one rule, an agent zone SHALL show a `Rules` button in its prompt input after the session's options, with a dot while the rules decide, and muted, reading `Rules paused` or `Rules off`, while they are paused or can't be used. Its menu SHALL say how many rules of each kind there are, or why they can't be used, and SHALL offer to open the config.
+
+#### Scenario: Active
+- **WHEN** a session has four `allow` rules, one `ask`, and two `deny`
+- **THEN** its zone shows `Rules` with the dot, and its menu is headed `4 allow, 1 ask, 2 deny`
+
+#### Scenario: No rules
+- **WHEN** the config has no rule for the zone's profile and none for every profile
+- **THEN** the zone shows no `Rules` button
+
+#### Scenario: A list with an error
+- **WHEN** the global list has a rule that can't be read
+- **THEN** the button reads `Rules off`, and its menu says that the global list has an error, so nothing is allowed
+
+#### Scenario: An older server
+- **WHEN** the config has rules, and the zone's session runs on a server that doesn't take them
+- **THEN** the button reads `Rules off`, and its menu says so
+
+### Requirement: Pausing the rules from a zone
+The `Rules` menu and the command palette SHALL offer to pause the rules of the conversation while they are active, and to resume them while they are paused. The button SHALL show what the server reports, never what was pressed.
+
+#### Scenario: Paused
+- **WHEN** the user chooses Pause Rules, and the agent then asks for something a rule allows
+- **THEN** the button reads `Rules paused`, and the request is shown and waits
+
+#### Scenario: After opening it again
+- **WHEN** the user pauses the rules, closes the zone so that its session is detached, and opens the session again
+- **THEN** the button reads `Rules paused`
+
+### Requirement: Always allow in Brindle
+A pending permission row SHALL offer `Always allow in Brindle…` after the agent's own options, on a server that takes rules. It SHALL answer nothing by itself. It SHALL open the rule editor with a filter made from the request. When no rule could allow the request, it SHALL be disabled and say why.
+
+#### Scenario: A command
+- **WHEN** a request to run `cargo test -p app` waits, and the user chooses `Always allow in Brindle…`
+- **THEN** the editor holds `.command == "cargo test -p app"`, offers `runs("cargo test")` as the wider choice, and the request still waits
+
+#### Scenario: A program that runs what it is given
+- **WHEN** the request is to run `python build.py`
+- **THEN** the editor offers the exact command only
+
+#### Scenario: A request that can't be read whole
+- **WHEN** a request's raw input names its command as a list of arguments
+- **THEN** `Always allow in Brindle…` is disabled, and says that Brindle can't read all of the request
+
+### Requirement: The rule editor
+The rule editor SHALL show the rule's name, its filter in the code font, and the list it is saved in: the zone's profile, or every agent. As the user types, it SHALL say whether the filter matches the request it was opened from. A filter that can't be read SHALL show where and why, and SHALL NOT be saved. A filter that allows more than it seems to, or that reads words the agent chose, SHALL show a warning and MAY be saved.
+
+#### Scenario: It doesn't match
+- **WHEN** the editor was opened from a request to run `cargo test`, and the user changes the filter to `runs("cargo build")`
+- **THEN** the editor says that the filter doesn't match this request
+
+#### Scenario: A word rules don't have
+- **WHEN** the user types `def f: f; f`
+- **THEN** the editor says that `def` isn't something a rule can use, and saving is disabled
+
+#### Scenario: A loose filter
+- **WHEN** the user types `.command | startswith("cargo test")`
+- **THEN** the editor warns that it reads only the start of the command, and names `runs`
+
+### Requirement: Saving a rule from a request
+Saving SHALL write the rule at the end of the chosen list in the config file, and then answer the request it was opened from with its `allow_once` option, as the user's own choice. The button SHALL say both. When the request no longer waits, saving SHALL only write the rule, and the button SHALL say that. When the rule can't be written, the editor SHALL stay open and say why, and nothing SHALL be answered.
+
+#### Scenario: Saved and allowed
+- **WHEN** the user saves `runs("cargo test")` for the profile `Claude`, opened from a request to run `cargo test`
+- **THEN** the config's `Claude` profile has the rule, the request is answered with its `allow_once` option and the line says that option's name, and the next request to run `cargo test` is decided by the rule
+
+#### Scenario: The config can't be written
+- **WHEN** the config file has a syntax error, and the user saves a rule
+- **THEN** the editor shows the error, the file is unchanged, and the request still waits
+
+#### Scenario: Answered meanwhile
+- **WHEN** the turn is stopped while the editor is open
+- **THEN** its button reads `Save`, and saving answers nothing

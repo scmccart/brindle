@@ -1,28 +1,36 @@
 # Proposal
 
-**Depends on:** `agents-sessions` (permission requests wait in the terminal server's log for a client's choice), `agents-profiles` and `agents-option-defaults` (an agent profile's settings travel to the server in `SPAWN_AGENT`), all archived.
+**Depends on:** `agents-sessions` (permission requests wait in the terminal server's log for a client's choice), `agents-profiles` and `agents-option-defaults` (an agent profile's settings travel to the server in `SPAWN_AGENT`), and `agents-mcp-server` (the server answers requests for its own tool), all archived, and `agents-remote-control` (PR #370, the footer's status button).
 **Next:** nothing depends on it.
 
-**Status: proposal stage (2026-12-08).** The user raised this while dogfooding: permission rules set in Brindle, written as jq expressions, that approve or deny a permission prompt without asking. The user settled the proposal's open questions the same day (below). This change has no design, specs or tasks yet.
+**Status: planned (2026-12-25), questions open.** The user raised this while dogfooding: permission rules set in Brindle, written as jq expressions, that approve or deny a permission prompt without asking. The user settled the proposal's open questions on 2026-12-08 (below). design.md, the specs, and tasks.md were written on 2026-12-25 against main at 5d2b3424 and PR #370. They keep the twelve decisions, and ask the user about the ones that no longer work as written:
+
+- **Decision 1:** jaq's interpreter can't be held to any budget inside the server: a rule of 13 characters ends the process. The design keeps jq's syntax, as a subset, with jaq's parser (design.md, decision 1 and question 1).
+- **Decision 8:** "no match" for a `deny` that failed could let an `allow` through. The design keeps its purpose, that the request is shown, and says it exactly (design.md, decision 3).
+
+Two things are named differently since: the config file is `config.toml`, not `settings.toml`, and protocol 4 is amended in place, by the user's standing decision, in place of a new protocol version.
 
 ## Why
 
 An agent asks before each command or edit it isn't sure about, and most of those requests get the same answer every time. `cargo test` is always fine; `rm -rf` outside the project never is. Today every request stops the turn until a person clicks (`agent-zones`, "Nothing is answered for the user"). That is true even in a background tab or a detached session that no one is watching (`agent-sessions`, "Permission requests wait for the client's choice"). Each agent keeps its own allow-lists, in its own format and files, and those lists don't cover what Brindle sees across agents. Rules kept in Brindle would apply to every agent in the same way, and could decide while no client is attached.
 
-## What Changes (to design)
+## What Changes
 
-- **Rules in Brindle's config.** Each rule is a jq filter over the permission request's JSON and a decision: `allow`, `deny` or `ask`. `ask` shows the request as Brindle does today, so a narrower rule can make an exception to a broader `allow`.
-- **What a rule sees.** The request as the server's reducer holds it after its bounds:
-  - the tool call's kind (`execute`, `edit`, `read`, `fetch`, …), title, `rawInput`, locations and file change paths;
+- **Rules in Brindle's config.** Each rule is a filter in jq's syntax over the permission request's JSON and a decision: `allow`, `deny` or `ask`. `ask` shows the request as Brindle does today, so a narrower rule can make an exception to a broader `allow`.
+- **What a rule sees.** The request as the agent sent it, before the log's cuts, so nothing that was cut is allowed unseen:
+  - what the call does (`execute`, `edit`, `read`, `mcp`, …) by its structure, its command, its paths, its MCP tool, its title, `rawInput`, and locations;
   - the options offered, by kind (`allow_once`, `allow_always`, `reject_once`, `reject_always`);
   - the session's context: the profile's name, the working directory, and `.host`, which is `local` or the remote endpoint's name.
-- **Where they run: the terminal server.** The request is reduced in `remote-agent/src/acp/reduce/permission.rs`. Today that code only adds the request to the log and waits for a client.
+- **Functions that make the safe rule the easy one:** `runs("cargo test")` is true for that one simple command and never for `cargo test && rm -rf ~`; `mentions("rm")` finds a word anywhere, to deny with; `inside(.cwd)` holds only when every path is in the directory.
+- **Failing safely.** Whatever a rule can't read, or fails on, goes to the person. A request that asks for more than one thing, a compound command that no rule names whole, a plan, and Brindle's own files are never allowed by a rule.
+- **Where they run: the terminal server.** The request is reduced in `remote-agent/src/acp/reduce/permission.rs`, which already answers for Brindle's own tool.
   - Matching there, as a pure function the reducer calls (`fcis R1`), decides before the request is shown. It works the same in a detached session, and it keeps in one place the rule that the log's pending requests are exactly the ones the agent waits on.
-  - The rules reach the server with each agent in `SPAWN_AGENT`, as starting `options` do, and again whenever the config changes (decision 2). That needs a new negotiated client protocol version and transcript tests (`process R4`–`R6`).
+  - The rules reach the server with each agent in `SPAWN_AGENT`, as starting `options` do, and again whenever the config changes (decision 2).
   - Matching in the app was rejected: detached sessions would still wait, and two attached clients could send two answers.
 - **Which option is sent.** An `allow` sends the request's `allow_once` option, and a `deny` sends its `reject_once` option. When the request offers no option of the needed kind, the request is shown to the user.
-- **Shown, not hidden.** A request a rule decided leaves no pending row. The tool call's line says what was chosen and by which rule (the rule's name, or its number and the list it came from), the same way a person's choice is shown today. The transcript records that a rule decided the outcome, so a replay and a second client show the same thing. That needs a new variant beside `PermissionOutcome::Selected`, added without breaking older clients.
-- **Safety.** A rule that doesn't parse is a config error at its line, and the list it belongs to then applies no rules at all rather than some of them. An error while matching counts as no match and never panics (`railway R5`). Nothing is approved automatically unless a rule says so.
+- **Shown, not hidden.** A request a rule decided leaves no pending row. The tool call's line says what was chosen and by which rule (the rule's name, or its number and the list it came from), the same way a person's choice is shown today. The transcript records that a rule decided the outcome, so a replay and a second client show the same thing. A change of the rules is said in each conversation that has them.
+- **Safety.** A rule that doesn't parse is a config error at its line, and the list it belongs to then applies no rules at all rather than some of them. While a list is in that state, no rule of the other list allows anything either, since what was lost may have been a denial. Nothing is approved automatically unless a rule says so.
+- **What it isn't:** a sandbox. An allowed program can do anything the user can, `cargo test` included (design.md, "What isn't protected").
 
 **Decided (user, 2026-12-08):**
 1. **The matcher is the `jaq` crate:** real jq syntax over the request's JSON. A rule matches when its filter yields `true`. `jaq` is a new dependency, so it must be vetted against AGENTS.md's `Cargo.lock` rule: no broad `cargo update`, and a check of every crate it pulls in and every version it would move.
@@ -41,27 +49,27 @@ An agent asks before each command or edit it isn't sure about, and most of those
 11. **"Always allow in Brindle…" lets the user choose where to save:** the profile's entry or the global list. The rule is written through `config_edit`, which keeps the file's comments and layout.
 12. **The terminal server holds the per-conversation pause,** so it survives a detach and reattach, and every attached window shows the same state.
 
-Still open, for the design:
-1. **Vetting `jaq`.** Which `jaq` crates and version to take (`jaq-core`, `jaq-std`, `jaq-json`), what they add to `Cargo.lock`, and whether any of them would move a crate pinned there. Also how to enforce the budget from decision 8, since `jaq` evaluates lazily and has no step limit of its own: count the outputs taken, or run under a deadline the reducer checks.
+The question these left open, vetting `jaq` and its budget, is answered in design.md, decision 1. What is open now is in design.md, "Questions for the user".
+
+Out of scope, each for a later change: the rules listed and edited in Settings, compound commands allowed by their parts, links followed for `inside`, "Always deny", regular expressions, and rules for questions or plans.
 
 ## Capabilities
 
+### New Capabilities
+- None.
+
 ### Modified Capabilities
 - `agent-sessions`: the server answers a request a rule decided, and records the rule. "Permission requests wait for the client's choice" gains that exception, and the server takes new rules for running sessions and holds each conversation's pause.
-- `agent-zones`: "Nothing is answered for the user" gains an exception for the rules the user wrote. The tool call's line names the rule that decided it, and the zone gets the pause switch, the indicator and "Always allow in Brindle…".
-- `profiles` and `configuration`: the global and per-profile rule lists, their limits and their config errors.
-- `terminal-server`: the client protocol version that carries rules in `SPAWN_AGENT`, and the message that replaces them.
-- `ui-components`: the rule editor and the indicator, if they need parts `brindle-ui` lacks.
+- `agent-zones`: "Nothing is answered for the user" gains an exception for the rules the user wrote. The tool call's line names the rule that decided it, and the zone gets the `Rules` button, its pause, and "Always allow in Brindle…" with its editor.
+- `profiles` and `configuration`: the global and per-profile rule lists, their limits, their config errors, and their warnings.
+- `terminal-server`: the core says whether it takes rules.
+- `ui-components`: a text area in the code font (G49, to be approved).
 
 ## Impact
 
-- `remote-agent/src/acp/reduce/permission.rs` (matching and answering), a new pure matcher module beside it over `jaq`, and `remote-agent/src/server/core/policy.rs` for the protocol check.
-- `remote-protocol/src/client.rs` (`SPAWN_AGENT`, the new rules message and a new negotiated version), and `transcript/src/event.rs` (an outcome decided by a rule).
-- `src/settings.rs` and profile parsing (rule lists and their config errors, and writing a rule back), `src/agent/spawn.rs`, the permission and tool rows in `src/agent/view/`, and `brindle-ui` for the editor.
-- New dependency: `jaq` (decision 1), vetted before it is added.
-- Tests:
-  - unit tests of the matcher over requests, including the budget and `deny` over `ask` over `allow` (`fcis R1`);
-  - reducer tests that a matched request is never shown as pending and sends the right option id;
-  - transcript round trips for the new outcome and the rules message;
-  - a fake ACP agent case (`brindle-fake-acp-agent`) for a request decided while no client is attached, and for rules replaced in a running session;
-  - a view test of "Always allow in Brindle…" filling in its rule.
+- `rules/`: a new pure shared crate, `brindle-rules`, with the filter's reader, its evaluator, and every decision. Its one new dependency is `jaq-core`, for its parser, which brings `typed-arena`.
+- `remote-agent/src/acp/reduce/` (matching and answering) and `remote-agent/src/server/core/` (the messages, and the rules kept with the session in its holder).
+- `remote-protocol/`: `SPAWN_AGENT`'s `rules`, `AGENT_RULES`, `AGENT_RULES_PAUSE`, `WELCOME`'s `rules`, and the session's meta, amending protocol 4 in place.
+- `transcript/`: an outcome decided by a rule, the state of a session's rules, and what a request keeps for the editor.
+- `src/config.rs` and `src/config_edit.rs` (the lists, their errors, and writing a rule), `src/agent/` (the line, the button, and the row), and a rule editor.
+- `docs/architecture/process-architecture.md`: `process R19` gains a second exception, for a rule the user wrote.
