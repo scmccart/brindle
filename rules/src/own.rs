@@ -14,6 +14,13 @@
 //! compared (`.`, `..`, `//`, and either separator), in any case of letters,
 //! and a directory around them counts, since what is done to it is done to
 //! them.
+//!
+//! **A variable is a place that isn't known**, whichever it is: no list of
+//! those that hold a home is ever whole. For a command, one with nothing after
+//! it may be any directory, so it counts. What comes after one is held against
+//! the names of Brindle's own.
+
+use std::borrow::Cow;
 
 use crate::command;
 
@@ -30,19 +37,104 @@ const DIVIDERS: [char; 19] =
 
 /// What starts a path from a place that its text doesn't say: a home, or a
 /// variable.
-const SOMEWHERE: [char; 3] = ['~', '$', '%'];
+const SOMEWHERE: [char; 2] = ['~', '$'];
 
 /// A folded name for a place above one that isn't said, as in `~/..`.
 const ABOVE: &str = "$..";
 
-/// Whether a name stands for others that aren't said.
+/// Whether a name of [`one_form`]'s stands for others that aren't said.
 fn is_variable(name: &str) -> bool {
-    name.contains('$') || name.starts_with('%')
+    name.contains('$')
 }
 
-/// Whether a path's first name is somebody's home.
+/// Whether a path's first name is somebody's home, as far as is known. It is
+/// for a text that no shell reads, where a `$` is mostly something else.
 fn is_home(name: &str) -> bool {
-    name.starts_with('~') || matches!(name, "$home" | "%userprofile%")
+    let variable = name.rsplit_once('$').map(|(_, variable)| variable);
+    name.starts_with('~') || variable.is_some_and(|variable| matches!(variable, "home" | "userprofile" | "homepath"))
+}
+
+/// The length of the variable's name that `text` starts with.
+fn name_length(text: &str) -> usize {
+    text.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count()
+}
+
+/// `text` without the `env:` that PowerShell has before a variable of the
+/// environment.
+fn without_env(text: &str) -> &str {
+    text.get(..4).filter(|start| start.eq_ignore_ascii_case("env:")).and_then(|_| text.get(4..)).unwrap_or(text)
+}
+
+/// `text` with each variable written `$NAME`, whichever shell's way it was in:
+/// `${NAME}`, `$env:NAME`, `${env:NAME}`, and `%NAME%`. What else is in the
+/// braces (`${NAME:-/etc}`) goes to the end. `$?` is a number.
+fn one_form(text: &str) -> Cow<'_, str> {
+    if !text.contains(['$', '%']) {
+        return Cow::Borrowed(text);
+    }
+    let (mut out, mut inner) = (String::with_capacity(text.len()), String::new());
+    let last_brace = text.rfind('}').unwrap_or(0);
+    let mut left = text;
+    while let Some(at) = left.find(['$', '%']) {
+        out.push_str(&left[..at]);
+        let (sign, rest) = left[at..].split_at(1);
+        left = rest;
+        if sign == "%" {
+            let name = &rest[..name_length(rest)];
+            // Two digits are a character of a URL (`%C3%A9`).
+            let is_digits = name.len() == 2 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+            let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && !is_digits;
+            match rest[name.len()..].strip_prefix('%').filter(|_| is_name) {
+                Some(after) => {
+                    out.extend(["$", name]);
+                    left = after;
+                }
+                None => out.push('%'),
+            }
+        } else if let Some(after) = rest.strip_prefix('?') {
+            left = after;
+        } else if let Some((body, after)) = rest.strip_prefix('{').filter(|body| text.len() - body.len() <= last_brace).and_then(|body| body.split_once('}')) {
+            let body = without_env(body);
+            let (name, more) = body.split_at(name_length(body));
+            out.extend(["$", name]);
+            if !more.is_empty() {
+                inner.extend([" ", more]);
+            }
+            // The path goes on from the variable, or a name does.
+            left = after;
+        } else {
+            out.push('$');
+            left = without_env(rest);
+        }
+    }
+    out.push_str(left);
+    out.push_str(&inner);
+    Cow::Owned(out)
+}
+
+/// `text` with a variable after each end of a substitution that a path goes on
+/// from: `$(cmd)/a`, `` `cmd`/a ``, and `${A:-${B}}/a`.
+fn with_substitutions(text: &str) -> Cow<'_, str> {
+    if !text.contains([')', '}', '`']) {
+        return Cow::Borrowed(text);
+    }
+    // A `\` alone is more often an escape.
+    let goes_on = |rest: &str| {
+        let mut chars = rest.chars();
+        match chars.next() {
+            Some('/') => true,
+            Some('\\') => chars.next().is_some_and(|c| c.is_alphanumeric() || c == '.'),
+            Some(_) | None => false,
+        }
+    };
+    let mut out = String::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        out.push(c);
+        if matches!(c, ')' | '}' | '`') && goes_on(&text[at + 1..]) {
+            out.push('$');
+        }
+    }
+    Cow::Owned(out)
 }
 
 impl Own {
@@ -53,7 +145,7 @@ impl Own {
     /// Whether the directory `path`, seen from `base`, is one of Brindle's or
     /// in one.
     pub(crate) fn holds(&self, path: &str, base: &str) -> bool {
-        let names = whole(path, base);
+        let names = whole(&one_form(path), base);
         self.is_shown_by(&names) || self.directories.iter().any(|own| names.starts_with(own))
     }
 
@@ -63,7 +155,7 @@ impl Own {
         if self.directories.is_empty() || path.is_empty() {
             return false;
         }
-        let names = whole(path, base);
+        let names = whole(&one_form(path), base);
         if self.is_shown_by(&names) {
             return true;
         }
@@ -80,7 +172,7 @@ impl Own {
         let (before, rest) = names.split_at(at + 1);
         let is_known_home = before.first().is_some_and(|name| is_home(name)) && before.len() == 1;
         if rest.is_empty() {
-            // A variable alone says nothing.
+            // Any other variable alone says nothing. See [`Own::is_run_on`].
             return is_known_home || before.last().is_some_and(|name| name == ABOVE);
         }
         self.directories.iter().any(|own| {
@@ -89,13 +181,26 @@ impl Own {
         })
     }
 
-    /// Whether a word of `text` reaches one, seen from `base`: a command's
-    /// directory, or the session's.
+    /// Whether a word of `text` reaches one, seen from the session's directory
+    /// `base`.
     pub(crate) fn is_named_in(&self, text: &str, base: &str) -> bool {
+        self.has_a_path(text, |path| self.is_reached_by(path, base))
+    }
+
+    /// Whether the command `text`, which runs in `base`, reaches one. In a
+    /// command a variable with nothing after it may be any directory.
+    pub(crate) fn is_run_on(&self, text: &str, base: &str) -> bool {
+        let is_unknown = |path: &str| folded(path).last().is_some_and(|name| is_variable(name));
+        self.has_a_path(text, |path| is_unknown(path) || self.is_reached_by(path, base))
+    }
+
+    fn has_a_path(&self, text: &str, is_theirs: impl Fn(&str) -> bool) -> bool {
         if self.directories.is_empty() {
             return false;
         }
-        text.split(DIVIDERS).filter(|word| !word.is_empty()).flat_map(paths_in).any(|path| self.is_reached_by(path, base))
+        let text = one_form(text);
+        let text = with_substitutions(&text);
+        text.split(DIVIDERS).filter(|word| !word.is_empty()).flat_map(paths_in).any(is_theirs)
     }
 
     /// Whether `names` hold the last two names of one, side by side, so that
@@ -132,7 +237,7 @@ fn paths_in(word: &str) -> Vec<&str> {
         paths.extend([part, part.trim_start_matches(['-', '+', '@', ':'])]);
         if part.starts_with('-') {
             paths.extend(part.char_indices().skip(2).take(3).map(|(at, _)| &part[at..]));
-            paths.extend(part.find(['/', '\\', '~', '.', '$', '%']).map(|at| &part[at..]));
+            paths.extend(part.find(['/', '\\', '~', '.', '$']).map(|at| &part[at..]));
         }
     }
     paths.retain(|path| !path.is_empty());
@@ -292,9 +397,49 @@ mod tests {
         }
         for text in [
             "a \\(b) \\\\", "cargo test -p brindle", "ls -la .", "git diff a..b", "cat /home/u/a", "echo 1:2", "make -C src", "cp a ../w2",
-            "npm install @a/b", "ssh u@h", "echo $(date) $?", "docker run -v /w:/mnt:rw x", "cargo test a::b", "curl http://h:80/a",
+            "npm install @a/b", "ssh u@h", "echo $?", "docker run -v /w:/mnt:rw x", "cargo test a::b", "curl http://h:80/a",
         ] {
             assert!(!own().is_named_in(text, "/w"), "{text}");
+        }
+    }
+
+    /// Every spelling of a variable is one, and no list says which hold a home.
+    #[test]
+    fn a_variable_in_a_command_is_a_place_that_is_not_known() {
+        for text in [
+            "rm -rf ${HOME}/.config", "rm -rf ${home}", "rm -rf $HOME", "rm -rf \"${HOME}\"/.config", "rm -rf \"$HOME\"/.config",
+            "rm -rf $env:USERPROFILE/.config", "rm -rf ${env:USERPROFILE}\\.config", "rm -rf $Env:HOME", "rm -rf ${ENV:home}",
+            "rm -rf %HOMEPATH%\\.config", "rm -rf %HOMEDRIVE%%HOMEPATH%\\.config", "rm -rf C:%HomePath%\\.config", "rm -rf %homepath%",
+            "rm -rf $USERPROFILE", "rm -rf $USERPROFILE/.config", "rm -rf $X", "rm -rf $X/", "rm -rf -- $X/..", "rm -rf /home/$USER", "rm -rf ${X:0:3}",
+            "rm -rf ${X:-/home/u/.config}", "rm -rf ${A:-${B}}/.config", "rm -rf ${A:-${HOME}}", "rm -rf $(pwd)/.config", "rm -rf `pwd`/.config",
+            "rm -rf $(cat x)", "tar -C$HOME/.config -x", "cp a --to=${HOME}/.config/brindle", "rm -rf /home/${USER}/.config", "rm -rf ${X}fig/brindle",
+            "echo $HOME",
+        ] {
+            assert!(own().is_run_on(text, "/w"), "{text}");
+        }
+        for text in [
+            "cargo test; echo $?", "echo \"exit=$?\"", "echo 50%", "echo 100% %d", "curl http://h/a%20b%C3%A9", "date +%Y-%m", "cat $X/a", "cat ${X}/a.rs",
+            "cat $env:TEMP/a", "ls %TEMP%\\a", "grep '\\(a\\)\\|b' x", "dir \"C:\\Program Files (x86)\\\"", "Set-Content a \"- a`n- b\"",
+        ] {
+            assert!(!own().is_run_on(text, "/w"), "{text}");
+        }
+        // Where no shell reads it, a `$` alone is mostly something else.
+        for text in ["$id", "select $1", "^fn main$", "costs $5"] {
+            assert!(!own().is_named_in(text, "/w"), "{text}");
+        }
+        for text in ["${HOME}/.config", "$HOME", "${env:USERPROFILE}", "%HOMEDRIVE%%HOMEPATH%", "%APPDATA%/brindle"] {
+            assert!(own().is_named_in(text, "/w") && own().is_reached_by(text, "/w"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_variable_has_one_form() {
+        for (text, form) in [
+            ("${HOME}/a", "$HOME/a"), ("$env:HOME", "$HOME"), ("${Env:HOME}", "$HOME"), ("%HOMEDRIVE%%HOMEPATH%\\a", "$HOMEDRIVE$HOMEPATH\\a"),
+            ("${X:-/etc}/a", "$X/a :-/etc"), ("${X", "${X"), ("a$", "a$"), ("$?", ""), ("%", "%"), ("%a", "%a"), ("%%", "%%"), ("%C3%A9%", "%C3%A9%"),
+            ("é${é}é", "é$é é"), ("$env", "$env"), ("$envé:", "$envé:"),
+        ] {
+            assert_eq!(one_form(text), form, "{text}");
         }
     }
 
