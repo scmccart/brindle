@@ -90,7 +90,7 @@ The composition root is `src/main.rs`: it takes the instance lock and handles `-
     - Band 4 (Zone content): `agent`, `terminal_view`, `terminal_element`, `find_bar`
     - Band 5 (Sessions and state): `terminal`, `session`, `reattach`, `layout`, `zone_tree`, `start_dir`, `actions`, `motion`, `latency`, `recent_dirs`, `directory_palette`, `agent_options`
     - Band 6 (Server access, shared plumbing and services): `server`, `notify`, `zone_feed`, `links`, `downloads`, `session_env`, `grid_size`, `tab_note`, `palette_rows`, `mark`, `ids`, `queue_marks`, `cursor`, `desktop`, `icon`, `primary`, `pointer_hook`, `tray`
-    - Band 7 (Configuration, theme and low-level helpers): `config`, `config_edit`, `settings`, `theme`, `win`, `secrets`
+    - Band 7 (Configuration, theme and low-level helpers): `config`, `config_edit`, `permission_rules`, `settings`, `theme`, `win`, `secrets`
   - **`brindle-remote-agent` bands (1 = top, 3 = bottom):**
     - Band 1 (Server roles and shared server plumbing): `server`
     - Band 2 (ACP client, an agent's own files, the usage ledger, a bounded program run's outcome, ConPTY, relay liveness): `acp`, `agent_files`, `usage`, `program`, `conpty`, `liveness`

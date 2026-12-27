@@ -783,6 +783,7 @@ dependencies = [
  "base64 0.22.1",
  "brindle-pictures",
  "brindle-remote-protocol",
+ "brindle-rules",
  "brindle-term-core",
  "brindle-transcript",
  "brindle-ui",

@@ -530,7 +530,7 @@ fn colour_queries_after_a_reload_are_answered_from_the_new_theme() {
     let alt = Config::parse(&themed("e2e-alt")).expect("the reloaded config").config;
     w.ws.update_in(w.cx, |ws, _, cx| {
         let path = Settings::get(cx).config_path().to_path_buf();
-        cx.set_global(Settings::new(alt, crate::config::ConfigReport { error: None, findings: Vec::new() }, Vec::new(), path));
+        cx.set_global(Settings::new(alt, crate::config::ConfigReport::default(), Vec::new(), path));
         ws.apply_config(&[], cx);
     });
     w.settle();

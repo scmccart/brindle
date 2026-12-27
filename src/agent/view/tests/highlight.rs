@@ -494,7 +494,7 @@ fn a_requests_colours_are_only_over_the_text_it_draws() {
     let mut request = permission();
     if let Entry::Permission { asks, .. } = &mut request {
         let run = AskedRun::Command(AskedCommand { text: "cargo test".into(), cwd: None, cut: false });
-        *asks = Some(Asked { run: Some(run), input: Some(r#"{"command":"cargo test","note":"let y = 2;"}"#.into()) });
+        *asks = Some(Asked { by_hand: None, run: Some(run), input: Some(r#"{"command":"cargo test","note":"let y = 2;"}"#.into()) });
     }
     f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, request)]);
     let parts: Vec<(ShownPart, highlights::PartLights)> = f.view.read_with(f.cx, |view, cx| {

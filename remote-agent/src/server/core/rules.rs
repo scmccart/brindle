@@ -214,15 +214,15 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         let refusal = match (session.kind(), &mut session.meta.rules) {
-            (SessionKind::Terminal, _) => Some("isn't an agent session"),
-            (SessionKind::Agent, None) => Some("has no permission rules"),
+            (SessionKind::Terminal, _) => Some("it isn't an agent session"),
+            (SessionKind::Agent, None) => Some("the session has no permission rules"),
             (SessionKind::Agent, Some(KeptRules::Whole { paused, .. } | KeptRules::Lost { paused })) => {
                 *paused = wanted;
                 None
             }
         };
         if let Some(refusal) = refusal {
-            return self.send_client(client, error(Some(req), Some(id), format!("session {id} {refusal}")));
+            return self.send_client(client, error(Some(req), Some(id), format!("session {id}: {refusal}")));
         }
         self.store_meta(id);
         self.agent_step(id, Input::Rules(RulesInput::Paused(Paused::from(wanted))));

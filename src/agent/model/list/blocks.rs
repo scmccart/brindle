@@ -25,6 +25,7 @@ use super::super::failure::{ShownAction, shown_actions};
 use super::facts::Rows;
 use super::{ChatList, Context};
 use super::super::question;
+use super::super::rules::ruled_words;
 use super::super::startup::{Step, StepState};
 use super::steps::{self, Ask, Live, Role, SummaryTone};
 use super::super::attention::WorkingRow;
@@ -98,6 +99,8 @@ pub enum BlockBody {
         description: Option<SharedString>,
         options: Vec<PermissionButton>,
         outcome: Option<PermissionOutcome>,
+        /// The words of the rule that answered it ([`ruled_words`]).
+        ruled: Option<SharedString>,
         detail: Arc<[ShownPart]>,
         /// While pending, how it says what it approves, and the directory
         /// its command runs in (OpenSpec change `agents-permission-command`,
@@ -397,7 +400,8 @@ pub(in crate::agent::model) enum Place {
     /// Nothing: a call whose request `by` waits, or an answered request
     /// whose call `by` carries its answer.
     Hidden { by: EntryId },
-    /// A call's line, its answer first in its description.
+    /// A call's line, its answer first in its description; or a request that
+    /// a rule answered and whose call isn't held.
     Answered { answer: SharedString },
 }
 
@@ -420,7 +424,9 @@ pub const ALLOWED_BY_BRINDLE: &str = "Brindle allowed send_files";
 /// What an answered permission request's call line says first: the chosen
 /// option's name (its id when the request lists none by it), or
 /// `Cancelled`; `None` for a request not answered.
-pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
+/// A rule of the user's is named, by its list's name when it has none:
+/// `profile` is the session's.
+pub(super) fn answer_words(entry: &Entry, profile: &str) -> Option<SharedString> {
     let Entry::Permission { options, outcome: Some(outcome), .. } = entry else { return None };
     Some(match outcome {
         PermissionOutcome::Selected { option } => match options.iter().find(|own| own.id == *option) {
@@ -429,6 +435,7 @@ pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
         },
         PermissionOutcome::Cancelled => "Cancelled".into(),
         PermissionOutcome::AllowedByBrindle { .. } => ALLOWED_BY_BRINDLE.into(),
+        PermissionOutcome::Ruled { rule, .. } => ruled_words(rule, profile).into(),
     })
 }
 
@@ -720,6 +727,10 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             },
             options: buttons(options),
             outcome: outcome.clone(),
+            ruled: match draw.place {
+                Place::Answered { answer } => Some(answer),
+                Place::Own | Place::Hidden { .. } => None,
+            },
             detail: if outcome.is_none() { draw.detail.into() } else { Arc::from([]) },
             shows: if outcome.is_none() { draw.shows } else { None },
             call: if outcome.is_none() { draw.call } else { None },
@@ -1016,14 +1027,20 @@ impl ChatList {
                 if let Some(by) = self.facts.question_for(id) {
                     return Place::Hidden { by };
                 }
-                match self.facts.answer_of(id).and_then(|permission| self.held(permission)).and_then(answer_words) {
+                let answered = self.facts.answer_of(id).and_then(|permission| self.held(permission));
+                match answered.and_then(|permission| answer_words(permission, &self.profile)) {
                     Some(answer) => Place::Answered { answer },
                     None => Place::Own,
                 }
             }
-            Entry::Permission { outcome: Some(_), .. } => match self.facts.answered.get(&id) {
-                Some(tool) if self.held(*tool).is_some() => Place::Hidden { by: *tool },
-                Some(_) | None => Place::Own,
+            Entry::Permission { outcome: Some(outcome), .. } => match (self.facts.answered.get(&id), outcome) {
+                (Some(tool), _) if self.held(*tool).is_some() => Place::Hidden { by: *tool },
+                // A row of its own names the rule too: it isn't an option.
+                (Some(_) | None, PermissionOutcome::Ruled { rule, .. }) => Place::Answered { answer: ruled_words(rule, &self.profile).into() },
+                (
+                    Some(_) | None,
+                    PermissionOutcome::Selected { .. } | PermissionOutcome::Cancelled | PermissionOutcome::AllowedByBrindle { .. },
+                ) => Place::Own,
             },
             Entry::Permission { outcome: None, .. }
             | Entry::Question { .. }
@@ -2604,6 +2621,38 @@ mod tests {
         assert_eq!(line_summary(Some(&"Allow once".into()), Some(&"+12 \u{2212}3".into())).map(|s| s.to_string()).as_deref(), Some("Allow once · +12 \u{2212}3"));
     }
 
+    /// `agents-permission-rules` 6.1: a call that a rule decided names the
+    /// rule in place of an option, whatever the agent calls the call, and a
+    /// request whose call isn't held names it on its own line.
+    #[test]
+    fn a_ruled_request_names_its_rule_on_its_calls_line() {
+        use crate::agent::transcript::{RuleDecision, RuleList, RuleRef};
+        let ruled = |list, name: Option<&str>, decision| PermissionOutcome::Ruled {
+            option: "allow-once".into(),
+            rule: RuleRef { list, number: 2, name: name.map(str::to_owned), decision },
+        };
+        for (outcome, words) in [
+            (ruled(RuleList::Profile, Some("cargo\u{7} test"), RuleDecision::Allow), "Allowed by rule \"cargo test\""),
+            (ruled(RuleList::Profile, None, RuleDecision::Deny), "Denied by rule 2 (Fake)"),
+            (ruled(RuleList::Global, None, RuleDecision::Deny), "Denied by rule 2 (global)"),
+        ] {
+            let with = |call: Option<&str>| {
+                let Entry::Permission { title, options, .. } = permission("Run it") else { unreachable!() };
+                let call = call.map(str::to_owned);
+                Entry::Permission { call, title, description: None, asks: None, options, outcome: Some(outcome.clone()) }
+            };
+            let mut zone = Zone::ready();
+            // As the server adds it: with its answer.
+            zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
+            zone.feed(&[added(2, in_progress("c1", Vec::new())), added(3, with(Some("c1"))), added(4, with(None))]);
+            assert!(hidden(&zone.model, 3) && zone.model.pending_permissions().is_empty());
+            assert_eq!(answer_on(&zone.model, 2).as_deref(), Some(words));
+            let BlockBody::Permission { ruled, .. } = own(&zone.model, 4) else { panic!("its own line") };
+            assert_eq!(ruled.as_deref(), Some(words));
+            assert_drawn_afresh(&zone.model);
+        }
+    }
+
     /// OpenSpec change `agents-mcp-server`, tasks 2.2 and 5.4: sent files
     /// are a block of their own, which holds the caption and the entry's
     /// files (the view draws their rows), and a look that ends draws it
@@ -2860,7 +2909,7 @@ mod tests {
     fn a_pending_request_shows_the_command_its_title_doesnt_hold() {
         let asking = |command: Option<AskedCommand>| {
             let Entry::Permission { call, title, description, options, outcome, .. } = named_permission("c1") else { unreachable!() };
-            let asks = command.map(|command| Asked { run: Some(AskedRun::Command(command)), input: None });
+            let asks = command.map(|command| Asked { by_hand: None, run: Some(AskedRun::Command(command)), input: None });
             Entry::Permission { call, title, description, asks, options, outcome }
         };
         let command = AskedCommand { text: "rm a\u{202e}b\nmake".into(), cwd: Some(AskedDir { path: "/srv/app".into(), session: false }), cut: false };
@@ -2950,7 +2999,7 @@ mod tests {
             call,
             title: bad.clone(),
             description: Some(bad.clone()),
-            asks: Some(Asked { run, input: None }),
+            asks: Some(Asked { by_hand: None, run, input: None }),
             options,
             outcome,
         };

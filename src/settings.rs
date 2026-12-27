@@ -3,9 +3,11 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use brindle_remote_protocol::client::RulesForm;
 use gpui::{App, Font, FontFallbacks, FontFeatures, Global, Pixels, SharedString, px};
 
 use crate::config::{Config, ConfigFinding, ConfigReport, FontConfig, config_line};
+use crate::permission_rules::{self, Warned};
 use crate::theme::Theme;
 
 pub struct Settings {
@@ -31,10 +33,16 @@ pub struct Settings {
     /// `agents-sent-files`, decision 8). None until it is set, so a test
     /// never writes under the real home, and with no home directory.
     sessions_dir: Option<SessionsDir>,
+    /// Brindle's state directory, read once by `main`, which no permission
+    /// rule may allow an agent to touch (OpenSpec change
+    /// `agents-permission-rules`, decision 9). None until it is set.
+    state_dir: Option<PathBuf>,
     /// Error from the last config load, which made the defaults apply.
     config_error: Option<String>,
     /// What the config's file says that Brindle didn't use as written.
     config_findings: Vec<ConfigFinding>,
+    /// What its permission rules are warned of ([`Settings::rule_notices`]).
+    rule_warnings: Vec<Warned>,
     /// Window notices that aren't about the config (Brindle can't save its
     /// session), at the end of the config line. Set at launch and kept
     /// across reloads.
@@ -190,6 +198,18 @@ impl std::fmt::Display for NoUsableFonts {
 
 impl std::error::Error for NoUsableFonts {}
 
+/// Where Brindle's own files are on this machine: its config directory, and its
+/// state directory. A config file somewhere else (`--config`) counts by itself,
+/// since the directory it is in may be the user's home.
+fn own_places(config: &Path, state: Option<&Path>) -> Vec<String> {
+    let config = match config.parent() {
+        Some(dir) if dir.file_name().is_some_and(|name| name == "brindle") => dir,
+        Some(_) | None => config,
+    };
+    let places = [Some(config), state].into_iter().flatten();
+    places.filter(|place| !place.as_os_str().is_empty()).map(|place| place.to_string_lossy().into_owned()).collect()
+}
+
 /// The two families a config resolves to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Families {
@@ -256,8 +276,10 @@ impl Settings {
             link_opener: LinkOpener::Desktop,
             folder_opener: FolderOpener::Desktop,
             sessions_dir: None,
+            state_dir: None,
             config_error: report.error,
             config_findings: report.findings,
+            rule_warnings: report.rule_warnings,
             notices: Vec::new(),
             transient_notices: Vec::new(),
             config_line,
@@ -372,6 +394,47 @@ impl Settings {
     /// Where downloads of sent files go ([`Settings::with_sessions_dir`]).
     pub fn sessions_dir(&self) -> Option<&SessionsDir> {
         self.sessions_dir.as_ref()
+    }
+
+    /// These settings with Brindle's state in `dir`.
+    pub fn with_state_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.state_dir = dir;
+        self
+    }
+
+    /// Brindle's state directory ([`Settings::with_state_dir`]).
+    pub fn state_dir(&self) -> Option<&Path> {
+        self.state_dir.as_deref()
+    }
+
+    /// The permission rules of a session started with the profile called
+    /// `profile`, on this machine or on the remote called `remote` (OpenSpec
+    /// change `agents-permission-rules`, decision 8). With a config that can't
+    /// be read, both lists are broken. A session on this machine is told where
+    /// Brindle's own files are; a remote has none of them, and its server adds
+    /// its own.
+    pub fn rules_form(&self, profile: &str, remote: Option<&str>) -> RulesForm {
+        let own = match remote {
+            None => own_places(&self.config_path, self.state_dir.as_deref()),
+            Some(_) => Vec::new(),
+        };
+        self.config.rules_form(!self.has_config_error(), profile, remote.unwrap_or("local"), own)
+    }
+
+    /// What the notice line says of the permission rules after this load
+    /// (OpenSpec change `agents-permission-rules`, decisions 6 and 9): the
+    /// warnings that `before`, the settings that a reload replaces, didn't
+    /// have, and what changed since. A list with an error is on the config
+    /// line.
+    pub fn rule_notices(&self, before: Option<&Self>) -> Vec<String> {
+        let change = before.and_then(|before| {
+            let had_rules = before.config.rule_lists().iter().any(|(_, list)| !list.is_empty());
+            if self.has_config_error() {
+                return had_rules.then(|| "Permission rules allow nothing until the config can be read".to_owned());
+            }
+            permission_rules::change_notice(&before.config.rule_lists(), &self.config.rule_lists())
+        });
+        permission_rules::notices(&self.rule_warnings, before.map_or(&[], |before| &before.rule_warnings), change)
     }
 
     /// What opens a clicked link ([`Settings::with_link_opener`]).
@@ -828,12 +891,24 @@ mod tests {
         assert_eq!(error.map(|e| e.to_string()).as_deref(), Some("no factory"));
     }
 
+    /// `agents-permission-rules`, decision 9: the config's directory, or the
+    /// file alone where the directory isn't Brindle's (one in the home would
+    /// count the whole home), and the state directory.
+    #[test]
+    fn brindles_own_places_are_its_config_and_its_state() {
+        let of = |config: &str, state: Option<&str>| own_places(Path::new(config), state.map(Path::new));
+        let state = "/home/u/.local/state/brindle";
+        assert_eq!(of("/home/u/.config/brindle/config.toml", Some(state)), ["/home/u/.config/brindle", state]);
+        assert_eq!(of("/home/u/try.toml", None), ["/home/u/try.toml"]);
+        assert!(of("", None).is_empty());
+    }
+
     /// The config line is built with the settings, and the bindings
     /// `bind_keys` couldn't bind join it afterwards.
     #[test]
     fn the_config_line_has_the_findings_and_the_bindings_added_later() {
         let finding = ConfigFinding::UnknownTheme { name: "x".into(), profile: None };
-        let report = ConfigReport { error: None, findings: vec![finding] };
+        let report = ConfigReport { findings: vec![finding], ..ConfigReport::default() };
         let mut settings = Settings::new(Config::default(), report, names(&["DejaVu Sans Mono"]), Settings::unused_config_path());
         assert_eq!(settings.config_line.as_ref().map(|line| line.as_ref()), Some("Config: unknown theme \"x\", using brindle-dark"));
         let binding = ConfigFinding::UnknownAction { keys: "ctrl-shift-y".into(), action: "nope".into() };
@@ -863,7 +938,7 @@ mod tests {
     #[test]
     fn transient_notices_follow_the_window_notices_and_go_alone() {
         let finding = ConfigFinding::UnknownTheme { name: "x".into(), profile: None };
-        let report = ConfigReport { error: None, findings: vec![finding] };
+        let report = ConfigReport { findings: vec![finding], ..ConfigReport::default() };
         let notice = crate::session::NO_STATE_DIR.to_string();
         let mut settings =
             Settings::new(Config::default(), report, names(&["DejaVu Sans Mono"]), Settings::unused_config_path()).with_notices(vec![notice.clone()]);

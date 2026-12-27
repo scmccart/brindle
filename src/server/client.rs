@@ -68,7 +68,7 @@ pub(super) use {
 };
 pub use session::Session;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
@@ -78,7 +78,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use parking_lot::Mutex;
 
-use brindle_remote_protocol::client::{self, Hello, ToClient, ToCore, Welcome};
+use brindle_remote_protocol::client::{self, Hello, RulesForm, ToClient, ToCore, Welcome};
 use brindle_remote_protocol::{Frame, server_dir};
 
 use crate::config::{RemoteName, RemoteTarget};
@@ -378,6 +378,32 @@ impl Key {
     }
 }
 
+/// Permission rules that a reload changed, by endpoint and profile, for its
+/// next connection (OpenSpec change `agents-permission-rules`, decision 8): a
+/// rule that was taken away while an endpoint had no connection is taken from
+/// its detached sessions too.
+static OWED_RULES: LazyLock<Mutex<HashMap<Key, BTreeMap<String, RulesForm>>>> = LazyLock::new(Mutex::default);
+
+/// Gives `connection`, to `host`, what it is owed. Under the one lock, so that
+/// newer rules never go before older ones.
+fn give_owed(host: &Key, connection: &Connection) {
+    let mut owed = OWED_RULES.lock();
+    for (profile, rules) in owed.remove(host).into_iter().flatten() {
+        connection.give_profile_rules(&profile, rules);
+    }
+}
+
+/// Gives `rules`, each with the profile it is of, to that profile's agent
+/// sessions on `host` that no client has: on its connection, or on the next
+/// one. Doesn't block.
+pub fn give_rules(host: &Host, local: &LocalServer, rules: Vec<(String, RulesForm)>) {
+    let key = match host {
+        Host::Local => Key::Local(local.0.id),
+        Host::Remote { name, target } => Key::remote(name, target),
+    };
+    CONNECTIONS.give_rules(&key, rules);
+}
+
 /// One connection per [`Key`], each made under a lock of its own, so a
 /// local connect that blocks holds up no remote endpoint's. A connection
 /// that ends (a relay no terminal used any more, or one that never
@@ -386,8 +412,27 @@ impl Key {
 struct Registry(Arc<Mutex<HashMap<Key, Slot>>>);
 
 impl Registry {
-    /// `host`'s connection, made by `make` when there is none or it ended.
+    /// `host`'s connection, made by `make` when there is none or it ended. It
+    /// is given the rules that it is owed ([`Registry::give_rules`]).
     fn get(&self, host: &Key, make: impl FnOnce() -> Result<Arc<Connection>>) -> Result<Arc<Connection>> {
+        let connection = self.get_or_make(host, make)?;
+        give_owed(host, &connection);
+        Ok(connection)
+    }
+
+    /// Gives `rules`, each of a profile's detached sessions, to `host`'s
+    /// connection, or to the next one made to it while it has none. Never
+    /// waits for one that is being made, which is given them then.
+    fn give_rules(&self, host: &Key, rules: Vec<(String, RulesForm)>) {
+        OWED_RULES.lock().entry(host.clone()).or_default().extend(rules);
+        let slot = self.0.lock().get(host).cloned();
+        let connection = slot.and_then(|slot| slot.try_lock()?.clone());
+        if let Some(connection) = connection.filter(|connection| !connection.is_dead()) {
+            give_owed(host, &connection);
+        }
+    }
+
+    fn get_or_make(&self, host: &Key, make: impl FnOnce() -> Result<Arc<Connection>>) -> Result<Arc<Connection>> {
         let slot = self.0.lock().entry(host.clone()).or_default().clone();
         let mut current = slot.lock();
         if let Some(connection) = current.as_ref().filter(|connection| connection.reuse()) {
@@ -1280,6 +1325,54 @@ mod tests {
         assert!(!registry.has(&host));
     }
 
+    /// Permission rules that a reload changed while an endpoint had no
+    /// connection go out on its next one, the newest of a profile alone (a
+    /// rule taken away meanwhile must not go on allowing), and at once on the
+    /// one it has.
+    #[test]
+    fn an_endpoint_with_no_connection_is_owed_the_rules() {
+        use crate::config::RemoteTarget;
+        use connection::fake;
+
+        let rules = |name: &str| RulesForm {
+            host: name.into(),
+            global: client::RuleListForm::none(),
+            profile: client::RuleListForm::none(),
+            own: Vec::new(),
+        };
+        // A name of its own: what is owed is the process's.
+        let host = Key::remote(
+            &crate::config::RemoteName::new("owed").unwrap(),
+            &RemoteTarget::Ssh { host: "owed".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        );
+        let registry = Registry::default();
+        registry.give_rules(&host, vec![("Claude".into(), rules("first")), ("Codex".into(), rules("first"))]);
+        registry.give_rules(&host, vec![("Claude".into(), rules("second"))]);
+        let (dial, plan) = fake::dialer("owed");
+        let connection = registry.get(&host, || Connection::relay(dial, "tok", fake::quick())).unwrap();
+        let welcome = Welcome { protocol: 4, rules: true, ..fake::welcome() };
+        let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| {
+            if let ToCore::AgentRules(rules) = message {
+                out.send(ToClient::Ok(client::Request { req: rules.req }));
+            }
+        });
+        plan.link(link);
+        // The link comes up for whoever asks the core something.
+        let asking = connection.clone();
+        let asked = std::thread::spawn(move || asking.list());
+        let given = || loop {
+            if let ToCore::AgentRules(sent) = far.next() {
+                assert_eq!(sent.session, None);
+                return (sent.profile, sent.rules.host);
+            }
+        };
+        assert_eq!((given(), given()), (("Claude".into(), "second".into()), ("Codex".into(), "first".into())));
+        registry.give_rules(&host, vec![("Codex".into(), rules("third"))]);
+        assert_eq!(given(), ("Codex".into(), "third".into()));
+        connection.sever();
+        asked.join().expect("the asking thread").expect_err("the core never listed");
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_helper_that_is_not_there_shows_why() {
@@ -1402,6 +1495,7 @@ mod tests {
                 paced: false,
                 small_pictures: false,
                 remote: false,
+                rules: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             let mut got = Vec::new();

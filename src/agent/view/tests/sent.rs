@@ -405,7 +405,7 @@ fn asking_to_send(files: usize, outcome: Option<PermissionOutcome>) -> [Entry; 2
         *input = Some(given.clone());
     }
     let Entry::Permission { call: named, title, description, options, .. } = permission() else { unreachable!() };
-    let asks = Some(Asked { run: None, input: Some(given) });
+    let asks = Some(Asked { by_hand: None, run: None, input: Some(given) });
     [call, Entry::Permission { call: named, title, description, asks, options, outcome }]
 }
 

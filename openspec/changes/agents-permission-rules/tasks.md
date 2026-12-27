@@ -39,14 +39,14 @@ Before starting:
 
 ## 5. The config and Brindle's client (second PR)
 
-- [ ] 5.1 Read `[[agent.rules]]` and `[[profiles.rules]]` in `src/config.rs` with their bounds and findings (decision 2). Verify with unit tests: each error with its line, the rest of the config loading, a terminal profile, and a profile saved by the settings dialog keeping its rules and comments.
-- [ ] 5.2 Make the form a session gets, broken lists and `own` paths included, and send it at a start, an attach, and a reload that changed it, only to a core that says `rules` (decision 8). Verify with unit tests of the pure choice, of an unreadable config and a missing profile, and against an older core's welcome.
-- [ ] 5.3 Say a change of the rules and the warnings on the notice line. Verify with a Workspace test in a GPUI test window.
+- [x] 5.1 Read `[[agent.rules]]` and `[[profiles.rules]]` in `src/config.rs` with their bounds and findings (decision 2). Verify with unit tests: each error with its line, the rest of the config loading, a terminal profile, and a profile saved by the settings dialog keeping its rules and comments.
+- [x] 5.2 Make the form a session gets, broken lists and `own` paths included, and send it at a start, an attach, and a reload that changed it, only to a core that says `rules` (decision 8). Verify with unit tests of the pure choice, of an unreadable config and a missing profile, and against an older core's welcome.
+- [x] 5.3 Say a change of the rules and the warnings on the notice line. Verify with a Workspace test in a GPUI test window.
 
 ## 6. The conversation (second PR)
 
-- [ ] 6.1 Say the rule on the call's line (trace line, as for `AllowedByBrindle`), and in the dump. Verify with unit tests of each wording, a name with control characters, and a view test.
-- [ ] 6.2 Add `src/agent/model/rules.rs` and draw the `Rules` button with its menu (`FooterItem::Status`, G48, Dropdown Menu, https://ui.shadcn.com/docs/components/dropdown-menu), and the two palette commands (decision 10). Verify with unit tests of each row of the design's table and view tests of pausing and resuming.
+- [x] 6.1 Say the rule on the call's line (trace line, as for `AllowedByBrindle`), and in the dump. Verify with unit tests of each wording, a name with control characters, and a view test.
+- [x] 6.2 Add `src/agent/model/rules.rs` and draw the `Rules` button with its menu (`FooterItem::Status`, G48, Dropdown Menu, https://ui.shadcn.com/docs/components/dropdown-menu), and the two palette commands (decision 10). Verify with unit tests of each row of the design's table and view tests of pausing and resuming.
 - [ ] 6.3 Add the e2e case `agent-permission-rules`: a config with one rule of each decision, a detached session whose request is allowed, and the config changed while it runs, by the dump.
 - [ ] 6.4 Document the rules in README: the keys, the fields, the functions, what each agent does after a deny, and "What isn't protected" in the design's words. Update `docs/code-map.md`, `docs/reference/debug-hooks.md`, and the C4 component diagram. Verify every example in README by a test that reads them.
 

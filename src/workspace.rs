@@ -1838,6 +1838,14 @@ impl Workspace {
         self.expire_notices(now, cx);
     }
 
+    /// Shows each of `texts` as [`Self::show_notice`] does, the last as the
+    /// newest.
+    pub fn show_notices(&mut self, texts: &[String], cx: &mut Context<Self>) {
+        for text in texts {
+            self.show_notice(text.clone(), cx);
+        }
+    }
+
     /// Drops the notices whose time is up at `now`.
     fn expire_notices(&mut self, now: std::time::Instant, cx: &mut Context<Self>) {
         let next = self.notices.expire(now).map(|deadline| deadline.saturating_duration_since(now));
@@ -2509,9 +2517,10 @@ impl Workspace {
             }
             ConversationAsk::SentPalette { zone } => self.open_sent_palette(ZoneAt { tab, zone: *zone }, window, cx),
             ConversationAsk::ForkPalette { zone } => self.open_fork_palette(ZoneAt { tab, zone: *zone }, window, cx),
-            ConversationAsk::Forked { zone, conversation, cwd } => {
-                self.ask_fork_place(ZoneAt { tab, zone: *zone }, conversation.clone(), cwd.clone(), window, cx);
+            ConversationAsk::Forked { zone, fork } => {
+                self.ask_fork_place(ZoneAt { tab, zone: *zone }, fork.clone(), window, cx);
             }
+            ConversationAsk::OpenConfig => self.open_config(&OpenConfig, window, cx),
         }
     }
 
@@ -2734,6 +2743,8 @@ impl Workspace {
         // Remote Control's commands, each while the zone's menu has its row
         // (OpenSpec change `agents-remote-control`, decision 7).
         let remote = self.active_agent(cx).map(|agent| agent.read(cx).model().remote_actions()).unwrap_or_default();
+        // And the permission rules' (`agents-permission-rules`, decision 10).
+        let rules = self.active_agent(cx).map(|agent| agent.read(cx).model().rules_actions()).unwrap_or_default();
         // Show Sent File in Folder…, while there is one that leads there
         // (OpenSpec change `agents-mcp-server`, decision 14).
         let agent_sent_file = self.active_agent(cx).is_some_and(|agent| !agent.read(cx).sent_choices().is_empty());
@@ -2755,6 +2766,8 @@ impl Workspace {
             agent_remote_on: remote.on,
             agent_remote_off: remote.off,
             agent_remote_link: remote.copy,
+            agent_pause_rules: rules.pause,
+            agent_resume_rules: rules.resume,
             agent_sent_file,
             agent_sent_image,
             agent_options,

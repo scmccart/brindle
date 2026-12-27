@@ -8,8 +8,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use brindle_remote_protocol::client::RulesForm;
 use serde::Deserialize;
 
+use crate::permission_rules::{self, RuleList, Warned, line_of};
 use crate::secrets::names::{GlobalProblem, GlobalSecret, MapProblem, SecretMap, Written};
 use crate::theme::{Theme, builtin_theme};
 
@@ -53,6 +55,12 @@ pub enum ConfigFinding {
     /// reads as absent, so its zones start in the home directory
     /// (`remotes-default-directory`).
     RemoteCwd { remote: String, value: String },
+    /// A permission rule, or a list of them, that can't be used: while there
+    /// is one, no rule allows anything (OpenSpec change
+    /// `agents-permission-rules`, decision 2). `profile` has the list, or
+    /// `None` for `[[agent.rules]]`; `rule` is its number and name, `None`
+    /// for the list; `line` is where it is in the file.
+    PermissionRule { profile: Option<String>, rule: Option<(u32, Option<String>)>, line: usize, why: String },
 }
 
 impl fmt::Display for ConfigFinding {
@@ -99,6 +107,18 @@ impl fmt::Display for ConfigFinding {
             Self::RemoteCwd { remote, value } => {
                 write!(f, "remote `{remote}`: cwd `{value}` must start with `/` or `~`; using `~`")
             }
+            Self::PermissionRule { profile, rule, line, why } => {
+                match profile {
+                    Some(profile) => write!(f, "profile {profile:?}: ")?,
+                    None => write!(f, "agent.rules: ")?,
+                }
+                match rule {
+                    Some((number, Some(name))) => write!(f, "permission rule {number} {name:?}")?,
+                    Some((number, None)) => write!(f, "permission rule {number}")?,
+                    None => write!(f, "the permission rules")?,
+                }
+                write!(f, " (line {line}) can't be used: {why}; no rule allows anything until it is fixed")
+            }
         }
     }
 }
@@ -114,6 +134,9 @@ pub const INLINE_REMOTE_TEXT: &str = "inline table (not read)";
 pub struct Loaded {
     pub config: Config,
     pub findings: Vec<ConfigFinding>,
+    /// What a permission rule may do that its writer didn't mean (OpenSpec
+    /// change `agents-permission-rules`, decision 6).
+    pub rule_warnings: Vec<Warned>,
 }
 
 /// What loading the config left to say: the error that made the defaults
@@ -122,6 +145,9 @@ pub struct Loaded {
 pub struct ConfigReport {
     pub error: Option<String>,
     pub findings: Vec<ConfigFinding>,
+    /// Said once, as transient notices: a warning stops nothing
+    /// ([`Loaded::rule_warnings`]).
+    pub rule_warnings: Vec<Warned>,
 }
 
 /// The text of the window's config line, or `None` when there is nothing to
@@ -561,6 +587,9 @@ pub struct AgentConfig {
     /// refuses is a config error.
     #[serde(deserialize_with = "git_command")]
     pub git_command: Vec<String>,
+    /// `[[agent.rules]]`: the user's permission rules for every agent profile
+    /// (OpenSpec change `agents-permission-rules`). Only in the config file.
+    pub rules: RuleList,
 }
 
 /// `[agent] git_command`' default: `git`, found on the terminal server's
@@ -628,6 +657,7 @@ impl Default for AgentConfig {
             attachments_dir: None,
             attachments_keep_days: ATTACHMENTS_KEEP_DAYS,
             git_command: default_git_command(),
+            rules: RuleList::default(),
         }
     }
 }
@@ -970,6 +1000,11 @@ pub struct Profile {
     /// (`ask_cwd`, OpenSpec change `profiles-ask-directory`, decision 1):
     /// `true` always, `false` never, absent as the profile's kind does.
     pub ask_cwd: AskCwd,
+    /// An agent profile's own permission rules, beside `[[agent.rules]]`
+    /// (OpenSpec change `agents-permission-rules`). Only in the config file: the
+    /// settings dialog leaves them as they are. A terminal profile's are
+    /// ignored ([`ConfigFinding::AgentOnly`]).
+    pub rules: RuleList,
     /// The removed `tmux`, `tmux_session` and `tmux_args` keys, still
     /// accepted (whatever their values) so old configs load. Parsing reports
     /// that each is ignored.
@@ -1516,17 +1551,20 @@ impl Config {
             findings.push(ConfigFinding::DefaultNotWritten { path: path.to_path_buf(), error: format!("{err:#}") });
         }
         match Self::load(path) {
-            Ok(Loaded { config, findings: found }) => {
+            Ok(Loaded { config, findings: found, rule_warnings }) => {
                 findings.extend(found);
                 findings.extend(config.findings());
-                (config, ConfigReport { error: None, findings })
+                for warned in &rule_warnings {
+                    log::warn!("{warned}");
+                }
+                (config, ConfigReport { error: None, findings, rule_warnings })
             }
             Err(err) => {
                 let message = format!("{err:#}");
                 log::error!("{message}");
                 let (config, clamped) = Self::default().normalized();
                 findings.extend(clamped);
-                (config, ConfigReport { error: Some(message), findings })
+                (config, ConfigReport { error: Some(message), findings, rule_warnings: Vec::new() })
             }
         }
     }
@@ -1584,7 +1622,8 @@ impl Config {
             let options = (terminal && !profile.options.is_empty()).then_some("options");
             let remember = (terminal && profile.remember_options).then_some("remember_options");
             let billing = (terminal && profile.billing_key.is_some()).then_some("billing");
-            [options, remember, billing]
+            let rules = (terminal && !profile.rules.is_empty()).then_some("rules");
+            [options, remember, billing, rules]
                 .into_iter()
                 .flatten()
                 .map(|key| ConfigFinding::AgentOnly { key, profile: profile.name.clone() })
@@ -1599,7 +1638,36 @@ impl Config {
                 Some(BillingKey::Valid(_)) | None => None,
             }
         }));
-        Ok(Loaded { config, findings })
+        // Permission rules that can't be used break their list and stop
+        // nothing else (`agents-permission-rules`, decision 2).
+        let of = |profile: Option<&str>, list: &RuleList| -> Vec<ConfigFinding> {
+            let finding = |fault: &permission_rules::Fault| ConfigFinding::PermissionRule {
+                profile: profile.map(str::to_owned),
+                rule: fault.rule.clone(),
+                line: line_of(text, fault.at),
+                why: fault.why.clone(),
+            };
+            list.faults().iter().map(finding).collect()
+        };
+        findings.extend(config.rule_lists().into_iter().flat_map(|(profile, list)| of(profile, list)));
+        let rule_warnings: Vec<Warned> = config.rule_lists().into_iter().flat_map(|(profile, list)| list.warnings(profile, text)).collect();
+        Ok(Loaded { config, findings, rule_warnings })
+    }
+
+    /// Every list of permission rules that counts: `[[agent.rules]]` (`None`),
+    /// then each agent profile's, with its name.
+    pub fn rule_lists(&self) -> Vec<(Option<&str>, &RuleList)> {
+        let agents = self.profiles.iter().filter(|profile| profile.kind == ProfileKind::Agent);
+        std::iter::once((None, &self.agent.rules)).chain(agents.map(|profile| (Some(profile.name.as_str()), &profile.rules))).collect()
+    }
+
+    /// The permission rules of a session that was started with the profile
+    /// called `profile`, on `host` (`local`, or a remote's name), where
+    /// Brindle's own directories are `own`. `is_readable` is whether this is
+    /// what the file says, and not the defaults in its place.
+    pub fn rules_form(&self, is_readable: bool, profile: &str, host: &str, own: Vec<String>) -> RulesForm {
+        let profile = self.profile(profile).filter(|profile| profile.kind == ProfileKind::Agent);
+        permission_rules::form(&self.agent.rules, profile.map(|profile| &profile.rules), is_readable, host, own)
     }
 
     /// One finding for each removed key the file still sets: `restore_session`
@@ -2396,6 +2464,58 @@ mod tests {
 
     const AGENT: &str = "[[profiles]]\nname = \"Agent\"\ntype = \"agent\"\ncommand = \"agent\"\n";
 
+    /// `agents-permission-rules` 5.1: both lists are read, and a rule that
+    /// can't be used is a finding that names its list, itself, its line, and
+    /// why, while the rest of the config loads.
+    #[test]
+    fn permission_rules_are_read_and_a_bad_one_is_a_finding() {
+        use brindle_remote_protocol::client::RuleListForm;
+        let rule = "decision = \"deny\"\nwhen = 'mentions(\"rm\")'\n";
+        let good = format!("[[agent.rules]]\n{rule}\n{AGENT}\n[[profiles.rules]]\n{rule}");
+        let loaded = Config::parse(&good).expect("it loads");
+        assert!(loaded.findings.is_empty() && loaded.rule_warnings.is_empty(), "{loaded:?}");
+        let form = loaded.config.rules_form(true, "agent", "local", Vec::new());
+        assert_eq!((form.global.rules().len(), form.profile.rules().len()), (1, 1));
+        assert!(matches!((&form.global, &form.profile), (RuleListForm::Ready { .. }, RuleListForm::Ready { .. })));
+
+        let bad = format!(
+            "theme = \"tokyo-night\"\n[[agent.rules]]\ndecision = \"allow\"\nwhen = \"\"\n\n{AGENT}\n[[profiles.rules]]\n{rule}\n[[profiles.rules]]\nname = \"later\"\ndecision = \"maybe\"\nwhen = \"true\"\n"
+        );
+        let loaded = Config::parse(&bad).expect("it loads");
+        assert_eq!(loaded.config.theme, "tokyo-night");
+        let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
+        let [global, profile] = &lines[..] else { panic!("{lines:?}") };
+        assert!(global.starts_with("agent.rules: permission rule 1 (line 2) can't be used: "), "{global}");
+        assert_eq!(
+            profile,
+            "profile \"Agent\": permission rule 2 \"later\" (line 15) can't be used: `decision` is `allow`, `ask`, or `deny`; no rule allows anything until it is fixed"
+        );
+        let form = loaded.config.rules_form(true, "Agent", "local", Vec::new());
+        assert!(matches!((&form.global, &form.profile), (RuleListForm::Broken { .. }, RuleListForm::Broken { .. })));
+        assert_eq!(form.profile.rules().len(), 1, "its denial goes on");
+
+        // Not a list at all.
+        let loaded = Config::parse(&format!("[agent]\nrules = 5\n{AGENT}")).expect("it loads");
+        assert_eq!(
+            loaded.findings[0].to_string(),
+            "agent.rules: the permission rules (line 2) can't be used: `rules` is a list of tables, each `[[agent.rules]]` or `[[profiles.rules]]`; no rule allows anything until it is fixed"
+        );
+    }
+
+    /// A terminal profile's are ignored, as its `options` are; a session of
+    /// one, or of a profile that isn't there, gets a broken list.
+    #[test]
+    fn permission_rules_are_an_agent_profiles_alone() {
+        use brindle_remote_protocol::client::RuleListForm;
+        let loaded = Config::parse("[[profiles]]\nname = \"work\"\n[[profiles.rules]]\ndecision = \"later\"\n").expect("it loads");
+        let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
+        assert_eq!(lines, ["profile \"work\": rules is ignored: only an agent profile takes it"]);
+        for name in ["work", "gone"] {
+            let form = loaded.config.rules_form(true, name, "local", Vec::new());
+            assert!(matches!(form.profile, RuleListForm::Broken { .. }), "{name}");
+        }
+    }
+
     /// agents-option-defaults 4.1: an agent profile's starting values, in
     /// the table's sorted order.
     #[test]
@@ -3059,6 +3179,7 @@ mod tests {
             attachments_dir: None,
             attachments_keep_days: 14,
             git_command: vec!["git".into()],
+            rules: RuleList::default(),
         };
         assert_eq!(AgentConfig::default(), defaults);
         assert_eq!(parsed("").unwrap().agent, defaults);

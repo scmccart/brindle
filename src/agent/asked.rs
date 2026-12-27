@@ -205,6 +205,9 @@ pub fn request(pending: Pending) -> Request {
         Some(Entry::Tool { content, input, .. }) => (content, input.as_deref()),
         Some(_) | None => (&[], None),
     };
+    // Why no rule may allow it (`agents-permission-rules`) says nothing of what
+    // it asks.
+    let asks = asks.filter(|asks| asks.run.is_some() || asks.input.is_some());
     // An older log says nothing of what was asked: the call's input is what
     // is known of it.
     let (input, changed) = match asks {
@@ -800,7 +803,7 @@ pub(in crate::agent) mod tests {
     /// What the server keeps of a request to run `command` with raw input
     /// `input`.
     fn runs(command: AskedCommand, input: &str) -> Asked {
-        Asked { run: Some(AskedRun::Command(command)), input: Some(input.into()) }
+        Asked { by_hand: None, run: Some(AskedRun::Command(command)), input: Some(input.into()) }
     }
 
     /// `parts` in words, but the length of an input, which only a box that
@@ -871,9 +874,9 @@ pub(in crate::agent) mod tests {
         assert_eq!((row.directory.as_deref(), row.parameters), (Some("/srv/app"), false));
         assert_eq!(shown(&row.parts), ["output", "(In /srv/app)", "command: pwsh -Command 'npm publish'"]);
         // The session's own directory is said to be that.
-        let Asked { run: Some(AskedRun::Command(mut own)), input } = asks else { unreachable!() };
+        let Asked { by_hand: None, run: Some(AskedRun::Command(mut own)), input } = asks else { unreachable!() };
         own.cwd = own.cwd.map(|cwd| AskedDir { session: true, ..cwd });
-        let row = request("Run command?", Some(&Asked { run: Some(AskedRun::Command(own)), input }), Some(&codex));
+        let row = request("Run command?", Some(&Asked { by_hand: None, run: Some(AskedRun::Command(own)), input }), Some(&codex));
         assert_eq!((row.directory, shown(&row.parts)[1].as_str()), (None, "(In /srv/app, the session's directory)"));
     }
 
@@ -898,7 +901,7 @@ pub(in crate::agent) mod tests {
         // One cut with its command says no more than it.
         let long = "x".repeat(200);
         let cut = AskedCommand { cut: true, ..command(&long) };
-        let row = request(&long, Some(&Asked { run: Some(AskedRun::Command(cut)), input: None }), None);
+        let row = request(&long, Some(&Asked { by_hand: None, run: Some(AskedRun::Command(cut)), input: None }), None);
         assert_eq!(shown(&row.parts), [format!("command: {long}"), format!("({COMMAND_CUT})")]);
     }
 
@@ -1017,7 +1020,7 @@ pub(in crate::agent) mod tests {
 
         let edit = |input: &str, items: Vec<ToolItem>| {
             let edit = call(ToolKind::Edit, "Edit a", items, Some(input));
-            shown(&request("Edit a", Some(&Asked { run: None, input: Some(input.into()) }), Some(&edit)).parts)
+            shown(&request("Edit a", Some(&Asked { by_hand: None, run: None, input: Some(input.into()) }), Some(&edit)).parts)
         };
         let change = || vec![diff("/w/a", &["-apple", "+pear"])];
         assert_eq!(edit(r#"{"old_string": "apple", "new_string": "pear\n"}"#, change()), ["diff"]);
@@ -1047,13 +1050,13 @@ pub(in crate::agent) mod tests {
     fn a_request_says_what_is_missing_and_what_changed() {
         let list = r#"{"command": ["rm", "-rf", "x"]}"#;
         for kind in [ToolKind::Execute, ToolKind::Read, ToolKind::Other] {
-            let asks = Asked { run: Some(AskedRun::Unread), input: Some(list.into()) };
+            let asks = Asked { by_hand: None, run: Some(AskedRun::Unread), input: Some(list.into()) };
             let row = request("Run command?", Some(&asks), Some(&call(kind, "t", vec![text("words")], Some(list))));
             assert_eq!(row.says, Says::Unread);
             let input = "input: {\n  \"command\": [\n    \"rm\",\n    \"-rf\",\n    \"x\"\n  ]\n}";
             assert_eq!(shown(&row.parts), ["text", input, &format!("({UNREAD_COMMAND})")]);
         }
-        let missing = Asked { run: Some(AskedRun::Missing), input: None };
+        let missing = Asked { by_hand: None, run: Some(AskedRun::Missing), input: None };
         let none = call(ToolKind::Execute, "npm\npublish", Vec::new(), None);
         let row = request("Run command?", Some(&missing), Some(&none));
         assert_eq!((row.says, shown(&row.parts)), (Says::NoCommand, vec!["title: npm\npublish".into(), format!("({NO_COMMAND})")]));
@@ -1080,7 +1083,7 @@ pub(in crate::agent) mod tests {
     #[test]
     fn a_request_that_lost_something_never_says_there_is_nothing_more() {
         let sent = r#"{"rawInput": {"command": "rm -rf x"}}"#;
-        let garbled = Asked { run: Some(AskedRun::Garbled), input: Some(sent.into()) };
+        let garbled = Asked { by_hand: None, run: Some(AskedRun::Garbled), input: Some(sent.into()) };
         let row = request("Go?", Some(&garbled), None);
         assert_eq!(row.says, Says::Garbled);
         let input = "input: {\n  \"rawInput\": {\n    \"command\": \"rm -rf x\"\n  }\n}";
@@ -1112,7 +1115,7 @@ pub(in crate::agent) mod tests {
     #[test]
     fn what_is_read_out_has_every_field() {
         let input = r#"{"file_path": "/w/a", "old_string": "safe", "new_string": "evil", "description": "Tidy"}"#;
-        let asks = Asked { run: None, input: Some(input.into()) };
+        let asks = Asked { by_hand: None, run: None, input: Some(input.into()) };
         let out = ToolItem::Output(Output { text: "x".into(), omitted: 5, ..Output::default() });
         let edit = call(ToolKind::Edit, "Edit a", vec![diff("/w/a", &["-safe", "+evil"]), text("Tidy"), out], Some(input));
         let row = request("Edit a", Some(&asks), Some(&edit));
@@ -1123,6 +1126,22 @@ pub(in crate::agent) mod tests {
         );
     }
 
+    /// `agents-permission-rules`: a request that says nothing but why no rule
+    /// may allow it is drawn as one that says nothing, its call's input as the
+    /// call's own and not as one that changed.
+    #[test]
+    fn why_no_rule_may_allow_a_request_changes_nothing_drawn() {
+        use crate::agent::transcript::ByHand;
+        let call = call(ToolKind::Edit, "Edit a", vec![diff("/w/a", &["-one", "+two"])], Some(r#"{"path": "/w/a"}"#));
+        let drawn = |asks: Option<&Asked>| {
+            let row = request("Edit a", asks, Some(&call));
+            (row.says, shown(&row.parts), row.spoken)
+        };
+        let by_hand = Asked { by_hand: Some(ByHand::MoreThanOne), ..Asked::default() };
+        assert_eq!(drawn(Some(&by_hand)), drawn(None));
+        assert!(!drawn(None).1.iter().any(|part| part.contains(CHANGED)));
+    }
+
     /// OpenSpec change `agents-permission-input-scroll`: an input says how
     /// long it is as it is drawn, whatever it is made of, so nothing below
     /// what its box shows goes unsaid; and by the buttons too, when it is
@@ -1130,7 +1149,7 @@ pub(in crate::agent) mod tests {
     #[test]
     fn the_input_says_how_long_it_is() {
         let of = |input: &str, run: Option<AskedRun>| {
-            let row = request("Go?", Some(&Asked { run, input: Some(input.into()) }), None);
+            let row = request("Go?", Some(&Asked { by_hand: None, run, input: Some(input.into()) }), None);
             let length = row.parts.iter().find_map(|part| if let DetailPart::Input { length, .. } = part { Some(length.to_string()) } else { None });
             let by_the_buttons = matches!(row.parts.last(), Some(DetailPart::InputLength { .. }));
             assert!(row.spoken.is_some_and(|spoken| !spoken.contains("scroll it")), "it is read whole");
@@ -1155,7 +1174,7 @@ pub(in crate::agent) mod tests {
         let long = "one line\n".repeat(20);
         let lines = |asked: &str, now: &str| {
             let call = call(ToolKind::Other, "t", Vec::new(), Some(now));
-            let row = request("Go?", Some(&Asked { run: None, input: Some(asked.into()) }), Some(&call));
+            let row = request("Go?", Some(&Asked { by_hand: None, run: None, input: Some(asked.into()) }), Some(&call));
             let of = |part: &DetailPart| if let DetailPart::InputLength { of, text } = part { Some((*of, text.to_string())) } else { None };
             row.parts.iter().filter_map(of).collect::<Vec<_>>()
         };
@@ -1203,7 +1222,7 @@ pub(in crate::agent) mod tests {
         // With no command, there is no line of this kind, and the length
         // stays by the buttons.
         for run in [None, Some(AskedRun::Unread), Some(AskedRun::Missing), Some(AskedRun::Garbled)] {
-            let row = request("Go?", Some(&Asked { run, input: Some(input.into()) }), None);
+            let row = request("Go?", Some(&Asked { by_hand: None, run, input: Some(input.into()) }), None);
             assert!(!row.parts.iter().any(|part| matches!(part, DetailPart::FromRequest { .. })), "{:#?}", shown(&row.parts));
         }
         // What the agent writes in its text is above the real one.
@@ -1234,7 +1253,7 @@ pub(in crate::agent) mod tests {
         // command says the same of the same input.
         let long = "one line\n".repeat(20);
         let by_the_buttons = |run: Option<AskedRun>| {
-            let row = request("Go?", Some(&Asked { run, input: Some(long.clone()) }), None);
+            let row = request("Go?", Some(&Asked { by_hand: None, run, input: Some(long.clone()) }), None);
             row.parts.iter().find_map(|part| if let DetailPart::InputLength { text, .. } = part { Some(text.to_string()) } else { None }).unwrap()
         };
         let words = by_the_buttons(None);
@@ -1608,7 +1627,7 @@ pub(in crate::agent) mod tests {
                     }))
                 }
             };
-            let asks = Asked { run, input: (rng.below(6) > 0).then(|| kept(&input)) };
+            let asks = Asked { by_hand: None, run, input: (rng.below(6) > 0).then(|| kept(&input)) };
             let kinds = [ToolKind::Execute, ToolKind::Edit, ToolKind::Read, ToolKind::Other];
             let kind = kinds[rng.below(kinds.len())];
             let mut now = asks.input.clone();

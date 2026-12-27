@@ -805,7 +805,7 @@ pub fn move_profile(doc: &mut DocumentMut, at: &ProfileRef, up: bool) -> Result<
             let (pi, pj) = (first.position(), second.position());
             let place = |mut t: Table, pos: Option<usize>| {
                 if let Some(pos) = pos {
-                    t.set_position(pos);
+                    place_table(&mut t, pos);
                 }
                 t
             };
@@ -826,6 +826,21 @@ pub fn move_profile(doc: &mut DocumentMut, at: &ProfileRef, up: bool) -> Result<
         None => {}
     }
     Ok(if up { i } else { j })
+}
+
+/// Moves `table` to `position` with every table inside it: one left where it
+/// was would be written below another profile's header, and so be that
+/// profile's (its permission rules, its options). Those of one position are
+/// written in the order they are held, a table before those inside it.
+fn place_table(table: &mut Table, position: usize) {
+    table.set_position(position);
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(inner) => place_table(inner, position),
+            Item::ArrayOfTables(array) => array.iter_mut().for_each(|inner| place_table(inner, position)),
+            Item::None | Item::Value(_) => {}
+        }
+    }
 }
 
 /// Calls `f` with each table that may hold a `theme` key (the root, then
@@ -2429,6 +2444,59 @@ mode = "plan" # the mode
         assert_eq!(save_rich(&opened, opened.clone()), RICH_AGENT);
         let sized = Profile { font_size: Some(16.0), ..opened.clone() };
         assert_eq!(save_rich(&opened, sized), RICH_AGENT.replace("font_size = 15", "font_size = 16.0"));
+    }
+
+    /// `agents-permission-rules` 5.1: a save, a rename, and a move leave a
+    /// profile's permission rules and their comments with it.
+    #[test]
+    fn a_profile_keeps_its_permission_rules() {
+        const RULES: &str = "
+# what it may run
+[[profiles.rules]]
+name = \"tests\" # every day
+decision = \"allow\"
+when = 'runs(\"cargo test\")'
+
+[[profiles.rules]]
+decision = \"deny\"
+when = 'mentions(\"rm\")' # never
+";
+        let text = format!("[[profiles]]\nname = \"Agent\"\ntype = \"agent\"\ncommand = \"agent-acp\"\n{RULES}\n[[profiles]]\nname = \"Shell\"\n");
+        let opened = crate::config::Config::parse(&text).unwrap().config.profiles.remove(0);
+        let mut doc = parse(&text).unwrap();
+        let edit = ConfigEdit::SaveProfile {
+            at: Some(ProfileRef { index: 0, name: Some("Agent".into()) }),
+            opened: Some(opened.clone()),
+            // As the editor makes one: it has no field for the rules.
+            profile: Profile { name: "Renamed".into(), font_size: Some(16.0), rules: Default::default(), ..opened.clone() },
+            default: DefaultChange::Keep,
+        };
+        assert_eq!(edit.apply(&mut doc), Ok(Applied::Done));
+        let saved = doc.to_string();
+        assert!(saved.contains(RULES) && saved.contains("name = \"Renamed\""), "{saved}");
+
+        let rules_of = |text: &str, name: &str| crate::config::Config::parse(text).unwrap().config.profile(name).unwrap().rules.form();
+        assert_eq!(rules_of(&saved, "Renamed"), opened.rules.form());
+        assert_eq!(move_profile(&mut doc, &ProfileRef { index: 0, name: Some("Renamed".into()) }, false), Ok(1));
+        let moved = doc.to_string();
+        assert_eq!(rules_of(&moved, "Renamed"), opened.rules.form(), "{moved}");
+        assert!(rules_of(&moved, "Shell").rules().is_empty(), "{moved}");
+        assert!(moved.contains(RULES.trim_end()), "{moved}");
+        // And back, over a table between them that is no profile's.
+        let mut doc = parse(&moved.replace("[[profiles]]\nname = \"Renamed\"", "[font]\nsize = 14\n\n[[profiles]]\nname = \"Renamed\"")).unwrap();
+        assert_eq!(move_profile(&mut doc, &ProfileRef { index: 1, name: Some("Renamed".into()) }, true), Ok(0));
+        let back = doc.to_string();
+        assert_eq!(rules_of(&back, "Renamed"), opened.rules.form(), "{back}");
+        assert!(rules_of(&back, "Shell").rules().is_empty() && reparse(&doc).font.size == 14.0, "{back}");
+    }
+
+    /// Nor do a moved profile's options go to its neighbour.
+    #[test]
+    fn a_moved_profile_takes_its_options_table_along() {
+        let mut doc = parse(&format!("{RICH_AGENT}\n[[profiles]]\nname = \"Shell\"\n")).unwrap();
+        assert_eq!(move_profile(&mut doc, &ProfileRef { index: 0, name: Some("Agent".into()) }, false), Ok(1));
+        let config = reparse(&doc);
+        assert_eq!(config.profiles.iter().map(|p| (p.name.as_str(), p.options.len())).collect::<Vec<_>>(), [("Shell", 0), ("Agent", 2)]);
     }
 
     /// `env` and `options` change entry by entry: the others keep their

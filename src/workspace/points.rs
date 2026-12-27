@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use gpui::{AppContext as _, Context, Window};
 
+use crate::agent::Fork;
 use crate::agent::conversations::{Listed, Place, RenameTarget, ZoneAt, rename_target};
 use crate::agent::model::{FORK_PLACE_TITLE, REWIND_PALETTE_TITLE, FORK_PALETTE_TITLE, STOP_TASK_PALETTE_TITLE, stop_task_rows};
 use crate::agent::model::sent::{SHOW_SENT_PALETTE_TITLE, SentChoice, ShownBy};
@@ -23,15 +24,13 @@ use crate::zone_view::{NewAgent, SplitAxis};
 use super::conversations::ConversationsPalette;
 use super::{Overlay, PaletteKind, Workspace};
 
-/// Where a fork from `from` opens: its conversation `conversation` in
-/// `cwd`, continued by `profile` on `host`, and whether the pane can
-/// split (`splits`).
+/// Where `fork`, made from `from`, opens: continued by `profile` on `host`,
+/// and whether the pane can split (`splits`).
 pub(super) struct ForkPlace {
     from: ZoneAt,
     profile: Profile,
     host: Host,
-    conversation: String,
-    cwd: String,
+    fork: Fork,
     splits: bool,
 }
 
@@ -118,14 +117,13 @@ impl Workspace {
     }
 
     /// `AGENT_FORKED` for zone `from` (decision 5): the question of where
-    /// conversation `conversation` opens, as a chosen conversation's from
+    /// `fork`'s conversation opens, as a chosen conversation's from
     /// a zone whose agent runs. The zone gone, the fork is left to the
     /// conversations palette.
     pub(super) fn ask_fork_place(
         &mut self,
         from: ZoneAt,
-        conversation: String,
-        cwd: String,
+        fork: Fork,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -145,7 +143,7 @@ impl Workspace {
         };
         let rows = Place::ALL.iter().map(|place| label_row(place.label(), place.splits() && !splits)).collect();
         let palette = cx.new(|cx| Palette::list(rows, FORK_PLACE_TITLE, cx));
-        let place = ForkPlace { from, profile, host, conversation, cwd, splits };
+        let place = ForkPlace { from, profile, host, fork, splits };
         self.show_palette(palette, PaletteKind::ForkPlace(Box::new(place)), window, cx);
     }
 
@@ -196,7 +194,7 @@ impl Workspace {
                     return;
                 };
                 self.dismiss_overlay(window, cx);
-                let ForkPlace { from, profile, host, conversation, cwd, .. } = *place;
+                let ForkPlace { from, profile, host, fork: Fork { conversation, cwd, rules_paused }, splits: _ } = *place;
                 // A fork is a new conversation, so it has no record yet
                 // (`agents-option-restore-fresh`); looked up all the same.
                 let kept = crate::session::AgentOptionsStore::brought(&host, &conversation, cx);
@@ -206,6 +204,7 @@ impl Workspace {
                     cwd: Some(PathBuf::from(cwd)),
                     conversation,
                     kept,
+                    rules_paused,
                 };
                 let agent = self.starts.agent(request, cx);
                 self.place_agent(profile, host, from, agent, chosen, window, cx);

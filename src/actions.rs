@@ -202,6 +202,11 @@ actions!(
         AgentRemoteControlOff,
         /// Copies the link that opens the session in Claude's own clients.
         CopyRemoteControlLink,
+        /// Pauses the user's permission rules in the agent's session, or has
+        /// them decide again, as the `Rules` button's menu does (OpenSpec
+        /// change `agents-permission-rules`).
+        AgentPauseRules,
+        AgentResumeRules,
         /// Lists an agent profile's earlier conversations in the pane's
         /// directory, asking which profile when the config has several.
         AgentContinueConversation,
@@ -360,6 +365,8 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("agent_remote_control_on", Some("Turn Agent Remote Control On"), || Box::new(AgentRemoteControlOn)),
     ("agent_remote_control_off", Some("Turn Agent Remote Control Off"), || Box::new(AgentRemoteControlOff)),
     ("copy_remote_control_link", Some("Copy Remote Control Link"), || Box::new(CopyRemoteControlLink)),
+    ("agent_pause_rules", Some("Pause Permission Rules"), || Box::new(AgentPauseRules)),
+    ("agent_resume_rules", Some("Resume Permission Rules"), || Box::new(AgentResumeRules)),
     ("agent_attach_file", Some("Attach File…"), || Box::new(AgentAttachFile)),
     ("agent_clear_attachments", Some("Clear Attachments"), || Box::new(AgentClearAttachments)),
     ("agent_paste_image", Some("Paste Image"), || Box::new(AgentPasteImage)),
@@ -551,6 +558,11 @@ pub struct PaletteFacts {
     pub agent_remote_on: bool,
     pub agent_remote_off: bool,
     pub agent_remote_link: bool,
+    /// The active agent zone's `Rules` menu has each row (OpenSpec change
+    /// `agents-permission-rules`): Pause and Resume Permission Rules are
+    /// listed only then.
+    pub agent_pause_rules: bool,
+    pub agent_resume_rules: bool,
     /// The conversation the active agent zone shows has a sent file that
     /// can be shown in its folder (OpenSpec change `agents-mcp-server`,
     /// decision 14): Show Sent File in Folder… is listed only then.
@@ -658,6 +670,9 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
         None if action.partial_eq(&AgentRemoteControlOn) => facts.agent_remote_on,
         None if action.partial_eq(&AgentRemoteControlOff) => facts.agent_remote_off,
         None if action.partial_eq(&CopyRemoteControlLink) => facts.agent_remote_link,
+        // Permission rules (OpenSpec change `agents-permission-rules`).
+        None if action.partial_eq(&AgentPauseRules) => facts.agent_pause_rules,
+        None if action.partial_eq(&AgentResumeRules) => facts.agent_resume_rules,
         None if action.partial_eq(&AgentShowSentFile) => facts.agent_sent_file,
         None if action.partial_eq(&AgentOpenSentImage) => facts.agent_sent_image,
         None => true,
@@ -1064,8 +1079,31 @@ mod tests {
             agent_remote_on: true,
             agent_remote_off: true,
             agent_remote_link: true,
+            agent_pause_rules: true,
+            agent_resume_rules: true,
             agent_sent_file: true,
             agent_sent_image: true,
+        }
+    }
+
+    /// OpenSpec change `agents-permission-rules`, task 6.2: each command only
+    /// while the zone's menu has its row, and with no default key.
+    #[test]
+    fn the_palette_lists_the_permission_rules_commands_while_each_applies() {
+        let listed = |pause, resume| -> Vec<&'static str> {
+            let facts = PaletteFacts { agent_pause_rules: pause, agent_resume_rules: resume, ..both_kinds(PaletteZone::Agent) };
+            palette_commands()
+                .into_iter()
+                .filter(|(label, action)| label.contains("Permission Rules") && palette_lists(action.as_ref(), facts))
+                .map(|(label, _)| label)
+                .collect()
+        };
+        assert!(listed(false, false).is_empty());
+        assert_eq!(listed(true, false), ["Pause Permission Rules"]);
+        assert_eq!(listed(false, true), ["Resume Permission Rules"]);
+        let keys = default_bindings();
+        for action in [&AgentPauseRules as &dyn Action, &AgentResumeRules] {
+            assert!(keys.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
         }
     }
 

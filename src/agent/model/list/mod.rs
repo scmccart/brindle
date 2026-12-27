@@ -37,6 +37,8 @@ pub(super) mod steps;
 /// The conversation's list.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ChatList {
+    /// The session's profile's name, which a rule of its list is named by.
+    profile: String,
     /// The zone's copy of the kept entries, in id order.
     entries: Vec<(EntryId, Entry)>,
     /// The rendered parts of the agent messages and thoughts in `entries`
@@ -212,6 +214,16 @@ impl Context<'_> {
 }
 
 impl ChatList {
+    /// An empty list for a session of `profile`.
+    pub(super) fn of(profile: &str) -> Self {
+        Self { profile: profile.to_owned(), ..Self::default() }
+    }
+
+    /// The profile has another name now: lines drawn from here on say it.
+    pub(super) fn set_profile(&mut self, profile: &str) {
+        self.profile = profile.to_owned();
+    }
+
     /// The zone's copy of the kept entries, in id order.
     pub(super) fn entries(&self) -> &[(EntryId, Entry)] {
         &self.entries

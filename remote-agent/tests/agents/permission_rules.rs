@@ -168,7 +168,7 @@ fn only_the_sessions_own_client_changes_its_rules() {
     dir.track(parent(pid).unwrap());
     assert_eq!(client.rules(Some(terminal), everything()).unwrap_err().message, format!("session {terminal} isn't an agent session"));
     client.rules(Some(id), rules(&[])).unwrap();
-    assert_eq!(client.pause_rules(id, true).unwrap_err().message, format!("session {id} has no permission rules"));
+    assert_eq!(client.pause_rules(id, true).unwrap_err().message, format!("session {id}: the session has no permission rules"));
 }
 
 /// Specs "Paused and detached" and "A core killed while no client is

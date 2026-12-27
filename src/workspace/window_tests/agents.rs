@@ -5110,6 +5110,128 @@ fn remote_controls_commands_follow_the_zone() {
     assert!(said.contains(crate::agent::model::REMOTE_WHILE_WORKING) && !said.contains("claude.ai"), "{said}");
 }
 
+/// [`FAKE_PROFILE`] with a permission rule of each `when`, named, that allows.
+fn with_rules(rules: &[(&str, &str)]) -> String {
+    let rule = |(name, when): &(&str, &str)| format!("\n[[profiles.rules]]\nname = \"{name}\"\ndecision = \"allow\"\nwhen = '{when}'\n");
+    format!("{FAKE_PROFILE}{}", rules.iter().map(rule).collect::<String>())
+}
+
+/// OpenSpec change `agents-permission-rules`, task 5.2: a zone gives its
+/// session the config's rules once its core says that it takes them, again
+/// after a reload that changed them and on a new link, and not after one that
+/// didn't; New conversation starts with them, paused while they were.
+#[test]
+fn a_zone_gives_its_session_the_configs_permission_rules() {
+    use crate::agent::transcript::RulesState;
+    let one = with_rules(&[("tests", "runs(\"cargo test\")")]);
+    let names = |calls: Vec<Call>| -> Vec<Vec<String>> {
+        let of = |call: &Call| match call {
+            Call::Rules(profile, form) => {
+                assert_eq!((profile.as_str(), form.host.as_str(), form.global.rules().len()), ("Fake", "local", 0));
+                Some(form.profile.rules().iter().filter_map(|rule| rule.name.clone()).collect())
+            }
+            _ => None,
+        };
+        calls.iter().filter_map(of).collect()
+    };
+    let mut f = FakeAgents::linked(&one, PathBuf::from("/home/u/src"));
+    f.w.launch_profile("Fake");
+    let rules = f.zones.borrow()[0].rules.clone();
+    rules.takes.set(Some(false));
+    f.feed(0, &[ready()]);
+    assert!(names(f.calls(0)).is_empty(), "an older core");
+    assert!(f.w.dump().contains("--- rules rules=not-taken\n"), "the dump:\n{}", f.w.dump());
+
+    rules.takes.set(Some(true));
+    f.feed(0, &[added(1, user("go"))]);
+    assert_eq!(names(f.calls(0)), [["tests"]]);
+    f.feed(0, &[added(2, user("on"))]);
+    f.w.rewrite_config(&format!("scrollback_lines = 4000\n{one}"));
+    assert!(names(f.calls(0)).is_empty(), "it has these");
+    f.w.rewrite_config(&with_rules(&[("tests", "runs(\"cargo test\")"), ("status", "runs(\"git status\")")]));
+    assert_eq!(names(f.calls(0)), [["tests", "status"]]);
+    rules.relink();
+    f.feed(0, &[added(3, user("more"))]);
+    assert_eq!(names(f.calls(0)), [["tests", "status"]], "a new link");
+
+    let paused = RulesState { allow: 2, ask: 0, deny: 0, paused: true, broken: Vec::new() };
+    let exited = Event::Agent { state: AgentState::Exited { code: Some(0), stderr: String::new() } };
+    f.feed(0, &[Event::Rules { state: Some(paused) }, exited]);
+    let agent = f.zones.borrow()[0].agent.clone();
+    agent.update(f.w.cx, |agent, cx| agent.new_conversation(cx));
+    f.w.settle_agents();
+    let starts = f.zones.borrow()[0].take_starts();
+    let [crate::agent::test_support::Start::Spawn(request)] = starts.as_slice() else { panic!("one new session: {starts:?}") };
+    let form = request.rules.as_ref().expect("the start has them");
+    assert_eq!((form.profile.rules().len(), request.rules_paused), (2, true));
+}
+
+/// Task 5.3: a reload says what changed in the rules, and what a rule may do
+/// that its writer didn't mean, once; a rule with an error is on the config
+/// line, and the change says no names of a list that can't be used.
+#[test]
+fn a_reload_says_what_changed_in_the_permission_rules() {
+    let mut w = Window::new(FAKE_PROFILE);
+    let lines = |w: &mut Window| -> Vec<String> { w.lines_of("config").iter().map(|line| line.replace("\\\"", "\"")).collect() };
+    assert!(lines(&mut w).is_empty());
+    let tests = ("tests", "runs(\"cargo test\")");
+    w.rewrite_config(&with_rules(&[tests]));
+    assert_eq!(lines(&mut w), ["\"Permission rules changed: 1 new (allow \"tests\")\""]);
+    w.action("dismiss_notices");
+    w.rewrite_config(&format!("scrollback_lines = 4000\n{}", with_rules(&[tests])));
+    assert!(lines(&mut w).is_empty(), "no change of the rules");
+
+    let broad = with_rules(&[tests, ("all", "true")]);
+    w.rewrite_config(&broad);
+    let said = lines(&mut w).join("\n");
+    assert!(said.contains("Permission rule \"all\", line 15: Allows everything Brindle can read whole"), "{said}");
+    assert!(said.contains("Permission rules changed: 1 new (allow \"all\")"), "{said}");
+    w.action("dismiss_notices");
+    w.rewrite_config(&format!("scrollback_lines = 4000\n{broad}"));
+    assert!(lines(&mut w).is_empty(), "the warning was said");
+
+    w.rewrite_config(&with_rules(&[tests, ("all", "nonsense(")]));
+    let said = lines(&mut w).join("\n");
+    assert!(said.contains("profile \"Fake\": permission rule 2 \"all\" (line "), "{said}");
+    w.action("dismiss_notices");
+    w.rewrite_config("[[profiles]\n");
+    let said = lines(&mut w).join("\n");
+    assert!(said.contains("Permission rules allow nothing until the config can be read"), "{said}");
+}
+
+/// Task 6.2: the palette lists the two commands as the `Rules` menu has them,
+/// each does what its row does, and a refusal goes to the notice line.
+#[test]
+fn the_permission_rules_commands_follow_the_zone() {
+    use crate::agent::transcript::RulesState;
+    let state = |paused| Event::Rules { state: Some(RulesState { allow: 1, ask: 0, deny: 0, paused, broken: Vec::new() }) };
+    let listed = |f: &mut FakeAgents| -> Vec<String> {
+        f.w.action("open_command_palette");
+        let rows = f.w.palette_labels();
+        f.w.keys("escape");
+        rows.into_iter().filter(|row| row.contains("Permission Rules")).collect()
+    };
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    assert!(listed(&mut f).is_empty(), "a terminal zone");
+    f.w.launch_profile("Fake");
+    f.zones.borrow()[0].rules.takes.set(Some(true));
+    f.feed(0, &[ready()]);
+    f.calls(0);
+    assert!(listed(&mut f).is_empty(), "no rules");
+    f.feed(0, &[state(false)]);
+    assert_eq!(listed(&mut f), ["Pause Permission Rules"]);
+    f.w.action("agent_pause_rules");
+    assert_eq!(f.calls(0), [Call::PauseRules(true)]);
+    let request = f.last_request(0);
+    f.reply(0, request, Err("session 7: the session has no permission rules"));
+    let said = f.w.line("config").unwrap_or_default();
+    assert!(said.contains("the permission rules weren't changed: the session has no permission rules"), "{said}");
+    f.feed(0, &[state(true)]);
+    assert_eq!(listed(&mut f), ["Resume Permission Rules"]);
+    f.w.action("agent_resume_rules");
+    assert_eq!(f.calls(0), [Call::PauseRules(false)]);
+}
+
 /// Task 6.3: a refused task stop puts the agent's words on the notice
 /// line.
 #[test]

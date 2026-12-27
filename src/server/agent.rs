@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use brindle_remote_protocol::client::{AgentConversation, ListedConversation, NoPicture, SpawnStart, StartingOption};
+use brindle_remote_protocol::client::{AgentConversation, ListedConversation, NoPicture, RulesForm, SpawnStart, StartingOption};
 
 use crate::config::{Config, ProfileBilling};
 pub use crate::config::Suggestions;
@@ -172,6 +172,8 @@ debug_without_env_values!(AgentSpawnRequest {
     alone,
     billing,
     tools,
+    rules,
+    rules_paused,
 });
 debug_without_env_values!(AgentRestartRequest { command, args, terminals, suggestions, alone, billing, tools });
 
@@ -229,6 +231,13 @@ pub struct AgentSpawnRequest {
     /// `tools`, the profile's `brindle_tools`; OpenSpec change
     /// `agents-mcp-server`, decision 15).
     pub tools: bool,
+    /// The user's permission rules for the session (`SPAWN_AGENT`'s `rules`,
+    /// OpenSpec change `agents-permission-rules`, decision 8); never sent to a
+    /// core that doesn't take them. `None` only in a test.
+    pub rules: Option<RulesForm>,
+    /// The rules start paused, as those of the conversation it goes on with
+    /// were (`rules_paused`): only a person ends a pause.
+    pub rules_paused: bool,
 }
 
 /// Codex's own switch for its predicted prompt (codex-acp's AIR doc,
@@ -259,6 +268,11 @@ impl AgentSpawnRequest {
     /// there, so the server refuses rather than start the agent at home.
     pub fn required(self, dir: String) -> Self {
         Self { cwd: Some(dir), cwd_required: true, ..self }
+    }
+
+    /// This start with the permission rules `rules`, `paused` or not.
+    pub fn ruled_by(self, rules: RulesForm, paused: bool) -> Self {
+        Self { rules: Some(rules), rules_paused: paused, ..self }
     }
 
     /// This start keeping attached text as `keeping` says.
@@ -471,6 +485,8 @@ mod tests {
             alone: false,
             billing: ProfileBilling::Auto,
             tools: true,
+            rules: None,
+            rules_paused: false,
         };
         let printed = format!("{spawn:?} {:?}", spawn.clone().restart());
         assert!(printed.contains("OPENAI_API_KEY"), "{printed}");
@@ -496,6 +512,8 @@ mod tests {
             alone: false,
             billing: ProfileBilling::Subscription,
             tools: true,
+            rules: None,
+            rules_paused: false,
         };
         let keeping = Keeping { dir: Some("/att".into()), keep_days: Some(7) };
         assert_eq!(base.clone().keeping(keeping.clone()).keeping, keeping);

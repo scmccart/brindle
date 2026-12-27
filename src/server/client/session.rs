@@ -22,7 +22,7 @@ use super::{AttachRequest, Connection, Foreground, Host, LocalServer, SessionSin
 use crate::server::{HostHome, SessionKey};
 use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, ReadPurpose, StartFailure};
 use crate::server::budget::{Delivery, Offer};
-use brindle_remote_protocol::client::PictureEdge;
+use brindle_remote_protocol::client::{PictureEdge, RulesForm};
 use brindle_remote_protocol::{RequestId, SessionId};
 
 /// How a tab let its session go.
@@ -501,6 +501,25 @@ impl Session {
         self.running(|running| Ok(running.takes_remote_control())).unwrap_or(false)
     }
 
+    /// Gives the session, started with `profile`, its permission rules
+    /// (`AGENT_RULES`), as [`Running::give_rules`]: nothing for the ones it
+    /// has.
+    pub fn give_rules(&self, profile: &str, rules: &RulesForm) -> Result<Option<RequestId>, NotSent> {
+        self.running(|running| running.give_rules(profile, rules))
+    }
+
+    /// Pauses the session's permission rules, or has them decide again
+    /// (`AGENT_RULES_PAUSE`), as [`Session::send_now`].
+    pub fn pause_rules(&self, paused: bool) -> Result<RequestId, NotSent> {
+        self.running(|running| running.pause_rules(paused))
+    }
+
+    /// Whether the session's core takes permission rules; `None` until it
+    /// runs.
+    pub fn takes_rules(&self) -> Option<bool> {
+        self.running(|running| Ok(running.takes_rules())).ok().flatten()
+    }
+
     /// Whether the session's core takes `AGENT_SEND_NOW`; false until it
     /// runs.
     pub fn offers_send_now(&self) -> bool {
@@ -973,6 +992,7 @@ mod tests {
                 paced: false,
                 small_pictures: false,
                 remote: false,
+                rules: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1037,6 +1057,7 @@ mod tests {
                 paced: protocol >= 4,
                 small_pictures: protocol >= 4,
                 remote: false,
+                rules: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1198,6 +1219,7 @@ mod tests {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                rules: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
@@ -1902,6 +1924,8 @@ mod tests {
             alone: false,
             billing: crate::config::ProfileBilling::Auto,
             tools: false,
+            rules: None,
+            rules_paused: false,
         }
     }
 

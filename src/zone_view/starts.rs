@@ -89,6 +89,9 @@ pub enum NewAgent {
         cwd: Option<PathBuf>,
         conversation: String,
         kept: Vec<brindle_remote_protocol::client::KeptOption>,
+        /// A fork's, whose source's permission rules were paused
+        /// ([`crate::agent::Fork`]).
+        rules_paused: bool,
     },
 }
 
@@ -124,8 +127,8 @@ impl Starts {
                 NewAgent::Chosen { profile, host, dir, remembered } => {
                     cx.new(|cx| Agent::spawn_in(&profile, &host, dir, &remembered, cx))
                 }
-                NewAgent::Continuing { profile, host, cwd, conversation, kept } => {
-                    cx.new(|cx| Agent::spawn_continuing(&profile, &host, cwd, &conversation, kept, cx))
+                NewAgent::Continuing { profile, host, cwd, conversation, kept, rules_paused } => {
+                    cx.new(|cx| Agent::spawn_continuing(&profile, &host, cwd, &conversation, kept, rules_paused, cx))
                 }
             },
             #[cfg(test)]

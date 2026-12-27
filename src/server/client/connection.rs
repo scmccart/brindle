@@ -129,7 +129,7 @@ use crate::server::agent::{
 use crate::server::budget::{Delivery, InputBudget, Offer};
 use brindle_remote_protocol::client::{
     self, AgentPermission, AgentPrompt, AgentRequest, AgentRestart, Data, Kill, KillTarget, Policy, Reparent, ReplayStart, Request,
-    Resize, SessionInfo, Detach, SessionRef, SetLayout, SpawnAgent, ToClient, ToCore,
+    Resize, RulesForm, SessionInfo, Detach, SessionRef, SetLayout, SpawnAgent, ToClient, ToCore,
 };
 use crate::server::hosts::LinkState;
 use brindle_remote_protocol::relay::{RelayHost, RelayMessage, is_relay_type};
@@ -579,11 +579,16 @@ struct Shown {
     /// (`GIT_STATUS`, OpenSpec change `agents-git-status`): each `GIT` for
     /// it, asked or pushed, goes to its sink.
     git: Option<String>,
+    /// The permission rules that this link gave it (OpenSpec change
+    /// `agents-permission-rules`), so that the same ones aren't sent twice. A
+    /// new link gives them again: the config may have changed meanwhile, and
+    /// the core may be another.
+    rules: Option<RulesForm>,
 }
 
 impl Shown {
     fn new(sink: Sink, key: Option<SessionKey>) -> Self {
-        Self { sink, key, parent: None, foreground: None, git: None }
+        Self { sink, key, parent: None, foreground: None, git: None, rules: None }
     }
 }
 
@@ -607,6 +612,9 @@ struct State {
     list: Option<Listing>,
     /// What the next listing goes to ([`Connection::on_listing`]).
     on_listing: Vec<ListingHook>,
+    /// The permission rules for each profile's detached sessions that wait for
+    /// a link ([`Connection::give_profile_rules`]).
+    profile_rules: BTreeMap<String, RulesForm>,
     /// Whether a link is up, has been, or never was, and the client
     /// protocol the current (or last) link's `WELCOME` agreed on.
     link: LinkPhase,
@@ -685,6 +693,9 @@ struct Negotiated {
     /// `WELCOME.remote`: the core takes `AGENT_REMOTE` (OpenSpec change
     /// `agents-remote-control`, decision 5).
     remote_control: bool,
+    /// `WELCOME.rules`: the core takes a session's permission rules (OpenSpec
+    /// change `agents-permission-rules`, decision 8).
+    rules: bool,
     /// `WELCOME.home` of a remote endpoint, checked ([`Negotiated::remote`]):
     /// what `~` stands for there (OpenSpec change
     /// `agents-remote-home-paths`, decision 2). `None` when it wasn't said,
@@ -708,6 +719,7 @@ impl Negotiated {
             paced: welcome.paced,
             small_pictures: welcome.small_pictures,
             remote_control: welcome.remote,
+            rules: welcome.rules,
             home: None,
         }
     }
@@ -744,6 +756,7 @@ impl Negotiated {
             paced: false,
             small_pictures: false,
             remote_control: false,
+            rules: false,
             home: None,
         }
     }
@@ -768,6 +781,15 @@ enum LinkPhase {
 }
 
 impl LinkPhase {
+    /// Whether permission rules can go to the core now.
+    fn takes_rules(&self) -> Result<(), NotSent> {
+        match self {
+            Self::Up(Negotiated { rules: true, .. }) => Ok(()),
+            Self::Up(Negotiated { rules: false, .. }) => Err(NotSent::NotOffered),
+            Self::NeverUp | Self::Down(_) => Err(NotSent::LinkDown),
+        }
+    }
+
     /// A link is up now.
     fn is_up(&self) -> bool {
         match self {
@@ -1916,8 +1938,9 @@ impl Connection {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
         let AgentSpawnRequest {
             command, args, cwd, env, profile, conversation, start, keeping, options, terminals, cwd_required, suggestions,
-            alone, billing, tools,
+            alone, billing, tools, rules, rules_paused,
         } = request;
+        let given = rules.clone();
         let started = self.ask("start the agent session", abandon, None, |req, reply| {
             let spawn = SpawnAgent {
                 req,
@@ -1938,11 +1961,46 @@ impl Connection {
                 alone,
                 billing: wire_billing(billing),
                 tools,
+                rules: rules.map(Box::new),
+                rules_paused,
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
         let Started { session, pid, key } = started;
+        // Its start gave them, so the zone's first look sends none.
+        if let Some(shown) = self.state.lock().shown(session, key.as_ref()) {
+            shown.rules = given;
+        }
         Ok(Running::new(session, pid, key, self.clone()))
+    }
+
+    /// Gives `rules` to every agent session of `profile` that no client has
+    /// (`AGENT_RULES` without a session, OpenSpec change
+    /// `agents-permission-rules`, decision 8). With no link up they wait for
+    /// the next one, the newest of a profile in place of an older; a core whose
+    /// `WELCOME` doesn't offer it gets none. Nobody waits for the answer.
+    /// Doesn't block.
+    pub fn give_profile_rules(&self, profile: &str, rules: RulesForm) {
+        let mut state = self.state.lock();
+        if state.ended.is_some() {
+            return;
+        }
+        match state.link.takes_rules() {
+            Ok(()) => {}
+            Err(NotSent::LinkDown) => {
+                state.profile_rules.insert(profile.to_owned(), rules);
+                return;
+            }
+            Err(NotSent::NotOffered | NotSent::Gone | NotSent::Starting) => return,
+        }
+        self.send_profile_rules(&mut state, profile.to_owned(), rules);
+    }
+
+    fn send_profile_rules(&self, state: &mut State, profile: String, rules: RulesForm) {
+        let req = self.req();
+        let (reply, _) = mpsc::sync_channel(1);
+        state.requests.insert(req, Pending::queued(Waiting::Done(reply)));
+        self.send(ToCore::AgentRules(client::AgentRules { req, session: None, profile, rules }));
     }
 
     /// Attaches a detached session, whose replay and then live output go to
@@ -2281,6 +2339,15 @@ impl Connection {
             let wanted = after_loss || state.waits_for_listing();
             // Under the same lock: what registers after this asks itself.
             state.link = LinkPhase::Up(protocol);
+            for shown in state.sessions.values_mut() {
+                shown.rules = None;
+            }
+            // Before any that come from here on, which are newer.
+            for (profile, rules) in std::mem::take(&mut state.profile_rules) {
+                if state.link.takes_rules().is_ok() {
+                    self.send_profile_rules(&mut state, profile, rules);
+                }
+            }
             wanted.then(|| {
                 let listing = Listing { req: self.req(), after_loss };
                 state.list = Some(listing);
@@ -3213,6 +3280,8 @@ impl Connection {
             | ToCore::AgentResend(AgentRequest { req, .. })
             | ToCore::AgentSendNow(AgentRequest { req, .. })
             | ToCore::AgentRemote(client::AgentRemote { req, .. })
+            | ToCore::AgentRules(client::AgentRules { req, .. })
+            | ToCore::AgentRulesPause(client::AgentRulesPause { req, .. })
             | ToCore::AgentRestart(AgentRestart { req, .. })
             | ToCore::AgentLogin(client::AgentLogin { req, .. })
             | ToCore::AgentFetch(client::AgentFetch { req, .. })
@@ -3284,6 +3353,17 @@ impl Connection {
                 }
                 return true;
             }
+            // An older core is given no rules: every request there is a
+            // person's (`agents-permission-rules`, decision 3).
+            let without_rules = if let ToCore::SpawnAgent(spawn) = message
+                && spawn.rules.is_some()
+                && self.state.lock().link.takes_rules().is_err()
+            {
+                Some(ToCore::SpawnAgent(SpawnAgent { rules: None, rules_paused: false, ..spawn.clone() }))
+            } else {
+                None
+            };
+            let message = without_rules.as_ref().unwrap_or(message);
             // Nobody waits for its answer any more.
             if let Some(req) = request
                 && !self.mark_written(req, true)
@@ -3642,6 +3722,8 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentResend(_)
         | ToCore::AgentSendNow(_)
         | ToCore::AgentRemote(_)
+        | ToCore::AgentRules(_)
+        | ToCore::AgentRulesPause(_)
         | ToCore::AgentRestart(_)
         | ToCore::AgentLogin(_)
         | ToCore::AgentFetch(_)
@@ -4106,6 +4188,53 @@ impl Running {
         match self.conn.state.lock().link {
             LinkPhase::Up(Negotiated { remote_control, .. }) | LinkPhase::Down(Negotiated { remote_control, .. }) => remote_control,
             LinkPhase::NeverUp => false,
+        }
+    }
+
+    /// Gives the session, started with `profile`, its permission rules
+    /// (`AGENT_RULES`, OpenSpec change `agents-permission-rules`, decision 8):
+    /// `OK` once the core has them. Nothing goes, and `None` comes, for the
+    /// ones that this link gave it already. Only on a link whose `WELCOME`
+    /// offered it, and never held for the next link, on which the zone gives
+    /// them again.
+    pub fn give_rules(&self, profile: &str, rules: &RulesForm) -> Result<Option<RequestId>, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        let offered = state.link.takes_rules();
+        let shown = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?;
+        offered?;
+        if shown.rules.as_ref() == Some(rules) {
+            return Ok(None);
+        }
+        shown.rules = Some(rules.clone());
+        let sink = shown.sink.clone();
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
+        let (profile, rules) = (profile.to_owned(), rules.clone());
+        self.conn.send(ToCore::AgentRules(client::AgentRules { req, session: Some(session), profile, rules }));
+        Ok(Some(req))
+    }
+
+    /// Pauses the session's permission rules, or has them decide again
+    /// (`AGENT_RULES_PAUSE`): `OK` once the core did, then the state as a
+    /// transcript event. As [`Running::change_remote_control`] otherwise.
+    pub fn pause_rules(&self, paused: bool) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        state.link.takes_rules()?;
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
+        self.conn.send(ToCore::AgentRulesPause(client::AgentRulesPause { req, session, paused }));
+        Ok(req)
+    }
+
+    /// Whether the session's core takes permission rules, as the link that is
+    /// up, or was last, said; `None` before the first.
+    pub fn takes_rules(&self) -> Option<bool> {
+        match self.conn.state.lock().link {
+            LinkPhase::Up(Negotiated { rules, .. }) | LinkPhase::Down(Negotiated { rules, .. }) => Some(rules),
+            LinkPhase::NeverUp => None,
         }
     }
 
@@ -4752,6 +4881,7 @@ pub(super) mod fake {
             paced: false,
             small_pictures: false,
             remote: false,
+            rules: false,
         }
     }
 
@@ -6454,6 +6584,77 @@ mod tests {
         assert!(connection.state.lock().requests.is_empty());
     }
 
+    fn rules_of(when: &str) -> RulesForm {
+        let rule = client::RuleForm { decision: client::RuleDecision::Allow, name: None, number: 1, when: when.into() };
+        let global = client::RuleListForm::Ready { rules: vec![rule] };
+        RulesForm { host: "A8".into(), global, profile: client::RuleListForm::none(), own: Vec::new() }
+    }
+
+    /// `agents-permission-rules` 5.2: a session's rules go only on a link whose
+    /// `WELCOME` offered `rules`, once for the same ones, and again on a new
+    /// link; a pause as a change of Remote Control.
+    #[test]
+    fn permission_rules_go_only_where_offered_and_once_a_link() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], |message, out| match message {
+            ToCore::AgentRules(rules) => out.send(ToClient::Ok(client::Request { req: rules.req })),
+            ToCore::AgentRulesPause(pause) => out.send(ToClient::Ok(client::Request { req: pause.req })),
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let (sink, _tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        // An older core.
+        assert_eq!(running.takes_rules(), Some(false));
+        assert_eq!(running.give_rules("Claude", &rules_of("a")), Err(NotSent::NotOffered));
+        assert_eq!(running.pause_rules(true), Err(NotSent::NotOffered));
+        connection.give_profile_rules("Claude", rules_of("a"));
+        assert!(connection.state.lock().requests.is_empty(), "nothing went, and nothing waits");
+        let offers = client::Welcome { protocol: 4, rules: true, ..fake::welcome() };
+        assert_eq!(Negotiated::of(&offers), Negotiated { rules: true, ..Negotiated::on(4) });
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { rules: true, ..Negotiated::on(4) });
+        assert_eq!(running.takes_rules(), Some(true));
+        let req = running.give_rules("Claude", &rules_of("a")).expect("offered").expect("new ones");
+        let ToCore::AgentRules(sent) = far.next() else { panic!("not AGENT_RULES") };
+        assert_eq!((sent.req, sent.session, sent.profile.as_str(), sent.rules), (req, Some(running.id()), "Claude", rules_of("a")));
+        assert_eq!(running.give_rules("Claude", &rules_of("a")), Ok(None), "it has these");
+        assert!(running.give_rules("Claude", &rules_of("b")).expect("offered").is_some());
+        assert!(matches!(far.next(), ToCore::AgentRules(sent) if sent.rules == rules_of("b")));
+        let req = running.pause_rules(true).expect("offered");
+        assert!(matches!(far.next(), ToCore::AgentRulesPause(sent) if (sent.req, sent.paused) == (req, true)));
+        connection.give_profile_rules("Codex", rules_of("c"));
+        let ToCore::AgentRules(sent) = far.next() else { panic!("not AGENT_RULES") };
+        assert_eq!((sent.session, sent.profile.as_str(), sent.rules), (None, "Codex", rules_of("c")));
+
+        connection.state.lock().link = LinkPhase::Down(Negotiated { rules: true, ..Negotiated::on(4) });
+        assert_eq!(running.give_rules("Claude", &rules_of("a")), Err(NotSent::LinkDown), "the zone gives them again");
+        assert_eq!(running.pause_rules(false), Err(NotSent::LinkDown));
+        // Those of detached sessions wait: nobody would give them again.
+        connection.give_profile_rules("Codex", rules_of("d"));
+        connection.give_profile_rules("Codex", rules_of("e"));
+        let held = connection.state.lock().profile_rules.clone();
+        assert_eq!(held.into_iter().collect::<Vec<_>>(), [("Codex".to_owned(), rules_of("e"))]);
+    }
+
+    /// The rules that waited go out on the next link that takes them, and a
+    /// session's are given again there.
+    #[test]
+    fn rules_that_waited_go_out_on_the_next_link() {
+        let (connection, plan) = relay("A8");
+        connection.give_profile_rules("Codex", rules_of("a"));
+        let welcome = client::Welcome { protocol: 4, rules: true, ..fake::welcome() };
+        let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| match message {
+            ToCore::AgentRules(rules) => out.send(ToClient::Ok(client::Request { req: rules.req })),
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let ToCore::AgentRules(sent) = far.next() else { panic!("not AGENT_RULES") };
+        assert_eq!((sent.session, sent.profile.as_str(), sent.rules), (None, "Codex", rules_of("a")));
+        assert!(connection.state.lock().profile_rules.is_empty());
+    }
+
     /// `agents-directory-picker` 4.1: a lookup goes only on a link whose
     /// `WELCOME` offered it, its `DIRS` is the request's answer (one for
     /// another request is ignored), and an `ERROR` is its failure.
@@ -6529,6 +6730,7 @@ mod tests {
             paced: false,
             small_pictures: false,
             remote: false,
+            rules: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));

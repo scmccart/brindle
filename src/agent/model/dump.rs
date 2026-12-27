@@ -26,6 +26,7 @@ use super::paging::Earlier;
 use super::phase::{AgentPhase, Link, PromptStatus, SessionLife};
 use super::plan::{Plans, Summary};
 use super::question::{Counter, FieldDraft, SingleChoice, StepTab};
+use super::rules::{by_hand_word, ruled_word};
 
 /// `menu`'s lines (`agents-breadcrumb-menus`, decision 2): `--- menu NAME`,
 /// then one `--- menu-item NAME N "LABEL"` per item, N its index among the
@@ -1047,6 +1048,8 @@ impl ChatModel {
         }
         // The button after the options (`agents-remote-control`, decision 7).
         out.push_str(&self.remote_line());
+        // And the one after it (`agents-permission-rules`, decision 10).
+        out.push_str(&self.rules_line());
         // How full the context is (OpenSpec change `agents-session-info`,
         // decision 9), after the options as the note follows them.
         // With the session's cost (decision 15), and then everything else
@@ -1298,7 +1301,7 @@ impl ChatModel {
                     content.len()
                 )
             }
-            Entry::Permission { call, title, options, outcome, description, asks: _ } => {
+            Entry::Permission { call, title, options, outcome, description, asks } => {
                 let call = call.as_ref().map(|call| format!(" call={call:?}")).unwrap_or_default();
                 // The agent's order, not the row's (the spec's "Debug hooks
                 // in an agent zone").
@@ -1308,7 +1311,10 @@ impl ChatModel {
                     Some(PermissionOutcome::Selected { option }) => format!("selected:{option}"),
                     Some(PermissionOutcome::Cancelled) => "cancelled".to_string(),
                     Some(PermissionOutcome::AllowedByBrindle { option }) => format!("brindle:{option}"),
+                    Some(PermissionOutcome::Ruled { rule, .. }) => ruled_word(rule),
                 };
+                // Why no rule may answer it (`agents-permission-rules`).
+                let by_hand = by_hand_word(asks.as_ref().and_then(|asked| asked.by_hand.as_ref()));
                 // The parts of its tool call's detail shown with it, only
                 // when there are some (decision 12).
                 // The command, or what is missing, only as the row says it
@@ -1316,7 +1322,7 @@ impl ChatModel {
                 let shown = list.own_block(id).map(|(_, body)| asked_words(body)).unwrap_or_default();
                 // The agent's description of it (`agents-air-extensions`).
                 let description = description.as_ref().map(|d| format!(" description={d:?}")).unwrap_or_default();
-                format!("permission{call} options={} outcome={outcome}{shown}{description} {title:?}", options.join("|"))
+                format!("permission{call} options={} outcome={outcome}{shown}{by_hand}{description} {title:?}", options.join("|"))
             }
             // Its outcome and message; the card's lines come with it
             // (`agents-form-elicitation`, task 4.4).
@@ -2754,6 +2760,31 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), words.len(), "{words:?}");
         assert_eq!(words, ["missing", "not-a-file", "unreadable", "network", "too-slow", "hidden"]);
+    }
+
+    /// `agents-permission-rules` 6.1: the dump says which rule decided a
+    /// request, and why no rule may decide one that waits.
+    #[test]
+    fn the_dump_says_what_the_permission_rules_did() {
+        use crate::agent::transcript::{Asked, ByHand, PermissionOutcome, RuleDecision, RuleList, RuleRef};
+        let rule = RuleRef { list: RuleList::Global, number: 1, name: Some("cargo test".into()), decision: RuleDecision::Allow };
+        let mut zone = Zone::ready();
+        let Entry::Permission { title, options, .. } = permission("Run it") else { unreachable!() };
+        let with = |outcome, by_hand| Entry::Permission {
+            call: None,
+            title: title.clone(),
+            description: None,
+            asks: Some(Asked { by_hand, ..Asked::default() }),
+            options: options.clone(),
+            outcome,
+        };
+        let ruled = PermissionOutcome::Ruled { option: "allow-once".into(), rule };
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
+        zone.feed(&[added(2, with(Some(ruled), None)), added(3, with(None, Some(ByHand::OwnFiles)))]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let line = |start: &str| dump.lines().find(|line| line.starts_with(start)).unwrap_or_else(|| panic!("no {start}:\n{dump}"));
+        assert!(line("--- entry 2 permission").contains(" outcome=rule:allow:\"cargo test\" "), "{dump}");
+        assert!(line("--- entry 3 permission").contains(" outcome=pending ") && dump.contains(" by_hand=own_files "), "{dump}");
     }
 
     /// `agents-mcp-server` 5.6, "Brindle's own approval in the dump": a

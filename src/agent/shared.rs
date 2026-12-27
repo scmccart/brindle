@@ -383,7 +383,8 @@ impl Fold {
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. }
-            | Event::RemoteControl { .. } => None,
+            | Event::RemoteControl { .. }
+            | Event::Rules { .. } => None,
         };
         let folded = self
             .transcript
@@ -473,7 +474,8 @@ impl Fold {
             Event::Asked(_) | Event::AskSettled { .. } => changes.asks_changed = true,
             // Remote Control's state (`agents-remote-control`), which the
             // zone shows beside the options and reads with them.
-            Event::RemoteControl { .. } => changes.lists_changed = true,
+            // So is the permission rules' (`agents-permission-rules`).
+            Event::RemoteControl { .. } | Event::Rules { .. } => changes.lists_changed = true,
         }
         Ok(())
     }

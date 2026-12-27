@@ -103,6 +103,7 @@ fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
             description: permission_description(description.as_deref(), summary.as_ref()).map(|words| asked::written_out(&words).into()),
             options: buttons(options),
             outcome: None,
+            ruled: None,
             detail: detail.into(),
             says: request.says,
             directory: request.directory,
@@ -282,7 +283,7 @@ mod tests {
         let Entry::Permission { title, asks, .. } = &mut asked.request else { panic!() };
         *title = "Run command?".into();
         let run = Some(AskedRun::Command(AskedCommand { text: "npm publish".into(), cwd: None, cut: false }));
-        *asks = Some(Asked { run, input: None });
+        *asks = Some(Asked { by_hand: None, run, input: None });
         let rows = ask_rows(&[child(1, "Explore")], &[asked], (&[], Vec::new()));
         let BlockBody::Permission { spoken, .. } = &rows[0].block.body else { panic!() };
         assert_eq!(spoken.as_deref(), Some(format!("{CALL_GONE}\nFrom the request:\nnpm publish").as_str()));
@@ -297,7 +298,7 @@ mod tests {
         let mut asked = request(Some("c1"));
         let Entry::Permission { asks, .. } = &mut asked else { unreachable!() };
         let run = Some(AskedRun::Command(AskedCommand { text: "npm test".into(), cwd: None, cut: false }));
-        *asks = Some(Asked { run, input: Some(r#"{"command": "npm test"}"#.into()) });
+        *asks = Some(Asked { by_hand: None, run, input: Some(r#"{"command": "npm test"}"#.into()) });
         let call = tool_call("c1", ToolKind::Execute, "npm test");
         let [own, main] = both_rows(&asked, Some(&call));
         let read = |body: &BlockBody| {
@@ -344,7 +345,7 @@ mod tests {
         let long = format!("/w/{}/a.rs", "deep/".repeat(80));
         let asking = |title: &str, run: Option<AskedRun>, input: Option<serde_json::Value>| {
             let Entry::Permission { call, options, outcome, .. } = request(Some("c1")) else { unreachable!() };
-            let asks = Some(Asked { run, input: input.map(|input| input.to_string()) });
+            let asks = Some(Asked { by_hand: None, run, input: input.map(|input| input.to_string()) });
             Entry::Permission { call, title: title.into(), description: None, asks, options, outcome }
         };
         let command = |text: &str, cwd: &str| {
