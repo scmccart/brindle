@@ -465,6 +465,8 @@ impl Step<'_> {
         // entries and text stay, before the new process's tool epoch.
         self.s.process = Process::starting_at(self.s.transcript.next_id());
         self.s.phase = Phase::Spawning { start };
+        // What the old one said has no bearing on a call of the new one.
+        self.forget_heard_calls();
     }
 
     /// `AGENT_RESTART` while the agent needs a login (`agents-login`

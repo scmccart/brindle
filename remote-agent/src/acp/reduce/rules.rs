@@ -351,8 +351,8 @@ impl HeardCalls {
 
     /// A line that named `calls` wasn't read. Each is in doubt, also when the
     /// line that tells of it comes afterwards.
-    /// It is held as the main conversation's, which counts in every other
-    /// (`said_elsewhere`). With no id that reads, it may be any call.
+    /// One that no conversation told of is held as the main one's, until a line
+    /// tells of it. With no id that reads, it may be any call.
     pub(super) fn calls_lost(&mut self, calls: &[String]) {
         if calls.is_empty() {
             self.line_lost();
@@ -360,7 +360,7 @@ impl HeardCalls {
         for call in calls {
             // As the log has an id.
             let call = bound(brindle_transcript::clean(call));
-            match self.get_mut(Thread::Main, &call) {
+            match self.calls.iter_mut().find(|held| held.call == call) {
                 Some(held) => held.doubt = true,
                 None if call.len() <= MAX_HEARD_ID => {
                     self.hold(HeardCall { thread: Thread::Main, call, mcp: None, tool: None, loose: false, doubt: true, asked: false, named: true });
@@ -369,6 +369,13 @@ impl HeardCalls {
                 None => {}
             }
         }
+    }
+
+    /// Whether a line named `call`, of which one tells now. It is held as told
+    /// of from here on.
+    fn take_named(&mut self, call: &str) -> bool {
+        let named = self.calls.iter().position(|held| held.named && held.call == call);
+        named.and_then(|at| self.calls.remove(at)).is_some()
     }
 
     /// A line of the agent's was lost, which may have been one of any call.
@@ -599,8 +606,10 @@ impl Step<'_> {
         // it, and a later line would describe another.
         let odd = (described && !opened) || detail.unreadable > 0 || detail.odd;
         let doubt = self.doubled || id != raw || mcp_doubt || !whole || replaced || too_long || odd;
+        let was_named = opened && self.s.heard_calls.take_named(id);
         // What was lost may have been of this one.
         let doubt = doubt
+            || was_named
             || match self.s.heard_calls.lost {
                 Lost::None => false,
                 Lost::Unheard => told == Told::Late,
@@ -625,7 +634,6 @@ impl Step<'_> {
             return;
         };
         held.doubt |= doubt || left;
-        held.named = false;
         if detail.input.value().is_some() {
             held.loose = matches!(detail.command, InputCommand::Unnamed);
         }
@@ -671,6 +679,11 @@ impl Step<'_> {
     pub(super) fn settle_heard_calls(&mut self) {
         let mut held = std::mem::take(&mut self.s.heard_calls);
         held.calls.retain_mut(|call| {
+            // A log has it, and one that a log has and that isn't held is in
+            // doubt.
+            if call.named && self.threads().any(|thread| self.tool(thread, &call.call).is_some()) {
+                return false;
+            }
             if let Thread::Child(child) = call.thread
                 && (self.log(call.thread).is_none() || self.child_ended(child))
             {
@@ -699,9 +712,25 @@ impl Step<'_> {
     /// Whether another conversation of the session knows call `id`, so what is
     /// said of it here isn't all.
     fn said_elsewhere(&self, thread: Thread, id: &str) -> bool {
-        let children = self.s.children.all().map(|child| Thread::Child(child.thread));
-        std::iter::once(Thread::Main).chain(children).any(|other| other != thread && self.tool(other, id).is_some())
+        self.threads().any(|other| other != thread && self.tool(other, id).is_some())
             || self.s.heard_calls.calls.iter().any(|held| held.thread != thread && held.call == id)
+    }
+
+    /// Every conversation of the session.
+    fn threads(&self) -> impl Iterator<Item = Thread> {
+        std::iter::once(Thread::Main).chain(self.s.children.all().map(|child| Thread::Child(child.thread)))
+    }
+
+    /// Whether the session has rules, and none allows anything more in this
+    /// conversation ([`Lost::Any`]).
+    pub(super) fn rules_allow_nothing_more(&self) -> bool {
+        self.s.calls_in_doubt() && self.s.transcript.rules().is_some()
+    }
+
+    /// Says so, in the step that makes it so.
+    pub(super) fn say_nothing_more(&mut self) {
+        let words = "Brindle couldn't read a message from the agent, so rules allow nothing more in this conversation.";
+        self.notice(NoticeLevel::Warning, NoticeWeight::Normal, words.to_owned());
     }
 
     /// A request came for call `id` of `thread`'s log, which may have added
@@ -1590,6 +1619,96 @@ mod tests {
         }
     }
 
+    /// A count of calls is no call.
+    #[test]
+    fn a_count_of_calls_leaves_no_doubt() {
+        for line in [
+            update(json!({"sessionUpdate": "usage_update", "used": 5, "size": 10, "toolCallCount": 3})),
+            update(json!({"sessionUpdate": "session_info_update", "_meta": {"stats": {"toolCalls": {"total": 7, "failed": 0}}}})),
+            update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}, "_meta": {"toolCalls": []}})),
+            update(json!({"sessionUpdate": "later", "toolCallId": null})),
+            json!({"jsonrpc": "2.0", "method": "_later/stats", "params": {"toolCalls": 7}}).to_string(),
+        ] {
+            let (mut agent, _) = with_a_subagent();
+            agent.feed(&line);
+            assert_eq!(agent.s.heard_calls, HeardCalls::default(), "{line}");
+            assert!(is_allowed(&mut agent, "s1", 7, "c1"), "{line}");
+        }
+    }
+
+    /// An agent whose next version tells more of each call, in a kind that
+    /// Brindle doesn't know: before the call, while it runs, or once it ended,
+    /// and in either conversation. Those calls are asked about, and no other.
+    #[test]
+    fn an_unknown_kind_for_every_call_costs_those_calls_alone() {
+        let on_session = |session: &str, update: Value| {
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}}).to_string()
+        };
+        for session in ["s1", "kid"] {
+            for when in ["before", "running", "ended", "left open"] {
+                let (mut agent, _) = with_a_subagent();
+                for n in 0..2 * MAX_HEARD_CALLS {
+                    let id = format!("c{n}");
+                    let mut lines = vec![call_on(session, &id, json!({"title": "t", "kind": "execute", "status": "in_progress", "rawInput": {"command": "make"}}))];
+                    let more = on_session(session, json!({"sessionUpdate": "tool_call_progress", "toolCallId": id, "percent": 5}));
+                    let ends = on_session(session, json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"}));
+                    match when {
+                        "before" => lines.splice(0..0, [more]).for_each(drop),
+                        "running" => lines.push(more),
+                        "ended" => lines.extend([ends, more]),
+                        // As its turn is stopped.
+                        _ => lines.splice(0..0, [more]).for_each(drop),
+                    }
+                    lines.iter().for_each(|line| _ = agent.feed(line));
+                    let asks = 100 + u64::try_from(n).expect("small");
+                    assert!(n > 2 || !is_allowed(&mut agent, session, asks, &id), "{when} in {session}: {id}");
+                    if when != "left open" {
+                        agent.feed(&on_session(session, json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"})));
+                    }
+                }
+                assert_ne!(agent.s.heard_calls.lost, Lost::Any, "{when} in {session}");
+                assert!(!agent.s.heard_calls.calls.iter().any(|held| held.named), "{when} in {session}");
+                for (n, session) in ["s1", "kid"].into_iter().enumerate() {
+                    let id = format!("new{n}");
+                    agent.feed(&call_on(session, &id, json!({"title": "t", "kind": "execute", "rawInput": {"command": "make"}})));
+                    assert!(is_allowed(&mut agent, session, 7 + u64::try_from(n).expect("small"), &id), "{when}, then in {session}");
+                }
+            }
+        }
+    }
+
+    /// Said once in the conversation, while there are rules, and over once the
+    /// agent is started again.
+    #[test]
+    fn rules_that_allow_nothing_more_are_said_once_until_the_agent_starts_again() {
+        let words = "Brindle couldn't read a message from the agent, so rules allow nothing more in this conversation.";
+        let cut = r#"{"jsonrpc": "2.0", "method": "session/up"#;
+        let said = |agent: &Agent| agent.notices().iter().filter(|notice| format!("{notice:?}").contains(words)).count();
+        let (mut agent, _) = with_a_subagent();
+        agent.feed("npm warn deprecated glob@7.2.3");
+        assert_eq!(said(&agent), 0);
+        agent.feed(cut);
+        agent.feed(cut);
+        assert_eq!(said(&agent), 1);
+        // The next core has it in its log.
+        let mut next = named(CLAUDE, "s1", "/w");
+        next.s = agent.round_trip();
+        next.client = next.s.transcript.clone();
+        (next.threads, next.told) = (agent.threads.clone(), agent.told.clone());
+        next.step(Input::Rules(RulesInput::Adopted(Some((&given(&[(Wire::Allow, MAKE)]), Paused::No)))));
+        next.feed(cut);
+        assert_eq!(said(&next), 1);
+        // A new process said nothing of its calls yet.
+        step(&mut agent).respawn(super::super::Start::New);
+        assert_eq!(agent.s.heard_calls, HeardCalls::default());
+        // Without rules there is nothing to say, until there are some.
+        let mut agent = named(CLAUDE, "s1", "/w");
+        agent.feed(cut);
+        assert_eq!(said(&agent), 0);
+        agent.step(Input::Rules(RulesInput::Replaced(&given(&[(Wire::Allow, MAKE)]))));
+        assert_eq!(said(&agent), 1);
+    }
+
     /// The name of an agent's own tool and the kind that a rule goes by may come
     /// in two lines, and must say one thing.
     #[test]
@@ -1760,6 +1879,11 @@ mod tests {
             agent.feed(&asks.to_string());
             assert_eq!(answered(&agent, id).is_some(), id == 8, "{asks}");
         }
+        // Nor one of an option, which may say how far its answer reaches.
+        let mut asks = asking(9, runs_ls(json!({"toolCallId": "m9"})));
+        asks["params"]["options"][0]["also"] = json!("always");
+        agent.feed(&asks.to_string());
+        assert_eq!(answered(&agent, 9), None);
     }
 
     /// A patch that isn't of the file beside it, or that can't be read.

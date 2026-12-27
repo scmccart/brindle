@@ -1855,6 +1855,7 @@ fn run_step(session: &mut AgentSession, input: Input<'_>, now: Instant, event_li
         repeats: false,
         doubled: false,
     };
+    let allowed_nothing = step.rules_allow_nothing_more();
     match input {
         Input::Joined { greeted } => step.joined(greeted),
         Input::Stdout(bytes) => step.stdout(bytes),
@@ -1919,6 +1920,10 @@ fn run_step(session: &mut AgentSession, input: Input<'_>, now: Instant, event_li
         }
         Input::ToolLooked(looked) => looked.into_iter().for_each(|looked| step.files_looked_at(looked)),
         Input::Rules(rules) => step.rules(rules),
+    }
+    // Once, and not of an agent that is gone: the next one starts anew.
+    if step.rules_allow_nothing_more() && !allowed_nothing && !step.ended() {
+        step.say_nothing_more();
     }
     step.finish()
 }

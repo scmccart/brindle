@@ -125,11 +125,13 @@ fn given_in<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> 
     object.get(key).filter(|value| !value.is_null())
 }
 
-/// Whether every option has an id, a name, and a kind, so none was left out.
+/// Whether every option has an id, a name, and a kind, so none was left out, and
+/// nothing else, which could say how far its answer reaches.
 fn options_read(options: Option<&Value>) -> bool {
+    let keys = ["optionId", "name", "kind"];
     let text = |option: &Value, key: &str| option.get(key).is_some_and(Value::is_string);
     options.and_then(Value::as_array).is_some_and(|options| {
-        options.iter().all(|option| ["optionId", "name", "kind"].into_iter().all(|key| text(option, key)))
+        options.iter().all(|option| option.as_object().is_some_and(|option| only(option, &keys)) && keys.into_iter().all(|key| text(option, key)))
     })
 }
 

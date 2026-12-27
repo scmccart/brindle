@@ -60,7 +60,7 @@ pub(super) fn step_lines(id: SessionId, before: Before, output: &Output, flips: 
     }
     if output.calls_in_doubt && !before.in_doubt {
         lines.push(format!(
-            "session {id}: a message of its agent couldn't be read or was lost, so no permission rule allows a call until the conversation is cleared"
+            "session {id}: a message of its agent couldn't be read or was lost, so no permission rule allows a call until the conversation is cleared or the agent starts again"
         ));
     }
     // The agent's own turn ends with its agent in one step.
@@ -397,7 +397,7 @@ mod tests {
             step_lines(3, before, &output, &mut Flips::default(), now)
         };
         assert!(said(Input::Tick).is_empty());
-        let lost = "session 3: a message of its agent couldn't be read or was lost, so no permission rule allows a call until the conversation is cleared";
+        let lost = "session 3: a message of its agent couldn't be read or was lost, so no permission rule allows a call until the conversation is cleared or the agent starts again";
         assert_eq!(said(Input::OutputLost), [lost]);
         assert!(said(Input::OutputLost).is_empty());
     }

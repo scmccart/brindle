@@ -2381,11 +2381,21 @@ pub fn calls_named(said: &Value) -> Option<Vec<String>> {
     named
 }
 
+fn has_a_text(value: &Value) -> bool {
+    match value {
+        Value::String(_) => true,
+        Value::Array(items) => items.iter().any(has_a_text),
+        Value::Object(fields) => fields.values().any(has_a_text),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
 fn look_for_calls(said: &Value, is_id: bool, named: &mut Option<Vec<String>>) {
     match said {
         Value::Object(fields) => {
             for (name, value) in fields {
-                let names = name.starts_with("toolCall");
+                // A count of calls, or an empty list of them, names none.
+                let names = name.starts_with("toolCall") && has_a_text(value);
                 if names {
                     named.get_or_insert_default();
                 }

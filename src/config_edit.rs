@@ -2809,9 +2809,23 @@ when = 'mentions(\"rm\")' # never
         named.chain(remotes).collect()
     }
 
+    /// Everything of the file but its profiles and remotes, a table's keys each
+    /// by itself: `[[agent.rules]]`, the themes, and the root's own keys.
+    fn others(text: &str) -> BTreeMap<String, toml::Value> {
+        let root: toml::Table = toml::from_str(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let mut others = BTreeMap::new();
+        for (key, value) in root.into_iter().filter(|(key, _)| key != "profiles" && key != "remotes") {
+            match value {
+                toml::Value::Table(table) => others.extend(table.into_iter().map(|(name, value)| (format!("{key}.{name}"), value))),
+                value => _ = others.insert(key, value),
+            }
+        }
+        others
+    }
+
     /// The security review's B1: whatever an edit adds, moves, renames, or
-    /// deletes, every other profile and remote keeps its values, its rules, and
-    /// its comments exactly as they were. A table that ends up below another's
+    /// deletes, every other profile and remote, and the rest of the file, keeps
+    /// its values, its rules, and its comments exactly as they were. A table that ends up below another's
     /// header is another's.
     #[test]
     fn an_edit_leaves_every_other_profile_and_remote_as_it_was() {
@@ -2904,6 +2918,23 @@ when = 'mentions(\"rm\")' # never
                     }
                     assert_eq!(found.get(name), Some(&value), "{name}: {}", said());
                 }
+                // And the rest of the file, but for the keys that the edit is of.
+                let is_of = |key: &str| match &edit {
+                    ConfigEdit::SetGlobalTheme { .. } => key == "theme",
+                    ConfigEdit::SaveTheme { name, .. } => key == format!("themes.{name}"),
+                    ConfigEdit::SetFonts(_) => key == "font.size" || key == "ui_font.family",
+                    ConfigEdit::SetClipboard(_) => key.starts_with("clipboard") || key == "copy_on_select",
+                    ConfigEdit::SetGlobalSecret { .. } => key == "global_secrets",
+                    ConfigEdit::SaveProfile { .. } | ConfigEdit::DeleteProfile { .. } => key == "default_profile",
+                    _ => false,
+                };
+                let (was, is) = (others(&text), others(&after));
+                for key in was.keys().chain(is.keys()).filter(|key| !is_of(key)) {
+                    assert_eq!(was.get(key), is.get(key), "{key}: {}", said());
+                }
+                if matches!(edit, ConfigEdit::SetFonts(_)) {
+                    gone.push("[font]".to_owned());
+                }
                 let extra: Vec<&String> = found.keys().filter(|name| !before.contains_key(*name) && now.as_ref() != Some(*name)).collect();
                 assert!(extra.is_empty(), "{extra:?}: {}", said());
                 if let (None, Some(now)) = (&edited, &now) {
@@ -2913,7 +2944,9 @@ when = 'mentions(\"rm\")' # never
                     assert!(after.contains(&end), "the comment at the end: {}", said());
                 }
                 for part in &parts {
-                    let is_kept = part.of.as_ref().is_some_and(|of| !gone.contains(of));
+                    // The root's own keys are compared above.
+                    let is_gone = |of: &String| part.of.as_ref().map_or(part.text.contains(&format!("\n{of} ")), |own| own == of);
+                    let is_kept = part.text.starts_with("# above") && !gone.iter().any(is_gone);
                     assert!(!is_kept || after.contains(&part.text), "{:?} isn't as it was: {}", part.text, said());
                 }
                 text = after;
