@@ -1636,6 +1636,26 @@ mod tests {
         }
     }
 
+    /// The field of a call's id with something else in it is a call that nobody
+    /// can tell, whatever the kind of the update.
+    #[test]
+    fn an_id_that_is_no_text_may_be_any_calls() {
+        for id in [json!(7), json!(true), json!([]), json!({"n": 7})] {
+            for line in [
+                update(json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "t"})),
+                update(json!({"sessionUpdate": "tool_call_update", "toolCallId": id})),
+                update(json!({"sessionUpdate": "plan", "entries": [], "toolCallId": id})),
+                update(json!({"sessionUpdate": "tool_call_progress", "toolCallId": id})),
+                update(json!({"sessionUpdate": "tool_calls", "toolCalls": [{"toolCallId": id}]})),
+                json!({"jsonrpc": "2.0", "method": "_later/call", "params": {"toolCallId": id}}).to_string(),
+            ] {
+                let (mut agent, _) = with_a_subagent();
+                agent.feed(&line);
+                assert!(!is_allowed(&mut agent, "s1", 7, "c1"), "{line}");
+            }
+        }
+    }
+
     /// An agent whose next version tells more of each call, in a kind that
     /// Brindle doesn't know: before the call, while it runs, or once it ended,
     /// and in either conversation. Those calls are asked about, and no other.

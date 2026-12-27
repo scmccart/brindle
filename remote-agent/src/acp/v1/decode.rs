@@ -2394,8 +2394,9 @@ fn look_for_calls(said: &Value, is_id: bool, named: &mut Option<Vec<String>>) {
     match said {
         Value::Object(fields) => {
             for (name, value) in fields {
-                // A count of calls, or an empty list of them, names none.
-                let names = name.starts_with("toolCall") && has_a_text(value);
+                // A count of calls, or an empty list of them, names none. An id
+                // that is no text is one that can't be read.
+                let names = name.starts_with("toolCall") && (has_a_text(value) || (name == "toolCallId" && !value.is_null()));
                 if names {
                     named.get_or_insert_default();
                 }
