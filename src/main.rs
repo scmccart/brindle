@@ -1657,6 +1657,18 @@ fn bind_keys(cx: &mut App) {
     cx.update_global(|settings: &mut Settings, _| settings.add_binding_findings(findings));
 }
 
+/// Gives each server the permission rules of the agent sessions that no window
+/// has there (`agents-permission-rules`, decision 8), at the launch, since the
+/// config may have changed while Brindle was closed, and at a reload from
+/// `before`. None is connected to for it.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_variables))]
+fn give_server_rules(before: Option<&Settings>, now: &Settings, local: &server::LocalServer) {
+    #[cfg(any(target_os = "linux", windows))]
+    for (host, rules) in agent::rules::for_servers(before, now) {
+        server::client::give_rules(&host, local, rules);
+    }
+}
+
 /// Applies a config read from the file to every window. `renames` are
 /// profiles renamed in the settings dialog, whose open tabs follow the new
 /// name.
@@ -1678,10 +1690,7 @@ fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String
     // Said once in each window, which also shows what is wrong with a list on
     // its config line (`agents-permission-rules`, decisions 6 and 9).
     let rule_notices = settings.rule_notices(Some(previous));
-    #[cfg(any(target_os = "linux", windows))]
-    for (host, rules) in agent::rules::changed(previous, &settings) {
-        server::client::give_rules(&host, server::LocalServer::get(cx), rules);
-    }
+    give_server_rules(Some(previous), &settings, server::LocalServer::get(cx));
     cx.set_global(settings);
     // A renamed profile's remembered option values go with it, once for
     // every window (`agents-option-memory`, decision 8).
@@ -2576,6 +2585,7 @@ fn main() {
             .with_folder_opener(folder_opener)
             .with_sessions_dir(sessions_dir)
             .with_state_dir(state_dir.clone());
+        give_server_rules(None, &settings, &local_server);
         cx.set_global(settings);
         cx.set_global(local_server);
         // The app icon follows the chrome's theme, a preview's included,

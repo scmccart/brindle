@@ -251,6 +251,27 @@ pub fn codex_suggestions(written: Option<Suggestions>) -> Option<(&'static str, 
     Some(("CODEX_ACP_PROMPT_SUGGESTIONS", value))
 }
 
+/// The permission rules that the config has for the agent sessions of one
+/// server that no window has (OpenSpec change `agents-permission-rules`,
+/// decision 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerForms {
+    /// Each agent profile's, by its name.
+    pub profiles: Vec<(String, RulesForm)>,
+    /// That of any other name: a profile that isn't there any more allows
+    /// nothing.
+    pub other: RulesForm,
+}
+
+impl ServerForms {
+    /// A session's profile is looked up as the config looks one up: the case
+    /// doesn't count.
+    pub fn of(&self, profile: &str) -> &RulesForm {
+        let is_it = |(name, _): &&(String, RulesForm)| name.eq_ignore_ascii_case(profile);
+        self.profiles.iter().find(is_it).map_or(&self.other, |(_, form)| form)
+    }
+}
+
 impl AgentSpawnRequest {
     /// This start asking for predicted prompts as `[agent]
     /// prompt_suggestions` says, `written` being the key's value as written

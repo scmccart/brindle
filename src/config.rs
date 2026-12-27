@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, bail};
 use brindle_remote_protocol::client::RulesForm;
 use serde::Deserialize;
 
-use crate::permission_rules::{self, RuleList, Warned, line_of};
+use crate::permission_rules::{self, Named, RuleList, Warned, line_of};
 use crate::secrets::names::{GlobalProblem, GlobalSecret, MapProblem, SecretMap, Written};
 use crate::theme::{Theme, builtin_theme};
 
@@ -61,6 +61,10 @@ pub enum ConfigFinding {
     /// `None` for `[[agent.rules]]`; `rule` is its number and name, `None`
     /// for the list; `line` is where it is in the file.
     PermissionRule { profile: Option<String>, rule: Option<(u32, Option<String>)>, line: usize, why: String },
+    /// Several agent profiles, `count` of them, are called `name`, and one of
+    /// them has permission rules. A session knows its profile by the name
+    /// alone, so no rule allows anything in theirs.
+    SharedRules { name: String, count: usize },
 }
 
 impl fmt::Display for ConfigFinding {
@@ -119,6 +123,10 @@ impl fmt::Display for ConfigFinding {
                 }
                 write!(f, " (line {line}) can't be used: {why}; no rule allows anything until it is fixed")
             }
+            Self::SharedRules { name, count } => write!(
+                f,
+                "{count} agent profiles are named {name:?}, so nobody can say whose permission rules a session has; none allows anything until each has its own name"
+            ),
         }
     }
 }
@@ -1664,10 +1672,29 @@ impl Config {
     /// The permission rules of a session that was started with the profile
     /// called `profile`, on `host` (`local`, or a remote's name), where
     /// Brindle's own directories are `own`. `is_readable` is whether this is
-    /// what the file says, and not the defaults in its place.
+    /// what the file says, and not the defaults in its place. The name is all
+    /// that a session keeps of its profile, and two may have one.
     pub fn rules_form(&self, is_readable: bool, profile: &str, host: &str, own: Vec<String>) -> RulesForm {
-        let profile = self.profile(profile).filter(|profile| profile.kind == ProfileKind::Agent);
-        permission_rules::form(&self.agent.rules, profile.map(|profile| &profile.rules), is_readable, host, own)
+        permission_rules::form(&self.agent.rules, Named::among(self.agents_named(profile).map(|agent| &agent.rules)), is_readable, host, own)
+    }
+
+    fn agents_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Profile> {
+        self.profiles.iter().filter(move |profile| profile.kind == ProfileKind::Agent && profile.name.eq_ignore_ascii_case(name))
+    }
+
+    /// A finding for each name of several agent profiles that a session's
+    /// permission rules can't be told by.
+    fn shared_rule_names(&self) -> impl Iterator<Item = ConfigFinding> {
+        let is_first = |profile: &&Profile| self.agents_named(&profile.name).next().is_some_and(|first| std::ptr::eq(first, *profile));
+        let shared = |profile: &Profile| {
+            let named: Vec<&RuleList> = self.agents_named(&profile.name).map(|agent| &agent.rules).collect();
+            let count = named.len();
+            match Named::among(named) {
+                Named::Several => Some(ConfigFinding::SharedRules { name: profile.name.clone(), count }),
+                Named::One(_) | Named::None => None,
+            }
+        };
+        self.profiles.iter().filter(is_first).filter_map(shared)
     }
 
     /// One finding for each removed key the file still sets: `restore_session`
@@ -1758,6 +1785,7 @@ impl Config {
                 found.push(ConfigFinding::RemoteCwd { remote: name.to_string(), value: value.to_string() });
             }
         }
+        found.extend(self.shared_rule_names());
         found
     }
 
@@ -2500,6 +2528,38 @@ mod tests {
             loaded.findings[0].to_string(),
             "agent.rules: the permission rules (line 2) can't be used: `rules` is a list of tables, each `[[agent.rules]]` or `[[profiles.rules]]`; no rule allows anything until it is fixed"
         );
+    }
+
+    /// Two profiles may have one name, which is all that a session keeps of
+    /// its profile: with rules in either, nobody can say whose a session's
+    /// are, so nothing is allowed, and the config line says so. The case
+    /// doesn't count.
+    #[test]
+    fn a_name_that_two_agent_profiles_have_allows_nothing() {
+        use brindle_remote_protocol::client::RuleListForm;
+        let agent = |name: &str| format!("[[profiles]]\nname = \"{name}\"\ntype = \"agent\"\ncommand = \"agent\"\n");
+        let rule = "[[profiles.rules]]\ndecision = \"allow\"\nwhen = 'runs(\"ls\")'\n";
+        for text in [
+            format!("{}{rule}{}", agent("Agent"), agent("agent")),
+            format!("{}{}{rule}", agent("Agent"), agent("agent")),
+        ] {
+            let loaded = Config::parse(&text).expect("it loads");
+            for name in ["Agent", "agent"] {
+                let form = loaded.config.rules_form(true, name, "local", Vec::new());
+                assert!(matches!(&form.profile, RuleListForm::Broken { rules, .. } if rules.is_empty()), "{form:?} of\n{text}");
+            }
+            let found: Vec<String> = loaded.config.findings().iter().map(ToString::to_string).collect();
+            assert_eq!(found, [
+                "2 agent profiles are named \"Agent\", so nobody can say whose permission rules a session has; none allows anything until each has its own name"
+            ]);
+        }
+        // None of them has any, and a terminal's name isn't in the way.
+        let loaded = Config::parse(&format!("{}{}", agent("Agent"), agent("Agent"))).expect("it loads");
+        assert!(loaded.config.findings().is_empty());
+        assert!(loaded.config.rules_form(true, "Agent", "local", Vec::new()).is_none());
+        let loaded = Config::parse(&format!("[[profiles]]\nname = \"Agent\"\n{}{rule}", agent("Agent"))).expect("it loads");
+        assert!(loaded.config.findings().is_empty());
+        assert_eq!(loaded.config.rules_form(true, "Agent", "local", Vec::new()).profile.rules().len(), 1);
     }
 
     /// A terminal profile's are ignored, as its `options` are; a session of

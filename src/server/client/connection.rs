@@ -120,6 +120,7 @@ use super::link::{Link, Wire};
 use super::pace::Lane;
 use super::reads::{Answer, ReadRequest, Reads};
 use super::relay::{self, Dial, Timings};
+use super::server_rules::{LinkId, ServerRules};
 use super::upload::{Answered, Stopped, UploadRequest, Uploads, Written};
 use super::{Connected, Endpoint, Refused, SessionSink};
 use crate::server::agent::{
@@ -612,9 +613,11 @@ struct State {
     list: Option<Listing>,
     /// What the next listing goes to ([`Connection::on_listing`]).
     on_listing: Vec<ListingHook>,
-    /// The permission rules for each profile's detached sessions that wait for
-    /// a link ([`Connection::give_profile_rules`]).
-    profile_rules: BTreeMap<String, RulesForm>,
+    /// The permission rules that the server's detached sessions should have,
+    /// which outlast this connection ([`Connection::keep_server_rules`]).
+    server_rules: Arc<Mutex<ServerRules>>,
+    /// How many times a link came up ([`LinkId`]).
+    links: u64,
     /// Whether a link is up, has been, or never was, and the client
     /// protocol the current (or last) link's `WELCOME` agreed on.
     link: LinkPhase,
@@ -1974,33 +1977,47 @@ impl Connection {
         Ok(Running::new(session, pid, key, self.clone()))
     }
 
-    /// Gives `rules` to every agent session of `profile` that no client has
-    /// (`AGENT_RULES` without a session, OpenSpec change
-    /// `agents-permission-rules`, decision 8). With no link up they wait for
-    /// the next one, the newest of a profile in place of an older; a core whose
-    /// `WELCOME` doesn't offer it gets none. Nobody waits for the answer.
-    /// Doesn't block.
-    pub fn give_profile_rules(&self, profile: &str, rules: RulesForm) {
-        let mut state = self.state.lock();
-        if state.ended.is_some() {
-            return;
-        }
-        match state.link.takes_rules() {
-            Ok(()) => {}
-            Err(NotSent::LinkDown) => {
-                state.profile_rules.insert(profile.to_owned(), rules);
-                return;
-            }
-            Err(NotSent::NotOffered | NotSent::Gone | NotSent::Starting) => return,
-        }
-        self.send_profile_rules(&mut state, profile.to_owned(), rules);
+    /// This connection is to the server whose detached agent sessions should
+    /// have `rules` (OpenSpec change `agents-permission-rules`, decision 8):
+    /// it says them now, and on each link.
+    pub(super) fn keep_server_rules(&self, rules: Arc<Mutex<ServerRules>>) {
+        self.state.lock().server_rules = rules;
+        self.say_server_rules();
     }
 
-    fn send_profile_rules(&self, state: &mut State, profile: String, rules: RulesForm) {
-        let req = self.req();
-        let (reply, _) = mpsc::sync_channel(1);
-        state.requests.insert(req, Pending::queued(Waiting::Done(reply)));
-        self.send(ToCore::AgentRules(client::AgentRules { req, session: None, profile, rules }));
+    /// Says what the server isn't told yet of its detached sessions' rules
+    /// (`AGENT_RULES` without a session), on the link that is up, if it takes
+    /// them. Doesn't block, and nobody waits for the answers
+    /// ([`ServerRules`]).
+    pub(super) fn say_server_rules(&self) {
+        self.say_rules_with(&self.state.lock());
+    }
+
+    fn say_rules_with(&self, state: &State) {
+        if state.ended.is_some() || state.link.takes_rules().is_err() {
+            return;
+        }
+        let due = state.server_rules.lock().due(self.link_id(state), || self.req());
+        for (req, profile, rules) in due {
+            self.send(ToCore::AgentRules(client::AgentRules { req, session: None, profile, rules }));
+        }
+    }
+
+    /// The link that is up, or was last.
+    fn link_id(&self, state: &State) -> LinkId {
+        LinkId { connection: self.id, link: state.links }
+    }
+
+    /// Whether an `ERROR` for `req` answers rules that were said for detached
+    /// sessions, which the server is then told in another way.
+    fn rules_refused(&self, req: RequestId, why: &str) -> bool {
+        let state = self.state.lock();
+        let on = self.link_id(&state);
+        let refused = state.server_rules.lock().refused(on, req).map(str::to_owned);
+        let Some(profile) = refused else { return false };
+        log::warn!("{} refused the permission rules of profile {profile:?}: {why}", self.name());
+        self.say_rules_with(&state);
+        true
     }
 
     /// Attaches a detached session, whose replay and then live output go to
@@ -2342,12 +2359,8 @@ impl Connection {
             for shown in state.sessions.values_mut() {
                 shown.rules = None;
             }
-            // Before any that come from here on, which are newer.
-            for (profile, rules) in std::mem::take(&mut state.profile_rules) {
-                if state.link.takes_rules().is_ok() {
-                    self.send_profile_rules(&mut state, profile, rules);
-                }
-            }
+            state.links += 1;
+            self.say_rules_with(&state);
             wanted.then(|| {
                 let listing = Listing { req: self.req(), after_loss };
                 state.list = Some(listing);
@@ -2416,8 +2429,20 @@ impl Connection {
         }
     }
 
+    /// The server has these sessions: an agent session's profile may be one
+    /// that the config doesn't have any more, and is given that one's rules.
+    fn note_listed(&self, sessions: &[SessionInfo]) {
+        let state = self.state.lock();
+        let agents = sessions.iter().filter(|session| session.agent.is_some());
+        state.server_rules.lock().listed(agents.filter_map(|session| session.profile.as_deref()));
+        self.say_rules_with(&state);
+    }
+
     /// Handles `message`, which came at `at`.
     fn handle(&self, message: ToClient, at: Instant) {
+        if let ToClient::Sessions(sessions) = &message {
+            self.note_listed(&sessions.sessions);
+        }
         match message {
             ToClient::Data(Data { session, bytes }) => {
                 if let Some(sink) = self.sink(session) {
@@ -2442,7 +2467,7 @@ impl Connection {
             }
             ToClient::Error(error) => {
                 if let Some(req) = error.req {
-                    if self.read_refused(req, &error, at) {
+                    if self.read_refused(req, &error, at) || self.rules_refused(req, &error.message) {
                         return;
                     }
                     // A refused begin or end ends its upload; the next
@@ -3280,7 +3305,7 @@ impl Connection {
             | ToCore::AgentResend(AgentRequest { req, .. })
             | ToCore::AgentSendNow(AgentRequest { req, .. })
             | ToCore::AgentRemote(client::AgentRemote { req, .. })
-            | ToCore::AgentRules(client::AgentRules { req, .. })
+            | ToCore::AgentRules(client::AgentRules { req, session: Some(_), .. })
             | ToCore::AgentRulesPause(client::AgentRulesPause { req, .. })
             | ToCore::AgentRestart(AgentRestart { req, .. })
             | ToCore::AgentLogin(client::AgentLogin { req, .. })
@@ -3320,6 +3345,8 @@ impl Connection {
             | ToCore::Reparent(_)
             | ToCore::SetLayout(_)
             | ToCore::AgentCancel(_)
+            // Known by what the server should have, below.
+            | ToCore::AgentRules(client::AgentRules { session: None, .. })
             // The pieces of files, which [`Connection::piece_goes`] knows.
             | ToCore::AgentUploadChunk(_)
             | ToCore::AgentReadAttachment(_) => None,
@@ -3352,6 +3379,15 @@ impl Connection {
                     None => {}
                 }
                 return true;
+            }
+            // Rules for detached sessions that waited while a link went, or
+            // that newer ones replaced: what stands was said after them.
+            if let ToCore::AgentRules(client::AgentRules { req, session: None, .. }) = message {
+                let state = self.state.lock();
+                let stands = state.server_rules.lock().stands(self.link_id(&state), *req);
+                if !stands {
+                    return true;
+                }
             }
             // An older core is given no rules: every request there is a
             // person's (`agents-permission-rules`, decision 3).
@@ -5103,6 +5139,7 @@ mod tests {
 
     use super::fake::{self, Plan};
     use super::*;
+    use crate::server::agent::ServerForms;
     use crate::server::budget::Refusal;
     use brindle_remote_protocol::client::Spawned;
     use brindle_remote_protocol::relay::{LoginEnv, RelayError};
@@ -6609,7 +6646,9 @@ mod tests {
         assert_eq!(running.takes_rules(), Some(false));
         assert_eq!(running.give_rules("Claude", &rules_of("a")), Err(NotSent::NotOffered));
         assert_eq!(running.pause_rules(true), Err(NotSent::NotOffered));
-        connection.give_profile_rules("Claude", rules_of("a"));
+        let server = Arc::new(Mutex::new(ServerRules::default()));
+        server.lock().set(ServerForms { profiles: vec![("Codex".into(), rules_of("c"))], other: rules_of("gone") });
+        connection.keep_server_rules(server.clone());
         assert!(connection.state.lock().requests.is_empty(), "nothing went, and nothing waits");
         let offers = client::Welcome { protocol: 4, rules: true, ..fake::welcome() };
         assert_eq!(Negotiated::of(&offers), Negotiated { rules: true, ..Negotiated::on(4) });
@@ -6624,35 +6663,58 @@ mod tests {
         assert!(matches!(far.next(), ToCore::AgentRules(sent) if sent.rules == rules_of("b")));
         let req = running.pause_rules(true).expect("offered");
         assert!(matches!(far.next(), ToCore::AgentRulesPause(sent) if (sent.req, sent.paused) == (req, true)));
-        connection.give_profile_rules("Codex", rules_of("c"));
+        for _ in 0..2 {
+            connection.say_server_rules();
+        }
         let ToCore::AgentRules(sent) = far.next() else { panic!("not AGENT_RULES") };
-        assert_eq!((sent.session, sent.profile.as_str(), sent.rules), (None, "Codex", rules_of("c")));
+        assert_eq!((sent.session, sent.profile.as_str(), sent.rules), (None, "Codex", rules_of("c")), "the core after the older one");
+        assert!(!sent_for_it(&connection, &far).iter().any(|message| matches!(message, ToCore::AgentRules(_))), "once");
 
         connection.state.lock().link = LinkPhase::Down(Negotiated { rules: true, ..Negotiated::on(4) });
         assert_eq!(running.give_rules("Claude", &rules_of("a")), Err(NotSent::LinkDown), "the zone gives them again");
         assert_eq!(running.pause_rules(false), Err(NotSent::LinkDown));
-        // Those of detached sessions wait: nobody would give them again.
-        connection.give_profile_rules("Codex", rules_of("d"));
-        connection.give_profile_rules("Codex", rules_of("e"));
-        let held = connection.state.lock().profile_rules.clone();
-        assert_eq!(held.into_iter().collect::<Vec<_>>(), [("Codex".to_owned(), rules_of("e"))]);
     }
 
-    /// The rules that waited go out on the next link that takes them, and a
-    /// session's are given again there.
+    /// A server that refuses the rules of detached sessions is told that
+    /// nothing is allowed, once; and a listed session whose profile the config
+    /// doesn't have gets the form of one that isn't there.
     #[test]
-    fn rules_that_waited_go_out_on_the_next_link() {
+    fn a_server_that_refuses_rules_is_told_that_nothing_is_allowed() {
         let (connection, plan) = relay("A8");
-        connection.give_profile_rules("Codex", rules_of("a"));
+        let server = Arc::new(Mutex::new(ServerRules::default()));
+        server.lock().set(ServerForms { profiles: vec![("Codex".into(), rules_of("a"))], other: rules_of("gone") });
+        connection.keep_server_rules(server);
         let welcome = client::Welcome { protocol: 4, rules: true, ..fake::welcome() };
         let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| match message {
-            ToCore::AgentRules(rules) => out.send(ToClient::Ok(client::Request { req: rules.req })),
-            _ => fake::spawning(message, out),
+            ToCore::AgentRules(rules) => out.send(ToClient::Error(client::ErrorMessage {
+                req: Some(rules.req),
+                session: None,
+                message: "no".into(),
+                picture: None,
+            })),
+            ToCore::List(list) => {
+                let agent = client::AgentInfo { activity: client::AgentActivity::Idle, name: None, title: None, updated_at: None };
+                let old = SessionInfo { session: 3, profile: Some("Old".into()), agent: Some(agent), ..SessionInfo::default() };
+                let shell = SessionInfo { session: 4, profile: Some("Shell".into()), ..SessionInfo::default() };
+                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![old, shell] }));
+            }
+            _ => {}
         });
+        let next = || loop {
+            if let ToCore::AgentRules(sent) = far.next() {
+                assert_eq!(sent.session, None);
+                return (sent.profile, sent.rules);
+            }
+        };
         plan.link(link);
-        let ToCore::AgentRules(sent) = far.next() else { panic!("not AGENT_RULES") };
-        assert_eq!((sent.session, sent.profile.as_str(), sent.rules), (None, "Codex", rules_of("a")));
-        assert!(connection.state.lock().profile_rules.is_empty());
+        connection.on_listing(Box::new(|_| {})).ok().expect("it hasn't ended");
+        let mut said: Vec<(String, RulesForm)> = (0..4).map(|_| next()).collect();
+        said.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!((said[0].clone(), said[2].clone()), (("Codex".into(), rules_of("a")), ("Old".into(), rules_of("gone"))));
+        for (name, closed) in [&said[1], &said[3]] {
+            assert!(closed.global.rules().is_empty() && matches!(closed.global, client::RuleListForm::Broken { .. }), "{name}: {closed:?}");
+        }
+        assert!(!sent_for_it(&connection, &far).iter().any(|message| matches!(message, ToCore::AgentRules(_))), "no more");
     }
 
     /// `agents-directory-picker` 4.1: a lookup goes only on a link whose

@@ -44,6 +44,7 @@ mod pipe;
 pub(crate) mod real_core;
 mod reads;
 mod relay;
+mod server_rules;
 mod session;
 #[cfg(unix)]
 #[path = "client/unix.rs"]
@@ -66,9 +67,10 @@ pub(super) use {
     link::Link,
     relay::{dial_with, start as start_relay},
 };
+use server_rules::ServerRules;
 pub use session::Session;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
@@ -78,11 +80,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use parking_lot::Mutex;
 
-use brindle_remote_protocol::client::{self, Hello, RulesForm, ToClient, ToCore, Welcome};
+use brindle_remote_protocol::client::{self, Hello, ToClient, ToCore, Welcome};
 use brindle_remote_protocol::{Frame, server_dir};
 
 use crate::config::{RemoteName, RemoteTarget};
 use super::ServerHelper;
+use super::agent::ServerForms;
 use super::hosts::LinkState;
 use super::transport::{HelperLookup, default_helper};
 pub use sys::Stream;
@@ -378,25 +381,19 @@ impl Key {
     }
 }
 
-/// Permission rules that a reload changed, by endpoint and profile, for its
-/// next connection (OpenSpec change `agents-permission-rules`, decision 8): a
-/// rule that was taken away while an endpoint had no connection is taken from
-/// its detached sessions too.
-static OWED_RULES: LazyLock<Mutex<HashMap<Key, BTreeMap<String, RulesForm>>>> = LazyLock::new(Mutex::default);
+/// The permission rules that each endpoint's detached agent sessions should
+/// have (OpenSpec change `agents-permission-rules`, decision 8), whatever
+/// becomes of its connections.
+static SERVER_RULES: LazyLock<Mutex<HashMap<Key, Arc<Mutex<ServerRules>>>>> = LazyLock::new(Mutex::default);
 
-/// Gives `connection`, to `host`, what it is owed. Under the one lock, so that
-/// newer rules never go before older ones.
-fn give_owed(host: &Key, connection: &Connection) {
-    let mut owed = OWED_RULES.lock();
-    for (profile, rules) in owed.remove(host).into_iter().flatten() {
-        connection.give_profile_rules(&profile, rules);
-    }
+fn rules_of(host: &Key) -> Arc<Mutex<ServerRules>> {
+    SERVER_RULES.lock().entry(host.clone()).or_default().clone()
 }
 
-/// Gives `rules`, each with the profile it is of, to that profile's agent
-/// sessions on `host` that no client has: on its connection, or on the next
-/// one. Doesn't block.
-pub fn give_rules(host: &Host, local: &LocalServer, rules: Vec<(String, RulesForm)>) {
+/// The config gives `rules` to the agent sessions on `host` that no client
+/// has: they are said on its connection, and on each one after it. It never
+/// connects, and doesn't block.
+pub fn give_rules(host: &Host, local: &LocalServer, rules: ServerForms) {
     let key = match host {
         Host::Local => Key::Local(local.0.id),
         Host::Remote { name, target } => Key::remote(name, target),
@@ -412,23 +409,21 @@ pub fn give_rules(host: &Host, local: &LocalServer, rules: Vec<(String, RulesFor
 struct Registry(Arc<Mutex<HashMap<Key, Slot>>>);
 
 impl Registry {
-    /// `host`'s connection, made by `make` when there is none or it ended. It
-    /// is given the rules that it is owed ([`Registry::give_rules`]).
+    /// `host`'s connection, made by `make` when there is none or it ended.
     fn get(&self, host: &Key, make: impl FnOnce() -> Result<Arc<Connection>>) -> Result<Arc<Connection>> {
         let connection = self.get_or_make(host, make)?;
-        give_owed(host, &connection);
+        // Those that came while it was being made ([`Registry::give_rules`]).
+        connection.say_server_rules();
         Ok(connection)
     }
 
-    /// Gives `rules`, each of a profile's detached sessions, to `host`'s
-    /// connection, or to the next one made to it while it has none. Never
-    /// waits for one that is being made, which is given them then.
-    fn give_rules(&self, host: &Key, rules: Vec<(String, RulesForm)>) {
-        OWED_RULES.lock().entry(host.clone()).or_default().extend(rules);
+    /// `host`'s detached sessions should have `rules`, which its connection
+    /// says now. Never waits for one that is being made, which says them then.
+    fn give_rules(&self, host: &Key, rules: ServerForms) {
+        rules_of(host).lock().set(rules);
         let slot = self.0.lock().get(host).cloned();
-        let connection = slot.and_then(|slot| slot.try_lock()?.clone());
-        if let Some(connection) = connection.filter(|connection| !connection.is_dead()) {
-            give_owed(host, &connection);
+        if let Some(connection) = slot.and_then(|slot| slot.try_lock()?.clone()) {
+            connection.say_server_rules();
         }
     }
 
@@ -439,6 +434,7 @@ impl Registry {
             return Ok(connection.clone());
         }
         let connection = make()?;
+        connection.keep_server_rules(rules_of(host));
         let (map, host, made) = (Arc::downgrade(&self.0), host.clone(), connection.id());
         connection.on_end(Box::new(move || {
             if let Some(map) = map.upgrade() {
@@ -1325,52 +1321,62 @@ mod tests {
         assert!(!registry.has(&host));
     }
 
-    /// Permission rules that a reload changed while an endpoint had no
-    /// connection go out on its next one, the newest of a profile alone (a
-    /// rule taken away meanwhile must not go on allowing), and at once on the
-    /// one it has.
+    /// The rules of an endpoint's detached sessions reach it whatever becomes
+    /// of its connections (a rule that was taken away must not go on
+    /// allowing): given while there is none, to one that ends before its link
+    /// is up, and on a link that is lost before the core's `OK`. The newest are
+    /// said, on each link, and at once on the one that is up.
     #[test]
-    fn an_endpoint_with_no_connection_is_owed_the_rules() {
+    fn an_endpoints_rules_outlast_its_links_and_connections() {
         use crate::config::RemoteTarget;
         use connection::fake;
 
-        let rules = |name: &str| RulesForm {
-            host: name.into(),
-            global: client::RuleListForm::none(),
-            profile: client::RuleListForm::none(),
-            own: Vec::new(),
+        let forms = |claude: &str| {
+            let form = |host: &str| client::RulesForm {
+                host: host.into(),
+                global: client::RuleListForm::none(),
+                profile: client::RuleListForm::none(),
+                own: Vec::new(),
+            };
+            ServerForms { profiles: vec![("Claude".into(), form(claude)), ("Codex".into(), form("same"))], other: form("gone") }
         };
-        // A name of its own: what is owed is the process's.
+        // A name of its own: what an endpoint should have is the process's.
         let host = Key::remote(
             &crate::config::RemoteName::new("owed").unwrap(),
             &RemoteTarget::Ssh { host: "owed".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
         );
         let registry = Registry::default();
-        registry.give_rules(&host, vec![("Claude".into(), rules("first")), ("Codex".into(), rules("first"))]);
-        registry.give_rules(&host, vec![("Claude".into(), rules("second"))]);
+        registry.give_rules(&host, forms("first"));
+        let (dial, _never) = fake::dialer("owed");
+        let ended = registry.get(&host, || Connection::relay(dial, "tok", fake::quick())).unwrap();
+        registry.give_rules(&host, forms("second"));
+        ended.sever();
+
         let (dial, plan) = fake::dialer("owed");
         let connection = registry.get(&host, || Connection::relay(dial, "tok", fake::quick())).unwrap();
-        let welcome = Welcome { protocol: 4, rules: true, ..fake::welcome() };
-        let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| {
-            if let ToCore::AgentRules(rules) = message {
-                out.send(ToClient::Ok(client::Request { req: rules.req }));
-            }
-        });
-        plan.link(link);
-        // The link comes up for whoever asks the core something.
-        let asking = connection.clone();
-        let asked = std::thread::spawn(move || asking.list());
-        let given = || loop {
+        // Keeps it trying: the listing never comes.
+        connection.on_listing(Box::new(|_| {})).ok().expect("it hasn't ended");
+        // No link's far end answers anything.
+        let linked = || {
+            let welcome = Welcome { protocol: 4, rules: true, ..fake::welcome() };
+            let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |_, _| {});
+            plan.link(link);
+            far
+        };
+        let given = |far: &fake::Far| loop {
             if let ToCore::AgentRules(sent) = far.next() {
                 assert_eq!(sent.session, None);
-                return (sent.profile, sent.rules.host);
+                return format!("{}={}", sent.profile, sent.rules.host);
             }
         };
-        assert_eq!((given(), given()), (("Claude".into(), "second".into()), ("Codex".into(), "first".into())));
-        registry.give_rules(&host, vec![("Codex".into(), rules("third"))]);
-        assert_eq!(given(), ("Codex".into(), "third".into()));
+        let far = linked();
+        assert_eq!([given(&far), given(&far)], ["Claude=second", "Codex=same"]);
+        registry.give_rules(&host, forms("third"));
+        assert_eq!(given(&far), "Claude=third", "the one that changed");
+        far.out.cut();
+        let far = linked();
+        assert_eq!([given(&far), given(&far)], ["Claude=third", "Codex=same"]);
         connection.sever();
-        asked.join().expect("the asking thread").expect_err("the core never listed");
     }
 
     #[cfg(windows)]

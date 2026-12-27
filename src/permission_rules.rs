@@ -232,15 +232,39 @@ pub fn line_of(text: &str, at: usize) -> usize {
     text.bytes().take(at).filter(|byte| *byte == b'\n').count() + 1
 }
 
+/// The list of the agent profile that a session's name of it means.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Named<'a> {
+    One(&'a RuleList),
+    /// The config has no such agent profile.
+    None,
+    /// Several have the name, and one of them has rules.
+    Several,
+}
+
+impl<'a> Named<'a> {
+    /// `lists` are those of every agent profile that has the name.
+    pub fn among(lists: impl IntoIterator<Item = &'a RuleList>) -> Self {
+        let lists: Vec<&RuleList> = lists.into_iter().collect();
+        match lists[..] {
+            [] => Self::None,
+            [list] => Self::One(list),
+            [first, ..] if lists.iter().all(|list| list.is_empty()) => Self::One(first),
+            [..] => Self::Several,
+        }
+    }
+}
+
 /// The rules for a session: the list for every agent profile, and its
-/// profile's (`None` when the config has no such profile). With a config that
-/// can't be read both are broken, since what they said isn't known.
-pub fn form(global: &RuleList, profile: Option<&RuleList>, is_readable: bool, host: &str, own: Vec<String>) -> RulesForm {
+/// `profile`'s. With a config that can't be read both are broken, since what
+/// they said isn't known.
+pub fn form(global: &RuleList, profile: Named, is_readable: bool, host: &str, own: Vec<String>) -> RulesForm {
     let broken = |why: &str| RuleListForm::Broken { why: why.to_owned(), rules: Vec::new() };
     let (global, profile) = match (is_readable, profile) {
         (false, _) => (broken(UNREADABLE), broken(UNREADABLE)),
-        (true, Some(profile)) => (global.form(), profile.form()),
-        (true, None) => (global.form(), broken("the config has no such agent profile")),
+        (true, Named::One(profile)) => (global.form(), profile.form()),
+        (true, Named::None) => (global.form(), broken("the config has no such agent profile")),
+        (true, Named::Several) => (global.form(), broken("several agent profiles have this one's name")),
     };
     RulesForm { host: host.to_owned(), global, profile, own }
 }
@@ -437,14 +461,18 @@ mod tests {
     fn a_session_gets_broken_lists_for_what_isnt_known() {
         let (global, own) = (list(TWO), list("[[rules]]\ndecision = \"ask\"\nwhen = \"true\"\n"));
         let is_broken = |form: &RuleListForm| matches!(form, RuleListForm::Broken { .. });
-        let whole = form(&global, Some(&own), true, "local", vec!["/c".into()]);
+        let whole = form(&global, Named::One(&own), true, "local", vec!["/c".into()]);
         assert_eq!((whole.host.as_str(), &whole.global, &whole.profile, &whole.own[..]), ("local", &global.form(), &own.form(), &["/c".to_owned()][..]));
-        let gone = form(&global, None, true, "box", Vec::new());
-        assert!(!is_broken(&gone.global) && is_broken(&gone.profile) && gone.profile.rules().is_empty());
-        let unread = form(&global, Some(&own), false, "box", Vec::new());
+        let none = RuleList::default();
+        for named in [Named::among([]), Named::among([&own, &none]), Named::among([&none, &own])] {
+            let gone = form(&global, named, true, "box", Vec::new());
+            assert!(!is_broken(&gone.global) && is_broken(&gone.profile) && gone.profile.rules().is_empty(), "{named:?}");
+        }
+        assert_eq!((Named::among([&own]), Named::among([&none, &none])), (Named::One(&own), Named::One(&none)));
+        let unread = form(&global, Named::One(&own), false, "box", Vec::new());
         assert!(is_broken(&unread.global) && is_broken(&unread.profile));
         assert!(unread.global.rules().is_empty() && unread.profile.rules().is_empty());
-        assert!(form(&RuleList::default(), Some(&RuleList::default()), true, "box", Vec::new()).is_none());
+        assert!(form(&none, Named::One(&none), true, "box", Vec::new()).is_none());
     }
 
     #[test]

@@ -1699,6 +1699,7 @@ const PURE_MODULES: &[&str] = &[
     "src/server/client/pace.rs",
     "src/server/client/reads.rs",
     "src/server/client/upload.rs",
+    "src/server/client/server_rules.rs",
     "src/agent/login.rs",
     "src/agent/shared.rs",
     "src/agent/markdown.rs",

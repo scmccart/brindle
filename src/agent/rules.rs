@@ -1,14 +1,20 @@
-//! Which permission rules a session gets, and which sessions get new ones
-//! when the config changed (OpenSpec change `agents-permission-rules`, design
-//! decision 8).
+//! Which permission rules a session gets, at its start and later, and which
+//! ones each server should give the sessions that no window has (OpenSpec
+//! change `agents-permission-rules`, design decision 8).
+//!
+//! A session keeps its profile's name alone. A start has the profile that was
+//! chosen, so it takes that one's rules. Any later lookup is by the name, and
+//! one that several profiles with rules have allows nothing
+//! ([`crate::permission_rules::Named`]).
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`): `main` and the zones
 //! send what comes back.
 
 use brindle_remote_protocol::client::RulesForm;
 
-use crate::config::{Config, ProfileKind};
+use crate::config::{Config, Profile, ProfileKind};
 use crate::server::Host;
+use crate::server::agent::ServerForms;
 use crate::settings::Settings;
 
 /// The rules of a session of the profile called `profile` on `host`, as the
@@ -21,38 +27,35 @@ pub fn form_for(settings: &Settings, profile: &str, host: &Host) -> RulesForm {
     settings.rules_form(profile, remote)
 }
 
-/// The rules that a reload from `before` to `now` changed: for each endpoint
-/// that either config knows, each profile whose sessions there get other rules
-/// than before. A profile that went is among them, and its sessions get a
-/// broken list in its place, so that nothing is allowed by a rule of a profile
-/// that isn't there. For the sessions that no window has: an open zone follows
-/// the settings itself.
-pub fn changed(before: &Settings, now: &Settings) -> Vec<(Host, Vec<(String, RulesForm)>)> {
-    let mut names: Vec<&str> = Vec::new();
-    for name in agent_profiles(&before.config).chain(agent_profiles(&now.config)) {
-        if !names.contains(&name) {
-            names.push(name);
-        }
+/// The rules of a session that starts with `profile`, the one that was chosen:
+/// its own, also when another has its name.
+pub fn form_of(settings: &Settings, profile: &Profile, host: &Host) -> RulesForm {
+    let form = form_for(settings, &profile.name, host);
+    match settings.has_config_error() {
+        true => form,
+        false => RulesForm { profile: profile.rules.form(), ..form },
     }
-    let differs = |host: &Host| {
-        let of = |name: &&str| {
-            let form = form_for(now, name, host);
-            (form != form_for(before, name, host)).then(|| ((*name).to_owned(), form))
-        };
-        names.iter().filter_map(of).collect::<Vec<_>>()
-    };
-    let hosts = std::iter::once(Host::Local).chain(remotes(&before.config)).chain(remotes(&now.config));
-    let mut changed: Vec<(Host, Vec<(String, RulesForm)>)> = Vec::new();
-    for host in hosts {
+}
+
+/// What each server should give the agent sessions that no window has, at a
+/// start and after a reload: this machine's, and that of each remote that the
+/// config has, or had `before`. An open zone follows the settings itself.
+pub fn for_servers(before: Option<&Settings>, now: &Settings) -> Vec<(Host, ServerForms)> {
+    let configs = before.into_iter().chain([now]).map(|settings| &settings.config);
+    let mut hosts = vec![Host::Local];
+    for host in configs.flat_map(remotes) {
         // By its keys too: the tabs open on a remote whose keys changed keep
         // the connection they have.
-        let is_known = changed.iter().any(|(held, _)| target_of(held) == target_of(&host));
-        let rules = if is_known { Vec::new() } else { differs(&host) };
-        if !rules.is_empty() {
-            changed.push((host, rules));
+        if !hosts.iter().any(|held| target_of(held) == target_of(&host)) {
+            hosts.push(host);
         }
     }
-    changed
+    let forms = |host: &Host| ServerForms {
+        profiles: agent_profiles(&now.config).map(|name| (name.to_owned(), form_for(now, name, host))).collect(),
+        // No profile has an empty name.
+        other: form_for(now, "", host),
+    };
+    hosts.into_iter().map(|host| (host.clone(), forms(&host))).collect()
 }
 
 fn agent_profiles(config: &Config) -> impl Iterator<Item = &str> {
@@ -97,45 +100,61 @@ command = \"codex\"
             .with_state_dir(Some("/home/u/.local/state/brindle".into()))
     }
 
-    fn names(changed: &[(Host, Vec<(String, RulesForm)>)]) -> Vec<(String, Vec<&str>)> {
-        let host = |host: &Host| target_of(host).map_or("local".to_owned(), |(name, _)| name.to_owned());
-        changed.iter().map(|(of, rules)| (host(of), rules.iter().map(|(name, _)| name.as_str()).collect())).collect()
+    fn is_broken(form: &RuleListForm) -> bool {
+        matches!(form, RuleListForm::Broken { .. })
     }
 
-    /// The same config, or a change of something else, sends nothing; a rule
-    /// of one profile goes to its sessions on every endpoint, and a global one
-    /// to every agent profile's.
+    /// Every server gets every agent profile's rules, those with none too: a
+    /// rule may have gone while Brindle was closed. A remote that went is told
+    /// as well, since its connection may be open still.
     #[test]
-    fn a_reload_sends_only_the_rules_that_changed() {
-        let before = settings(&format!("{BOX}{TWO}"));
-        assert!(changed(&before, &settings(&format!("scrollback_lines = 5\n{BOX}{TWO}"))).is_empty());
-        let one = changed(&before, &settings(&format!("{BOX}{TWO}{RULE}")));
-        assert_eq!(names(&one), [("local".to_owned(), vec!["Codex"]), ("box".to_owned(), vec!["Codex"])]);
-        let global = settings(&format!("[[agent.rules]]\ndecision = \"deny\"\nwhen = 'mentions(\"rm\")'\n{BOX}{TWO}"));
-        let all = changed(&before, &global);
-        assert_eq!(names(&all), [("local".to_owned(), vec!["Claude", "Codex"]), ("box".to_owned(), vec!["Claude", "Codex"])]);
-        // Taken away again: an empty list, which is said.
-        let gone = changed(&global, &before);
-        assert!(gone.iter().flat_map(|(_, rules)| rules).all(|(_, form)| form.is_none()));
-        assert_eq!(names(&gone), names(&all));
+    fn every_server_gets_every_profiles_rules() {
+        let now = settings(&format!("{TWO}{RULE}"));
+        let hosts = |before: Option<&Settings>, now: &Settings| -> Vec<String> {
+            let servers = for_servers(before, now);
+            servers.iter().map(|(host, _)| target_of(host).map_or("local".to_owned(), |(name, _)| name.to_owned())).collect()
+        };
+        assert_eq!(hosts(None, &now), ["local"]);
+        let with_box = settings(&format!("{BOX}{TWO}"));
+        assert_eq!(hosts(None, &with_box), ["local", "box"]);
+        assert_eq!(hosts(Some(&with_box), &with_box), ["local", "box"], "once each");
+        assert_eq!(hosts(Some(&with_box), &now), ["local", "box"]);
+        let (_, forms) = &for_servers(None, &now)[0];
+        let counts: Vec<(&str, usize)> = forms.profiles.iter().map(|(name, form)| (name.as_str(), form.profile.rules().len())).collect();
+        assert_eq!(counts, [("Claude", 0), ("Codex", 1)]);
+        assert_eq!((forms.of("codex"), forms.of("Codex").profile.rules().len()), (&form_for(&now, "Codex", &Host::Local), 1));
     }
 
-    /// A profile that went leaves its detached sessions a broken list, and so
-    /// does a config that can't be read any more, for both.
+    /// A profile that went leaves its sessions a broken list, and so does a
+    /// config that can't be read any more, for both.
     #[test]
     fn what_isnt_known_any_more_is_sent_as_broken() {
-        let is_broken = |form: &RuleListForm| matches!(form, RuleListForm::Broken { .. });
-        let before = settings(&format!("{TWO}{RULE}"));
         let one = settings("[[profiles]]\nname = \"Claude\"\ntype = \"agent\"\ncommand = \"claude\"\n");
-        let went = changed(&before, &one);
-        assert_eq!(names(&went), [("local".to_owned(), vec!["Codex"])]);
-        assert!(!is_broken(&went[0].1[0].1.global) && is_broken(&went[0].1[0].1.profile));
+        let (_, forms) = &for_servers(None, &one)[0];
+        assert!(forms.of("Claude").is_none());
+        assert!(!is_broken(&forms.of("Codex").global) && is_broken(&forms.of("Codex").profile));
         let report = ConfigReport { error: Some("bad".into()), ..ConfigReport::default() };
         let bad = Settings::new(Config::default(), report, Vec::new(), "/home/u/.config/brindle/config.toml".into())
             .with_state_dir(Some("/home/u/.local/state/brindle".into()));
-        let lost = changed(&before, &bad);
-        assert_eq!(names(&lost), [("local".to_owned(), vec!["Claude", "Codex"])]);
-        assert!(lost[0].1.iter().all(|(_, form)| is_broken(&form.global) && is_broken(&form.profile)));
+        let (_, forms) = &for_servers(Some(&one), &bad)[0];
+        assert!(is_broken(&forms.of("Claude").global) && is_broken(&forms.of("Claude").profile));
+        let started = form_of(&bad, &one.config.profiles[0], &Host::Local);
+        assert!(is_broken(&started.global) && is_broken(&started.profile));
+    }
+
+    /// Two agent profiles of one name: a start has the chosen one's rules, and
+    /// a later lookup, which knows the name alone, allows nothing.
+    #[test]
+    fn a_start_has_the_chosen_profiles_rules_and_a_shared_name_none() {
+        let settings = settings(&format!("{TWO}{RULE}").replace("name = \"Claude\"", "name = \"codex\""));
+        let [first, second] = &settings.config.profiles[..] else { panic!("two") };
+        let started = |profile| form_of(&settings, profile, &Host::Local).profile;
+        assert_eq!((started(first), started(second).rules().len()), (RuleListForm::none(), 1));
+        assert!(!is_broken(&started(second)));
+        for name in ["codex", "Codex"] {
+            assert!(is_broken(&form_for(&settings, name, &Host::Local).profile), "{name}");
+            assert!(is_broken(&for_servers(None, &settings)[0].1.of(name).profile), "{name}");
+        }
     }
 
     /// Only a session on this machine is told where Brindle's files are.

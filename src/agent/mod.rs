@@ -1037,9 +1037,9 @@ impl Agent {
         let (sink, feed) = Sink::new();
         let keeping = spawn::Keeping::of(host, &Settings::get(cx).config);
         let suggestions = written_suggestions(cx);
-        // The config's permission rules as they are now; a reload before the
+        // The profile's permission rules as they are now; a reload before the
         // session runs gives it the new ones then ([`Self::follow_rules`]).
-        let rules = rules_form(&profile.name, host, cx);
+        let rules = rules::form_of(Settings::get(cx), profile, host);
         // The profile's starting values with the remembered ones over them
         // and the launch's over both, for this start alone
         // (`agents-option-flags` decisions 5, 7; `agents-option-memory`
