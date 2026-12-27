@@ -827,7 +827,8 @@ fn a_pending_permission_shows_its_calls_diff_and_allowing_it_returns_the_line() 
         if allow {
             real.cx.simulate_keystrokes("tab tab enter");
             let dump = real.until(&["outcome=selected:allow-once"]);
-            assert!(entry(&dump, 3).contains("outcome=selected:allow-once \"Write a file\""), "{label}: {dump}");
+            let answered = entry(&dump, 3);
+            assert!(answered.contains("outcome=selected:allow-once ") && answered.ends_with("\"Write a file\""), "{label}: {dump}");
             assert!(entry(&dump, 2).contains(&format!("status=in_progress {row} items=1")), "{label}: {dump}");
         } else {
             assert!(entry(&dump, 2).contains(&format!("status=in_progress {row} items=1")), "{label}: {dump}");
