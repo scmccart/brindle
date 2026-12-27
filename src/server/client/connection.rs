@@ -6702,6 +6702,61 @@ mod tests {
         assert!(!connection.state.lock().server_rules.is_owed());
     }
 
+    /// What the writer looks at last: a start on an older core goes without its
+    /// rules, and rules for detached sessions that nobody stands by any more,
+    /// since they waited while a link went, don't go at all.
+    #[test]
+    fn rules_that_a_core_doesnt_take_or_that_are_old_arent_written() {
+        for takes in [false, true] {
+            let (connection, plan) = relay("A8");
+            let welcome = client::Welcome { protocol: 4, rules: takes, ..fake::welcome() };
+            let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, fake::spawning);
+            plan.link(link);
+            far.round_trip(&connection);
+            let req = connection.req();
+            let (reply, _answer) = mpsc::sync_channel(1);
+            connection.state.lock().requests.insert(req, Pending::queued(Waiting::Done(reply)));
+            let spawn = SpawnAgent { req, command: "agent".into(), rules: Some(Box::new(rules_of("a"))), rules_paused: true, ..SpawnAgent::default() };
+            assert!(connection.write(&ToCore::SpawnAgent(spawn)));
+            let stale = client::AgentRules { req: connection.req(), session: None, profile: "Claude".into(), rules: rules_of("a") };
+            assert!(connection.write(&ToCore::AgentRules(stale)));
+            let sent: Vec<ToCore> = settled(&connection, &far).into_iter().filter(|message| !matches!(message, ToCore::List(_))).collect();
+            let [ToCore::SpawnAgent(spawn)] = &sent[..] else { panic!("{sent:?}") };
+            assert_eq!((spawn.rules.is_some(), spawn.rules_paused), (takes, takes));
+        }
+    }
+
+    /// An attached session is given its rules again on a new link: the core may
+    /// be another, and the config may have changed.
+    #[test]
+    fn a_new_link_gives_an_attached_session_its_rules_again() {
+        let (connection, plan) = relay("A8");
+        let linked = || {
+            let welcome = client::Welcome { protocol: 4, rules: true, ..fake::welcome() };
+            let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| match message {
+                ToCore::List(list) => {
+                    let agent = client::AgentInfo { activity: client::AgentActivity::Idle, name: None, title: None, updated_at: None };
+                    let session = SessionInfo { session: 11, key: "k11".into(), attached: true, agent: Some(agent), ..SessionInfo::default() };
+                    out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![session] }));
+                }
+                ToCore::Spawn(spawn) => out.send(ToClient::Spawned(Spawned { req: spawn.req, session: 11, pid: 7, key: "k11".into() })),
+                _ => {}
+            });
+            plan.link(link);
+            far
+        };
+        let far = linked();
+        let (sink, _tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        assert!(running.give_rules("Claude", &rules_of("a")).expect("it is up").is_some());
+        assert_eq!(running.give_rules("Claude", &rules_of("a")), Ok(None));
+        far.out.cut();
+        let far = linked();
+        sent_on_a_new_link(&connection, &far, |message| matches!(message, ToCore::List(_)));
+        assert!(running.give_rules("Claude", &rules_of("a")).expect("it is up again").is_some());
+        while !matches!(far.next(), ToCore::AgentRules(sent) if sent.session == Some(11)) {}
+    }
+
     /// A session that leaves with older rules than the config's, since the
     /// config changed as its zone went, gets the new ones: the server is asked
     /// for its sessions after the `DETACH`.

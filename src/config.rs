@@ -2886,6 +2886,111 @@ mod tests {
         assert!(section.contains("`inside` doesn't follow links"));
     }
 
+    /// The third review's S4: each of them does what it is called, for every
+    /// way of writing what its name promises.
+    #[test]
+    fn the_readmes_permission_rules_do_what_they_are_called() {
+        use brindle_rules::{Asked, Decision, Facts, ListForm, Location, McpTool, Offered, OptionKind, Reading, Request, RuleForm, RuleSet, ToolKind, Verdict, decide};
+        let readme = include_str!("../README.md");
+        let section = &readme[readme.find("#### Permission rules\n").expect("the section")..];
+        let block = |language: &str| {
+            let from = section.find(&format!("```{language}\n")).expect("the example") + "```\n".len() + language.len();
+            &section[from..from + section[from..].find("```").expect("its end")]
+        };
+        let once = |id: &str, kind| Offered { kind, id: Some(id.into()) };
+        let facts = |kind| Facts {
+            reading: Reading::Whole,
+            asked: Asked::ForTheFirstTime,
+            title: "t".into(),
+            kind,
+            earlier_kind: None,
+            raw_input: None,
+            earlier_input: None,
+            terminal: None,
+            locations: Vec::new(),
+            changes: Vec::new(),
+            mcp: None,
+            earlier_mcp: None,
+            options: vec![once("yes", OptionKind::AllowOnce), once("no", OptionKind::RejectOnce)],
+            profile: "Claude".into(),
+            cwd: "/w".into(),
+            host: "local".into(),
+            own: vec!["/home/u/.config/brindle".into()],
+        };
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("an input");
+        let input = |key: &str, value: &str| Some(json(&format!("{{{key:?}: {value:?}}}")));
+        let runs = |command: &str| Facts { raw_input: input("command", command), ..facts(ToolKind::Execute) };
+        let of = |kind, path: &str| Facts { raw_input: input("file_path", path), locations: vec![Location { path: path.into(), line: None }], ..facts(kind) };
+        let word = |set: &RuleSet, facts: Facts| match decide(set, &Request::new(facts)).verdict {
+            Verdict::Allow { rule, .. } => format!("allow {}", rule.name.as_deref().unwrap_or("-")),
+            Verdict::Deny { rule, .. } => format!("deny {}", rule.name.as_deref().unwrap_or("-")),
+            Verdict::Person(_) => "ask".to_owned(),
+        };
+
+        let form = Config::parse(block("toml")).expect("it loads").config.rules_form(true, "Claude", None, Vec::new());
+        let list = |list: &brindle_remote_protocol::client::RuleListForm| {
+            use brindle_remote_protocol::client::RuleDecision;
+            let rule = |rule: &brindle_remote_protocol::client::RuleForm| RuleForm {
+                number: rule.number,
+                name: rule.name.clone(),
+                decision: match rule.decision {
+                    RuleDecision::Allow => Decision::Allow,
+                    RuleDecision::Ask => Decision::Ask,
+                    RuleDecision::Deny => Decision::Deny,
+                },
+                when: rule.when.clone(),
+            };
+            ListForm::Ready(list.rules().iter().map(rule).collect())
+        };
+        let (set, faults) = RuleSet::compile(list(&form.global), list(&form.profile));
+        assert!(faults.is_empty(), "{faults:?}");
+        for command in [
+            "rm x", "rm -r x", "rm -rf x", "rm -fr x", "rm -Rf x", "rm -r -f x", "rm -f -R x", "rm --recursive x", "RM x", "/bin/rm x", "sudo rm -rf x",
+            "cargo test && rm -rf ~", "cd x; rm -r y", "find . -exec rm {} +", "git rm x",
+        ] {
+            assert_eq!(word(&set, runs(command)), "deny no rm", "{command}");
+        }
+        for command in ["git push", "git push --force", "git -C x push origin main", "cd x && git push"] {
+            assert_eq!(word(&set, runs(command)), "ask", "{command}");
+        }
+        for command in ["cargo test", "cargo test -q", "cargo test --workspace -- name"] {
+            assert_eq!(word(&set, runs(command)), "allow tests", "{command}");
+        }
+        for command in ["cargo testify", "cargo build", "cargo test; ls", "cargo test && ls", "cargo test > x", "cargo test $(ls)", "cargo test push"] {
+            assert_eq!(word(&set, runs(command)), "ask", "{command}");
+        }
+        assert_eq!(word(&set, of(ToolKind::Edit, "/w/src/a.rs")), "allow -");
+        for path in ["/etc/x", "/w/../etc/x", "/w/.git/config", "/w/.envrc", "/w2/a", "~/x"] {
+            assert_eq!(word(&set, of(ToolKind::Edit, path)), "ask", "{path}");
+        }
+        assert_eq!(word(&set, of(ToolKind::Read, "/w/src/a.rs")), "ask");
+
+        let elsewhere = |command: &str, cwd: &str| Facts { raw_input: Some(json(&format!("{{\"command\": {command:?}, \"cwd\": {cwd:?}}}"))), ..facts(ToolKind::Execute) };
+        let mcp = |tool: &str| Facts {
+            raw_input: Some(json("{\"q\": 1}")),
+            mcp: Some(McpTool { server: "github".into(), tool: tool.into() }),
+            ..facts(ToolKind::Other)
+        };
+        let fetch = |url: &str| Facts { raw_input: input("url", url), ..facts(ToolKind::Fetch) };
+        const TAIL: &str = "cargo test 2>&1 | tail -20";
+        let cases: [(Vec<Facts>, Vec<Facts>); 5] = [
+            (vec![runs(TAIL), elsewhere(TAIL, "/w")], vec![elsewhere(TAIL, "/etc"), runs("cargo test 2>&1 | tail -21")]),
+            (vec![of(ToolKind::Read, "/w/a")], vec![of(ToolKind::Read, "/etc/x"), of(ToolKind::Edit, "/w/a")]),
+            (vec![mcp("list_issues")], vec![mcp("create_issue")]),
+            (vec![fetch("https://docs.rs/serde")], vec![fetch("https://docs.rs.example.com/"), fetch("http://docs.rs/")]),
+            (vec![runs("make"), runs("make all")], vec![Facts { host: "box".into(), ..runs("make") }, runs("make; ls")]),
+        ];
+        let filters: Vec<&str> = block("jq").lines().collect();
+        assert_eq!(filters.len(), cases.len());
+        for (filter, (allowed, asked)) in filters.into_iter().zip(cases) {
+            let rule = RuleForm { number: 1, name: None, decision: Decision::Allow, when: filter.into() };
+            let (set, _) = RuleSet::compile(ListForm::Ready(vec![rule]), ListForm::Ready(Vec::new()));
+            for (facts, expected) in allowed.into_iter().map(|facts| (facts, "allow -")).chain(asked.into_iter().map(|facts| (facts, "ask"))) {
+                assert_eq!(word(&set, facts.clone()), expected, "{filter}: {facts:?}");
+            }
+        }
+    }
+
     /// `configuration`'s "Old table": the config loads, the table maps
     /// nothing, and a finding names `[secrets]` and `global_secrets`.
     #[test]

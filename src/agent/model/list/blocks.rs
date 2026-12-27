@@ -421,6 +421,35 @@ pub fn line_summary(answer: Option<&SharedString>, summary: Option<&SharedString
 /// agent's, which may change it to anything after the answer.
 pub const ALLOWED_BY_BRINDLE: &str = "Brindle allowed send_files";
 
+/// The most rules that a call's line names.
+const RULES_NAMED: usize = 3;
+
+/// What a call's line says first of its `answered` requests, oldest first: the
+/// newest one's answer, as [`answer_words`] has it. A rule's is kept before it,
+/// whatever came later: nobody looked when a rule decided, so the line is the
+/// one sign of it, and an agent can ask again and take that back.
+fn answers_words(answered: &[&Entry], profile: &str) -> Option<SharedString> {
+    let newest = answer_words(answered.last()?, profile)?;
+    let mut words: Vec<SharedString> = Vec::new();
+    for entry in answered {
+        if let Entry::Permission { outcome: Some(PermissionOutcome::Ruled { rule, .. }), .. } = entry {
+            let said = SharedString::from(ruled_words(rule, profile));
+            if !words.contains(&said) {
+                words.push(said);
+            }
+        }
+    }
+    if words.len() > RULES_NAMED {
+        let more = words.len() - RULES_NAMED;
+        words.truncate(RULES_NAMED);
+        words.push(format!("and by {more} more").into());
+    }
+    if !words.contains(&newest) && !matches!(answered.last(), Some(Entry::Permission { outcome: Some(PermissionOutcome::Ruled { .. }), .. })) {
+        words.push(newest);
+    }
+    Some(words.iter().map(SharedString::as_ref).collect::<Vec<_>>().join(" \u{b7} ").into())
+}
+
 /// What an answered permission request's call line says first: the chosen
 /// option's name (its id when the request lists none by it), or
 /// `Cancelled`; `None` for a request not answered.
@@ -1005,7 +1034,7 @@ impl ChatList {
         let refused = |entry: &Entry| {
             matches!(entry, Entry::Permission { options, outcome: Some(outcome), .. } if outcome.refused(options))
         };
-        if self.facts.answer_of(call).and_then(|request| self.held(request)).is_some_and(refused) {
+        if self.facts.answers_of(call).last().and_then(|request| self.held(request)).is_some_and(refused) {
             return None;
         }
         tool::message_line(*thread, Some(text), children)
@@ -1027,8 +1056,8 @@ impl ChatList {
                 if let Some(by) = self.facts.question_for(id) {
                     return Place::Hidden { by };
                 }
-                let answered = self.facts.answer_of(id).and_then(|permission| self.held(permission));
-                match answered.and_then(|permission| answer_words(permission, &self.profile)) {
+                let answered: Vec<&Entry> = self.facts.answers_of(id).filter_map(|permission| self.held(permission)).collect();
+                match answers_words(&answered, &self.profile) {
                     Some(answer) => Place::Answered { answer },
                     None => Place::Own,
                 }
@@ -2649,6 +2678,45 @@ mod tests {
             assert_eq!(answer_on(&zone.model, 2).as_deref(), Some(words));
             let BlockBody::Permission { ruled, .. } = own(&zone.model, 4) else { panic!("its own line") };
             assert_eq!(ruled.as_deref(), Some(words));
+            assert_drawn_afresh(&zone.model);
+        }
+    }
+
+    /// The third review's S3: a later request for a call never hides which rule
+    /// decided an earlier one, whatever it comes to.
+    #[test]
+    fn a_later_request_doesnt_hide_the_rule() {
+        use crate::agent::transcript::{RuleDecision, RuleList, RuleRef};
+        let ruled = |number, decision| PermissionOutcome::Ruled {
+            option: "allow-once".into(),
+            rule: RuleRef { list: RuleList::Global, number, name: None, decision },
+        };
+        let allowed = || ruled(2, RuleDecision::Allow);
+        let deny = |number| ruled(number, RuleDecision::Deny);
+        let cancelled = || PermissionOutcome::Cancelled;
+        let selected = || PermissionOutcome::Selected { option: "reject-once".into() };
+        for (outcomes, words) in [
+            (vec![allowed(), cancelled()], "Allowed by rule 2 (global) \u{b7} Cancelled"),
+            (vec![allowed(), selected()], "Allowed by rule 2 (global) \u{b7} Reject"),
+            (vec![allowed(), deny(3)], "Allowed by rule 2 (global) \u{b7} Denied by rule 3 (global)"),
+            (vec![selected(), allowed()], "Allowed by rule 2 (global)"),
+            (vec![deny(3), deny(3), cancelled()], "Denied by rule 3 (global) \u{b7} Cancelled"),
+            (vec![selected(), cancelled()], "Cancelled"),
+            (
+                vec![deny(1), deny(3), deny(4), deny(5), deny(6)],
+                "Denied by rule 1 (global) \u{b7} Denied by rule 3 (global) \u{b7} Denied by rule 4 (global) \u{b7} and by 2 more",
+            ),
+        ] {
+            let mut zone = Zone::ready();
+            zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, in_progress("c1", Vec::new()))]);
+            for (at, outcome) in outcomes.into_iter().enumerate() {
+                let Entry::Permission { title, options, .. } = permission("Run it") else { unreachable!() };
+                let id = 3 + at as u64;
+                let entry = Entry::Permission { call: Some("c1".into()), title, description: None, asks: None, options, outcome: None };
+                zone.feed(&[added(id, entry), Event::Answered { id: EntryId(id), outcome }]);
+                assert!(hidden(&zone.model, id));
+            }
+            assert_eq!(answer_on(&zone.model, 2).as_deref(), Some(words));
             assert_drawn_afresh(&zone.model);
         }
     }

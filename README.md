@@ -1854,9 +1854,9 @@ agent profile, and `[[profiles.rules]]` for the profile above it:
 
 ```toml
 [[agent.rules]]
-name = "no recursive removal"
+name = "no rm"
 decision = "deny"
-when = 'mentions("rm") and (.command | contains("-r"))'
+when = 'mentions("rm")'
 
 [[agent.rules]]
 name = "pushes"
@@ -1908,7 +1908,8 @@ whole request:
   isn't for `cargo test && rm -rf ~`, nor for any command with `;`, `|`, `$`,
   a redirect, or the like.
 - `mentions("rm")` is for denying. It is true when the word stands anywhere
-  in the command.
+  in the command. A part of a command's options isn't a good thing to deny by:
+  `rm -r -f`, `rm -fr`, and `rm --recursive` are written in many ways.
 - `inside(.cwd)` is true when every path that the request names is in that
   directory. A path with `..`, or with a name below the directory that starts
   with a dot (`.git`, `.envrc`), isn't.
@@ -1929,12 +1930,15 @@ The fields of a request:
 More filters:
 
 ```jq
-.command == "cargo test 2>&1 | tail -20" and .directory == .cwd
+.command == "cargo test 2>&1 | tail -20" and (.directory == null or .directory == .cwd)
 .kind == "read" and inside(.cwd)
 .mcp.server == "github" and .mcp.tool == "list_issues"
 .kind == "fetch" and (.rawInput.url | startswith("https://docs.rs/"))
 .host == "local" and runs("make")
 ```
+
+Of the agents tried, only Codex says a command's directory, so a filter that
+goes by it has to say what holds without one.
 
 Brindle warns once, on the notice line, of a rule that may do what you didn't
 mean, such as one that goes by a title.
@@ -1949,17 +1953,20 @@ detached one too, once Brindle is connected to its server. Each conversation
 says that its rules changed. While a conversation has rules, a `Rules` button
 stands after the options. It has a dot while they decide, and its menu says
 how many there are, pauses them, and opens the config. While they are paused
-every request is shown to you, `deny` or not, until you resume them. The
-command palette has Pause Permission Rules and Resume Permission Rules (the
+every request is shown to you, `deny` or not, until you resume them. (Brindle's
+own tool, with which an agent shows you files, is allowed before any rule is
+looked at, paused or not. `brindle_tools = false` in the profile turns it
+off.) The command palette has Pause Permission Rules and Resume Permission Rules (the
 actions `agent_pause_rules` and `agent_resume_rules`; neither has a default
 key). On a server from before the rules, everything is asked, and the button
 says so. A session knows its profile by its name. When two agent profiles
 have one name and either has rules, no rule allows anything for them, and
 nothing is allowed for a profile or a remote that the config doesn't have any
-more. That holds for a remote that two machines use, too: when one connects
-whose config lacks a profile, the other's detached conversations of it ask
-about everything until the other connects again. With a profile of the same
-name on both, the last one to connect says the rules.
+more. That holds for a terminal server that two Brindles with two configs use,
+too, such as a remote that two machines connect to: when one connects whose
+config lacks a profile, the other's detached conversations of it ask about
+everything until the other connects again. With a profile of the same name in
+both, the last one to connect says the rules.
 
 **What isn't protected.** Rules save you presses. They don't lock an agent
 in:
