@@ -100,7 +100,7 @@ use crate::acp::forms::{
     MAX_LOGIN_DESCRIPTION, MAX_LOGIN_ID, MAX_LOGIN_METHODS, MAX_LOGIN_METHODS_LEN, Methods,
     NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OptionKind, OutputForm, Patch, PermissionRequest, PromptSupport, RequestKind,
     RequestedOption, SessionUpdate, ToolCall, ToolChange, ToolDetail, ToolItemForm,
-    Failure, Update, CreateTerminal, TerminalMethod, TerminalRequest,
+    Failure, ToldOfCalls, Update, CreateTerminal, TerminalMethod, TerminalRequest,
 };
 use brindle_transcript::Continuation;
 use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
@@ -2341,6 +2341,49 @@ fn tool_status(status: acp::ToolCallStatus) -> Option<ToolStatus> {
 /// Whether a session update's `params` tell of a tool call, or change one.
 pub fn tells_of_a_call(params: &Value) -> bool {
     params.pointer("/update/toolCallId").is_some()
+}
+
+/// What a session update's `params` say of tool calls, by its kind.
+pub fn told_of_calls(params: &Value) -> ToldOfCalls {
+    let update = params.get("update");
+    match update.and_then(|update| update.get("sessionUpdate")).and_then(Value::as_str) {
+        Some("tool_call" | "tool_call_update") => {
+            let id = update.and_then(|update| update.get("toolCallId")).and_then(Value::as_str);
+            ToldOfCalls::Reads(id.map(str::to_owned).into_iter().collect())
+        }
+        // The only kinds that a capture shows beside a call: a task that it
+        // started, and a place in the conversation. They say nothing of what
+        // the call does.
+        Some("async_task_spawned" | "async_task_progress" | "async_task_state_update" | "cursor_update") => ToldOfCalls::Nothing,
+        Some(_) | None => calls_named(params).map_or(ToldOfCalls::Nothing, ToldOfCalls::Unread),
+    }
+}
+
+/// The ids of the tool calls that `said` names at any depth, in a field whose
+/// name starts with `toolCall`: `None` when it has no such field, and empty when
+/// no text in one is an id.
+pub fn calls_named(said: &Value) -> Option<Vec<String>> {
+    let mut named = None;
+    look_for_calls(said, false, &mut named);
+    named
+}
+
+fn look_for_calls(said: &Value, is_id: bool, named: &mut Option<Vec<String>>) {
+    match said {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                let names = name.starts_with("toolCall");
+                if names {
+                    named.get_or_insert_default();
+                }
+                // `{"toolCalls": [{"id": …}]}` too.
+                look_for_calls(value, names || (is_id && name == "id"), named);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| look_for_calls(item, is_id, named)),
+        Value::String(id) if is_id => named.get_or_insert_default().push(id.clone()),
+        Value::String(_) | Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
 }
 
 /// Decodes a permission request by hand, so an option kind Brindle doesn't

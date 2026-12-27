@@ -44,11 +44,16 @@ pub fn ways(call: &Value) -> McpWays {
 /// Whether `call` has something of an MCP call in a field that one of the
 /// agents says it in ([`McpWays::marked`]).
 fn marked(call: &Value) -> bool {
+    call.as_object().is_some_and(marked_in)
+}
+
+fn marked_in(call: &Map<String, Value>) -> bool {
     let starts = |name: Option<&Value>| name.and_then(Value::as_str).is_some_and(|name| name.starts_with("mcp__"));
-    let has = |pointer: &str| call.pointer(pointer).is_some_and(|value| !value.is_null());
-    let claudes = starts(call.pointer("/_meta/claudeCode/toolName")) || starts(call.get("name"));
-    let records = has("/_meta/is_mcp_tool_call") || has("/_meta/jetbrains/air/mcp");
-    let inputs = (has("/rawInput/server") && has("/rawInput/tool")) || has("/rawInput/ServerName") || has("/rawInput/ToolName");
+    let (meta, input) = (call.get("_meta"), call.get("rawInput"));
+    let has = |of: Option<&Value>, pointer: &str| of.and_then(|of| of.pointer(pointer)).is_some_and(|value| !value.is_null());
+    let claudes = starts(meta.and_then(|meta| meta.pointer("/claudeCode/toolName"))) || starts(call.get("name"));
+    let records = has(meta, "/is_mcp_tool_call") || has(meta, "/jetbrains/air/mcp");
+    let inputs = (has(input, "/server") && has(input, "/tool")) || has(input, "/ServerName") || has(input, "/ToolName");
     claudes || records || inputs
 }
 
@@ -92,8 +97,18 @@ pub fn call_whole(call: &Map<String, Value>) -> bool {
     known::call(call)
         && one_of("kind", &kinds)
         && one_of("status", &statuses)
+        && tool_is_known(call)
         // Antigravity says its input twice.
         && given_in(call, "args").is_none_or(|args| call.get("rawInput") == Some(args))
+}
+
+/// Whether the tool that `call` names, if it names one, does what its kind says.
+/// An MCP tool's is the rules' to go by, with its server's.
+fn tool_is_known(call: &Map<String, Value>) -> bool {
+    let kind = given_in(call, "kind").and_then(Value::as_str);
+    let code = call.get("_meta").and_then(|meta| meta.pointer("/claudeCode/toolName"));
+    let mut names = [call.get("name"), code].into_iter().flatten().filter_map(Value::as_str);
+    names.all(|name| known::does(name, kind)) || marked_in(call)
 }
 
 fn given_in<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {

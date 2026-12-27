@@ -132,9 +132,11 @@ impl Step<'_> {
     }
 
     pub(super) fn permission(&mut self, id: Id, params: Value) {
-        let Ok(request) = self.s.rpc.dialect().permission_request(params) else {
+        let dialect = self.s.rpc.dialect();
+        let calls = dialect.calls_named(&params);
+        let Ok(request) = dialect.permission_request(params) else {
             // The next for its call isn't the first.
-            self.s.heard_calls.line_lost();
+            self.s.heard_calls.calls_lost(&calls.unwrap_or_default());
             // Answered by its envelope id, never left waiting (decision 5).
             self.out
                 .stdin

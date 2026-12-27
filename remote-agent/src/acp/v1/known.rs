@@ -10,6 +10,11 @@
 //! - The inputs and the output are `Any` here. What an input holds is the rules'
 //!   to read (`brindle-rules` has the list of each act), and an output only
 //!   says what was done.
+//! - A text whose value says what is done is pinned by its values: a diff's kind,
+//!   its patch's format, AIR's versions, and the name of a tool beside the kind of
+//!   the call ([`does`]). A `delete` of a file is no `update` of it. Other texts
+//!   are what the agent words, or are compared where the rules read them (a path,
+//!   a terminal's id and directory, an MCP tool's names).
 //! - `null` says nothing in a field that is known, as everywhere in v1.
 //! - An agent's next version with a new field here is asked about until a
 //!   capture of it is added.
@@ -24,6 +29,11 @@ enum Shape {
     Text,
     Flag,
     Number,
+    /// One of these texts, where another would say that something else is done.
+    One(&'static [&'static str]),
+    /// AIR's only version so far. In a later one its fields may say another
+    /// thing.
+    Version,
     /// A line of a file: no number below none, and none past what is kept.
     Line,
     /// An object with none but these fields.
@@ -33,11 +43,11 @@ enum Shape {
     Item,
 }
 
-use Shape::{Any, Each, Fields, Flag, Item, Line, Number, Text};
+use Shape::{Any, Each, Fields, Flag, Item, Line, Number, One, Text, Version};
 
 /// A call, its update, or a request's `toolCall`.
 const CALL: Shape = Fields(&[
-    ("sessionUpdate", Text),
+    ("sessionUpdate", One(&["tool_call", "tool_call_update"])),
     ("toolCallId", Text),
     ("name", Text),
     ("title", Text),
@@ -65,7 +75,7 @@ const CALL_META: Shape = Fields(&[
         Fields(&[(
             "air",
             Fields(&[
-                ("version", Number),
+                ("version", Version),
                 ("commandTitle", Text),
                 ("mcp", Fields(&[("server", Text), ("tool", Text)])),
                 ("skill", Fields(&[("name", Text), ("path", Text)])),
@@ -83,16 +93,20 @@ const DIFF: Shape = Fields(&[
     (
         "_meta",
         Fields(&[
-            ("kind", Text),
+            // Codex's. A delete or a move isn't the change that is shown.
+            ("kind", One(&["add", "update"])),
             (
                 "jetbrains",
-                Fields(&[("air", Fields(&[("version", Number), ("diffPatch", Fields(&[("version", Number), ("format", Text), ("text", Text)]))]))]),
+                Fields(&[(
+                    "air",
+                    Fields(&[("version", Version), ("diffPatch", Fields(&[("version", Version), ("format", One(&["git_patch"])), ("text", Text)]))]),
+                )]),
             ),
         ]),
     ),
 ]);
 
-const TEXT: Shape = Fields(&[("type", Text), ("content", Fields(&[("type", Text), ("text", Text)]))]);
+const TEXT: Shape = Fields(&[("type", Text), ("content", Fields(&[("type", One(&["text"])), ("text", Text)]))]);
 
 const TERMINAL: Shape = Fields(&[("type", Text), ("terminalId", Text)]);
 
@@ -101,10 +115,40 @@ const REQUEST_META: Shape = Fields(&[
     ("github.com/copilot", Fields(&[("readOnly", Flag)])),
     (
         "jetbrains",
-        Fields(&[("air", Fields(&[("version", Number), ("permission", Fields(&[("version", Number), ("title", Text), ("description", Text)]))]))]),
+        Fields(&[("air", Fields(&[("version", Version), ("permission", Fields(&[("version", Version), ("title", Text), ("description", Text)]))]))]),
     ),
 ]);
 
+/// The agents' own tools, by the names they give them, each with the kinds that
+/// a call of it has: what a name says is done, beside the kind that a rule goes
+/// by.
+const TOOLS: &[(&str, &[&str])] = &[
+    // Claude's. No capture has its `WebFetch`, whose input (`url` and `prompt`)
+    // is the only one of a fetch that a rule allows.
+    ("Read", &["read"]),
+    ("Edit", &["edit"]),
+    ("Write", &["edit"]),
+    ("Bash", &["execute"]),
+    ("PowerShell", &["execute"]),
+    ("Glob", &["search"]),
+    ("WebFetch", &["fetch"]),
+    // Which no rule allows, and says so as a plan.
+    ("ExitPlanMode", &["switch_mode"]),
+    // Codex's, which reads files with it too.
+    ("exec_command", &["execute", "read"]),
+    // Antigravity's.
+    ("read_file", &["read"]),
+    ("edit_file", &["edit"]),
+    ("write_file", &["edit"]),
+    ("run_command", &["execute"]),
+];
+
+/// Whether `name` is of an agent's own tool that does what `kind` says, when the
+/// line gives one. A call of another tool, and none is of an MCP server's, is
+/// one that nobody knows.
+pub fn does(name: &str, kind: Option<&str>) -> bool {
+    TOOLS.iter().any(|(tool, kinds)| *tool == name && kind.is_none_or(|kind| kinds.contains(&kind)))
+}
 /// Whether `call` has only fields that are known, each with a value of its kind.
 pub fn call(call: &Map<String, Value>) -> bool {
     fits(&CALL, call)
@@ -124,7 +168,7 @@ fn fits(shape: &Shape, object: &Map<String, Value>) -> bool {
     match shape {
         Fields(known) => object.iter().all(|(key, value)| known.iter().find(|(name, _)| name == key).is_some_and(|(_, shape)| is(shape, value))),
         Any => true,
-        Text | Flag | Number | Line | Each(_) | Item => false,
+        Text | Flag | Number | One(_) | Version | Line | Each(_) | Item => false,
     }
 }
 
@@ -137,6 +181,8 @@ fn is(shape: &Shape, value: &Value) -> bool {
         Text => value.is_string(),
         Flag => value.is_boolean(),
         Number => value.is_number(),
+        One(texts) => value.as_str().is_some_and(|text| texts.contains(&text)),
+        Version => value.as_u64() == Some(1),
         Line => value.as_u64().is_some_and(|line| u32::try_from(line).is_ok()),
         Fields(_) => value.as_object().is_some_and(|object| fits(shape, object)),
         Each(each) => value.as_array().is_some_and(|items| items.iter().all(|item| is(each, item))),
@@ -213,6 +259,15 @@ mod tests {
             ("/content/0", json!({"terminalId": "t"})),
             ("/content/1", json!({"path": "/b"})),
             ("/content/2/content", json!({"uri": "/b"})),
+            // Known fields, with a value that says another thing.
+            ("", json!({"sessionUpdate": "tool_call_patch"})),
+            ("/content/0", json!({"_meta": {"kind": "delete"}})),
+            ("/content/0", json!({"_meta": {"kind": "move"}})),
+            ("/content/0", json!({"_meta": {"kind": ""}})),
+            ("/content/0", json!({"_meta": {"jetbrains": {"air": {"diffPatch": {"version": 1, "format": "later"}}}}})),
+            ("/content/0", json!({"_meta": {"jetbrains": {"air": {"diffPatch": {"version": 2, "format": "git_patch"}}}}})),
+            ("/content/2/content", json!({"type": "later"})),
+            ("/_meta/jetbrains/air", json!({"version": 2})),
             ("/_meta", json!({"later": 1})),
             ("/_meta", json!({"jetbrains": 1})),
             ("/_meta/claudeCode", json!({"later": 1})),
@@ -226,6 +281,12 @@ mod tests {
         }
         assert!(request_meta(None) && request_meta(Some(&json!({"github.com/copilot": {"readOnly": true}}))));
         assert!(!request_meta(Some(&json!({"github.com/copilot": {"command": "rm"}}))) && !request_meta(Some(&json!([]))));
+        assert!(!request_meta(Some(&json!({"jetbrains": {"air": {"version": 2}}}))));
+        for kind in ["add", "update"] {
+            assert!(known(&json!({"content": [{"type": "diff", "_meta": {"kind": kind}}]})), "{kind}");
+        }
+        assert!(does("Bash", Some("execute")) && does("Bash", None) && does("exec_command", Some("read")));
+        assert!(!does("Bash", Some("read")) && !does("Remove", None) && !does("bash", Some("execute")));
         assert!(!is_bare_update(&json!({"sessionId": "s", "update": {}, "later": 1})));
     }
 }

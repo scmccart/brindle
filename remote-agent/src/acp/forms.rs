@@ -178,6 +178,18 @@ pub enum TerminalRefusal<'a> {
     Restarted,
 }
 
+/// What a session update says of tool calls (OpenSpec change
+/// `agents-permission-rules`, decision 5), each by the ids it gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToldOfCalls {
+    /// It tells of a call, or changes one, and is read unless it is malformed.
+    Reads(Vec<String>),
+    /// It names calls and is of no kind that is read as telling of one, so what
+    /// it says of them is lost.
+    Unread(Vec<String>),
+    Nothing,
+}
+
 /// A notification from the agent, by its method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotificationKind {

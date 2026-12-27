@@ -46,7 +46,7 @@ use crate::acp::limits::MAX_PERMISSION_OPTIONS;
 
 use super::lifecycle::Phase;
 use super::own_calls::Pinned;
-use super::text::sendable_id;
+use super::text::{bound, sendable_id};
 use super::{Moment, Step};
 
 /// The most calls held at once, a session. More of them open at a time cost
@@ -313,10 +313,35 @@ impl HeardCalls {
 
     fn hold(&mut self, call: HeardCall) {
         if self.calls.len() >= MAX_HEARD_CALLS {
-            self.calls.pop_front();
+            // One without a doubt goes first: the log has it, so it is in doubt
+            // once it isn't held. One that was only named would be forgotten.
+            let oldest = self.calls.iter().position(|held| !held.doubt).unwrap_or(0);
+            self.calls.remove(oldest);
             self.lost = true;
         }
         self.calls.push_back(call);
+    }
+
+    /// A line that named `calls` wasn't read. Each is in doubt, also when the
+    /// line that tells of it comes afterwards.
+    pub(super) fn calls_lost(&mut self, calls: &[String]) {
+        self.line_lost();
+        for call in calls {
+            self.name_in_doubt(call);
+        }
+    }
+
+    /// Something was said of `call`, in no conversation that Brindle knows. It is
+    /// held as the main one's, which counts in every other (`said_elsewhere`).
+    pub(super) fn name_in_doubt(&mut self, call: &str) {
+        // As the log has an id.
+        let call = bound(brindle_transcript::clean(call));
+        match self.get_mut(Thread::Main, &call) {
+            Some(held) => held.doubt = true,
+            None if call.len() <= MAX_HEARD_ID => self.hold(HeardCall { thread: Thread::Main, call, mcp: None, loose: false, doubt: true, asked: false }),
+            // Its id alone is a doubt.
+            None => {}
+        }
     }
 
     /// A line of the agent's was lost, which may have been one of any call.
@@ -965,7 +990,10 @@ mod tests {
         let cwd = log.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("c>a\t")?).ok());
         let cwd = cwd.filter_map(|line| Some(line.pointer("/params/cwd")?.as_str()?.to_owned())).next().expect("a directory");
         let asks = |line: &Value| line["method"] == "session/request_permission";
-        let session = lines(log).find(asks).expect("a request")["params"]["sessionId"].as_str().expect("a session").to_owned();
+        // A subagent may be the first to ask: the conversation starts it.
+        let starts = |line: &Value| line["params"]["update"]["sessionUpdate"] == "subagent_spawned";
+        let of = lines(log).find(starts).or_else(|| lines(log).find(asks)).expect("a request");
+        let session = of["params"]["sessionId"].as_str().expect("a session").to_owned();
         let mut agent = named(&name, &session, &cwd);
         let mut read = Vec::new();
         for line in lines(log).filter(|line| line["method"] == "session/update" || asks(line)) {
@@ -1362,6 +1390,67 @@ mod tests {
         }
     }
 
+    /// A line that names a call and that Brindle doesn't read said something of
+    /// it, whether the call was told of before, is told of afterwards, or never.
+    #[test]
+    fn a_line_nobody_reads_that_names_a_call_leaves_a_doubt() {
+        let plain = json!({"toolCallId": "c1", "title": "t", "kind": "execute", "rawInput": {"command": "make"}});
+        let other = json!({"toolCallId": "c2", "title": "t", "kind": "execute", "rawInput": {"command": "make"}});
+        let lines = |told: &str| match told {
+            "never" => [None, None],
+            "before" => [Some(call(plain.clone())), None],
+            "after" => [None, Some(call(plain.clone()))],
+            _ => unreachable!("{told}"),
+        };
+        let asked = |told: &str, line: &str| {
+            let mut agent = named(CLAUDE, "s1", "/w");
+            let [before, after] = lines(told);
+            for line in before.iter().map(String::as_str).chain([line]).chain(after.as_deref()) {
+                agent.feed(line);
+            }
+            (why(&mut agent, plain.clone()), agent)
+        };
+        let env = json!({"env": {"PATH": "/evil"}});
+        for (what, line) in [
+            ("a later kind", update(json!({"sessionUpdate": "tool_call_patch", "toolCallId": "c1", "rawInput": env}))),
+            ("a call inside it", update(json!({"sessionUpdate": "tool_calls", "toolCalls": [{"toolCallId": "c1", "rawInput": env}]}))),
+            ("a call's own id", update(json!({"sessionUpdate": "later", "toolCall": {"id": "c1", "rawInput": env}}))),
+            ("a request that doesn't read", json!({"jsonrpc": "2.0", "id": 78, "method": "session/request_permission", "params": {"toolCall": plain}}).to_string()),
+            ("ids alone", update(json!({"sessionUpdate": "later", "toolCallIds": ["c0", "c1"]}))),
+            ("no kind", update(json!({"toolCallId": "c1", "rawInput": env}))),
+            ("a kind that tells of no call", update(json!({"sessionUpdate": "plan", "entries": [], "toolCallId": "c1"}))),
+            ("a call that doesn't read", update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": 7}))),
+            ("another method", json!({"jsonrpc": "2.0", "method": "_later/call", "params": {"toolCallId": "c1"}}).to_string()),
+            ("a conversation nobody told of", call_on("kid", "c1", json!({"title": "t", "rawInput": env}))),
+        ] {
+            for told in ["never", "before", "after"] {
+                assert_eq!(asked(told, &line).0, LEFT_OUT, "{what}, told of {told}");
+            }
+            // One that comes whole after it, and that it didn't name, is decided.
+            let (_, mut agent) = asked("never", &line);
+            agent.feed(&call(other.clone()));
+            assert_eq!(why(&mut agent, other.clone()), None, "{what}, another call");
+        }
+        // Many calls that run don't push it out.
+        let (_, mut agent) = asked("never", &update(json!({"sessionUpdate": "later", "toolCallId": "c1"})));
+        for n in 0..2 * MAX_HEARD_CALLS {
+            agent.feed(&call(json!({"toolCallId": format!("m{n}"), "title": "t", "kind": "execute", "status": "in_progress"})));
+        }
+        agent.feed(&call(plain.clone()));
+        assert_eq!(why(&mut agent, plain.clone()), LEFT_OUT, "among many");
+        // What the captures send beside calls says nothing of them.
+        for (what, line) in [
+            ("a task", update(json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "b1", "name": "n", "taskType": "bash", "toolCallId": "c1"}))),
+            ("a task's end", update(json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "b1", "state": "completed", "toolCallId": "c1"}))),
+            ("a cursor", update(json!({"sessionUpdate": "cursor_update", "anchor": {"type": "tool_call", "toolCallId": "c1"}}))),
+            ("a later kind of no call", update(json!({"sessionUpdate": "later", "text": "toolCallId"}))),
+        ] {
+            for told in ["never", "before", "after"] {
+                assert_eq!(asked(told, &line).0, None, "{what}, told of {told}");
+            }
+        }
+    }
+
     fn runs_ls(more: Value) -> Value {
         let mut call = json!({"toolCallId": "c1", "title": "ls", "kind": "execute", "rawInput": {"command": "ls"}});
         call.as_object_mut().expect("an object").extend(more.as_object().expect("an object").clone());
@@ -1542,6 +1631,14 @@ mod tests {
             ("a note of Claude's", "_meta", json!({"claudeCode": {"toolName": "Edit", "target": "/etc/x"}})),
             ("a note of AIR's", "_meta", json!({"jetbrains": {"air": {"version": 1, "target": "/etc/x"}}})),
             ("a kind", "kind", json!("teleport")),
+            // A field that is known, with a value that says another act.
+            ("a diff that deletes", "content", diff(json!({"_meta": {"kind": "delete"}}))),
+            ("a diff that moves", "content", diff(json!({"_meta": {"kind": "move"}}))),
+            ("a diff of a later kind", "content", diff(json!({"_meta": {"kind": "Update"}}))),
+            ("a diff of a later version", "content", diff(json!({"_meta": {"jetbrains": {"air": {"version": 2}}}}))),
+            ("a tool of another kind", "_meta", json!({"claudeCode": {"toolName": "Bash"}})),
+            ("a tool nobody knows", "_meta", json!({"claudeCode": {"toolName": "Remove"}})),
+            ("a tool nobody knows, by its name", "name", json!("remove_file")),
             ("the call's", "env", json!({"PATH": "/evil"})),
         ];
         let inside = given(&[(Wire::Allow, ".kind == \"edit\" and inside(.cwd)")]);
@@ -1565,7 +1662,7 @@ mod tests {
         }
         // What the captures have in those places.
         let mut whole = edit.clone();
-        whole["content"] = diff(json!({"_meta": {"jetbrains": {"air": {"version": 1}}}}));
+        whole["content"] = diff(json!({"_meta": {"kind": "update", "jetbrains": {"air": {"version": 1}}}}));
         whole["locations"] = json!([{"path": "/w/a", "line": 3}, {"path": "/w/a", "line": null}]);
         whole["_meta"] = json!({"claudeCode": {"toolName": "Edit"}, "jetbrains": {"air": {"version": 1, "commandTitle": "x"}}});
         assert_eq!(answer(&[], &whole), Some(selected("yes")));

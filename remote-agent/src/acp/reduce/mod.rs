@@ -70,7 +70,7 @@ use super::air::AgentAir;
 use super::envelope::{self, Malformed, Message, RpcError};
 use super::forms::{
     self, BackgroundKind, Content, ContentKind, NotificationKind, OptionKey, PromptSupport, Refusal,
-    Request, RequestKind, Update,
+    Request, RequestKind, ToldOfCalls, Update,
 };
 use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT, SHORT_ENTRY_LIMIT};
 use super::lines::{Lines, Piece};
@@ -2706,11 +2706,12 @@ impl Step<'_> {
             Message::Notification { method, params } => {
                 match self.s.rpc.dialect().notification_kind(&method) {
                     NotificationKind::SessionUpdate => {
-                        let is_calls = self.s.rpc.dialect().tells_of_a_call(&params);
+                        let told = self.s.rpc.dialect().told_of_calls(&params);
                         let update = self.s.rpc.dialect().session_update(params);
-                        // What it said of a call is lost.
-                        if is_calls && update.is_err() {
-                            self.s.heard_calls.line_lost();
+                        match told {
+                            ToldOfCalls::Reads(calls) if update.is_err() => self.s.heard_calls.calls_lost(&calls),
+                            ToldOfCalls::Unread(calls) => self.s.heard_calls.calls_lost(&calls),
+                            ToldOfCalls::Reads(_) | ToldOfCalls::Nothing => {}
                         }
                         match update {
                             Ok(update) => {
@@ -2747,7 +2748,13 @@ impl Step<'_> {
                     // The process's connection reads the agent's quota, and
                     // steps each member `Input::Quota` with it
                     // (`agents-quota-status`, decision 4).
-                    NotificationKind::Quota | NotificationKind::Other => self.flush_bad(),
+                    NotificationKind::Quota => self.flush_bad(),
+                    NotificationKind::Other => {
+                        if let Some(calls) = self.s.rpc.dialect().calls_named(&params) {
+                            self.s.heard_calls.calls_lost(&calls);
+                        }
+                        self.flush_bad();
+                    }
                 }
             }
             Message::Response { id, result } => {
@@ -2841,6 +2848,10 @@ impl Step<'_> {
             }
         }
         if !own {
+            // A subagent's may come before its start, and isn't kept.
+            if let Update::ToolCall(forms::ToolCall { call, .. }) | Update::ToolChanged(forms::ToolChange { call, .. }) = &update.update {
+                self.s.heard_calls.name_in_doubt(call);
+            }
             return;
         }
         // A title is the conversation's state, not its log: a muted load's

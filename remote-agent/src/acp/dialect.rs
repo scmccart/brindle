@@ -13,6 +13,7 @@ use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
     Answered, Continued, Elicitation, Failure, Initialized, InputCommand, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
     PermissionRequest, QuotaRead, Request, RequestKind, SessionUpdate, Steered, StopAnswer, TerminalMethod, TerminalRequest,
+    ToldOfCalls,
 };
 use super::v1;
 
@@ -226,6 +227,21 @@ impl Dialect {
     pub fn tells_of_a_call(self, params: &Value) -> bool {
         match self {
             Self::V1 => v1::decode::tells_of_a_call(params),
+        }
+    }
+
+    /// What a session update's `params` say of tool calls, read or not.
+    pub fn told_of_calls(self, params: &Value) -> ToldOfCalls {
+        match self {
+            Self::V1 => v1::decode::told_of_calls(params),
+        }
+    }
+
+    /// The ids of the tool calls that a message Brindle doesn't read names, if
+    /// it names any.
+    pub fn calls_named(self, params: &Value) -> Option<Vec<String>> {
+        match self {
+            Self::V1 => v1::decode::calls_named(params),
         }
     }
 
