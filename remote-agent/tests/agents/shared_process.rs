@@ -211,6 +211,8 @@ fn a_line_for_everyone_is_answered_once_and_early_updates_reach_their_session() 
     let [(a, _), (b, _)] = both_ready(&mut client, &mut dir, &script.write());
     client.transcript_until(b, "has the early commands", |log| log.commands().len() == 1);
     assert!(client.transcript(a).commands().is_empty(), "the commands are the second session's");
+    // The script skips what comes before the answer, a prompt too.
+    until("the agent has its answer", TIMEOUT, || responses(&record).iter().any(|value| value["id"] == "v1").then_some(()));
     client.prompt(a, "go").unwrap();
     client.transcript_until(a, "has its turn", ended(1));
     assert_eq!(responses(&record).iter().filter(|value| value["id"] == "v1").count(), 1);
