@@ -96,6 +96,16 @@ plan_details = "closed"
 attachments_keep_days = 14
 # git_command = ["git"]
 
+# Permission rules answer an agent's permission requests for you: allow, ask,
+# or deny. [[agent.rules]] is for every agent profile, [[profiles.rules]] for
+# the profile above it. What no rule allows is shown to you. An allowed program
+# can do anything you can: read "Permission rules" in the README first.
+#
+# [[agent.rules]]
+# name = "no rm"
+# decision = "deny"
+# when = 'mentions("rm")'
+
 # This machine's terminal server. While it runs sessions no Brindle window
 # shows (after a quit, or a crash), an icon in the taskbar's notification
 # area or the panel's tray says so, with a menu to open them or end them;

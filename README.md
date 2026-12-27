@@ -1846,6 +1846,158 @@ agent profile (`type` is an unknown key to it): it shows the error on its
 config line and runs on the default settings. Keep agent profiles out of a
 config that an older Brindle also reads.
 
+#### Permission rules
+
+Rules in the config answer an agent's permission requests, so that you
+don't have to press Allow for each test run. `[[agent.rules]]` is for every
+agent profile, and `[[profiles.rules]]` for the profile above it:
+
+```toml
+[[agent.rules]]
+name = "no recursive removal"
+decision = "deny"
+when = 'mentions("rm") and (.command | contains("-r"))'
+
+[[agent.rules]]
+name = "pushes"
+decision = "ask"
+when = 'mentions("push")'
+
+[[profiles]]
+name = "Claude"
+type = "agent"
+command = "claude-agent-acp"
+
+[[profiles.rules]]
+name = "tests"
+decision = "allow"
+when = 'runs("cargo test")'
+
+[[profiles.rules]]
+decision = "allow"
+when = '.kind == "edit" and inside(.cwd)'
+```
+
+| Key | Is |
+| --- | --- |
+| `decision` | `allow`, `ask` (show it to you, also when another rule allows it), or `deny` |
+| `when` | the filter: which requests the rule is for |
+| `name` | optional, up to 80 characters, how Brindle names the rule |
+
+A `deny` that matches wins, then an `ask`, then an `allow`. **Everything else
+is shown to you, as without rules**, and so is every doubt: a `deny` or `ask`
+rule that fails, a list with an error, a request that Brindle can't read
+whole, one that asks for more than one thing, a plan, and one that names
+Brindle's own files. A list has at most 256 rules and 64 KiB, and a filter
+4 KiB. The config line names a rule that can't be used, with its line. Until
+it is fixed no rule of either list allows anything, and the `deny` and `ask`
+rules that can be read go on.
+
+A rule that allows chooses the agent's option to allow once, and one that
+denies its option to reject once, never one that lasts. The call's line in
+the conversation says which rule it was: `Allowed by rule "tests"`.
+
+**A filter** is written in jq's syntax, of which it can use a small part:
+`.a.b`, `.[0]`, `.[]`, `|`, `,`, `//`, `and`, `or`, `not`, the comparisons,
+`any`, `all`, `length`, `type`, `startswith`, `endswith`, `contains`, and
+`ascii_downcase`. It has three functions of Brindle's, which look at the
+whole request:
+
+- `runs("cargo test")` is for allowing. It is true for one simple command
+  that begins with these words, in the session's directory or below it. It
+  isn't for `cargo test && rm -rf ~`, nor for any command with `;`, `|`, `$`,
+  a redirect, or the like.
+- `mentions("rm")` is for denying. It is true when the word stands anywhere
+  in the command.
+- `inside(.cwd)` is true when every path that the request names is in that
+  directory. A path with `..`, or with a name below the directory that starts
+  with a dot (`.git`, `.envrc`), isn't.
+
+The fields of a request:
+
+| Field | Is |
+| --- | --- |
+| `.kind` | `execute` for a command, `mcp` for an MCP tool, else `edit`, `read`, `delete`, `move`, `search`, `fetch`, or `other` |
+| `.command`, `.directory` | the command, and the directory it runs in when the agent says one |
+| `.paths`, `.locations` | the files it names; an `allow` rule sees them for a read, an edit, or a delete only |
+| `.mcp` | `{"server": …, "tool": …}` |
+| `.rawInput` | what the agent sent for the tool, in the agent's own words |
+| `.title` | the title, which the model words |
+| `.options` | the kinds of the options it offers |
+| `.profile`, `.cwd`, `.host` | the profile's name, the session's directory, and `local` or the remote's name |
+
+More filters:
+
+```jq
+.command == "cargo test 2>&1 | tail -20" and .directory == .cwd
+.kind == "read" and inside(.cwd)
+.mcp.server == "github" and .mcp.tool == "list_issues"
+.kind == "fetch" and (.rawInput.url | startswith("https://docs.rs/"))
+.host == "local" and runs("make")
+```
+
+Brindle warns once, on the notice line, of a rule that may do what you didn't
+mean, such as one that goes by a title.
+
+After a `deny`, Claude goes on working. Codex, Copilot, and Antigravity end
+their turn, as when you press Reject.
+
+**The rules decide on the terminal server**, so they go on while Brindle is
+closed. A conversation starts with the config's rules. A change of the config
+applies at once, to later requests only, and to every conversation, a
+detached one too, once Brindle is connected to its server. Each conversation
+says that its rules changed. While a conversation has rules, a `Rules` button
+stands after the options. It has a dot while they decide, and its menu says
+how many there are, pauses them, and opens the config. While they are paused
+every request is shown to you, `deny` or not, until you resume them. The
+command palette has Pause Permission Rules and Resume Permission Rules (the
+actions `agent_pause_rules` and `agent_resume_rules`; neither has a default
+key). On a server from before the rules, everything is asked, and the button
+says so. A session knows its profile by its name. When two agent profiles
+have one name and either has rules, no rule allows anything for them.
+
+**What isn't protected.** Rules save you presses. They don't lock an agent
+in:
+
+- An allowed program can do anything you can. `cargo test` runs the
+  project's `build.rs`, its tests, and `.cargo/config.toml`, which the agent
+  may be allowed to edit. Allowing edits in a project and one of its build
+  commands is allowing any code.
+- Such a program can also write the config, or answer permission requests at
+  the server's socket itself, since it runs as the same user. That is so
+  with no rules, too.
+- `runs("cargo test")` trusts the `cargo` that the agent's shell finds. An
+  alias or a function of that name comes before `PATH`, and on Windows `cmd`
+  looks in the current directory first, so an allowed edit of `cargo.bat` in
+  the project changes what the rule runs.
+- **Any arguments after the words are allowed, and those of many programs run
+  another program or write a file.** `cargo test --config FILE`,
+  `git -c core.fsmonitor=PROGRAM status`,
+  `git grep --open-files-in-pager=PROGRAM`, `git fetch --upload-pack=PROGRAM`,
+  `rg --pre=PROGRAM`, `go test -exec PROGRAM`, `just --command PROGRAM`,
+  `make SHELL=PROGRAM`, and `make CC=PROGRAM` run any program.
+  `git diff --output=FILE`, `git log --output=FILE`, and `sort -o FILE`
+  overwrite any file. A rule that looks as if it only reads can write. To
+  allow one command and no other, name it whole with `.command == "…"`, and
+  its directory.
+- **`git status` runs a program too, with no argument at all**, when the
+  repository's `config` names one (`core.fsmonitor`). Git takes any folder
+  with `HEAD`, `config`, `objects`, and `refs` in it for a repository.
+  `inside` refuses `.git`, but not a folder of the project with those names,
+  so allowed edits and an allowed `git status` below them run any program.
+- A fetch's `prompt` goes to a model with the page, and a rule for a URL
+  allows any prompt. The one who writes the rule doesn't see it.
+- `runs` takes a command that says no directory for one in the session's. An
+  agent whose shell stays where a `cd` left it may not say.
+- **`inside` doesn't follow links.** It goes by the path as it is written, so
+  `docs/notes` is inside even when `docs` links elsewhere, and an allowed
+  edit there changes a file outside the project. On Linux and in WSL it tells
+  `/mnt/c/w/SECRET` from `/mnt/c/w/secret`, which Windows' own disks don't.
+- A `deny` by a path's or a command's text finds that text only. A link, a
+  variable, or a script reaches the same file by another name.
+- What an agent does without asking never reaches a rule. A `deny` isn't a
+  ban.
+
 ### Secrets
 
 API keys and tokens that programs read from their environment belong in your

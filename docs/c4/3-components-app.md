@@ -66,7 +66,7 @@ flowchart TB
         end
         subgraph b7["Configuration"]
             config["`**Configuration and settings**
-            *[Component: config.rs, config_edit.rs, settings.rs, theme.rs]*
+            *[Component: config.rs, config_edit.rs, permission_rules.rs, settings.rs, theme.rs]*
             The parsed config, edits to its file, the GPUI global every view reads, colour themes`"]:::component
         end
     end
@@ -140,6 +140,7 @@ The shared crates, by who names them:
 | `brindle-remote-protocol` | wire message envelopes stop in `server/client.rs` and `server/client/`, checked by `only_the_server_client_names_wire_envelopes`; current-version plain value types and shared bounds reach `server/{mod,agent,sink,identity}.rs`, `config.rs`, `terminal/mod.rs`, `agent/` (the chat model's `OptionValue`, `PromptAttachment` and `UploadKind` among them), `instance.rs`, `layout.rs`, `reattach.rs`, `picker/`, `win.rs`, `workspace.rs`, `zone_view.rs` and `main.rs` |
 | `brindle-transcript` | `agent/transcript.rs` alone, which re-exports what the zone uses |
 | `brindle-pictures` | `agent/pictures.rs`, which draws with it, and `agent/model/pictures.rs`, for the size a thumbnail has |
+| `brindle-rules` | `permission_rules.rs` alone, which reads the config's rules with it |
 
 ## The terminal pipeline
 

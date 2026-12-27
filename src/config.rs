@@ -2843,6 +2843,39 @@ mod tests {
         assert_eq!(loaded.config.profiles.iter().find(|p| p.name == "home").map(|p| p.secrets.map().iter().count()), Some(1));
     }
 
+    /// `agents-permission-rules` 6.4: every rule that the README shows can be
+    /// used, and isn't one that Brindle warns of, but for an MCP server's name,
+    /// which can't be proved; and what isn't protected says that links aren't
+    /// followed.
+    #[test]
+    fn the_readmes_permission_rules_can_be_used() {
+        use brindle_remote_protocol::client::RuleDecision;
+        let readme = include_str!("../README.md");
+        let section = &readme[readme.find("#### Permission rules\n").expect("the section")..];
+        let section = &section[..section.find("\n### ").expect("its end")];
+        let block = |language: &str| {
+            let from = section.find(&format!("```{language}\n")).expect("the example") + "```\n".len() + language.len();
+            &section[from..from + section[from..].find("```").expect("its end")]
+        };
+        let loaded = Config::parse(block("toml")).expect("it loads");
+        assert!(loaded.findings.is_empty() && loaded.rule_warnings.is_empty(), "{:?} {:?}", loaded.findings, loaded.rule_warnings);
+        let form = loaded.config.rules_form(true, "Claude", "local", Vec::new());
+        let decisions = |list: &brindle_remote_protocol::client::RuleListForm| list.rules().iter().map(|rule| rule.decision).collect::<Vec<_>>();
+        assert_eq!(decisions(&form.global), [RuleDecision::Deny, RuleDecision::Ask]);
+        assert_eq!(decisions(&form.profile), [RuleDecision::Allow; 2]);
+
+        let filters: Vec<&str> = block("jq").lines().collect();
+        assert!(filters.len() >= 5, "{filters:?}");
+        for filter in filters {
+            let filter_read = brindle_rules::Filter::read(filter).unwrap_or_else(|why| panic!("{filter}: {why}"));
+            let warnings = brindle_rules::lint(brindle_rules::Decision::Allow, &filter_read);
+            let is_server = |warning: &brindle_rules::Warning| warning.to_string().contains("can give a server this name");
+            assert!(warnings.iter().all(is_server), "{filter}: {warnings:?}");
+            assert_eq!(warnings.len(), usize::from(filter.contains(".mcp.server")), "{filter}");
+        }
+        assert!(section.contains("`inside` doesn't follow links"));
+    }
+
     /// `configuration`'s "Old table": the config loads, the table maps
     /// nothing, and a finding names `[secrets]` and `global_secrets`.
     #[test]

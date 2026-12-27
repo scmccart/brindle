@@ -47,8 +47,8 @@ Before starting:
 
 - [x] 6.1 Say the rule on the call's line (trace line, as for `AllowedByBrindle`), and in the dump. Verify with unit tests of each wording, a name with control characters, and a view test.
 - [x] 6.2 Add `src/agent/model/rules.rs` and draw the `Rules` button with its menu (`FooterItem::Status`, G48, Dropdown Menu, https://ui.shadcn.com/docs/components/dropdown-menu), and the two palette commands (decision 10). Verify with unit tests of each row of the design's table and view tests of pausing and resuming.
-- [ ] 6.3 Add the e2e case `agent-permission-rules`: a config with one rule of each decision, a detached session whose request is allowed, and the config changed while it runs, by the dump.
-- [ ] 6.4 Document the rules in README: the keys, the fields, the functions, what each agent does after a deny, and "What isn't protected" in the design's words. Update `docs/code-map.md`, `docs/reference/debug-hooks.md`, and the C4 component diagram. Verify every example in README by a test that reads them.
+- [x] 6.3 Add the e2e case `agent-permission-rules`: a config with one rule of each decision, a detached session whose request is allowed, and the config changed while it runs, by the dump.
+- [x] 6.4 Document the rules in README: the keys, the fields, the functions, what each agent does after a deny, and "What isn't protected" in the design's words. Update `docs/code-map.md`, `docs/reference/debug-hooks.md`, and the C4 component diagram. Verify every example in README by a test that reads them.
 
 ## 7. The editor (third PR)
 
