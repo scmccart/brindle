@@ -11,7 +11,7 @@ use brindle_transcript::Login;
 
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
-    Answered, Continued, Elicitation, Failure, Initialized, InputCommand, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
+    Answered, Continued, Elicitation, Failure, Initialized, InputCommand, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OwnTool,
     PermissionRequest, QuotaRead, Request, RequestKind, SessionUpdate, Steered, StopAnswer, TerminalMethod, TerminalRequest,
     ToldOfCalls,
 };
@@ -234,6 +234,13 @@ impl Dialect {
     pub fn told_of_calls(self, params: &Value) -> ToldOfCalls {
         match self {
             Self::V1 => v1::decode::told_of_calls(params),
+        }
+    }
+
+    /// The agents' own tool of this name, if it is known.
+    pub fn own_tool(self, name: &str) -> Option<OwnTool> {
+        match self {
+            Self::V1 => v1::known::tool(name),
         }
     }
 

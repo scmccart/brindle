@@ -24,7 +24,7 @@ use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_remote_protocol::tools::{MAX_SEND_FILES, MAX_SEND_PATH};
 
 use crate::acp::air::{self, AirRecord};
-use crate::acp::forms::{McpCall, McpSaid, McpWays, Said, SendForm};
+use crate::acp::forms::{McpCall, McpSaid, McpWays, OwnTool, Said, SendForm};
 
 use super::known;
 
@@ -97,18 +97,28 @@ pub fn call_whole(call: &Map<String, Value>) -> bool {
     known::call(call)
         && one_of("kind", &kinds)
         && one_of("status", &statuses)
-        && tool_is_known(call)
+        && own_tool(call).is_ok()
         // Antigravity says its input twice.
         && given_in(call, "args").is_none_or(|args| call.get("rawInput") == Some(args))
 }
 
-/// Whether the tool that `call` names, if it names one, does what its kind says.
-/// An MCP tool's is the rules' to go by, with its server's.
-fn tool_is_known(call: &Map<String, Value>) -> bool {
-    let kind = given_in(call, "kind").and_then(Value::as_str);
+/// The line names a tool that nobody knows, or two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolInDoubt;
+
+/// The agent's own tool that `call` names, if it names one. An MCP tool's name
+/// is [`ways`]' to read, and no own tool's.
+pub fn own_tool(call: &Map<String, Value>) -> Result<Option<OwnTool>, ToolInDoubt> {
     let code = call.get("_meta").and_then(|meta| meta.pointer("/claudeCode/toolName"));
-    let mut names = [call.get("name"), code].into_iter().flatten().filter_map(Value::as_str);
-    names.all(|name| known::does(name, kind)) || marked_in(call)
+    let mut tools = [call.get("name"), code].into_iter().flatten().filter_map(Value::as_str).map(known::tool);
+    if marked_in(call) {
+        return if tools.all(|tool| tool.is_none()) { Ok(None) } else { Err(ToolInDoubt) };
+    }
+    match (tools.next(), tools.next()) {
+        (None, _) => Ok(None),
+        (Some(Some(tool)), other) if other.is_none_or(|other| other == Some(tool)) => Ok(Some(tool)),
+        (Some(_), _) => Err(ToolInDoubt),
+    }
 }
 
 fn given_in<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {

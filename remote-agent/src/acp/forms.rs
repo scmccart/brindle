@@ -974,6 +974,16 @@ pub struct ToolDetail {
     /// What it says of an MCP tool, in each agent's way of saying it
     /// (OpenSpec change `agents-mcp-server`, decision 8).
     pub mcp: McpWays,
+    /// The agent's own tool that it names (OpenSpec change
+    /// `agents-permission-rules`, decision 5).
+    pub tool: Option<OwnTool>,
+}
+
+/// One of the agents' own tools, and the kinds that a call of it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnTool {
+    pub name: &'static str,
+    pub kinds: &'static [ToolKind],
 }
 
 /// The MCP server and tool a call is of, whole as the agent's own program
@@ -1092,6 +1102,7 @@ impl Default for ToolDetail {
             directory: Patch::Keep,
             steps: None,
             mcp: McpWays::default(),
+            tool: None,
         }
     }
 }

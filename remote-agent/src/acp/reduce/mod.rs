@@ -145,7 +145,7 @@ pub(in crate::acp) use rewind::REWIND_LOST;
 pub(in crate::acp) use instructions::Instructions;
 pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
 pub use rules::{GivenRules, Paused, RulesInput};
-pub(in crate::acp) use rules::{HeardCall, HeardCalls, MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, SessionRules};
+pub(in crate::acp) use rules::{HeardCall, HeardCalls, Lost, MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, SessionRules};
 pub use restore::{KeptValue, brought_refusal, kept_from_value, kept_to_value};
 pub use list::{ListAnswer, ListCursor};
 pub use options::{MAX_OPTION_ID, MAX_OPTION_NAME};
@@ -2389,9 +2389,7 @@ impl Step<'_> {
         match head {
             Head::Request { id, method } => {
                 let kind = self.s.rpc.dialect().request_kind(&method);
-                if kind == RequestKind::Permission {
-                    self.s.heard_calls.line_lost();
-                }
+                self.s.heard_calls.line_lost();
                 self.oversized_request(kind, &id, len);
             }
             Head::Answer { id } => match self.s.rpc.answered(&id) {
@@ -2643,6 +2641,7 @@ impl Step<'_> {
             // An empty line is no message and no fault.
             Err(Malformed::Blank) => {}
             Err(Malformed::InvalidRequest) => {
+                self.s.heard_calls.line_lost();
                 self.bad_line();
                 self.out
                     .stdin
@@ -2669,7 +2668,11 @@ impl Step<'_> {
                 | Malformed::NotObject
                 | Malformed::NotJsonRpc
                 | Malformed::BadShape,
-            ) => self.bad_line(),
+            ) => {
+                // It may have told of any call.
+                self.s.heard_calls.line_lost();
+                self.bad_line();
+            }
         }
     }
 
@@ -2693,6 +2696,9 @@ impl Step<'_> {
                     RequestKind::Terminal(method) => self.terminal_request(id, method, params),
                     RequestKind::Elicitation => self.question(id, params),
                     RequestKind::Unoffered => {
+                        if let Some(calls) = self.s.rpc.dialect().calls_named(&params) {
+                            self.s.heard_calls.calls_lost(&calls);
+                        }
                         self.out
                             .stdin
                             .extend(self.s.rpc.dialect().encode(Request::Error {
@@ -2848,10 +2854,6 @@ impl Step<'_> {
             }
         }
         if !own {
-            // A subagent's may come before its start, and isn't kept.
-            if let Update::ToolCall(forms::ToolCall { call, .. }) | Update::ToolChanged(forms::ToolChange { call, .. }) = &update.update {
-                self.s.heard_calls.name_in_doubt(call);
-            }
             return;
         }
         // A title is the conversation's state, not its log: a muted load's

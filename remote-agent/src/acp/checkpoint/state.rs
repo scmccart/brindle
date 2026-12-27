@@ -36,7 +36,7 @@ use crate::acp::limits::ANCHORS_LIMIT;
 use crate::acp::reduce::{Anchors, REWOUND, UsageFacts, anchor_bound, anchor_weight};
 use crate::acp::reduce::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Starts, Told, ToolStart, Tools};
 use crate::acp::reduce::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
-use crate::acp::reduce::{HeardCall, HeardCalls, MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, SessionRules};
+use crate::acp::reduce::{HeardCall, HeardCalls, Lost, MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, SessionRules};
 use crate::acp::reduce::{Instructions, SentStore};
 use crate::acp::remote_control::{Change, Heard};
 use brindle_transcript::RemoteControl;
@@ -395,8 +395,10 @@ pub(super) fn write_state(
     if !session.heard_calls.calls.is_empty() {
         state.value("heard_calls", &heard_calls_value(&session.heard_calls))?;
     }
-    if session.heard_calls.lost {
-        state.value("heard_lost", &json!(true))?;
+    match session.heard_calls.lost {
+        Lost::None => {}
+        Lost::Unheard => state.value("heard_lost", &json!("unheard"))?,
+        Lost::Any => state.value("heard_lost", &json!("any"))?,
     }
     // Left out when on (`agents-air-extensions`, decision 8).
     if session.suggestions == Suggestions::Off {
@@ -1731,7 +1733,7 @@ pub(super) fn restore(
         // The core keeps them in the session's meta
         // (`agents-permission-rules`, decision 8).
         rules: SessionRules::default(),
-        heard_calls: restore_heard_calls(state),
+        heard_calls: restore_heard_calls(state, dialect),
         tool_supply: None,
         instructions,
     };
@@ -1936,17 +1938,20 @@ fn restore_own_calls(state: &Map<String, Value>, has: impl Fn(Thread, &str) -> b
 /// What was heard of the calls that run (OpenSpec change
 /// `agents-permission-rules`, decision 5) as the state's `heard_calls`,
 /// oldest first: each its call, its `thread` when it is a subagent's, its
-/// `mcp` server and tool, and `loose`, `doubt`, and `asked`, each left out
-/// when it isn't so.
+/// `mcp` server and tool, its agent's own `tool` by name, and `loose`, `doubt`,
+/// and `asked`, each left out when it isn't so.
 fn heard_calls_value(calls: &HeardCalls) -> Value {
     let value = |held: &HeardCall| {
-        let HeardCall { thread, call, mcp, loose, doubt, asked } = held;
+        let HeardCall { thread, call, mcp, tool, loose, doubt, asked } = held;
         let mut value = json!({"call": call});
         if let Thread::Child(child) = thread {
             value["thread"] = json!(child.0);
         }
         if let Some((server, tool)) = mcp {
             value["mcp"] = json!([server, tool]);
+        }
+        if let Some(tool) = tool {
+            value["tool"] = json!(tool.name);
         }
         for (name, set) in [("loose", loose), ("doubt", doubt), ("asked", asked)] {
             if *set {
@@ -1958,11 +1963,11 @@ fn heard_calls_value(calls: &HeardCalls) -> Value {
     calls.calls.iter().map(value).collect()
 }
 
-/// The state's `heard_calls`, and `heard_lost`, whether something of a call was
-/// lost. One that doesn't read leaves none, and that they were lost: a call
-/// that isn't held is in doubt then, whether the log has it or not, so no
-/// permission rule allows a request for it, and nothing else goes by them.
-fn restore_heard_calls(state: &Map<String, Value>) -> HeardCalls {
+/// The state's `heard_calls`, and `heard_lost`, of which calls something was
+/// lost. Calls or a mark that don't read leave none, and that it may be of any:
+/// every call is in doubt then, so no permission rule allows a request for one,
+/// and nothing else goes by them.
+fn restore_heard_calls(state: &Map<String, Value>, dialect: Dialect) -> HeardCalls {
     let read = |held: &Value| {
         let flag = |name: &str| match held.get(name) {
             None => Some(false),
@@ -1981,7 +1986,11 @@ fn restore_heard_calls(state: &Map<String, Value>) -> HeardCalls {
             }
         };
         let call = held.get("call")?.as_str().filter(|call| call.len() <= MAX_HEARD_ID)?.to_owned();
-        Some(HeardCall { thread, call, mcp, loose: flag("loose")?, doubt: flag("doubt")?, asked: flag("asked")? })
+        let tool = match held.get("tool") {
+            None => None,
+            Some(name) => Some(dialect.own_tool(name.as_str()?)?),
+        };
+        Some(HeardCall { thread, call, mcp, tool, loose: flag("loose")?, doubt: flag("doubt")?, asked: flag("asked")? })
     };
     let calls = match state.get("heard_calls") {
         None => Some(VecDeque::new()),
@@ -1990,8 +1999,15 @@ fn restore_heard_calls(state: &Map<String, Value>) -> HeardCalls {
             stored.and_then(|stored| stored.iter().map(read).collect::<Option<_>>())
         }
     };
-    let lost = calls.is_none() || state.get("heard_lost").is_some_and(|lost| *lost != json!(false));
-    HeardCalls { calls: calls.unwrap_or_default(), lost }
+    let lost = match state.get("heard_lost") {
+        None => Lost::None,
+        Some(lost) if lost == "unheard" => Lost::Unheard,
+        Some(_) => Lost::Any,
+    };
+    match calls {
+        Some(calls) => HeardCalls { calls, lost },
+        None => HeardCalls { calls: VecDeque::new(), lost: Lost::Any },
+    }
 }
 
 /// The session's starts as the state's `tools` object: `now`, `next`, and
@@ -5191,28 +5207,32 @@ mod tests {
         agent.s.heard_calls.calls[1].loose = true;
         agent.s.heard_calls.calls[2].doubt = true;
         agent.s.heard_calls.calls[2].asked = true;
-        assert_eq!(agent.round_trip(), agent.s);
-        agent.s.heard_calls.lost = true;
-        assert_eq!(agent.round_trip(), agent.s);
-        agent.s.heard_calls.lost = false;
+        agent.s.heard_calls.calls[2].tool = agent.s.rpc.dialect().own_tool("Bash");
+        for lost in [Lost::Unheard, Lost::Any, Lost::None] {
+            agent.s.heard_calls.lost = lost;
+            assert_eq!(agent.round_trip(), agent.s);
+        }
         let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
         assert_eq!(
             state["heard_calls"],
             json!([
                 {"call": "c-1"},
                 {"call": "c-2", "mcp": ["a \"b\"", "c"], "loose": true},
-                {"call": "c-1", "thread": kid.0, "doubt": true, "asked": true},
+                {"call": "c-1", "thread": kid.0, "tool": "Bash", "doubt": true, "asked": true},
             ])
         );
         let read = |state: &Value| decode(&rebuild(state, &partial), agent.now).expect("it reads").heard_calls;
         let mut old = state.clone();
         old.as_object_mut().expect("an object").remove("heard_calls");
         assert_eq!(read(&old), HeardCalls::default());
-        let lost = HeardCalls { lost: true, ..HeardCalls::default() };
+        let lost = HeardCalls { lost: Lost::Any, ..HeardCalls::default() };
+        old["heard_lost"] = json!("later");
+        assert_eq!(read(&old), lost);
         for (key, value) in [
             ("call", json!(7)),
             ("call", json!("c".repeat(MAX_HEARD_ID + 1))),
             ("thread", json!(-1)),
+            ("tool", json!("Later")),
             ("mcp", json!(["a"])),
             ("mcp", json!(["a", "b".repeat(MAX_HEARD_MCP)])),
             ("doubt", json!("yes")),

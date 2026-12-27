@@ -11,8 +11,8 @@
 //!   to read (`brindle-rules` has the list of each act), and an output only
 //!   says what was done.
 //! - A text whose value says what is done is pinned by its values: a diff's kind,
-//!   its patch's format, AIR's versions, and the name of a tool beside the kind of
-//!   the call ([`does`]). A `delete` of a file is no `update` of it. Other texts
+//!   its patch's format, AIR's versions, and the name of the agent's own tool
+//!   ([`tool`]), which the reducer holds against the call's kind. A `delete` of a file is no `update` of it. Other texts
 //!   are what the agent words, or are compared where the rules read them (a path,
 //!   a terminal's id and directory, an MCP tool's names).
 //! - `null` says nothing in a field that is known, as everywhere in v1.
@@ -22,6 +22,9 @@
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
 use brindle_remote_protocol::serde_json::{Map, Value};
+use brindle_transcript::ToolKind;
+
+use crate::acp::forms::OwnTool;
 
 /// What a value may be.
 enum Shape {
@@ -122,33 +125,33 @@ const REQUEST_META: Shape = Fields(&[
 /// The agents' own tools, by the names they give them, each with the kinds that
 /// a call of it has: what a name says is done, beside the kind that a rule goes
 /// by.
-const TOOLS: &[(&str, &[&str])] = &[
+const TOOLS: &[OwnTool] = &[
     // Claude's. No capture has its `WebFetch`, whose input (`url` and `prompt`)
     // is the only one of a fetch that a rule allows.
-    ("Read", &["read"]),
-    ("Edit", &["edit"]),
-    ("Write", &["edit"]),
-    ("Bash", &["execute"]),
-    ("PowerShell", &["execute"]),
-    ("Glob", &["search"]),
-    ("WebFetch", &["fetch"]),
+    OwnTool { name: "Read", kinds: &[ToolKind::Read] },
+    OwnTool { name: "Edit", kinds: &[ToolKind::Edit] },
+    OwnTool { name: "Write", kinds: &[ToolKind::Edit] },
+    OwnTool { name: "Bash", kinds: &[ToolKind::Execute] },
+    OwnTool { name: "PowerShell", kinds: &[ToolKind::Execute] },
+    OwnTool { name: "Glob", kinds: &[ToolKind::Search] },
+    OwnTool { name: "WebFetch", kinds: &[ToolKind::Fetch] },
     // Which no rule allows, and says so as a plan.
-    ("ExitPlanMode", &["switch_mode"]),
+    OwnTool { name: "ExitPlanMode", kinds: &[ToolKind::SwitchMode] },
     // Codex's, which reads files with it too.
-    ("exec_command", &["execute", "read"]),
+    OwnTool { name: "exec_command", kinds: &[ToolKind::Execute, ToolKind::Read] },
     // Antigravity's.
-    ("read_file", &["read"]),
-    ("edit_file", &["edit"]),
-    ("write_file", &["edit"]),
-    ("run_command", &["execute"]),
+    OwnTool { name: "read_file", kinds: &[ToolKind::Read] },
+    OwnTool { name: "edit_file", kinds: &[ToolKind::Edit] },
+    OwnTool { name: "write_file", kinds: &[ToolKind::Edit] },
+    OwnTool { name: "run_command", kinds: &[ToolKind::Execute] },
 ];
 
-/// Whether `name` is of an agent's own tool that does what `kind` says, when the
-/// line gives one. A call of another tool, and none is of an MCP server's, is
-/// one that nobody knows.
-pub fn does(name: &str, kind: Option<&str>) -> bool {
-    TOOLS.iter().any(|(tool, kinds)| *tool == name && kind.is_none_or(|kind| kinds.contains(&kind)))
+/// The agent's own tool of this name. One that isn't here, and isn't an MCP
+/// server's, is one that nobody knows.
+pub fn tool(name: &str) -> Option<OwnTool> {
+    TOOLS.iter().find(|tool| tool.name == name).copied()
 }
+
 /// Whether `call` has only fields that are known, each with a value of its kind.
 pub fn call(call: &Map<String, Value>) -> bool {
     fits(&CALL, call)
@@ -285,8 +288,8 @@ mod tests {
         for kind in ["add", "update"] {
             assert!(known(&json!({"content": [{"type": "diff", "_meta": {"kind": kind}}]})), "{kind}");
         }
-        assert!(does("Bash", Some("execute")) && does("Bash", None) && does("exec_command", Some("read")));
-        assert!(!does("Bash", Some("read")) && !does("Remove", None) && !does("bash", Some("execute")));
+        assert_eq!(tool("Bash").map(|tool| tool.kinds), Some([ToolKind::Execute].as_slice()));
+        assert!(tool("Remove").is_none() && tool("bash").is_none());
         assert!(!is_bare_update(&json!({"sessionId": "s", "update": {}, "later": 1})));
     }
 }

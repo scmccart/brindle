@@ -164,7 +164,7 @@ For a command, for files, for a fetch, and for a search, no rule SHALL allow a r
 - **THEN** the request waits for a person
 
 ### Requirement: No rule allows a field that no known agent sends
-No rule SHALL allow a request when it, or its tool call before it, has a field at any depth that no captured agent sends, in its content, its locations, or its `_meta` too. What an MCP tool is given and what a tool gave back are excepted. The same SHALL hold for a value that says what is done and that the server doesn't know: a diff's kind that is neither `add` nor `update`, and the name of an agent's own tool that doesn't do what the call's kind says.
+No rule SHALL allow a request when it, or its tool call before it, has a field at any depth that no captured agent sends, in its content, its locations, or its `_meta` too. What an MCP tool is given and what a tool gave back are excepted. The same SHALL hold for a value that says what is done and that the server doesn't know: a diff's kind that is neither `add` nor `update`, and the name of an agent's own tool that doesn't do what the call's kind says, in one line or in two.
 
 #### Scenario: A diff that deletes
 - **WHEN** the rule allow `.kind == "edit" and inside(.cwd)` meets an edit of `/w/a` whose diff, in the request or in its call before it, has the `_meta` `{"kind": "delete"}`
@@ -179,7 +179,11 @@ No rule SHALL allow a request when it, or its tool call before it, has a field a
 - **THEN** the request waits for a person
 
 ### Requirement: A call whose past is gone is a person's
-No rule SHALL allow a request for a tool call when anything that was said of the call may be missing: its entry left the log while it ran, a line of the agent's was lost since the conversation began and the call wasn't told of after that, or another conversation of the session has a call of the same id. A line that names the call and that the server doesn't read SHALL count as lost, whether the call was told of before it or is told of after it.
+No rule SHALL allow a request for a tool call when anything that was said of the call may be missing: its entry left the log while it ran, a line of the agent's couldn't be read or was lost since the conversation began, or another conversation of the session has a call of the same id. A line that names the call and that the server knows no way to read SHALL count the same for that call, whether the call was told of before it or is told of after it.
+
+#### Scenario: A line that is no message
+- **WHEN** the agent prints a line that is no JSON, then tells of a call, and then asks for it, and a rule allows it
+- **THEN** the request waits for a person
 
 #### Scenario: An update of a later kind
 - **WHEN** the agent sends an update of the unknown kind `tool_call_patch` for a call, then the call, and then asks for it, and a rule allows it

@@ -98,7 +98,7 @@ use crate::acp::forms::{
     Listing, ListedRow, MAX_LOGIN_ARG, UsageUpdate,
     MAX_LOGIN_ARGS,
     MAX_LOGIN_DESCRIPTION, MAX_LOGIN_ID, MAX_LOGIN_METHODS, MAX_LOGIN_METHODS_LEN, Methods,
-    NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OptionKind, OutputForm, Patch, PermissionRequest, PromptSupport, RequestKind,
+    NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OptionKind, OutputForm, OwnTool, Patch, PermissionRequest, PromptSupport, RequestKind,
     RequestedOption, SessionUpdate, ToolCall, ToolChange, ToolDetail, ToolItemForm,
     Failure, ToldOfCalls, Update, CreateTerminal, TerminalMethod, TerminalRequest,
 };
@@ -1931,12 +1931,17 @@ fn is_odd(call: &Value) -> bool {
     !call.as_object().is_some_and(mcp::call_whole)
 }
 
+/// The agent's own tool that `call` names. One in doubt is odd.
+fn own_tool(call: &Value) -> Option<OwnTool> {
+    call.as_object().and_then(|call| mcp::own_tool(call).ok().flatten())
+}
+
 fn tool_call(update: Value) -> Result<ToolCall, BadParams> {
-    let (mcp, odd) = (mcp::ways(&update), is_odd(&update));
+    let (mcp, odd, tool) = (mcp::ways(&update), is_odd(&update), own_tool(&update));
     let (rest, taken) = split(update);
     let call: acp::ToolCall =
         serde_json::from_value(rest).map_err(|e| BadParams::from_serde(&e))?;
-    let mut detail = ToolDetail { mcp, odd, ..tool_detail(taken) };
+    let mut detail = ToolDetail { mcp, odd, tool, ..tool_detail(taken) };
     // A new call with no content has none.
     if detail.content == Patch::Keep {
         detail.content = Patch::Set(Vec::new());
@@ -1951,7 +1956,7 @@ fn tool_call(update: Value) -> Result<ToolCall, BadParams> {
 }
 
 fn tool_change(update: Value) -> Result<ToolChange, BadParams> {
-    let (mcp, odd) = (mcp::ways(&update), is_odd(&update));
+    let (mcp, odd, tool) = (mcp::ways(&update), is_odd(&update), own_tool(&update));
     let (rest, taken) = split(update);
     let update: acp::ToolCallUpdate =
         serde_json::from_value(rest).map_err(|e| BadParams::from_serde(&e))?;
@@ -1961,7 +1966,7 @@ fn tool_change(update: Value) -> Result<ToolChange, BadParams> {
         title: Patch::kept_or_set(update.fields.title),
         kind: Patch::kept_or_set(update.fields.kind.map(tool_kind)),
         status: Patch::kept_or_set(update.fields.status.and_then(tool_status)),
-        detail: ToolDetail { mcp, odd, ..tool_detail(taken) },
+        detail: ToolDetail { mcp, odd, tool, ..tool_detail(taken) },
     })
 }
 
@@ -6485,6 +6490,7 @@ pub(crate) mod tests {
             detail: ToolDetail {
                 // Its hologram.
                 odd: true,
+                tool: None,
                 command: InputCommand::Absent,
                 directory: Patch::Keep,
                 content: Patch::Set(vec![

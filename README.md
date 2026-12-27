@@ -1969,7 +1969,11 @@ everything until the other connects again. With a profile of the same name in
 both, the last one to connect says the rules.
 
 **What isn't protected.** Rules save you presses. They don't lock an agent
-in:
+in. They guard against what the model chooses: a tool, its arguments, and
+its texts. They also guard against an agent program that changes or makes a
+mistake: what Brindle doesn't recognize, it asks you about. They can't guard
+against an agent program that is itself hostile. It runs as you, and it
+needn't ask at all. Also:
 
 - An allowed program can do anything you can. `cargo test` runs the
   project's `build.rs`, its tests, and `.cargo/config.toml`, which the agent

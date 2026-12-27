@@ -10,12 +10,12 @@
 //!   dropped, or not known makes the request [`Reading::LeftOut`], and then a
 //!   person is asked.
 //! - **What the log doesn't keep of a call** is held beside it
-//!   ([`HeardCall`]): its MCP tool, that a line of it left a doubt, and that
-//!   it was asked about before. A call whose entry is there and that isn't
-//!   held (past [`MAX_HEARD_CALLS`], ended, or from before this) is in doubt.
-//!   So is one whose entry left the log while it ran, one that another
-//!   conversation of the session knows, and, once a line was lost
-//!   ([`HeardCalls::lost`]), one that nobody has heard of.
+//!   ([`HeardCall`]): its MCP tool or its agent's own, that a line of it left a
+//!   doubt, and that it was asked about before. A call whose entry is there and
+//!   that isn't held (past [`MAX_HEARD_CALLS`], ended, or from before this) is
+//!   in doubt. So is one whose entry left the log while it ran, one that
+//!   another conversation of the session knows, and, once a line couldn't be
+//!   read, every one ([`HeardCalls::lost`]).
 //! - **Only the first moment counts.** A request is decided as it comes, or
 //!   it waits for a person, and no rule looks at it again.
 //! - **Rules are never fewer than they were by mistake.** Ones that the core
@@ -41,7 +41,7 @@ use brindle_transcript::{
     RAW_LIMIT, RuleDecision, RuleList, RuleRef, RulesState, TEXT_CHUNK, Thread, ToolItem, ToolStatus, TurnState,
 };
 
-use crate::acp::forms::{self, InputCommand, McpWays, OutputForm, Patch, PermissionRequest, RequestedCall, Said, ToolDetail, ToolItemForm};
+use crate::acp::forms::{self, InputCommand, McpWays, OutputForm, OwnTool, Patch, PermissionRequest, RequestedCall, Said, ToolDetail, ToolItemForm};
 use crate::acp::limits::MAX_PERMISSION_OPTIONS;
 
 use super::lifecycle::Phase;
@@ -276,6 +276,8 @@ pub struct HeardCall {
     pub(in crate::acp) call: String,
     /// The MCP tool it is of, by its structured names.
     pub(in crate::acp) mcp: Option<(String, String)>,
+    /// The agent's own tool that it names.
+    pub(in crate::acp) tool: Option<OwnTool>,
     /// Its raw input is no object, so the text that the log keeps may be a
     /// text of the agent's own.
     pub(in crate::acp) loose: bool,
@@ -291,10 +293,21 @@ pub struct HeardCall {
 pub struct HeardCalls {
     /// Oldest first.
     pub(in crate::acp) calls: VecDeque<HeardCall>,
-    /// Something was said of a call that nothing here knows any more: a line
-    /// was lost, or more calls ran at once than are held. So a call that nobody
-    /// has heard of may be one that was. Until the conversation is another.
-    pub(in crate::acp) lost: bool,
+    /// What was said of calls that nothing here knows any more. It only grows,
+    /// until the conversation is another.
+    pub(in crate::acp) lost: Lost,
+}
+
+/// Which calls something may have been said of that is lost.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lost {
+    #[default]
+    None,
+    /// One that nobody has heard of: more calls ran at once than are held.
+    Unheard,
+    /// Any, also one that is told of from now on: a line couldn't be read, or a
+    /// doubt is held no more.
+    Any,
 }
 
 impl HeardCalls {
@@ -313,40 +326,39 @@ impl HeardCalls {
 
     fn hold(&mut self, call: HeardCall) {
         if self.calls.len() >= MAX_HEARD_CALLS {
-            // One without a doubt goes first: the log has it, so it is in doubt
-            // once it isn't held. One that was only named would be forgotten.
-            let oldest = self.calls.iter().position(|held| !held.doubt).unwrap_or(0);
-            self.calls.remove(oldest);
-            self.lost = true;
+            // The log may not have a call that is in doubt, and one that comes
+            // for it later would look new.
+            let is_doubt = self.calls.pop_front().is_some_and(|held| held.doubt);
+            self.lost = self.lost.max(if is_doubt { Lost::Any } else { Lost::Unheard });
         }
         self.calls.push_back(call);
     }
 
     /// A line that named `calls` wasn't read. Each is in doubt, also when the
     /// line that tells of it comes afterwards.
+    /// It is held as the main conversation's, which counts in every other
+    /// (`said_elsewhere`). With no id that reads, it may be any call.
     pub(super) fn calls_lost(&mut self, calls: &[String]) {
-        self.line_lost();
-        for call in calls {
-            self.name_in_doubt(call);
+        if calls.is_empty() {
+            self.line_lost();
         }
-    }
-
-    /// Something was said of `call`, in no conversation that Brindle knows. It is
-    /// held as the main one's, which counts in every other (`said_elsewhere`).
-    pub(super) fn name_in_doubt(&mut self, call: &str) {
-        // As the log has an id.
-        let call = bound(brindle_transcript::clean(call));
-        match self.get_mut(Thread::Main, &call) {
-            Some(held) => held.doubt = true,
-            None if call.len() <= MAX_HEARD_ID => self.hold(HeardCall { thread: Thread::Main, call, mcp: None, loose: false, doubt: true, asked: false }),
-            // Its id alone is a doubt.
-            None => {}
+        for call in calls {
+            // As the log has an id.
+            let call = bound(brindle_transcript::clean(call));
+            match self.get_mut(Thread::Main, &call) {
+                Some(held) => held.doubt = true,
+                None if call.len() <= MAX_HEARD_ID => {
+                    self.hold(HeardCall { thread: Thread::Main, call, mcp: None, tool: None, loose: false, doubt: true, asked: false });
+                }
+                // Its id alone is a doubt.
+                None => {}
+            }
         }
     }
 
     /// A line of the agent's was lost, which may have been one of any call.
     pub(super) fn line_lost(&mut self) {
-        self.lost = true;
+        self.lost = Lost::Any;
         for held in &mut self.calls {
             held.doubt = true;
         }
@@ -428,6 +440,7 @@ struct Before {
     title: Option<String>,
     input: Option<Value>,
     mcp: Option<McpTool>,
+    tool: Option<OwnTool>,
     locations: Vec<brindle_rules::Location>,
     changes: Vec<String>,
     /// The commands of its terminals.
@@ -563,6 +576,8 @@ impl Step<'_> {
         // it, and a later line would describe another.
         let odd = (described && !opened) || detail.unreadable > 0 || detail.odd;
         let doubt = self.doubled || id != raw || mcp_doubt || !whole || replaced || too_long || odd;
+        // What was lost may have been of this one.
+        let doubt = doubt || (opened && self.s.heard_calls.lost == Lost::Any);
         // One that is held and that the log doesn't have left it.
         let left = opened && self.s.heard_calls.at(thread, id).is_some();
         if opened && !left {
@@ -570,6 +585,7 @@ impl Step<'_> {
                 thread,
                 call: id.to_owned(),
                 mcp,
+                tool: detail.tool,
                 loose: matches!(detail.command, InputCommand::Unnamed),
                 doubt,
                 asked: false,
@@ -583,6 +599,9 @@ impl Step<'_> {
         if detail.input.value().is_some() {
             held.loose = matches!(detail.command, InputCommand::Unnamed);
         }
+        // Two names, of which the first stays.
+        held.doubt |= held.tool.is_some_and(|own| detail.tool.is_some_and(|tool| tool != own));
+        held.tool = held.tool.or(detail.tool);
         match (&held.mcp, mcp) {
             (_, None) => {}
             (None, Some(tool)) => held.mcp = Some(tool),
@@ -661,7 +680,7 @@ impl Step<'_> {
         match self.s.heard_calls.get_mut(thread, id) {
             Some(held) => held.asked = true,
             None if id.len() <= MAX_HEARD_ID => {
-                self.s.heard_calls.hold(HeardCall { thread, call: id.to_owned(), mcp: None, loose: false, doubt: true, asked: true });
+                self.s.heard_calls.hold(HeardCall { thread, call: id.to_owned(), mcp: None, tool: None, loose: false, doubt: true, asked: true });
             }
             // Its id alone is a doubt.
             None => {}
@@ -700,7 +719,7 @@ impl Step<'_> {
         let elsewhere = id.len() > MAX_HEARD_ID || self.said_elsewhere(thread, id);
         let Some(entry) = self.tool(thread, id) else {
             // Nobody heard of it, or its entry left the log.
-            let doubt = elsewhere || held.map_or(self.s.heard_calls.lost, |held| held.doubt);
+            let doubt = elsewhere || held.map_or(self.s.heard_calls.lost != Lost::None, |held| held.doubt);
             return Before { doubt, asked: held.is_some_and(|held| held.asked), ..Before::default() };
         };
         let Some(Entry::Tool { title, kind, content, more, locations, input, .. }) = self.entry_in(thread, entry) else {
@@ -749,6 +768,7 @@ impl Step<'_> {
             title: Some(title.clone()),
             input,
             mcp: held.and_then(|held| held.mcp.clone()).map(|(server, tool)| McpTool { server, tool }),
+            tool: held.and_then(|held| held.tool),
             locations: places,
             changes,
             terminals,
@@ -839,6 +859,14 @@ impl Step<'_> {
         }
         terminals.dedup();
         left_out |= terminals.len() + before.unnamed.len() > 1;
+        facts.kind = call.kind.value().copied().map(tool_kind).or(before.kind).unwrap_or(ToolKind::Other);
+        // The agent's own tool, by the name that any line of the call gives it,
+        // does what the kind says, and is no MCP tool.
+        left_out |= [call.detail.tool, before.tool].into_iter().flatten().any(|tool| {
+            let does = tool.kinds.iter().any(|kind| tool_kind(*kind) == facts.kind);
+            !does || mcp.is_some() || before.mcp.is_some()
+        });
+        left_out |= matches!((call.detail.tool, before.tool), (Some(one), Some(other)) if one != other);
         facts.reading = match (self.doubled, left_out) {
             (true, _) => Reading::KeyTwice,
             (false, true) => Reading::LeftOut,
@@ -846,7 +874,6 @@ impl Step<'_> {
         };
         facts.asked = if before.asked { Asked::Again } else { Asked::ForTheFirstTime };
         facts.title = call.title.value().cloned().or(before.title).unwrap_or_default();
-        facts.kind = call.kind.value().copied().map(tool_kind).or(before.kind).unwrap_or(ToolKind::Other);
         facts.earlier_kind = before.kind;
         facts.earlier_input = before.input;
         facts.terminal = terminals.into_iter().next();
@@ -1352,9 +1379,8 @@ mod tests {
         }
     }
 
-    /// A line of the agent's that was lost may have been one of a call: from
-    /// then on, a call that Brindle first hears of in its request is in doubt.
-    /// One that came whole after it isn't.
+    /// A line of the agent's that was lost may have been one of any call: from
+    /// then on every call is in doubt, also one that comes whole after it.
     #[test]
     fn a_line_that_was_lost_may_have_been_the_calls() {
         let plain = json!({"toolCallId": "c1", "title": "t", "kind": "execute", "rawInput": {"command": "make"}});
@@ -1370,9 +1396,22 @@ mod tests {
                 agent.step(Input::TooLong { len: 9_000_001, head: crate::acp::scan::Head::Request { id, method } });
             }
             "a request that doesn't read" => _ = agent.feed(&json!({"jsonrpc": "2.0", "id": 78, "method": "session/request_permission", "params": {}}).to_string()),
-            _ => _ = agent.feed(&unreadable),
+            "a line that is no JSON" => _ = agent.feed(r#"{"jsonrpc": "2.0", "method": "session/up"#),
+            "a batch" => _ = agent.feed(&format!("[{}]", call(plain.clone()))),
+            "a message of no kind" => _ = agent.feed(r#"{"jsonrpc": "2.0", "method": 7, "params": {"toolCallId": "c1"}}"#),
+            "a call that doesn't read" => _ = agent.feed(&unreadable),
+            _ => unreachable!("{what}"),
         };
-        for what in ["the tail", "a line past the bound", "a request past the bound", "a request that doesn't read", "a call that doesn't read"] {
+        for what in [
+            "the tail",
+            "a line past the bound",
+            "a request past the bound",
+            "a request that doesn't read",
+            "a line that is no JSON",
+            "a batch",
+            "a message of no kind",
+            "a call that doesn't read",
+        ] {
             // Heard before the loss, or never.
             for said_before in [false, true] {
                 let mut agent = named(CLAUDE, "s1", "/w");
@@ -1386,7 +1425,42 @@ mod tests {
             let mut agent = named(CLAUDE, "s1", "/w");
             lose(what, &mut agent);
             agent.feed(&call(plain.clone()));
-            assert_eq!(why(&mut agent, plain.clone()), None, "{what}, then a whole one");
+            assert_eq!(why(&mut agent, plain.clone()), LEFT_OUT, "{what}, then a whole one");
+        }
+    }
+
+    /// The name of an agent's own tool and the kind that a rule goes by may come
+    /// in two lines, and must say one thing.
+    #[test]
+    fn a_tool_that_does_another_thing_than_its_kind_is_a_persons() {
+        let named_so = |name: &str, more: Value| {
+            let mut line = more;
+            line["toolCallId"] = json!("c1");
+            line["_meta"] = json!({"claudeCode": {"toolName": name}});
+            line
+        };
+        let read = json!({"title": "t", "kind": "read", "rawInput": {"file_path": "/w/a"}});
+        let mut ask = read.clone();
+        ask["toolCallId"] = json!("c1");
+        let mut no_kind = ask.clone();
+        no_kind.as_object_mut().expect("an object").remove("kind");
+        let cases = [
+            ("one that does it", vec![call(named_so("Read", read.clone()))], ask.clone(), None),
+            ("its kind afterwards", vec![call(named_so("Read", json!({"title": "t"}))), again(ask.clone())], no_kind.clone(), None),
+            ("its name before", vec![call(named_so("Bash", json!({"title": "t"}))), again(ask.clone())], ask.clone(), LEFT_OUT),
+            ("its name afterwards", vec![call(ask.clone()), again(named_so("Bash", json!({})))], ask.clone(), LEFT_OUT),
+            ("its kind in the request", vec![call(named_so("Bash", json!({"title": "t"})))], ask.clone(), LEFT_OUT),
+            ("its name in the request", vec![call(ask.clone())], named_so("Bash", json!({"rawInput": {"file_path": "/w/a"}})), LEFT_OUT),
+            ("two names", vec![call(named_so("Glob", json!({"title": "t"}))), again(named_so("Read", ask.clone()))], ask.clone(), LEFT_OUT),
+            ("two names in the request", vec![call(named_so("exec_command", read.clone()))], named_so("Read", read.clone()), LEFT_OUT),
+            ("an MCP tool too", vec![call(named_so("Bash", json!({"title": "t"})))], named_so("mcp__docs__find", json!({"rawInput": {"q": "a"}})), LEFT_OUT),
+        ];
+        for (what, lines, ask, expected) in cases {
+            let mut agent = named(CLAUDE, "s1", "/w");
+            for line in lines {
+                agent.feed(&line);
+            }
+            assert_eq!(why(&mut agent, ask), expected, "{what}");
         }
     }
 
@@ -1421,7 +1495,10 @@ mod tests {
             ("a kind that tells of no call", update(json!({"sessionUpdate": "plan", "entries": [], "toolCallId": "c1"}))),
             ("a call that doesn't read", update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": 7}))),
             ("another method", json!({"jsonrpc": "2.0", "method": "_later/call", "params": {"toolCallId": "c1"}}).to_string()),
-            ("a conversation nobody told of", call_on("kid", "c1", json!({"title": "t", "rawInput": env}))),
+            (
+                "a request nobody offered",
+                json!({"jsonrpc": "2.0", "id": 78, "method": "_later/ask", "params": {"sessionId": "s1", "toolCallId": "c1"}}).to_string(),
+            ),
         ] {
             for told in ["never", "before", "after"] {
                 assert_eq!(asked(told, &line).0, LEFT_OUT, "{what}, told of {told}");
@@ -1431,13 +1508,20 @@ mod tests {
             agent.feed(&call(other.clone()));
             assert_eq!(why(&mut agent, other.clone()), None, "{what}, another call");
         }
-        // Many calls that run don't push it out.
-        let (_, mut agent) = asked("never", &update(json!({"sessionUpdate": "later", "toolCallId": "c1"})));
-        for n in 0..2 * MAX_HEARD_CALLS {
-            agent.feed(&call(json!({"toolCallId": format!("m{n}"), "title": "t", "kind": "execute", "status": "in_progress"})));
+        // When many calls push it out, every call that comes is in doubt.
+        for is_named in [true, false] {
+            let mut agent = named(CLAUDE, "s1", "/w");
+            if is_named {
+                agent.feed(&update(json!({"sessionUpdate": "later", "toolCallId": "c1"})));
+            }
+            for n in 0..MAX_HEARD_CALLS + 1 {
+                agent.feed(&call(json!({"toolCallId": format!("m{n}"), "title": "t", "kind": "execute", "status": "in_progress"})));
+            }
+            for asks in [&plain, &other] {
+                agent.feed(&call(asks.clone()));
+                assert_eq!(why(&mut agent, asks.clone()), if is_named { LEFT_OUT } else { None }, "among many, named: {is_named}");
+            }
         }
-        agent.feed(&call(plain.clone()));
-        assert_eq!(why(&mut agent, plain.clone()), LEFT_OUT, "among many");
         // What the captures send beside calls says nothing of them.
         for (what, line) in [
             ("a task", update(json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "b1", "name": "n", "taskType": "bash", "toolCallId": "c1"}))),

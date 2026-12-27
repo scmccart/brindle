@@ -874,9 +874,9 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
 
 /// The most the state's `heard_calls` and `heard_lost` encode to (OpenSpec
 /// change `agents-permission-rules`, decision 5): [`MAX_HEARD_CALLS`] calls,
-/// each with its id and the names of its MCP server and tool, escaped, its
-/// thread, and three flags; and one flag.
-pub const HEARD_CALLS_STATE: usize = MAX_HEARD_CALLS * (2 * (MAX_HEARD_ID + MAX_HEARD_MCP) + 96) + 64;
+/// each with its id and the names of its MCP server and tool, escaped, the name
+/// of its agent's own tool, its thread, and three flags; and one mark.
+pub const HEARD_CALLS_STATE: usize = MAX_HEARD_CALLS * (2 * (MAX_HEARD_ID + MAX_HEARD_MCP) + 128) + 64;
 
 /// The most the state's `tools` encodes to (OpenSpec change
 /// `agents-mcp-server`, decision 5): two starts, each with its token's 32
@@ -1017,7 +1017,7 @@ mod tests {
     use super::super::plain;
     use super::super::envelope::Id;
     use super::super::reduce::{
-        AgentSession, Command, CommandEvent, HeardCall, HeardCalls, Input, Instructions, LastCalls, Missing, OpenOutput, OwnCall, OwnCalls, OwnStage, Resent,
+        AgentSession, Command, CommandEvent, HeardCall, HeardCalls, Input, Instructions, LastCalls, Lost, Missing, OpenOutput, OwnCall, OwnCalls, OwnStage, Resent,
         SentStore, Starts, Terminal, Told, ToolStart, Tools, greeted, step,
     };
     use brindle_transcript::{SentPath, Thread, ThreadId};
@@ -1553,11 +1553,12 @@ mod tests {
             thread: Thread::Child(ThreadId(u32::MAX)),
             call: format!("{n:02}{}", quotes(MAX_HEARD_ID - 2)),
             mcp: Some((quotes(MAX_HEARD_MCP / 2), quotes(MAX_HEARD_MCP / 2))),
+            tool: super::super::dialect::Dialect::newest().own_tool("exec_command"),
             loose: true,
             doubt: true,
             asked: true,
         };
-        HeardCalls { calls: (0..MAX_HEARD_CALLS).map(call).collect(), lost: true }
+        HeardCalls { calls: (0..MAX_HEARD_CALLS).map(call).collect(), lost: Lost::Unheard }
     }
 
     /// `agents-permission-rules`, decision 5: as the test below, for them.
@@ -1645,9 +1646,9 @@ mod tests {
         assert_eq!(TOOLS_STATE, 7_040);
         assert_eq!(OWN_CALLS_STATE, 1_469_472);
         assert_eq!(SENT_STORE_STATE, 96);
-        assert_eq!(HEARD_CALLS_STATE, 35_904);
-        assert_eq!(LARGEST_CHECKPOINT, 85_016_238 + 7_040 + 1_469_472 + 35_904 + 96);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_134_546);
+        assert_eq!(HEARD_CALLS_STATE, 36_928);
+        assert_eq!(LARGEST_CHECKPOINT, 85_016_238 + 7_040 + 1_469_472 + 36_928 + 96);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_133_522);
     }
 
     /// OpenSpec change `agents-prompt-paste-attachment`, task 3.3: what a
