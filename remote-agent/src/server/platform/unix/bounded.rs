@@ -192,7 +192,10 @@ mod tests {
             let (trees, dir, script) = (trees.clone(), dir.0.clone(), sleepy(&file));
             std::thread::spawn(move || run(&["-c", &script], Some(&dir), Duration::from_secs(600), 100, &trees))
         };
-        let pids = until("both pids are written", Duration::from_secs(10), || pids(&file));
+        // The child may write them before the run is held in the trees.
+        let pids = until("both pids are written, and the run is held", Duration::from_secs(10), || {
+            pids(&file).filter(|_| trees.running() == 1)
+        });
         trees.kill_all();
         assert_eq!(worker.join().unwrap(), RunOutcome::Killed, "before its deadline");
         for pid in pids {
