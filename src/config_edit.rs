@@ -255,10 +255,11 @@ pub fn set_global_theme(doc: &mut DocumentMut, name: &str) {
 /// Writes `[themes.<name>]` with every color of `theme`. An existing table
 /// keeps its place and comments.
 pub fn upsert_theme(doc: &mut DocumentMut, name: &str, theme: &Theme) {
-    let themes = themes_table_mut(doc);
-    if !themes.get(name).is_some_and(|i| i.is_table_like()) {
-        themes.insert(name, Item::Table(Table::new()));
+    if !themes_table_mut(doc).get(name).is_some_and(|i| i.is_table_like()) {
+        let new = new_table(doc, "themes");
+        themes_table_mut(doc).insert(name, Item::Table(new));
     }
+    let themes = themes_table_mut(doc);
     let table = themes.get_mut(name).and_then(|i| i.as_table_like_mut()).expect("theme table");
     let color = |c: crate::theme::Color| Value::from(c.to_string());
     set_value(table, "foreground", color(theme.foreground));
@@ -470,9 +471,16 @@ pub fn profiles(doc: &DocumentMut) -> Result<ProfileReads, Shape> {
         .iter()
         .map(|v| {
             let name = named(v.get("name").and_then(|n| n.as_str()));
-            (name, v.clone().try_into::<Profile>().map_err(|e| e.message().to_string()))
+            (name, read_profile(v))
         })
         .collect())
+}
+
+/// Through its text: permission rules are read with their places in the file,
+/// which a value has none of, so they would make the whole profile unreadable.
+fn read_profile(value: &toml::Value) -> Result<Profile, String> {
+    let text = toml::to_string(value).map_err(|e| e.to_string())?;
+    toml::from_str::<Profile>(&text).map_err(|e| e.message().to_string())
 }
 
 /// A profile's `name` key as a [`ProfileRef`] holds it: a blank one is
@@ -579,10 +587,11 @@ pub fn upsert_profile(
             table
         }
         None => {
+            let new = new_table(doc, "profiles");
             let Some(mut profiles) = profiles_mut(doc) else { return Err("`profiles` is not an array".into()) };
             let ix = profiles.len();
             match &mut profiles {
-                Profiles::Tables(a) => a.push(Table::new()),
+                Profiles::Tables(a) => a.push(new),
                 Profiles::Inline(a) => a.push(InlineTable::new()),
             }
             profiles.entry(ix).expect("new profile")
@@ -590,6 +599,39 @@ pub fn upsert_profile(
     };
     write_profile(table, opened, profile);
     Ok(())
+}
+
+/// A new table of `kind` (`profiles`, `remotes`, or `themes`), which is written
+/// below everything of the others of it, or at the end of the file: a table
+/// with no place of its own is written after the last one that `toml_edit`
+/// visits, which reads a profile's `[[profiles.rules]]` before its
+/// `[profiles.env]`, whichever comes last in the file. What is below a new
+/// profile's header would be the new profile's.
+fn new_table(doc: &mut DocumentMut, kind: &str) -> Table {
+    let mut table = Table::new();
+    let Some(last) = doc.get(kind).and_then(last_position).or_else(|| last_position(doc.as_item())) else { return table };
+    table.set_position(last);
+    // A comment at the end of the file is of what is above it, such as a rule
+    // that was commented out.
+    let trailing = doc.trailing().as_str().unwrap_or_default().to_owned();
+    if trailing.contains('#') && last_position(doc.as_item()) == Some(last) {
+        let end = if trailing.ends_with('\n') { "" } else { "\n" };
+        table.decor_mut().set_prefix(format!("{trailing}{end}\n"));
+        doc.set_trailing("");
+    }
+    table
+}
+
+/// The highest place in the file of a table in `item`, itself included.
+fn last_position(item: &Item) -> Option<usize> {
+    fn of(table: &Table) -> Option<usize> {
+        table.iter().filter_map(|(_, item)| last_position(item)).chain(table.position()).max()
+    }
+    match item {
+        Item::Table(table) => of(table),
+        Item::ArrayOfTables(array) => array.iter().filter_map(of).max(),
+        Item::None | Item::Value(_) => None,
+    }
 }
 
 /// `text` as a TOML basic string (`"…"` with escapes), whatever quotes it
@@ -899,10 +941,11 @@ pub fn upsert_remote(doc: &mut DocumentMut, name: &str, remote: &Remote) {
             None => _ = table.remove(key),
         }
     }
-    let remotes = remotes_table_mut(doc);
-    if !remotes.get(name).is_some_and(|i| i.is_table_like()) {
-        remotes.insert(name, Item::Table(Table::new()));
+    if !remotes_table_mut(doc).get(name).is_some_and(|i| i.is_table_like()) {
+        let new = new_table(doc, "remotes");
+        remotes_table_mut(doc).insert(name, Item::Table(new));
     }
+    let remotes = remotes_table_mut(doc);
     let table = remotes.get_mut(name).and_then(|i| i.as_table_like_mut()).expect("remote table");
     match &remote.target {
         RemoteTarget::Ssh { host, user, port, identity_file, ssh_args } => {
@@ -2462,8 +2505,10 @@ decision = \"deny\"
 when = 'mentions(\"rm\")' # never
 ";
         let text = format!("[[profiles]]\nname = \"Agent\"\ntype = \"agent\"\ncommand = \"agent-acp\"\n{RULES}\n[[profiles]]\nname = \"Shell\"\n");
-        let opened = crate::config::Config::parse(&text).unwrap().config.profiles.remove(0);
         let mut doc = parse(&text).unwrap();
+        // As the dialog reads it: rules don't make a profile unreadable.
+        let opened = profiles(&doc).unwrap().remove(0).1.expect("it is read");
+        assert_eq!(opened.rules.form().rules().len(), 2);
         let edit = ConfigEdit::SaveProfile {
             at: Some(ProfileRef { index: 0, name: Some("Agent".into()) }),
             opened: Some(opened.clone()),
@@ -2669,6 +2714,211 @@ when = 'mentions(\"rm\")' # never
         }
         let all = ["DeleteProfile", "DeleteRemote", "DeleteTheme", "MoveProfile", "SaveProfile", "SaveRemote", "SaveTheme", "SetClipboard", "SetFonts", "SetGlobalSecret", "SetGlobalTheme"];
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), all);
+    }
+
+    /// xorshift, as the other fuzz tests use.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % n as u64).expect("small")
+        }
+
+        fn shuffle<T>(&mut self, items: &mut [T]) {
+            for at in (1..items.len()).rev() {
+                items.swap(at, self.below(at + 1));
+            }
+        }
+    }
+
+    /// One header of a config with what is below it and the comments that go
+    /// with it, and the profile or remote that it is of (`None`: another's).
+    struct Part {
+        of: Option<String>,
+        text: String,
+    }
+
+    /// A config whose every part has comments and values that no other has: a
+    /// profile's tables in any order below its header, other tables between
+    /// them, and a remote's in two places.
+    fn random_config(rng: &mut Rng) -> Vec<Part> {
+        let mut n = 0;
+        let mut part = |of: Option<&str>, header: &str, body: &str| {
+            n += 1;
+            Part { of: of.map(str::to_owned), text: format!("# above {n}\n{header} # beside {n}\n# within {n}\n{body} # after {n}\n") }
+        };
+        let mut groups: Vec<Vec<Part>> = Vec::new();
+        for p in 0..2 + rng.below(3) {
+            let name = format!("p{p}");
+            let is_agent = rng.below(4) > 0;
+            let kind = if is_agent { "type = \"agent\"\ncommand = \"a\"" } else { "command = \"sh\"" };
+            let remote = if rng.below(4) == 0 { "\nremote = \"r0\"" } else { "" };
+            let mut tables = vec![part(Some(&name), "[profiles.env]", &format!("A{p} = \"e{p}\""))];
+            if is_agent {
+                tables.push(part(Some(&name), "[profiles.options]", &format!("mode = \"o{p}\"")));
+                for rule in 0..rng.below(4) {
+                    tables.push(part(Some(&name), "[[profiles.rules]]", &format!("decision = \"deny\"\nwhen = 'mentions(\"w{p}{rule}\")'")));
+                }
+            }
+            tables.push(part(Some(&name), "[profiles.secrets]", &format!("S{p} = \"s{p}\"")));
+            rng.shuffle(&mut tables);
+            tables.truncate(rng.below(tables.len() + 1));
+            // Another's table among them now and then.
+            if rng.below(3) == 0 {
+                tables.insert(rng.below(tables.len() + 1), part(None, &format!("[between{p}]"), "x = 1"));
+            }
+            let mut group = vec![part(Some(&name), "[[profiles]]", &format!("name = \"{name}\"\n{kind}{remote}"))];
+            group.append(&mut tables);
+            groups.push(group);
+        }
+        for r in 0..1 + rng.below(2) {
+            let name = format!("r{r}");
+            let own = part(Some(&name), &format!("[remotes.{name}]"), &format!("type = \"ssh\"\nhost = \"h{r}\""));
+            let secrets = part(Some(&name), &format!("[remotes.{name}.secrets]"), &format!("R{r} = \"k{r}\""));
+            match rng.below(3) {
+                0 => groups.push(vec![own]),
+                1 => groups.push(vec![own, secrets]),
+                _ => groups.extend([vec![own], vec![secrets]]),
+            }
+        }
+        for (header, body) in [
+            ("[themes.t0]", "foreground = \"#ffffff\""),
+            ("[font]", "size = 14"),
+            ("[[agent.rules]]", "decision = \"ask\"\nwhen = \"true\""),
+            ("[[agent.rules]]", "decision = \"deny\"\nwhen = \"false\""),
+        ] {
+            if rng.below(2) == 0 {
+                groups.push(vec![part(None, header, body)]);
+            }
+        }
+        rng.shuffle(&mut groups);
+        // The first is written over: the root's own keys.
+        std::iter::once(Part { of: None, text: "theme = \"brindle-dark\" # root\ndefault_profile = \"p0\"\n".into() })
+            .chain(groups.into_iter().flatten())
+            .collect()
+    }
+
+    fn entities(text: &str) -> BTreeMap<String, toml::Value> {
+        let root: toml::Table = toml::from_str(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let profiles = root.get("profiles").and_then(toml::Value::as_array).cloned().unwrap_or_default();
+        let named = profiles.into_iter().map(|profile| (profile["name"].as_str().expect("a name").to_owned(), profile));
+        let remotes = root.get("remotes").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+        named.chain(remotes).collect()
+    }
+
+    /// The security review's B1: whatever an edit adds, moves, renames, or
+    /// deletes, every other profile and remote keeps its values, its rules, and
+    /// its comments exactly as they were. A table that ends up below another's
+    /// header is another's.
+    #[test]
+    fn an_edit_leaves_every_other_profile_and_remote_as_it_was() {
+        for seed in 1..=3000_u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let parts = random_config(&mut rng);
+            let mut text = parts.iter().map(|part| part.text.as_str()).collect::<Vec<_>>().join("\n");
+            // A comment at the end is below the last table: a rule that was
+            // commented out, say.
+            let end = format!("{}\n# the end\n", parts.last().expect("some").text);
+            text.push_str("\n# the end\n");
+            let mut gone: Vec<String> = Vec::new();
+            for step in 0..1 + rng.below(3) {
+                let before = entities(&text);
+                let doc = parse(&text).unwrap();
+                let listed = profiles(&doc).unwrap();
+                let index = rng.below(listed.len());
+                let name = listed[index].0.clone().expect("a name");
+                let opened = listed[index].1.clone().expect("it is read");
+                let at = ProfileRef { index, name: Some(name.clone()) };
+                let new = format!("new{step}");
+                let env = BTreeMap::from([("N".to_owned(), "1".to_owned())]);
+                let fresh = Profile { name: new.clone(), env: env.clone(), ..Profile::default() };
+                let r0 = named_remotes(&doc).unwrap().into_iter().next();
+                // What the edit is of, by its name before and after.
+                let (edit, edited, now): (ConfigEdit, Option<String>, Option<String>) = match rng.below(14) {
+                    0 => (ConfigEdit::SaveProfile { at: None, opened: None, profile: fresh, default: DefaultChange::Keep }, None, Some(new)),
+                    1 => {
+                        let default = DefaultChange::Set(new.clone());
+                        let profile = Profile { env: BTreeMap::new(), ..fresh };
+                        (ConfigEdit::SaveProfile { at: None, opened: None, profile, default }, None, Some(new))
+                    }
+                    2 => {
+                        let profile = Profile { font_size: Some(17.0), ..opened.clone() };
+                        (ConfigEdit::SaveProfile { at: Some(at), opened: Some(opened), profile, default: DefaultChange::Keep }, Some(name.clone()), Some(name))
+                    }
+                    3 => {
+                        let default = DefaultChange::Rename { old: name.clone(), new: new.clone() };
+                        let profile = Profile { name: new.clone(), env, options: BTreeMap::new(), ..opened.clone() };
+                        (ConfigEdit::SaveProfile { at: Some(at), opened: Some(opened), profile, default }, Some(name), Some(new))
+                    }
+                    4 | 5 => (ConfigEdit::MoveProfile { at, up: rng.below(2) == 0 }, None, None),
+                    6 => (ConfigEdit::DeleteProfile { at, name: name.clone() }, Some(name), None),
+                    7 => (ConfigEdit::SetGlobalTheme { name: "x".into() }, None, None),
+                    8 => {
+                        let theme = builtin_theme("brindle-dark").expect("a theme");
+                        (ConfigEdit::SaveTheme { original: None, name: new, theme }, None, None)
+                    }
+                    9 => (ConfigEdit::SetFonts(vec![FontChange::Size(17.0), FontChange::UiFamily(Some("X".into()))]), None, None),
+                    10 => (ConfigEdit::SetClipboard(vec![ClipboardChange::CopyOnSelect(true)]), None, None),
+                    11 => (ConfigEdit::SetGlobalSecret { name: "K".into(), on: true }, None, None),
+                    12 => {
+                        let Some((old, Ok(remote))) = r0 else { continue };
+                        let remote = Remote { cwd: Some("/srv".into()), ..remote };
+                        let (original, name) = if rng.below(2) == 0 { (None, new.clone()) } else { (Some(old.clone()), new.clone()) };
+                        (ConfigEdit::SaveRemote { original: original.clone(), name, remote }, original, Some(new))
+                    }
+                    _ => {
+                        let Some((old, _)) = r0 else { continue };
+                        (ConfigEdit::DeleteRemote { name: old.clone() }, Some(old), None)
+                    }
+                };
+                let mut doc = doc;
+                if edit.apply(&mut doc).is_err() {
+                    // The last profile, or a remote in use: nothing is written.
+                    continue;
+                }
+                let after = doc.to_string();
+                let found = entities(&after);
+                let said = || format!("seed {seed}, step {step}: {edit:?}\n---- before\n{text}\n---- after\n{after}");
+                let renamed_remote = match &edit {
+                    ConfigEdit::SaveRemote { original: Some(old), name, .. } => Some((old.clone(), name.clone())),
+                    _ => None,
+                };
+                for (name, value) in &before {
+                    if edited.as_ref() == Some(name) {
+                        // Its rules are no field of the editor's.
+                        let kept = now.as_ref().map(|now| &found[now]);
+                        assert!(kept.is_none_or(|kept| kept.get("rules") == value.get("rules")), "{name}'s rules: {}", said());
+                        gone.push(name.clone());
+                        continue;
+                    }
+                    let mut value = value.clone();
+                    if let (Some((old, new)), Some(remote)) = (&renamed_remote, value.get_mut("remote"))
+                        && remote.as_str() == Some(old)
+                    {
+                        *remote = toml::Value::from(new.as_str());
+                        // Its header's part changed with it.
+                        gone.push(name.clone());
+                    }
+                    assert_eq!(found.get(name), Some(&value), "{name}: {}", said());
+                }
+                let extra: Vec<&String> = found.keys().filter(|name| !before.contains_key(*name) && now.as_ref() != Some(*name)).collect();
+                assert!(extra.is_empty(), "{extra:?}: {}", said());
+                if let (None, Some(now)) = (&edited, &now) {
+                    assert!(found[now].get("rules").is_none(), "the new one's rules: {}", said());
+                }
+                if step == 0 && matches!(edit, ConfigEdit::SaveProfile { at: None, .. } | ConfigEdit::SaveRemote { original: None, .. } | ConfigEdit::SaveTheme { .. }) {
+                    assert!(after.contains(&end), "the comment at the end: {}", said());
+                }
+                for part in &parts {
+                    let is_kept = part.of.as_ref().is_some_and(|of| !gone.contains(of));
+                    assert!(!is_kept || after.contains(&part.text), "{:?} isn't as it was: {}", part.text, said());
+                }
+                text = after;
+            }
+        }
     }
 
     #[test]
