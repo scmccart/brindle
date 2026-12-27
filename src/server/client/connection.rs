@@ -6781,6 +6781,10 @@ mod tests {
         let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         running.give_rules("Claude", &rules_of("a")).expect("offered");
         connection.set_server_rules(ServerForms { profiles: vec![("Claude".into(), rules_of("b"))], other: rules_of("gone") });
+        // The listing for the change is answered, with the session attached,
+        // before a spawn after it is.
+        let (sink, _other_tab) = fake::sink();
+        let _other = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         running.detach(None);
         let mut left = false;
         loop {

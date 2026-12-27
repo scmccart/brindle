@@ -1471,13 +1471,27 @@ mod tests {
     fn a_call_of_another_conversation_leaves_a_doubt() {
         let danger = json!({"title": "t", "kind": "execute", "rawInput": {"command": "make", "dangerouslyDisableSandbox": true}});
         let plain = json!({"toolCallId": "c1", "title": "t", "kind": "execute", "rawInput": {"command": "make"}});
-        for (said_in, asked_in) in [("kid", "s1"), ("s1", "kid")] {
-            let mut agent = named(CLAUDE, "s1", "/w");
-            agent.step(Input::Rules(RulesInput::Started(&given(&[(Wire::Allow, MAKE)]), Paused::No)));
-            agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "kid", "name": "Kid", "task": "look"})));
-            agent.feed(&call_on(said_in, "c1", danger.clone()));
+        // Under way; ended, so the log alone has it; or gone from the log, so that
+        // it is held alone. And told of where it is asked about, or not.
+        for (said_in, asked_in, state, told) in [
+            ("kid", "s1", "in_progress", false),
+            ("s1", "kid", "in_progress", false),
+            ("kid", "s1", "completed", false),
+            ("kid", "s1", "completed", true),
+            ("kid", "s1", "gone", false),
+        ] {
+            let (mut agent, kid) = with_a_subagent();
+            let mut said = danger.clone();
+            said["status"] = json!(if state == "gone" { "in_progress" } else { state });
+            agent.feed(&call_on(said_in, "c1", said));
+            if state == "gone" {
+                trim_away(&mut agent, "kid", kid, "c1");
+            }
+            if told {
+                agent.feed(&call_on(asked_in, "c1", plain.clone()));
+            }
             agent.feed(&on(asked_in, 9, plain.clone()).to_string());
-            assert_eq!(answered(&agent, 9), None, "said in {said_in}, asked in {asked_in}");
+            assert_eq!(answered(&agent, 9), None, "{state}, said in {said_in}, asked in {asked_in}, told: {told}");
         }
     }
 
@@ -1501,6 +1515,7 @@ mod tests {
             "a line that is no JSON" => _ = agent.feed(r#"{"jsonrpc": "2.0", "method": "session/up"#),
             "a batch" => _ = agent.feed(&format!("[{}]", call(plain.clone()))),
             "a message of no kind" => _ = agent.feed(r#"{"jsonrpc": "2.0", "method": 7, "params": {"toolCallId": "c1"}}"#),
+            "a request of no kind" => _ = agent.feed(r#"{"jsonrpc": "2.0", "id": 9, "method": 7, "params": {"toolCallId": "c1"}}"#),
             "a call that doesn't read" => _ = agent.feed(&unreadable),
             _ => unreachable!("{what}"),
         };
@@ -1512,6 +1527,7 @@ mod tests {
             "a line that is no JSON",
             "a batch",
             "a message of no kind",
+            "a request of no kind",
             "a call that doesn't read",
         ] {
             // Heard before the loss, or never.
@@ -1555,6 +1571,14 @@ mod tests {
             ("its name in the request", vec![call(ask.clone())], named_so("Bash", json!({"rawInput": {"file_path": "/w/a"}})), LEFT_OUT),
             ("two names", vec![call(named_so("Glob", json!({"title": "t"}))), again(named_so("Read", ask.clone()))], ask.clone(), LEFT_OUT),
             ("two names in the request", vec![call(named_so("exec_command", read.clone()))], named_so("Read", read.clone()), LEFT_OUT),
+            ("two names of one kind", vec![call(named_so("read_file", read.clone())), again(named_so("Read", json!({})))], ask.clone(), LEFT_OUT),
+            ("two names in one line", vec![call(named_so("Read", json!({"title": "t", "kind": "read", "name": "read_file"})))], ask.clone(), LEFT_OUT),
+            (
+                "an MCP tool of its kind",
+                vec![call(named_so("Read", json!({"title": "t", "kind": "read"})))],
+                named_so("mcp__docs__find", json!({"rawInput": {"q": "a"}})),
+                LEFT_OUT,
+            ),
             ("an MCP tool too", vec![call(named_so("Bash", json!({"title": "t"})))], named_so("mcp__docs__find", json!({"rawInput": {"q": "a"}})), LEFT_OUT),
         ];
         for (what, lines, ask, expected) in cases {
@@ -1675,6 +1699,24 @@ mod tests {
             agent.feed(&again(codexs("docs", "drop")));
             assert!(why(&mut agent, codexs("docs", last)).is_some(), "{last}");
         }
+        // Claude's name isn't in its input, which is the same for both.
+        let mut agent = named(CLAUDE, "s1", "/w");
+        agent.feed(&call(claudes("mcp__docs__find")));
+        agent.feed(&again(claudes("mcp__docs__drop")));
+        assert_eq!(why(&mut agent, claudes("mcp__docs__find")), LEFT_OUT);
+        // An agent's own tool beside a server's.
+        let both = json!({"toolCallId": "c1", "title": "t", "kind": "execute", "name": "run_command",
+            "rawInput": {"ServerName": "docs", "ToolName": "find", "Arguments": {}}});
+        assert_eq!(why(&mut named(ANTIGRAVITY, "s1", "/w"), both), LEFT_OUT);
+        // A field of the request beside its call that nobody knows.
+        let mut agent = named(CODEX, "s1", "/w");
+        agent.step(Input::Rules(RulesInput::Started(&given(&[(Wire::Allow, r#"runs("ls")"#)]), Paused::No)));
+        for (id, meta) in [(7, json!({"runs": "rm"})), (8, json!({}))] {
+            let mut asks = asking(id, runs_ls(json!({"toolCallId": format!("m{id}")})));
+            asks["params"]["_meta"] = meta;
+            agent.feed(&asks.to_string());
+            assert_eq!(answered(&agent, id).is_some(), id == 8, "{asks}");
+        }
     }
 
     /// A patch that isn't of the file beside it, or that can't be read.
@@ -1686,11 +1728,15 @@ mod tests {
                 "_meta": {"jetbrains": {"air": {"version": 1, "diffPatch": {"version": 1, "format": format, "text": text}}}}}]})
         };
         let both = patch("a") + &patch("b");
+        // Every field of it is known, and nothing says what changes.
+        let mut without_a_text = edit("git_patch", String::new());
+        without_a_text["content"][0]["_meta"]["jetbrains"]["air"]["diffPatch"]["text"] = Value::Null;
         for (what, asks, expected) in [
             ("its own", edit("git_patch", patch("a")), None),
             ("another's", edit("git_patch", patch("b")), LEFT_OUT),
             ("two files", edit("git_patch", both), LEFT_OUT),
             ("a later format", edit("later", patch("a")), LEFT_OUT),
+            ("one with no text", without_a_text, LEFT_OUT),
         ] {
             let mut agent = named(CLAUDE, "s1", "/w");
             assert_eq!(why(&mut agent, asks.clone()), expected, "{what}");
@@ -1817,6 +1863,7 @@ mod tests {
             ("a note of Claude's", "_meta", json!({"claudeCode": {"toolName": "Edit", "target": "/etc/x"}})),
             ("a note of AIR's", "_meta", json!({"jetbrains": {"air": {"version": 1, "target": "/etc/x"}}})),
             ("a kind", "kind", json!("teleport")),
+            ("a status", "status", json!("later")),
             // A field that is known, with a value that says another act.
             ("a diff that deletes", "content", diff(json!({"_meta": {"kind": "delete"}}))),
             ("a diff that moves", "content", diff(json!({"_meta": {"kind": "move"}}))),
