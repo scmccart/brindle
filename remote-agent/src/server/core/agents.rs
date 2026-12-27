@@ -777,7 +777,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
         | Input::Quota(_)
         | Input::ToolSeen { .. }
         | Input::ToolSent(_)
-        | Input::ToolLooked { .. } => return false,
+        | Input::ToolLooked { .. }
+        | Input::Rules(_) => return false,
     };
     fault::holds(bytes, marker)
 }
@@ -1680,6 +1681,9 @@ impl<L: EventLoop> Core<L> {
     /// once there is one (OpenSpec change `agents-shared-process`).
     pub(super) fn agent_spawned(&mut self, id: SessionId) {
         self.mint_usage_run(id);
+        // Before anything the agent says (`agents-permission-rules`,
+        // decision 8).
+        self.start_rules(id);
         self.join_greeted(id);
     }
 
@@ -1746,6 +1750,8 @@ impl<L: EventLoop> Core<L> {
             instructions,
             // Logged by the step (`agents-stop-own-turn`, decision 5).
             stop: _,
+            // And this (`agents-permission-rules`, decision 5).
+            calls_in_doubt: _,
         } = output;
         // So that a person can find out what the agent is told, and why it
         // refused (`agents-brindle-instructions`, decision 5).
@@ -1835,6 +1841,7 @@ impl<L: EventLoop> Core<L> {
         for answer in managed {
             if let Ok(Settled::Forked { id: conversation, cwd }) = &answer.result {
                 self.record_fork(id, conversation, cwd);
+                self.note_fork(id, conversation);
             }
             self.send_managed(id, answer);
         }
@@ -2227,6 +2234,9 @@ impl<L: EventLoop> Core<L> {
             Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events, Answers::Write),
             Stepped::Faulted(output) => self.agent_faulted(id, output, Answers::Write),
         };
+        // Its rules, before its process's tail (`agents-permission-rules`,
+        // decision 8): a request there is decided by them.
+        self.adopt_rules(id);
         // The files its log shows as still to be looked at
         // (`agents-mcp-server`, decision 9).
         self.look_again(id, now);

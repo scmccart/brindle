@@ -11,8 +11,9 @@ use brindle_transcript::Login;
 
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
-    Answered, Continued, Elicitation, Failure, Initialized, InputCommand, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
+    Answered, Continued, Elicitation, Failure, Initialized, InputCommand, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OwnTool,
     PermissionRequest, QuotaRead, Request, RequestKind, SessionUpdate, Steered, StopAnswer, TerminalMethod, TerminalRequest,
+    ToldOfCalls,
 };
 use super::v1;
 
@@ -218,6 +219,44 @@ impl Dialect {
     pub fn permission_request(self, params: Value) -> Result<PermissionRequest, BadParams> {
         match self {
             Self::V1 => v1::decode::permission_request(params),
+        }
+    }
+
+    /// Whether a notification's `params` tell of a tool call, or change one
+    /// (OpenSpec change `agents-permission-rules`, decision 5).
+    pub fn tells_of_a_call(self, params: &Value) -> bool {
+        match self {
+            Self::V1 => v1::decode::tells_of_a_call(params),
+        }
+    }
+
+    /// What a session update's `params` say of tool calls, read or not.
+    pub fn told_of_calls(self, params: &Value) -> ToldOfCalls {
+        match self {
+            Self::V1 => v1::decode::told_of_calls(params),
+        }
+    }
+
+    /// Whether a line that isn't a message has something of one: it was cut, run
+    /// together with other text, or a batch.
+    pub fn may_be_a_message(self, line: &[u8]) -> bool {
+        match self {
+            Self::V1 => v1::decode::may_be_a_message(line),
+        }
+    }
+
+    /// The agents' own tool of this name, if it is known.
+    pub fn own_tool(self, name: &str) -> Option<OwnTool> {
+        match self {
+            Self::V1 => v1::known::tool(name),
+        }
+    }
+
+    /// The ids of the tool calls that a message Brindle doesn't read names, if
+    /// it names any.
+    pub fn calls_named(self, params: &Value) -> Option<Vec<String>> {
+        match self {
+            Self::V1 => v1::decode::calls_named(params),
         }
     }
 

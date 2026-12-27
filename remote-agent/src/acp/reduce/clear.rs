@@ -218,6 +218,7 @@ impl Step<'_> {
         // The old conversation's subagents: the clear took their records,
         // and their logs and ids go (`agents-air-background-work`).
         self.forget_children();
+        self.forget_heard_calls();
         // The clear took the goal, so the next snapshot is applied whatever
         // its time (decision 12).
         self.s.goal_updated = None;

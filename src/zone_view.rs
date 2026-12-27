@@ -24,7 +24,7 @@ use crate::actions::*;
 use crate::agent::close::{BusyAgent, ClosePlan, Closing, close_plan};
 use crate::agent::model::LoginZoneEnd;
 use crate::agent::conversations::{ZoneAt, ZoneFacts, ZoneRun};
-use crate::agent::{Agent, AgentAsk, AttachNotice, LoginZone, OptionRefused};
+use crate::agent::{Agent, AgentAsk, AttachNotice, Fork, LoginZone, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::agent::transcript::EntryId;
 use crate::agent::view::{AgentView, ConfirmLink};
@@ -276,9 +276,12 @@ pub enum ConversationAsk {
     /// `agents-mcp-server`): the window's palette of the sent files that can
     /// be shown in their folder.
     SentPalette { zone: ZoneId },
-    /// A fork from `zone` made `conversation` in `cwd` (decision 5): the
-    /// window asks where it opens.
-    Forked { zone: ZoneId, conversation: String, cwd: String },
+    /// A fork from `zone` made a conversation (decision 5): the window asks
+    /// where it opens.
+    Forked { zone: ZoneId, fork: Fork },
+    /// The config opened in an editor, from the `Rules` button's menu (OpenSpec
+    /// change `agents-permission-rules`).
+    OpenConfig,
 }
 
 /// What a `--- zone` line says of the zone besides its place: its kind,
@@ -977,9 +980,8 @@ impl ZoneTreeView {
                     AgentAsk::ForkPalette => cx.emit(ConversationAsk::ForkPalette { zone: id }),
                     AgentAsk::StopTaskPalette => cx.emit(ConversationAsk::StopTaskPalette { zone: id }),
                     AgentAsk::SentPalette => cx.emit(ConversationAsk::SentPalette { zone: id }),
-                    AgentAsk::Forked { id: conversation, cwd } => {
-                        cx.emit(ConversationAsk::Forked { zone: id, conversation: conversation.clone(), cwd: cwd.clone() })
-                    }
+                    AgentAsk::Forked(fork) => cx.emit(ConversationAsk::Forked { zone: id, fork: fork.clone() }),
+                    AgentAsk::OpenConfig => cx.emit(ConversationAsk::OpenConfig),
                 });
                 // A set the server refused, for the notice line.
                 let refused = cx.subscribe(&agent, |_, _, refused: &OptionRefused, cx| cx.emit(refused.clone()));

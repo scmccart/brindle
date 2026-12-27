@@ -91,7 +91,7 @@ impl fmt::Display for FaultWhy {
         match self {
             FaultWhy::TooManyRules => write!(f, "a list has at most {RULES} rules"),
             FaultWhy::TooMuchText => write!(f, "a list has at most 64 KiB of names and filters"),
-            FaultWhy::BadName => write!(f, "a name has 1 to {NAME} characters, and no control character"),
+            FaultWhy::BadName => write!(f, "a name has 1 to {NAME} characters, all of which a line can show"),
             FaultWhy::Filter(refusal) => refusal.fmt(f),
         }
     }
@@ -162,13 +162,18 @@ impl RuleSet {
     }
 }
 
+/// Whether a rule may have this name: a line shows it as it is, with nothing in
+/// it that breaks the line, isn't drawn, or turns the text beside it round.
+pub fn is_name(name: &str) -> bool {
+    let hides = |c: char| {
+        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    (1..=NAME).contains(&name.chars().count()) && !name.contains(hides)
+}
+
 fn read(list: List, form: RuleForm) -> Result<Rule, FaultWhy> {
     let RuleForm { number, name, decision, when } = form;
-    let good = |name: &String| {
-        let length = name.chars().count();
-        (1..=NAME).contains(&length) && !name.contains(char::is_control)
-    };
-    if !name.as_ref().is_none_or(good) {
+    if !name.as_deref().is_none_or(is_name) {
         return Err(FaultWhy::BadName);
     }
     let filter = Filter::read(&when).map_err(FaultWhy::Filter)?;
@@ -568,7 +573,7 @@ mod tests {
         assert_eq!(fault(forms(&[(Allow, long.as_str()); 17])), [(None, FaultWhy::TooMuchText)]);
         let named = |name: &str| vec![RuleForm { name: Some(name.into()), ..forms(&[(Allow, "true")]).remove(0) }];
         assert_eq!(fault(named(&"é".repeat(NAME))), []);
-        for name in ["", "a\nb", "\u{1b}", &"a".repeat(NAME + 1)] {
+        for name in ["", "a\nb", "\u{1b}", "a\u{202e}b", "a\u{200b}b", "a\u{2028}b", &"a".repeat(NAME + 1)] {
             assert_eq!(fault(named(name)), [(Some(1), FaultWhy::BadName)], "{name:?}");
         }
         // Every rule at fault is named.

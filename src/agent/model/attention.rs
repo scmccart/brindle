@@ -989,7 +989,7 @@ mod tests {
                 unreachable!()
             };
             let cwd = cwd.map(|path| AskedDir { path: path.to_string(), session: false });
-            let asks = Some(Asked { run: Some(AskedRun::Command(AskedCommand { text, cwd, cut: false })), input: None });
+            let asks = Some(Asked { by_hand: None, run: Some(AskedRun::Command(AskedCommand { text, cwd, cut: false })), input: None });
             let entry = Entry::Permission { call, title, description, asks, options, outcome };
             let mut zone = Zone::ready();
             zone.feed(&[added(1, user("hi")), turn(TurnState::Working), tool("call_2", ToolKind::Execute)]);
@@ -1012,7 +1012,7 @@ mod tests {
                     Some(text) => AskedRun::Command(AskedCommand { text: text.into(), cwd: None, cut: false }),
                     None => AskedRun::Unread,
                 };
-                *asks = Some(Asked { run: Some(run), input: Some(input.into()) });
+                *asks = Some(Asked { by_hand: None, run: Some(run), input: Some(input.into()) });
             }
             let mut zone = Zone::ready();
             zone.feed(&[added(1, user("hi")), turn(TurnState::Working), call]);
@@ -1094,7 +1094,7 @@ mod tests {
         let Entry::Permission { asks, .. } = &mut ask.request else { unreachable!() };
         let command = AskedCommand { text: "npm publish".into(), cwd: Some(AskedDir { path: "/srv/app".into(), session: false }), cut: false };
         let input = Some(r#"{"command": "npm publish", "force": true}"#.into());
-        *asks = Some(Asked { run: Some(AskedRun::Command(command)), input });
+        *asks = Some(Asked { by_hand: None, run: Some(AskedRun::Command(command)), input });
         let Entry::Tool { call, title, status, .. } = in_progress("c1", Vec::new()) else { unreachable!() };
         ask.call = Some(Entry::tool(call, title, ToolKind::Execute, status));
         let notice = zone.feed(&[added(1, user("go")), subagent(1, "Explore"), event]).notice.expect("it notifies");

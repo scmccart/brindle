@@ -103,6 +103,11 @@ pub struct Terminal {
     pub(in crate::acp) command: String,
     /// The directory it runs in, for its tool row.
     pub(in crate::acp) cwd: String,
+    /// Whether `command` and `cwd` are exactly what runs, and nothing beside
+    /// them says how (OpenSpec change `agents-permission-rules`, decision 5):
+    /// no permission rule allows a call by the text of another. Kept here,
+    /// since the text doesn't show it.
+    pub(in crate::acp) exact: bool,
     pub(in crate::acp) state: TerminalState,
     pub(in crate::acp) text: Readback,
     /// The agent's `terminal/wait_for_exit` requests, answered at its exit.
@@ -116,6 +121,7 @@ impl Terminal {
         Self {
             command: String::new(),
             cwd: String::new(),
+            exact: false,
             state: match create {
                 Some(create) => TerminalState::Starting { create },
                 None => TerminalState::Running,
@@ -322,6 +328,18 @@ fn command_line(command: &str, args: &[String]) -> String {
     line
 }
 
+/// Whether the line of a tool row, `shown`, and its directory are all there is
+/// to running `command` with `args` in `cwd` (OpenSpec change
+/// `agents-permission-rules`, decision 5). They aren't when the agent gave any
+/// environment, which may make another program of the same words, or when a
+/// word had to be quoted, or was cleaned or cut. A word with another sign in
+/// it isn't one for sure either: these words go to no shell, and a line does.
+fn is_exact(command: &str, args: &[String], env: &[(String, String)], cwd: &str, shown: &str) -> bool {
+    let is_plain = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:=,@+\\".contains(c));
+    let line = std::iter::once(command).chain(args.iter().map(String::as_str)).collect::<Vec<_>>();
+    env.is_empty() && line.iter().all(|word| is_plain(word)) && shown == line.join(" ") && path_text(cwd) == cwd
+}
+
 impl Step<'_> {
     /// A terminal request from the agent.
     pub(super) fn terminal_request(&mut self, id: Id, method: TerminalMethod, params: Value) {
@@ -391,6 +409,8 @@ impl Step<'_> {
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
         whole.extend(agent_env);
+        let shown = bound(clean(&command_line(&command, &args)));
+        let exact = is_exact(&command, &args, &env, &cwd, &shown);
         whole.extend(env);
         let limit = limit
             .map_or(TERMINAL_OUTPUT_LIMIT, |limit| {
@@ -399,8 +419,9 @@ impl Step<'_> {
         terminals.live.insert(
             terminal.clone(),
             Terminal {
-                command: bound(clean(&command_line(&command, &args))),
+                command: shown,
                 cwd: path_text(&cwd),
+                exact,
                 state: TerminalState::Starting { create: id },
                 text: Readback::new(limit),
                 waits: Vec::new(),

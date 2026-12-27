@@ -98,9 +98,9 @@ use crate::acp::forms::{
     Listing, ListedRow, MAX_LOGIN_ARG, UsageUpdate,
     MAX_LOGIN_ARGS,
     MAX_LOGIN_DESCRIPTION, MAX_LOGIN_ID, MAX_LOGIN_METHODS, MAX_LOGIN_METHODS_LEN, Methods,
-    NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OptionKind, OutputForm, Patch, PermissionRequest, PromptSupport, RequestKind,
+    NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OptionKind, OutputForm, OwnTool, Patch, PermissionRequest, PromptSupport, RequestKind,
     RequestedOption, SessionUpdate, ToolCall, ToolChange, ToolDetail, ToolItemForm,
-    Failure, Update, CreateTerminal, TerminalMethod, TerminalRequest,
+    Failure, ToldOfCalls, Update, CreateTerminal, TerminalMethod, TerminalRequest,
 };
 use brindle_transcript::Continuation;
 use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
@@ -113,7 +113,7 @@ use crate::acp::forms::AgentNotice;
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
 use crate::acp::forms::{CommandForm, InputCommand, RequestedCall};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
-use super::mcp;
+use super::{known, mcp};
 
 pub fn request_kind(method: &str) -> RequestKind {
     match method {
@@ -1266,6 +1266,7 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         .and_then(Value::as_str)
         .ok_or_else(|| BadParams::missing("sessionId"))?
         .to_owned();
+    let is_bare = known::is_bare_update(&params);
     let update = params
         .get_mut("update")
         .filter(|update| update.is_object())
@@ -1305,8 +1306,16 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         // ACP's session cursors (`agents-air-session-management`, decision
         // 3): one Brindle can't read is ignored, never a failure.
         "cursor_update" => cursor(&update).map_or(Update::Ignored { kind }, Update::Cursor),
-        "tool_call" => Update::ToolCall(tool_call(update)?),
-        "tool_call_update" => Update::ToolChanged(tool_change(update)?),
+        "tool_call" => {
+            let mut call = tool_call(update)?;
+            call.detail.odd |= !is_bare;
+            Update::ToolCall(call)
+        }
+        "tool_call_update" => {
+            let mut change = tool_change(update)?;
+            change.detail.odd |= !is_bare;
+            Update::ToolChanged(change)
+        }
         "session_info_update" => Update::SessionInfo(session_info(update)),
         "available_commands_update" => commands(&update)?,
         "config_option_update" => options_update(&update)?,
@@ -1916,12 +1925,23 @@ fn split(mut rest: Value) -> (Value, Map<String, Value>) {
     (rest, taken)
 }
 
+/// Whether `call` has a field that isn't known, or one that is dropped as it is
+/// read ([`ToolDetail::odd`]).
+fn is_odd(call: &Value) -> bool {
+    !call.as_object().is_some_and(mcp::call_whole)
+}
+
+/// The agent's own tool that `call` names. One in doubt is odd.
+fn own_tool(call: &Value) -> Option<OwnTool> {
+    call.as_object().and_then(|call| mcp::own_tool(call).ok().flatten())
+}
+
 fn tool_call(update: Value) -> Result<ToolCall, BadParams> {
-    let mcp = mcp::ways(&update);
+    let (mcp, odd, tool) = (mcp::ways(&update), is_odd(&update), own_tool(&update));
     let (rest, taken) = split(update);
     let call: acp::ToolCall =
         serde_json::from_value(rest).map_err(|e| BadParams::from_serde(&e))?;
-    let mut detail = ToolDetail { mcp, ..tool_detail(taken) };
+    let mut detail = ToolDetail { mcp, odd, tool, ..tool_detail(taken) };
     // A new call with no content has none.
     if detail.content == Patch::Keep {
         detail.content = Patch::Set(Vec::new());
@@ -1936,7 +1956,7 @@ fn tool_call(update: Value) -> Result<ToolCall, BadParams> {
 }
 
 fn tool_change(update: Value) -> Result<ToolChange, BadParams> {
-    let mcp = mcp::ways(&update);
+    let (mcp, odd, tool) = (mcp::ways(&update), is_odd(&update), own_tool(&update));
     let (rest, taken) = split(update);
     let update: acp::ToolCallUpdate =
         serde_json::from_value(rest).map_err(|e| BadParams::from_serde(&e))?;
@@ -1946,7 +1966,7 @@ fn tool_change(update: Value) -> Result<ToolChange, BadParams> {
         title: Patch::kept_or_set(update.fields.title),
         kind: Patch::kept_or_set(update.fields.kind.map(tool_kind)),
         status: Patch::kept_or_set(update.fields.status.and_then(tool_status)),
-        detail: ToolDetail { mcp, ..tool_detail(taken) },
+        detail: ToolDetail { mcp, odd, tool, ..tool_detail(taken) },
     })
 }
 
@@ -2323,6 +2343,73 @@ fn tool_status(status: acp::ToolCallStatus) -> Option<ToolStatus> {
     }
 }
 
+/// Whether a session update's `params` tell of a tool call, or change one.
+pub fn tells_of_a_call(params: &Value) -> bool {
+    params.pointer("/update/toolCallId").is_some()
+}
+
+/// Whether `line`, which isn't a message, has a name in it that every message
+/// has, or every one that tells of a call. A warning or a debug print has none.
+pub fn may_be_a_message(line: &[u8]) -> bool {
+    [r#""jsonrpc""#, r#""toolCallId""#, r#""sessionUpdate""#]
+        .iter()
+        .any(|name| line.windows(name.len()).any(|part| part == name.as_bytes()))
+}
+
+/// What a session update's `params` say of tool calls, by its kind.
+pub fn told_of_calls(params: &Value) -> ToldOfCalls {
+    let update = params.get("update");
+    match update.and_then(|update| update.get("sessionUpdate")).and_then(Value::as_str) {
+        Some("tool_call" | "tool_call_update") => {
+            let id = update.and_then(|update| update.get("toolCallId")).and_then(Value::as_str);
+            ToldOfCalls::Reads(id.map(str::to_owned).into_iter().collect())
+        }
+        // The only kinds that a capture shows beside a call: a task that it
+        // started, and a place in the conversation. They say nothing of what
+        // the call does.
+        Some("async_task_spawned" | "async_task_progress" | "async_task_state_update" | "cursor_update") => ToldOfCalls::Nothing,
+        Some(_) | None => calls_named(params).map_or(ToldOfCalls::Nothing, ToldOfCalls::Unread),
+    }
+}
+
+/// The ids of the tool calls that `said` names at any depth, in a field whose
+/// name starts with `toolCall`: `None` when it has no such field, and empty when
+/// no text in one is an id.
+pub fn calls_named(said: &Value) -> Option<Vec<String>> {
+    let mut named = None;
+    look_for_calls(said, false, &mut named);
+    named
+}
+
+fn has_a_text(value: &Value) -> bool {
+    match value {
+        Value::String(_) => true,
+        Value::Array(items) => items.iter().any(has_a_text),
+        Value::Object(fields) => fields.values().any(has_a_text),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+fn look_for_calls(said: &Value, is_id: bool, named: &mut Option<Vec<String>>) {
+    match said {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                // A count of calls, or an empty list of them, names none. An id
+                // that is no text is one that can't be read.
+                let names = name.starts_with("toolCall") && (has_a_text(value) || (name == "toolCallId" && !value.is_null()));
+                if names {
+                    named.get_or_insert_default();
+                }
+                // `{"toolCalls": [{"id": …}]}` too.
+                look_for_calls(value, names || (is_id && name == "id"), named);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| look_for_calls(item, is_id, named)),
+        Value::String(id) if is_id => named.get_or_insert_default().push(id.clone()),
+        Value::String(_) | Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 /// Decodes a permission request by hand, so an option kind Brindle doesn't
 /// know doesn't lose the request (the crate rejects it whole). An option
 /// missing its id, name or kind is left out; `options` that isn't a list
@@ -2346,6 +2433,8 @@ pub fn permission_request(mut params: Value) -> Result<PermissionRequest, BadPar
     let presentation = params.get("_meta").map_or(AirRecord::Absent, air::permission);
     // Before the call is taken out of the request.
     let bare = mcp::bare(&params);
+    let whole = mcp::whole(&params);
+    let raw_input = params.pointer("/toolCall/rawInput").filter(|input| !input.is_null()).cloned();
     let call = match params.get_mut("toolCall").map(Value::take) {
         None | Some(Value::Null) => RequestedCall::Absent,
         Some(call) => {
@@ -2360,6 +2449,8 @@ pub fn permission_request(mut params: Value) -> Result<PermissionRequest, BadPar
         options,
         presentation,
         bare,
+        raw_input,
+        whole,
     })
 }
 
@@ -5907,7 +5998,8 @@ pub(crate) mod tests {
             title: Patch::Set("Teleport a file".into()),
             kind: Patch::Set(ToolKind::Other),
             status,
-            detail: ToolDetail::default(),
+            // Its kind isn't one that anybody knows.
+            detail: ToolDetail { odd: true, ..ToolDetail::default() },
         };
         let option = |id: &str, name: &str, kind| RequestedOption {
             id: id.into(),
@@ -5929,6 +6021,7 @@ pub(crate) mod tests {
                     kind: ToolKind::Other,
                     status: ToolStatus::Pending,
                     detail: ToolDetail {
+                        odd: true,
                         content: Patch::Set(Vec::new()),
                         ..ToolDetail::default()
                     },
@@ -5962,6 +6055,9 @@ pub(crate) mod tests {
                     ],
                     presentation: AirRecord::Absent,
                     bare: true,
+                    raw_input: None,
+                    // Its kind is none that is known.
+                    whole: false,
                 }),
                 Decoded::Permission(PermissionRequest {
                     session_id: "sess-1".into(),
@@ -5980,6 +6076,9 @@ pub(crate) mod tests {
                     ],
                     presentation: AirRecord::Absent,
                     bare: true,
+                    raw_input: None,
+                    // Its kind is none that is known.
+                    whole: false,
                 }),
                 Decoded::Stopped(StopReason::Other {
                     name: "paused_for_review".into()
@@ -6408,6 +6507,9 @@ pub(crate) mod tests {
             kind: Patch::Set(ToolKind::Edit),
             status: Patch::Set(ToolStatus::InProgress),
             detail: ToolDetail {
+                // Its hologram.
+                odd: true,
+                tool: None,
                 command: InputCommand::Absent,
                 directory: Patch::Keep,
                 content: Patch::Set(vec![
@@ -6522,6 +6624,9 @@ pub(crate) mod tests {
                 ],
                 presentation: AirRecord::Absent,
                 bare: false,
+                raw_input: Some(json!({"path": "a.txt"})),
+                // Its hologram.
+                whole: false,
             })
         );
     }

@@ -206,6 +206,10 @@ pub fn agent_spawn_request(
         alone: !profile.share_process(),
         billing: profile.billing(),
         tools: profile.brindle_tools(),
+        // The zone's to set ([`AgentSpawnRequest::ruled_by`]): they are the
+        // config's, and not the profile's alone.
+        rules: None,
+        rules_paused: false,
         cwd_required: false,
         // `[agent] prompt_suggestions` is the zone's to set
         // ([`AgentSpawnRequest::suggesting`]).

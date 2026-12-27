@@ -22,6 +22,8 @@ pub(super) struct Before {
     own: AgentTurn,
     /// Whether it waits for a new conversation, a clear's among them.
     clearing: bool,
+    /// Whether no permission rule allows a call of it any more.
+    in_doubt: bool,
 }
 
 impl Before {
@@ -40,18 +42,26 @@ impl Before {
             prompt: acp.unanswered() || matches!(transcript.turn(), TurnState::Working | TurnState::Cancelling),
             own: transcript.agent_turn(),
             clearing: acp.creating(),
+            in_doubt: acp.calls_in_doubt(),
         }
     }
 }
 
 /// The lines for a step of session `id` at `now`, in order: the stop it
 /// took, then each turn that started or ended, those the agent starts and
-/// ends at will as `flips` lets them.
+/// ends at will as `flips` lets them. And once a conversation, that its
+/// permission rules allow nothing more, and why (OpenSpec change
+/// `agents-permission-rules`, decision 5).
 pub(super) fn step_lines(id: SessionId, before: Before, output: &Output, flips: &mut Flips, now: Instant) -> Vec<String> {
     let mut lines = Vec::new();
     let again = output.stop.is_some_and(|stopped| stopped.did == StopDid::AskedAgain);
     if let Some(stopped) = output.stop {
         lines.push(format!("session {id}: {} (agent {}): {}", before.asked, before.agent, stop_words(stopped)));
+    }
+    if output.calls_in_doubt && !before.in_doubt {
+        lines.push(format!(
+            "session {id}: a message of its agent couldn't be read or was lost, so no permission rule allows a call until the conversation is cleared or the agent starts again"
+        ));
     }
     // The agent's own turn ends with its agent in one step.
     let gone = output.events.iter().find_map(|event| {
@@ -248,7 +258,7 @@ mod tests {
     use super::*;
 
     const IDLE: Before =
-        Before { asked: "a stop", agent: "ready", prompt: false, own: AgentTurn::Idle, clearing: false };
+        Before { asked: "a stop", agent: "ready", prompt: false, own: AgentTurn::Idle, clearing: false, in_doubt: false };
 
     fn turn(state: TurnState) -> Event {
         Event::Turn { state }
@@ -375,6 +385,21 @@ mod tests {
                 "session 3: its agent's own turn ended (without the agent's word)",
             ]
         );
+    }
+
+    /// Told once, by the step that lost it.
+    #[test]
+    fn a_conversation_whose_rules_allow_nothing_more_says_why_once() {
+        let mut acp = AgentSession::new("/w".into(), "0.4.0".into(), brindle_term_core::shell_integration::PathStyle::Posix);
+        let mut said = |input: Input<'_>| {
+            let (before, now) = (Before::of(&acp, &input), Instant::now());
+            let output = crate::acp::reduce::step(&mut acp, input, now);
+            step_lines(3, before, &output, &mut Flips::default(), now)
+        };
+        assert!(said(Input::Tick).is_empty());
+        let lost = "session 3: a message of its agent couldn't be read or was lost, so no permission rule allows a call until the conversation is cleared or the agent starts again";
+        assert_eq!(said(Input::OutputLost), [lost]);
+        assert!(said(Input::OutputLost).is_empty());
     }
 
     #[test]

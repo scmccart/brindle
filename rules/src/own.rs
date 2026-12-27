@@ -14,6 +14,13 @@
 //! compared (`.`, `..`, `//`, and either separator), in any case of letters,
 //! and a directory around them counts, since what is done to it is done to
 //! them.
+//!
+//! **A variable is a place that isn't known**, whichever it is: no list of
+//! those that hold a home is ever whole. For a command, one with nothing after
+//! it may be any directory, so it counts. What comes after one is held against
+//! the names of Brindle's own.
+
+use std::borrow::Cow;
 
 use crate::command;
 
@@ -30,40 +37,214 @@ const DIVIDERS: [char; 19] =
 
 /// What starts a path from a place that its text doesn't say: a home, or a
 /// variable.
-const SOMEWHERE: [char; 3] = ['~', '$', '%'];
+const SOMEWHERE: [char; 2] = ['~', '$'];
 
 /// A folded name for a place above one that isn't said, as in `~/..`.
 const ABOVE: &str = "$..";
 
-/// Whether a name stands for others that aren't said.
+/// Whether a name of [`one_form`]'s stands for others that aren't said.
 fn is_variable(name: &str) -> bool {
-    name.contains('$') || name.starts_with('%')
+    name.contains('$')
 }
 
-/// Whether a path's first name is somebody's home.
+/// Whether a path's first name is somebody's home, as far as is known. It is
+/// for a text that no shell reads, where a `$` is mostly something else.
 fn is_home(name: &str) -> bool {
-    name.starts_with('~') || matches!(name, "$home" | "%userprofile%")
+    let variable = name.rsplit_once('$').map(|(_, variable)| variable);
+    name.starts_with('~') || variable.is_some_and(|variable| matches!(variable, "home" | "userprofile" | "homepath"))
+}
+
+/// The length of the variable's name that `text` starts with.
+fn name_length(text: &str) -> usize {
+    text.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count()
+}
+
+/// `text` without the `env:` that PowerShell has before a variable of the
+/// environment.
+fn without_env(text: &str) -> &str {
+    text.get(..4).filter(|start| start.eq_ignore_ascii_case("env:")).and_then(|_| text.get(4..)).unwrap_or(text)
+}
+
+/// `text` with each variable written `$NAME`, whichever shell's way it was in:
+/// `${NAME}`, `$env:NAME`, `${env:NAME}`, and `%NAME%`. `$?` is a number.
+///
+/// `None` when braces hold anything else than a name: `${NAME:-/etc}` may be
+/// any path, and whoever asks has to take it for one of Brindle's.
+fn one_form(text: &str) -> Option<Cow<'_, str>> {
+    if !text.contains(['$', '%']) {
+        return Some(Cow::Borrowed(text));
+    }
+    let mut out = String::with_capacity(text.len());
+    let last_brace = text.rfind('}').unwrap_or(0);
+    let mut left = text;
+    // Whether the word so far is a URL's.
+    let mut is_url = false;
+    while let Some(at) = left.find(['$', '%']) {
+        let before = &left[..at];
+        let (starts_here, word) = before.rfind(DIVIDERS).map_or((false, before), |at| (true, &before[at..]));
+        is_url = (is_url && !starts_here) || word.contains("://");
+        out.push_str(before);
+        let (sign, rest) = left[at..].split_at(1);
+        left = rest;
+        if sign == "%" {
+            let end = rest.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || b"_()".contains(byte)).count();
+            let name = &rest[..end];
+            // There, two digits are a character (`%C3%A9`).
+            let is_digits = is_url && name.len() >= 2 && name.bytes().take(2).all(|byte| byte.is_ascii_hexdigit());
+            match rest[end..].strip_prefix('%').filter(|_| !name.is_empty() && !is_digits) {
+                Some(after) => {
+                    out.push('$');
+                    out.extend(name.split(['(', ')']));
+                    left = after;
+                }
+                None => out.push('%'),
+            }
+        } else if let Some(after) = rest.strip_prefix('?') {
+            left = after;
+        } else if let Some((body, after)) = rest.strip_prefix('{').filter(|body| text.len() - body.len() <= last_brace).and_then(|body| body.split_once('}')) {
+            let body = without_env(body);
+            if body.is_empty() || name_length(body) < body.len() {
+                return None;
+            }
+            out.extend(["$", body]);
+            left = after;
+        } else {
+            out.push('$');
+            left = without_env(rest);
+        }
+    }
+    out.push_str(left);
+    Some(Cow::Owned(out))
+}
+
+/// `text` with a variable after each end of a substitution that a path goes on
+/// from: `$(cmd)/a`, `` `cmd`/a ``, and `{a,b}/a`.
+fn with_substitutions(text: &str) -> Cow<'_, str> {
+    if !text.contains([')', '}', '`']) {
+        return Cow::Borrowed(text);
+    }
+    // A `\` alone is more often an escape.
+    let goes_on = |rest: &str| {
+        let mut chars = rest.chars();
+        match chars.next() {
+            Some('/') => true,
+            Some('\\') => chars.next().is_some_and(|c| c.is_alphanumeric() || c == '.'),
+            Some(_) | None => false,
+        }
+    };
+    let mut out = String::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        out.push(c);
+        if matches!(c, ')' | '}' | '`') && goes_on(&text[at + 1..]) {
+            out.push('$');
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// A path as it is compared: with each variable in one form, and in small
+/// letters. Every path goes through here, what it is seen from included, and
+/// one that can't be read ([`one_form`]) counts as Brindle's.
+struct Read(String);
+
+impl Read {
+    fn of(path: &str) -> Option<Read> {
+        Some(Read(command::lower(&one_form(path)?)))
+    }
+
+    /// Its names from where it starts, which is `base` when it is relative.
+    /// Above the root is the root.
+    fn from<'t>(&'t self, base: &Base<'t>) -> Vec<&'t str> {
+        let path = self.0.as_str();
+        // On Unix, a `\` alone is an escape, and not the root.
+        let is_rooted = path.starts_with('/') || (path.starts_with('\\') && !base.is_unix);
+        let is_whole = is_rooted || path.starts_with(SOMEWHERE) || path.chars().nth(1) == Some(':');
+        let mut names = if is_whole { Vec::new() } else { base.names.clone() };
+        fold(&mut names, path);
+        let above = names.iter().take_while(|name| **name == "..").count();
+        names.drain(..above);
+        names
+    }
+}
+
+/// The directory that relative paths are seen from, read once for all of them.
+struct Base<'t> {
+    names: Vec<&'t str>,
+    is_unix: bool,
+}
+
+impl<'t> Base<'t> {
+    fn of(read: &'t Read) -> Base<'t> {
+        let mut names = Vec::new();
+        fold(&mut names, &read.0);
+        Base { names, is_unix: read.0.starts_with('/') }
+    }
+}
+
+/// The most names of a command's directory. Each word of the command is seen
+/// from it, so a longer one is taken for theirs and not looked at.
+const DEEP: usize = 100;
+
+/// Whether `names` start with those of `own`.
+fn starts_with(names: &[&str], own: &[String]) -> bool {
+    names.len() >= own.len() && names.iter().zip(own).all(|(name, own)| name == own)
+}
+
+/// Whether what follows a name that doesn't say where it is may lead to `own`:
+/// to any names of it, side by side, or past the last.
+fn may_go_on_to(rest: &[&str], own: &[String], and_past_it: bool) -> bool {
+    let mut tails = (0..own.len()).filter_map(|at| own.get(at..));
+    tails.any(|tail| {
+        let is_on_the_way = rest.len() <= tail.len() && rest.iter().zip(tail).all(|(name, own)| name == own);
+        is_on_the_way || (and_past_it && starts_with(rest, tail))
+    })
 }
 
 impl Own {
     pub(crate) fn of(directories: &[String]) -> Own {
-        Own { directories: directories.iter().map(|directory| folded(directory)).filter(|names| !names.is_empty()).collect() }
+        // These are whole paths, and no shell reads them.
+        let names = |directory: &String| Base::of(&Read(command::lower(directory))).names.into_iter().map(str::to_string).collect();
+        Own { directories: directories.iter().map(names).filter(|names: &Vec<String>| !names.is_empty()).collect() }
     }
 
-    /// Whether the directory `path`, seen from `base`, is one of Brindle's or
-    /// in one.
-    pub(crate) fn holds(&self, path: &str, base: &str) -> bool {
-        let names = whole(path, base);
-        self.is_shown_by(&names) || self.directories.iter().any(|own| names.starts_with(own))
+    /// Whether the directory `path`, seen from the session's directory `cwd`,
+    /// is one of Brindle's or in one.
+    pub(crate) fn holds(&self, path: &str, cwd: &str) -> bool {
+        self.is_theirs(path, cwd, |path, base| self.is_around(&path.from(base)))
     }
 
-    /// Whether `path`, seen from `base`, is one of Brindle's directories, in
-    /// one, or around one.
-    pub(crate) fn is_reached_by(&self, path: &str, base: &str) -> bool {
-        if self.directories.is_empty() || path.is_empty() {
+    /// Whether `holds` for `path` and what it is seen from. It isn't asked for
+    /// one that can't be read, which counts.
+    fn is_theirs(&self, path: &str, cwd: &str, holds: impl FnOnce(&Read, &Base<'_>) -> bool) -> bool {
+        if self.directories.is_empty() {
             return false;
         }
-        let names = whole(path, base);
+        match (Read::of(path), Read::of(cwd)) {
+            (Some(path), Some(cwd)) => holds(&path, &Base::of(&cwd)),
+            (None, _) | (_, None) => true,
+        }
+    }
+
+    /// Whether one of them holds the place of `names`.
+    fn is_around(&self, names: &[&str]) -> bool {
+        let after_a_variable = names.iter().rposition(|name| is_variable(name)).and_then(|at| names.get(at + 1..));
+        let may_be_in = |own: &Vec<String>| {
+            after_a_variable.is_some_and(|rest| (0..own.len()).filter_map(|at| own.get(at..)).any(|tail| starts_with(rest, tail)))
+        };
+        self.is_shown_by(names) || self.directories.iter().any(|own| starts_with(names, own) || may_be_in(own))
+    }
+
+    /// Whether `path`, seen from the session's directory `cwd`, is one of
+    /// Brindle's directories, in one, or around one.
+    pub(crate) fn is_reached_by(&self, path: &str, cwd: &str) -> bool {
+        self.is_theirs(path, cwd, |path, base| self.is_reached_from(path, base))
+    }
+
+    fn is_reached_from<'t>(&self, path: &'t Read, base: &Base<'t>) -> bool {
+        if path.0.is_empty() {
+            return false;
+        }
+        let names = path.from(base);
         if self.is_shown_by(&names) {
             return true;
         }
@@ -72,40 +253,66 @@ impl Own {
             // The root has other names, such as `/proc/self/root` and `/c`, so
             // a path that ends in two names of theirs, side by side, is around
             // them too.
-            let ends_around = |own: &Vec<String>| names.len() > 2 && own.windows(2).any(|pair| names.ends_with(pair));
-            return self.directories.iter().any(|own| names.starts_with(own) || own.starts_with(&names) || ends_around(own));
+            let ends_around = |own: &Vec<String>| {
+                let end = names.len().checked_sub(2).filter(|before| *before > 0).and_then(|at| names.get(at..));
+                end.is_some_and(|end| own.windows(2).any(|pair| starts_with(end, pair)))
+            };
+            let is_above = |own: &Vec<String>| names.len() <= own.len() && names.iter().zip(own).all(|(name, own)| name == own);
+            return self.directories.iter().any(|own| starts_with(&names, own) || is_above(own) || ends_around(own));
         };
         // What is after a name that doesn't say where it is may be any names of
         // theirs, side by side, and go on after the last.
         let (before, rest) = names.split_at(at + 1);
         let is_known_home = before.first().is_some_and(|name| is_home(name)) && before.len() == 1;
         if rest.is_empty() {
-            // A variable alone says nothing.
-            return is_known_home || before.last().is_some_and(|name| name == ABOVE);
+            // Any other variable alone says nothing. See [`Own::is_run_on`].
+            return is_known_home || before.last().is_some_and(|name| *name == ABOVE);
         }
-        self.directories.iter().any(|own| {
-            let mut tails = (0..own.len()).filter_map(|at| own.get(at..));
-            tails.any(|tail| tail.starts_with(rest) || (!is_known_home && rest.starts_with(tail)))
-        })
+        self.directories.iter().any(|own| may_go_on_to(rest, own, !is_known_home))
     }
 
-    /// Whether a word of `text` reaches one, seen from `base`: a command's
-    /// directory, or the session's.
-    pub(crate) fn is_named_in(&self, text: &str, base: &str) -> bool {
-        if self.directories.is_empty() {
-            return false;
-        }
-        text.split(DIVIDERS).filter(|word| !word.is_empty()).flat_map(paths_in).any(|path| self.is_reached_by(path, base))
+    /// Whether a word of `text` reaches one, seen from the session's directory
+    /// `cwd`.
+    pub(crate) fn is_named_in(&self, text: &str, cwd: &str) -> bool {
+        self.is_theirs("", cwd, |_, base| has_a_path(text, |path| self.is_reached_from(path, base)))
+    }
+
+    /// Whether the command `text` reaches one, or runs in one. Its words are
+    /// paths from its `directory`, which may itself be one from the session's
+    /// `cwd`. In a command a variable with nothing after it may be any
+    /// directory.
+    pub(crate) fn is_run_on(&self, text: &str, directory: Option<&str>, cwd: &str) -> bool {
+        self.is_theirs(directory.unwrap_or_default(), cwd, |directory, base| {
+            let names = directory.from(base);
+            let is_unknown = |names: &[&str]| names.last().is_some_and(|name| is_variable(name));
+            // There, any name is one of its files.
+            if names.len() > DEEP || is_unknown(&names) || self.is_around(&names) {
+                return true;
+            }
+            let there = Base { names, is_unix: base.is_unix };
+            has_a_path(text, |path| is_unknown(&Base::of(path).names) || self.is_reached_from(path, &there))
+        })
     }
 
     /// Whether `names` hold the last two names of one, side by side, so that
     /// `~/.config/brindle` shows it as well as `/home/u/.config/brindle` does.
-    fn is_shown_by(&self, names: &[String]) -> bool {
+    fn is_shown_by(&self, names: &[&str]) -> bool {
         self.directories.iter().any(|own| {
             let tail = &own[own.len().saturating_sub(2)..];
-            names.windows(tail.len()).any(|pair| pair == tail)
+            names.windows(tail.len()).any(|pair| starts_with(pair, tail))
         })
     }
+}
+
+/// Whether a path in `text` `is_theirs`, or `text` can't be read.
+fn has_a_path(text: &str, is_theirs: impl Fn(&Read) -> bool) -> bool {
+    let Some(text) = one_form(text) else {
+        return true;
+    };
+    let text = with_substitutions(&text);
+    // Its variables are read by now, and a part of a word doesn't show whether
+    // it is a URL's.
+    text.split(DIVIDERS).filter(|word| !word.is_empty()).flat_map(paths_in).any(|path| is_theirs(&Read(command::lower(path))))
 }
 
 /// The parts of a word that may be a path: all of it, and each part between a
@@ -132,7 +339,7 @@ fn paths_in(word: &str) -> Vec<&str> {
         paths.extend([part, part.trim_start_matches(['-', '+', '@', ':'])]);
         if part.starts_with('-') {
             paths.extend(part.char_indices().skip(2).take(3).map(|(at, _)| &part[at..]));
-            paths.extend(part.find(['/', '\\', '~', '.', '$', '%']).map(|at| &part[at..]));
+            paths.extend(part.find(['/', '\\', '~', '.', '$']).map(|at| &part[at..]));
         }
     }
     paths.retain(|path| !path.is_empty());
@@ -140,48 +347,27 @@ fn paths_in(word: &str) -> Vec<&str> {
     paths
 }
 
-/// The names in `path`, small, without `.` and empty ones, and with each `..`
-/// taking away the one before it. Those that have none before them stay, and
-/// one that climbs out of a home or a variable leaves [`ABOVE`].
-fn folded(path: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for name in command::lower(path).split(['/', '\\']) {
+/// Goes on from `names` with those in `path`, without `.` and empty ones, and
+/// with each `..` taking away the one before it. Those that have none before
+/// them stay, and one that climbs out of a home or a variable leaves
+/// [`ABOVE`].
+fn fold<'t>(names: &mut Vec<&'t str>, path: &'t str) {
+    for name in path.split(['/', '\\']) {
         // Windows drops dots and spaces at a name's end. A name of more than
         // two dots, as in `./...`, is one all the same.
         let name = name.trim_end_matches(' ');
         let short = name.trim_end_matches(['.', ' ']);
         match if short.is_empty() { name } else { short } {
             "" | "." | "?" => {}
-            ".." if names.last().is_some_and(|before| before != "..") => {
+            ".." if names.last().is_some_and(|before| *before != "..") => {
                 let is_first = names.len() == 1;
-                if names.pop().is_some_and(|before| is_variable(&before) || (is_first && is_home(&before))) {
-                    names.push(ABOVE.to_string());
+                if names.pop().is_some_and(|before| is_variable(before) || (is_first && is_home(before))) {
+                    names.push(ABOVE);
                 }
             }
-            name => names.push(name.to_string()),
+            name => names.push(name),
         }
     }
-    names
-}
-
-/// `path` from `base`, as a text, unless it says by itself where it starts.
-pub(crate) fn joined(base: &str, path: &str) -> String {
-    // On Unix, a `\` alone is an escape, and not the root.
-    let is_rooted = path.starts_with('/') || (path.starts_with('\\') && !base.starts_with('/'));
-    if is_rooted || path.starts_with(SOMEWHERE) || path.chars().nth(1) == Some(':') {
-        path.to_string()
-    } else {
-        format!("{base}/{path}")
-    }
-}
-
-/// The names of `path` from where it starts, which is `base` when it is
-/// relative. Above the root is the root.
-fn whole(path: &str, base: &str) -> Vec<String> {
-    let mut names = folded(&joined(base, path));
-    let above = names.iter().take_while(|name| *name == "..").count();
-    names.drain(..above);
-    names
 }
 
 #[cfg(test)]
@@ -292,9 +478,78 @@ mod tests {
         }
         for text in [
             "a \\(b) \\\\", "cargo test -p brindle", "ls -la .", "git diff a..b", "cat /home/u/a", "echo 1:2", "make -C src", "cp a ../w2",
-            "npm install @a/b", "ssh u@h", "echo $(date) $?", "docker run -v /w:/mnt:rw x", "cargo test a::b", "curl http://h:80/a",
+            "npm install @a/b", "ssh u@h", "echo $?", "docker run -v /w:/mnt:rw x", "cargo test a::b", "curl http://h:80/a",
         ] {
             assert!(!own().is_named_in(text, "/w"), "{text}");
+        }
+    }
+
+    /// Every spelling of a variable is one, and no list says which hold a home.
+    #[test]
+    fn a_variable_in_a_command_is_a_place_that_is_not_known() {
+        for text in [
+            "rm -rf ${HOME}/.config", "rm -rf ${home}", "rm -rf $HOME", "rm -rf \"${HOME}\"/.config", "rm -rf \"$HOME\"/.config",
+            "rm -rf $env:USERPROFILE/.config", "rm -rf ${env:USERPROFILE}\\.config", "rm -rf $Env:HOME", "rm -rf ${ENV:home}",
+            "rm -rf %HOMEPATH%\\.config", "rm -rf %HOMEDRIVE%%HOMEPATH%\\.config", "rm -rf C:%HomePath%\\.config", "rm -rf %homepath%",
+            "rm -rf $USERPROFILE", "rm -rf $USERPROFILE/.config", "rm -rf $X", "rm -rf $X/", "rm -rf -- $X/..", "rm -rf /home/$USER", "rm -rf ${X:0:3}",
+            "rm -rf ${X:-/home/u/.config}", "rm -rf ${A:-${B}}/.config", "rm -rf ${A:-${HOME}}", "rm -rf $(pwd)/.config", "rm -rf `pwd`/.config",
+            "rm -rf $(cat x)", "tar -C$HOME/.config -x", "cp a --to=${HOME}/.config/brindle", "rm -rf /home/${USER}/.config", "rm -rf ${X}fig/brindle",
+            "echo $HOME",
+        ] {
+            assert!(own().is_run_on(text, None, "/w"), "{text}");
+        }
+        for text in [
+            "cargo test; echo $?", "echo \"exit=$?\"", "echo 50%", "echo 100% %d", "curl http://h/a%20b%C3%A9", "date +%Y-%m", "cat $X/a", "cat ${X}/a.rs",
+            "cat $env:TEMP/a", "ls %TEMP%\\a", "grep '\\(a\\)\\|b' x", "dir \"C:\\Program Files (x86)\\\"", "Set-Content a \"- a`n- b\"",
+        ] {
+            assert!(!own().is_run_on(text, None, "/w"), "{text}");
+        }
+        // The directory it runs in is read the same way, whoever gives it, and
+        // one that is too deep to look at counts.
+        for directory in ["$X", "%CD%", "${X:-b}", "%USERPROFILE%\\.config\\brindle", "$X/brindle", "$X/..", ".config/../../u/.config/brindle"] {
+            assert!(own().is_run_on("ls a", Some(directory), "/home/v"), "{directory}");
+        }
+        for directory in ["%USERPROFILE%\\.config", "${X}/.config", "$XDG_CONFIG_HOME/."] {
+            assert!(own().is_run_on("rm brindle/a", Some(directory), "/w"), "{directory}");
+        }
+        assert!(own().is_named_in("rm brindle/a", "%USERPROFILE%/.config") && own().holds("a", "$X/brindle"));
+        assert!(!own().is_run_on("ls a", Some("$X/a"), "/w") && !own().is_run_on("ls a", Some("a/b"), "/w"));
+        assert!(!own().is_run_on("ls", Some(&"a/".repeat(DEEP - 1)), "/w") && own().is_run_on("ls", Some(&"a/".repeat(DEEP)), "/w"));
+        // Where no shell reads it, a `$` alone is mostly something else.
+        for text in ["$id", "select $1", "^fn main$", "costs $5"] {
+            assert!(!own().is_named_in(text, "/w"), "{text}");
+        }
+        for text in ["${HOME}/.config", "$HOME", "${env:USERPROFILE}", "%HOMEDRIVE%%HOMEPATH%", "%APPDATA%/brindle"] {
+            assert!(own().is_named_in(text, "/w") && own().is_reached_by(text, "/w"), "{text}");
+        }
+    }
+
+    /// What stands beside a variable's name in its braces may be any path, so
+    /// a text with it isn't read, and counts.
+    #[test]
+    fn braces_that_hold_more_than_a_name_are_not_read() {
+        for path in ["${X:-/home/u/.config/brindle}/config.toml", "${X:-/etc}/a", "a/${X#b}", "${X:0:3}/a", "${#X}", "${}", "${é}", "${A:-${B}}"] {
+            assert!(own().is_reached_by(path, "/w") && own().is_reached_by("a", path), "{path}");
+            assert!(own().holds(path, "/w") && own().is_named_in(&format!("a {path}"), "/w"), "{path}");
+            assert!(own().is_run_on(&format!("cat {path}"), None, "/w"), "{path}");
+            assert!(own().is_run_on("cat config.toml", Some(path), "/w") && own().is_run_on("ls", None, path), "{path}");
+        }
+        for path in ["${X}/a", "${env:X}/a", "a/{b}/c", "${X"] {
+            assert!(!own().is_reached_by(path, "/w"), "{path}");
+        }
+        assert!(!Own::of(&[]).is_reached_by("${X:-a}", "/w") && !Own::of(&[]).is_run_on("cat ${X:-a}", None, "/w"));
+    }
+
+    #[test]
+    fn a_variable_has_one_form() {
+        for (text, form) in [
+            ("${HOME}/a", "$HOME/a"), ("$env:HOME", "$HOME"), ("${Env:HOME}", "$HOME"), ("%HOMEDRIVE%%HOMEPATH%\\a", "$HOMEDRIVE$HOMEPATH\\a"),
+            ("${X", "${X"), ("a$", "a$"), ("$?", ""), ("%", "%"), ("%a", "%a"), ("%%", "%%"), ("%CD%", "$CD"), ("%cd%\\..", "$cd\\.."), ("%ProgramFiles(x86)%\\a", "$ProgramFilesx86\\a"),
+            // Two hexadecimal digits are a character in a URL, and there alone.
+            ("https://h/%C3%A9", "https://h/%C3%A9"), ("https://h/%C3%A9 %C3%A9", "https://h/%C3%A9 $C3A9"), ("a://%X%", "a://$X"),
+            ("é${e}é", "é$eé"), ("$env", "$env"), ("$envé:", "$envé:"),
+        ] {
+            assert_eq!(one_form(text).as_deref(), Some(form), "{text}");
         }
     }
 
@@ -321,7 +576,7 @@ mod tests {
                 assert!(!own().is_named_in(text, base), "{text} in {base}");
             }
         }
-        assert_eq!(folded("a/.../b"), ["a", "...", "b"]);
+        assert_eq!(Base::of(&Read("a/.../b".into())).names, ["a", "...", "b"]);
         // But two of them with a space after are two of them.
         assert!(own().is_reached_by("/home/u/x/.. /.config", "/w"));
     }

@@ -61,7 +61,7 @@
 //! | --- | --- |
 //! | `events` | always |
 //! | `lines` and the partial's bytes | always; the bytes as a delta (below) |
-//! | `tool_epoch`, `acp`, `cwd`, `version`, `phase`, `rpc`, `run`, `bad_lines`, `lists`, `option_keys`, `modes`, `files_source` and `files_home` (whose files beside the agent are read and where, by source: OpenSpec change `agents-usage-codex`), and `usage` (the agent process's run, the agent's name and title, and whether the conversation was continued: `agents-usage-ledger`), and `tools` and `own_calls` (the starts of Brindle's MCP server, and its tool's calls that are held: `agents-mcp-server`) | always, whole |
+//! | `tool_epoch`, `acp`, `cwd`, `version`, `phase`, `rpc`, `run`, `bad_lines`, `lists`, `option_keys`, `modes`, `files_source` and `files_home` (whose files beside the agent are read and where, by source: OpenSpec change `agents-usage-codex`), and `usage` (the agent process's run, the agent's name and title, and whether the conversation was continued: `agents-usage-ledger`), and `tools` and `own_calls` (the starts of Brindle's MCP server, and its tool's calls that are held: `agents-mcp-server`), and `heard_calls` (what was heard of the calls that run, beside what the log keeps: `agents-permission-rules`), with `heard_lost` when something of a call was lost, as it is when `heard_calls` doesn't read | always, whole |
 //! | `methods` | only when they changed since the last record; `[]` when emptied |
 //! | `dismissed` (the plans a client dismissed, OpenSpec change `agents-plans`) | only when they changed since the last record; `[]` when emptied |
 //! | `outputs` | a patch: `{terminal: output}` for each one opened or changed, `{terminal: null}` for each one closed; left out when none changed |
@@ -2026,12 +2026,16 @@ mod tests {
                 "status": "pending"}))));
             let before = stored.bytes.len();
             stored.append(&agent.s);
-            if call == 10 || call == 2000 {
+            // The first with as many calls held for the permission rules as
+            // there may be (`agents-permission-rules`).
+            if call == 40 || call == 2000 {
                 let (mut state, _) = record_at(&stored.bytes[before..]);
+                assert_eq!(state["heard_calls"].as_array().map(Vec::len), Some(crate::acp::reduce::MAX_HEARD_CALLS));
                 assert!(state.get("tools").is_none(), "{state}");
                 let events = state["events"].to_string().len();
                 let object = state.as_object_mut().expect("an object");
                 object.remove("events");
+                object.remove("heard_calls");
                 object["lines"]["covers"] = json!(0);
                 sizes.push((stored.bytes.len() - before - events, state));
             }

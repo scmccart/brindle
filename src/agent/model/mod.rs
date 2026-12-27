@@ -73,6 +73,7 @@ mod question;
 mod quota;
 mod recovery;
 mod remote;
+mod rules;
 mod held_key;
 mod request_places;
 mod selection;
@@ -147,6 +148,8 @@ pub use recovery::{NoOffer, Offer, ProfileFound};
 pub use remote::{RemoteAct, RemoteDoes, RemoteLook, RemoteView};
 #[cfg(test)]
 pub use remote::REMOTE_WHILE_WORKING;
+// The permission rules beside them (`agents-permission-rules`).
+pub use rules::{RulesAct, RulesLook, RulesView};
 pub use selection::{ChatPoint, Place};
 pub use limits::EpochSeconds;
 // The settings dialog's Usage section reads a ledger's limits and figures
@@ -304,6 +307,12 @@ pub struct ChatModel {
     /// `remote`; OpenSpec change `agents-remote-control`).
     remote: Option<crate::agent::transcript::RemoteControl>,
     takes_remote: bool,
+    /// The permission rules' state, as the transcript last had it; and whether
+    /// the session's core takes rules (`None` until it runs), and whether the
+    /// config has any for the session (OpenSpec change
+    /// `agents-permission-rules`, decision 10).
+    rules: Option<crate::agent::transcript::RulesState>,
+    takes_rules: (Option<bool>, bool),
     /// The agent's plans and whether they show open (OpenSpec change
     /// `agents-plans`).
     plans: Plans,
@@ -394,11 +403,12 @@ impl ChatModel {
     /// A zone of `profile`'s agent, with a launch's `first` prompt (only a
     /// launch has one: a restored or attached zone never does).
     pub fn new(profile: impl Into<String>, first: Option<FirstPrompt>) -> Self {
+        let profile = profile.into();
         Self {
-            profile: profile.into(),
+            list: ChatList::of(&profile),
+            profile,
             session: Session::new(),
             queue: QueueRow::None,
-            list: ChatList::default(),
             early: first.map_or(Early::None, Early::Launch),
             behind: None,
             start: None,
@@ -418,6 +428,8 @@ impl ChatModel {
             options: Vec::new(),
             remote: None,
             takes_remote: false,
+            rules: None,
+            takes_rules: (None, false),
             plans: Plans::default(),
             draft: (String::new(), 0),
             draft_tokens: Vec::new(),
@@ -535,6 +547,7 @@ impl ChatModel {
     /// The profile was renamed.
     pub fn set_profile_name(&mut self, profile: impl Into<String>) {
         self.profile = profile.into();
+        self.list.set_profile(&self.profile);
     }
 
     /// The zone's profile's name.

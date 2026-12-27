@@ -44,6 +44,7 @@ mod pipe;
 pub(crate) mod real_core;
 mod reads;
 mod relay;
+mod server_rules;
 mod session;
 #[cfg(unix)]
 #[path = "client/unix.rs"]
@@ -72,7 +73,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -83,6 +84,7 @@ use brindle_remote_protocol::{Frame, server_dir};
 
 use crate::config::{RemoteName, RemoteTarget};
 use super::ServerHelper;
+use super::agent::ConfigForms;
 use super::hosts::LinkState;
 use super::transport::{HelperLookup, default_helper};
 pub use sys::Stream;
@@ -376,14 +378,61 @@ impl Key {
     fn remote(name: &RemoteName, target: &RemoteTarget) -> Self {
         Self::Remote(name.clone(), target.clone())
     }
+
+    /// The remote's name; `None` for this machine's server.
+    fn remote_name(&self) -> Option<&str> {
+        match self {
+            Self::Local(_) => None,
+            Self::Remote(name, _) => Some(name.as_str()),
+        }
+    }
+}
+
+/// The config's permission rules for the agent sessions that no client has
+/// (OpenSpec change `agents-permission-rules`, decision 8), and the connections
+/// that say them ([`ServerRules`](server_rules::ServerRules)): every one that
+/// was made and is there still, whatever the config says of its endpoint now.
+#[derive(Default)]
+struct RuleBook {
+    /// `None` until the config was read.
+    forms: Option<ConfigForms>,
+    connections: Vec<(Key, Weak<Connection>)>,
+}
+
+impl RuleBook {
+    /// `connection`, to `host`, was made: it gets what the config says, now and
+    /// from now on.
+    fn join(&mut self, host: &Key, connection: &Arc<Connection>) {
+        self.connections.retain(|(_, held)| held.strong_count() > 0);
+        self.connections.push((host.clone(), Arc::downgrade(connection)));
+        if let Some(forms) = &self.forms {
+            connection.set_server_rules(forms.of(host.remote_name()));
+        }
+    }
+
+    fn set(&mut self, forms: ConfigForms) {
+        for (host, connection) in &self.connections {
+            if let Some(connection) = connection.upgrade() {
+                connection.set_server_rules(forms.of(host.remote_name()));
+            }
+        }
+        self.forms = Some(forms);
+    }
+}
+
+/// The config says `rules` of the agent sessions that no client has, on every
+/// server. It never connects, and doesn't block.
+pub fn give_rules(rules: ConfigForms) {
+    CONNECTIONS.1.lock().set(rules);
 }
 
 /// One connection per [`Key`], each made under a lock of its own, so a
 /// local connect that blocks holds up no remote endpoint's. A connection
 /// that ends (a relay no terminal used any more, or one that never
-/// connected) is forgotten.
+/// connected) is forgotten. Beside them, what each is told of permission
+/// rules.
 #[derive(Default)]
-struct Registry(Arc<Mutex<HashMap<Key, Slot>>>);
+struct Registry(Arc<Mutex<HashMap<Key, Slot>>>, Arc<Mutex<RuleBook>>);
 
 impl Registry {
     /// `host`'s connection, made by `make` when there is none or it ended.
@@ -394,6 +443,7 @@ impl Registry {
             return Ok(connection.clone());
         }
         let connection = make()?;
+        self.1.lock().join(host, &connection);
         let (map, host, made) = (Arc::downgrade(&self.0), host.clone(), connection.id());
         connection.on_end(Box::new(move || {
             if let Some(map) = map.upgrade() {
@@ -1280,6 +1330,83 @@ mod tests {
         assert!(!registry.has(&host));
     }
 
+    /// The rules of an endpoint's detached sessions reach it whatever becomes
+    /// of its connections (a rule that was taken away must not go on
+    /// allowing): given while there is none, to one that ends before its link
+    /// is up, and on a link that is lost before the core's `OK`. Nobody asked
+    /// for a listing: the link does. An endpoint that left the config, long
+    /// before the reload or not, and a profile that did, allow nothing.
+    #[test]
+    fn an_endpoints_rules_outlast_its_links_and_connections_and_its_place_in_the_config() {
+        use super::super::agent::ServerForms;
+        use crate::config::RemoteTarget;
+        use connection::fake;
+
+        let form = |host: &str| client::RulesForm {
+            host: host.into(),
+            global: client::RuleListForm::none(),
+            profile: client::RuleListForm::none(),
+            own: Vec::new(),
+        };
+        let of = |claude: &str| ServerForms { profiles: vec![("Claude".into(), form(claude))], other: form("gone") };
+        let config = |remotes: &[(&str, &str)]| ConfigForms {
+            local: of("local"),
+            remotes: remotes.iter().map(|(name, claude)| ((*name).to_owned(), of(claude))).collect(),
+            elsewhere: form(""),
+        };
+        let host = Key::remote(
+            &crate::config::RemoteName::new("box").unwrap(),
+            &RemoteTarget::Ssh { host: "box".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        );
+        let registry = Registry::default();
+        let give = |remotes: &[(&str, &str)]| registry.1.lock().set(config(remotes));
+        give(&[("box", "first")]);
+        let (dial, _never) = fake::dialer("box");
+        let ended = registry.get(&host, || Connection::relay(dial, "tok", fake::quick())).unwrap();
+        give(&[("box", "second")]);
+        ended.sever();
+
+        let (dial, plan) = fake::dialer("box");
+        let connection = registry.get(&host, || Connection::relay(dial, "tok", fake::quick())).unwrap();
+        // The far end lists two detached agents and answers nothing else.
+        let linked = || {
+            let welcome = Welcome { protocol: 4, rules: true, ..fake::welcome() };
+            let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| {
+                if let ToCore::List(list) = message {
+                    let agent = client::AgentInfo { activity: client::AgentActivity::Idle, name: None, title: None, updated_at: None };
+                    let session = |session, profile: &str| client::SessionInfo {
+                        session,
+                        profile: Some(profile.into()),
+                        agent: Some(agent.clone()),
+                        ..client::SessionInfo::default()
+                    };
+                    out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![session(1, "Claude"), session(2, "Old")] }));
+                }
+            });
+            plan.link(link);
+            far
+        };
+        let given = |far: &fake::Far| loop {
+            if let ToCore::AgentRules(sent) = far.next() {
+                assert_eq!(sent.session, None);
+                return format!("{}={}", sent.profile, sent.rules.host);
+            }
+        };
+        let far = linked();
+        assert_eq!([given(&far), given(&far)], ["Claude=second", "Old=gone"]);
+        give(&[("box", "third")]);
+        assert_eq!([given(&far), given(&far)], ["Claude=third", "Old=gone"]);
+        // Keeps it trying.
+        connection.on_listing(Box::new(|_| {})).ok().expect("it hasn't ended");
+        far.out.cut();
+        let far = linked();
+        assert_eq!([given(&far), given(&far)], ["Claude=third", "Old=gone"]);
+        give(&[]);
+        // One that isn't in the config is told so by its own name.
+        assert_eq!([given(&far), given(&far)], ["Claude=box", "Old=box"]);
+        connection.sever();
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_helper_that_is_not_there_shows_why() {
@@ -1402,6 +1529,7 @@ mod tests {
                 paced: false,
                 small_pictures: false,
                 remote: false,
+                rules: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             let mut got = Vec::new();
@@ -1640,7 +1768,7 @@ mod tests {
     #[test]
     fn a_flush_waits_for_a_connection_being_made_only_until_its_deadline() {
         let registry = Registry::default();
-        let making = Registry(registry.0.clone());
+        let making = Registry(registry.0.clone(), registry.1.clone());
         let (started_making, making_started) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let maker = std::thread::spawn(move || {

@@ -247,6 +247,14 @@ pub enum Sent {
     /// asked; a refusal, or one that couldn't go, goes to the window's
     /// notice line.
     RemoteControl,
+    /// `AGENT_RULES` (OpenSpec change `agents-permission-rules`), which Brindle
+    /// sends by itself: a refusal goes to the window's notice line, and one
+    /// that couldn't go, or whose answer was lost, says nothing, since the next
+    /// link is given them again.
+    Rules,
+    /// `AGENT_RULES_PAUSE`, as [`Sent::RemoteControl`]: the state's own event
+    /// says that they are paused.
+    RulesPause,
     /// `AGENT_ARCHIVE` or `AGENT_RENAME` of a listed conversation, from
     /// the conversations palette's row menu (decisions 6, 7 and 11): the
     /// answer goes to the palette, whatever it is.
@@ -341,6 +349,10 @@ pub enum Replied {
     /// change `agents-remote-control`): this text goes to the window's
     /// notice line, and the button is as it was.
     RemoteRefused(String),
+    /// The permission rules, or a pause of them, were refused or couldn't go
+    /// (OpenSpec change `agents-permission-rules`): this text goes to the
+    /// window's notice line, and the button is as it was.
+    RulesRefused(String),
     /// A palette's archive or rename was answered: the palette is told
     /// what it asked and the outcome, the server's words on a refusal.
     Tidied(Tidy, Result<(), String>),
@@ -485,7 +497,9 @@ impl ChatModel {
             Sent::SetTitle => Replied::Nothing,
             // The plan stays, and the notice line says why.
             Sent::DismissPlan => Replied::PlanRefused(format!("{PLAN_NOT_DISMISSED}: {text}")),
-            Sent::Clear | Sent::Rewind { .. } | Sent::Fork | Sent::SendNow | Sent::RemoteControl | Sent::Tidy(_) => {
+            // The next link is given them again.
+            Sent::Rules => Replied::Nothing,
+            Sent::Clear | Sent::Rewind { .. } | Sent::Fork | Sent::SendNow | Sent::RemoteControl | Sent::RulesPause | Sent::Tidy(_) => {
                 self.answered(sent, Err(ReplyError::Failed(text.into())))
             }
             // A watch with the link down is sent again after the
@@ -561,6 +575,8 @@ impl ChatModel {
             Sent::SendNow => Replied::Nothing,
             // No button shows before the agent offers its commands.
             Sent::RemoteControl => Replied::Nothing,
+            // The start gives the rules, and no button shows before.
+            Sent::Rules | Sent::RulesPause => Replied::Nothing,
             // No subagent shows before the session runs, and none has a
             // request, a task or a goal to act on.
             Sent::Watch(_) | Sent::ThreadFetch(_) | Sent::AnswerIn | Sent::StopTask { .. } | Sent::Goal(_) => Replied::Nothing,
@@ -661,6 +677,8 @@ impl ChatModel {
             (Sent::SendNow, Err(ReplyError::Unanswered(_))) => return Replied::Nothing,
             // So may the agent have been asked: the replay has the state.
             (Sent::RemoteControl, Err(ReplyError::Unanswered(_))) => return Replied::Nothing,
+            // And the rules' state, given again on the next link.
+            (Sent::Rules | Sent::RulesPause, Err(ReplyError::Unanswered(_))) => return Replied::Nothing,
             (sent, outcome) => (sent, outcome.map_err(|why| why.text().to_string())),
         };
         match outcome {
@@ -842,6 +860,8 @@ impl ChatModel {
             // The state came as an event, or comes.
             (Sent::RemoteControl, Ok(())) => Replied::Nothing,
             (Sent::RemoteControl, Err(why)) => Replied::RemoteRefused(super::remote::remote_refused(&why)),
+            (Sent::Rules | Sent::RulesPause, Ok(())) => Replied::Nothing,
+            (Sent::Rules | Sent::RulesPause, Err(why)) => Replied::RulesRefused(super::rules::rules_refused(&why)),
             (Sent::Tidy(tidy), outcome) => Replied::Tidied(tidy, outcome.map_err(|why| without_session(&why).to_string())),
             // The page came before the `OK`; an end of a watch answers
             // nothing more.

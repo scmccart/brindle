@@ -713,7 +713,8 @@ impl Workspace {
                 // (`agents-option-restore-fresh`, decision 3).
                 let kept = crate::session::AgentOptionsStore::brought(&host, &id, cx);
                 let cwd = listed_in(&lister, listed_dir, cx);
-                let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd, conversation: id, kept };
+                let request =
+                    NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd, conversation: id, kept, rules_paused: false };
                 self.starts.agent(request, cx)
             }
         };

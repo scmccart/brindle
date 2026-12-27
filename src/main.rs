@@ -27,6 +27,7 @@ mod mark;
 mod motion;
 mod notify;
 mod palette_rows;
+mod permission_rules;
 mod picker;
 mod pointer_hook;
 mod primary;
@@ -1656,6 +1657,16 @@ fn bind_keys(cx: &mut App) {
     cx.update_global(|settings: &mut Settings, _| settings.add_binding_findings(findings));
 }
 
+/// Gives every server the permission rules of the agent sessions that no window
+/// has there (`agents-permission-rules`, decision 8), at the launch, since the
+/// config may have changed while Brindle was closed, and at each reload. None
+/// is connected to for it.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_variables))]
+fn give_server_rules(settings: &Settings) {
+    #[cfg(any(target_os = "linux", windows))]
+    server::client::give_rules(agent::rules::for_servers(settings));
+}
+
 /// Applies a config read from the file to every window. `renames` are
 /// profiles renamed in the settings dialog, whose open tabs follow the new
 /// name.
@@ -1665,12 +1676,19 @@ fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String
     let opener = settings.link_opener().clone();
     let folder_opener = settings.folder_opener().clone();
     let sessions_dir = settings.sessions_dir().cloned();
+    let state_dir = settings.state_dir().map(Path::to_path_buf);
     let mut settings = Settings::reloaded(config, report, path, settings, cx)
         .with_notices(notices)
         .with_link_opener(opener)
         .with_folder_opener(folder_opener)
-        .with_sessions_dir(sessions_dir);
+        .with_sessions_dir(sessions_dir)
+        .with_state_dir(state_dir);
     settings.zoom = zoom;
+    let previous = Settings::get(cx);
+    // Said once in each window, which also shows what is wrong with a list on
+    // its config line (`agents-permission-rules`, decisions 6 and 9).
+    let rule_notices = settings.rule_notices(Some(previous));
+    give_server_rules(&settings);
     cx.set_global(settings);
     // A renamed profile's remembered option values go with it, once for
     // every window (`agents-option-memory`, decision 8).
@@ -1682,7 +1700,12 @@ fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String
     bind_keys(cx);
     for window in cx.windows() {
         if let Some(window) = window.downcast::<Workspace>() {
-            window.update(cx, |workspace, _, cx| workspace.apply_config(renames, cx)).ok();
+            window
+                .update(cx, |workspace, _, cx| {
+                    workspace.apply_config(renames, cx);
+                    workspace.show_notices(&rule_notices, cx);
+                })
+                .ok();
         }
     }
     keep_hosts_connected(cx);
@@ -2460,8 +2483,10 @@ fn main() {
     // running Brindle).
     // Where the config file is, read once here: what reads or writes it
     // later takes it from `Settings` (OpenSpec change `e2e-move-down`,
-    // design D6).
+    // design D6). Whole, since an agent's rules say where it is
+    // (`agents-permission-rules`, decision 9).
     let config_path = Config::path();
+    let config_path = std::path::absolute(&config_path).unwrap_or(config_path);
     // What opens a clicked link, read once here as the config path is:
     // every link's owner takes it from `Settings` (design D8).
     let link_opener = links::opener_from_env();
@@ -2556,7 +2581,9 @@ fn main() {
             .with_notices(notices)
             .with_link_opener(link_opener)
             .with_folder_opener(folder_opener)
-            .with_sessions_dir(sessions_dir);
+            .with_sessions_dir(sessions_dir)
+            .with_state_dir(state_dir.clone());
+        give_server_rules(&settings);
         cx.set_global(settings);
         cx.set_global(local_server);
         // The app icon follows the chrome's theme, a preview's included,
@@ -2681,6 +2708,9 @@ fn main() {
                 // Raises with an activation token need an attachment to the
                 // display, made off the UI thread from now on.
                 window.update(cx, |_, window, cx| notify::activation::prepare(window, cx)).ok();
+                // What the config's permission rules are warned of, once.
+                let rule_notices = Settings::get(cx).rule_notices(None);
+                window.update(cx, |ws, _, cx| ws.show_notices(&rule_notices, cx)).ok();
                 log::debug!(
                     "launch: the listing answered {answered:?} and the window opened {:?} after the start",
                     started.elapsed()

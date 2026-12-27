@@ -95,6 +95,10 @@ pub enum Call {
     SendNow,
     /// `AGENT_REMOTE` (OpenSpec change `agents-remote-control`).
     RemoteControl(bool),
+    /// `AGENT_RULES` with the profile, and `AGENT_RULES_PAUSE` (OpenSpec
+    /// change `agents-permission-rules`).
+    Rules(String, Box<brindle_remote_protocol::client::RulesForm>),
+    PauseRules(bool),
     Answer(u64, Option<String>),
     /// `AGENT_REPLY` to a question (OpenSpec change
     /// `agents-form-elicitation`).
@@ -169,6 +173,22 @@ pub struct FakeRequests {
     pub manages: Rc<Cell<bool>>,
     /// The home directory the fake core said.
     pub home: SaidHome,
+    pub rules: FakeRules,
+}
+
+/// Whether a fake core takes permission rules (not known until a test says, as
+/// before a link), and those that its link was given.
+#[derive(Clone, Default)]
+pub struct FakeRules {
+    pub takes: Rc<Cell<Option<bool>>>,
+    given: Rc<RefCell<Option<brindle_remote_protocol::client::RulesForm>>>,
+}
+
+impl FakeRules {
+    /// The link went down and up: it was given none.
+    pub fn relink(&self) {
+        *self.given.borrow_mut() = None;
+    }
 }
 
 /// The home directory a fake core said, none until a test says one
@@ -262,6 +282,27 @@ impl Requests for FakeRequests {
     /// what the agent offers.
     fn takes_remote_control(&self) -> bool {
         true
+    }
+
+    fn give_rules(&self, profile: &str, rules: &brindle_remote_protocol::client::RulesForm) -> Result<Option<RequestId>, NotSent> {
+        match self.rules.takes.get() {
+            Some(true) => {}
+            Some(false) => return Err(NotSent::NotOffered),
+            None => return Err(NotSent::LinkDown),
+        }
+        if self.rules.given.borrow().as_ref() == Some(rules) {
+            return Ok(None);
+        }
+        *self.rules.given.borrow_mut() = Some(rules.clone());
+        self.record(Call::Rules(profile.to_string(), Box::new(rules.clone()))).map(Some)
+    }
+
+    fn pause_rules(&self, paused: bool) -> Result<RequestId, NotSent> {
+        self.record(Call::PauseRules(paused))
+    }
+
+    fn takes_rules(&self) -> Option<bool> {
+        self.rules.takes.get()
     }
 
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
@@ -394,8 +435,9 @@ impl Requests for FakeRequests {
     }
 }
 
-/// What a fake core offers: `clear`, `send_now`, `manage`, and its home.
-type Offers = (Rc<Cell<bool>>, Rc<Cell<bool>>, Rc<Cell<bool>>, SaidHome);
+/// What a fake core offers: `clear`, `send_now`, `manage`, its home, and
+/// `rules`.
+type Offers = (Rc<Cell<bool>>, Rc<Cell<bool>>, Rc<Cell<bool>>, SaidHome, FakeRules);
 
 /// A [`Connect`] that records each start and gives fake requests for a
 /// new session ([`FakeRequests`], session 8, sharing the zone's calls and
@@ -404,7 +446,7 @@ type Offers = (Rc<Cell<bool>>, Rc<Cell<bool>>, Rc<Cell<bool>>, SaidHome);
 fn fake_connect(
     calls: Calls,
     refuse: Rc<Cell<Option<NotSent>>>,
-    (clears, send_nows, manages, home): Offers,
+    (clears, send_nows, manages, home, rules): Offers,
     starts: Starts,
     sinks: Sinks,
 ) -> Connect {
@@ -429,6 +471,7 @@ fn fake_connect(
             send_nows: send_nows.clone(),
             manages: manages.clone(),
             home: home.clone(),
+            rules: rules.clone(),
         };
         Ok(Box::new(requests) as Box<dyn Requests>)
     })
@@ -467,6 +510,8 @@ pub struct Zone {
     /// The home directory the fake core said, which the zone reads as it
     /// takes its next event.
     pub home: SaidHome,
+    /// Whether the fake core takes permission rules.
+    pub rules: FakeRules,
     pub shared: Arc<Mutex<AgentShared>>,
     /// What the zone's connect started (a continue in a new session), and
     /// the new sessions' sinks.
@@ -664,7 +709,9 @@ impl Zone {
         let (clears, send_nows, manages, home) =
             (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), SaidHome::default());
         let next = Rc::new(Cell::new(1));
+        let rules = FakeRules::default();
         let requests = FakeRequests {
+            rules: rules.clone(),
             calls: calls.clone(),
             next: next.clone(),
             refuse: refuse.clone(),
@@ -675,10 +722,10 @@ impl Zone {
             home: home.clone(),
         };
         let (starts, sinks) = (Starts::default(), Sinks::default());
-        let offers = (clears.clone(), send_nows.clone(), manages.clone(), home.clone());
+        let offers = (clears.clone(), send_nows.clone(), manages.clone(), home.clone(), rules.clone());
         let connect = fake_connect(calls.clone(), refuse.clone(), offers, starts.clone(), sinks.clone());
         let agent = cx.new(|cx| agent(feed, requests, connect, cx));
-        Self { sink, agent, calls, refuse, clears, send_nows, manages, home, shared, starts, sinks, next }
+        Self { sink, agent, calls, refuse, clears, send_nows, manages, home, rules, shared, starts, sinks, next }
     }
 
     /// The id the zone's fake requests answered their last request with.

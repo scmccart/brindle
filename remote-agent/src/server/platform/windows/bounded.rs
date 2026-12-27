@@ -296,9 +296,9 @@ mod tests {
             let (trees, shim, dir) = (trees.clone(), shim.to_string_lossy().into_owned(), dir.0.clone());
             std::thread::spawn(move || run(&shim, &[], Some(&dir), Duration::from_secs(600), &trees))
         };
-        let pings = until("the shim's two pings run", Duration::from_secs(20), || {
+        let pings = until("the shim's two pings run, and the run is held", Duration::from_secs(20), || {
             let pings = shims_pings();
-            (started.exists() && pings.len() >= 2).then_some(pings)
+            (started.exists() && pings.len() >= 2 && trees.running() == 1).then_some(pings)
         });
         trees.kill_all();
         let ran = worker.join().unwrap();

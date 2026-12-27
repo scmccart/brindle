@@ -101,7 +101,8 @@ impl Window {
         let loaded = Config::parse(toml).expect("the test config");
         let mut findings = loaded.findings;
         findings.extend(loaded.config.findings());
-        let (config, report) = (loaded.config, crate::config::ConfigReport { error: None, findings });
+        let report = crate::config::ConfigReport { error: None, findings, rule_warnings: loaded.rule_warnings };
+        let config = loaded.config;
         let notices = app.update(|cx| {
             brindle_ui::init(cx);
             Settings::set_ui_theme(&Theme::default(), cx);

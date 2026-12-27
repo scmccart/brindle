@@ -89,6 +89,7 @@ mod manage;
 mod policy;
 mod process;
 mod processes;
+mod rules;
 mod screen;
 mod sent;
 mod sent_copies;
@@ -405,6 +406,9 @@ pub(super) struct Core<L: EventLoop> {
     /// What the last `Input::ToolSent` step answered, and the checkpoint
     /// that has it, for the call it was stepped for.
     tool_told: Option<(crate::acp::reduce::ToolAnswer, tool_conns::Stored)>,
+    /// The forks of sessions whose permission rules were paused (OpenSpec
+    /// change `agents-permission-rules`); memory only.
+    paused_forks: rules::PausedForks,
 }
 
 impl<L: EventLoop> Core<L> {
@@ -467,6 +471,7 @@ impl<L: EventLoop> Core<L> {
             closing: HashMap::new(),
             sent_files,
             tool_told: None,
+            paused_forks: rules::PausedForks::default(),
         })
     }
 

@@ -178,6 +178,18 @@ pub enum TerminalRefusal<'a> {
     Restarted,
 }
 
+/// What a session update says of tool calls (OpenSpec change
+/// `agents-permission-rules`, decision 5), each by the ids it gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToldOfCalls {
+    /// It tells of a call, or changes one, and is read unless it is malformed.
+    Reads(Vec<String>),
+    /// It names calls and is of no kind that is read as telling of one, so what
+    /// it says of them is lost.
+    Unread(Vec<String>),
+    Nothing,
+}
+
 /// A notification from the agent, by its method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotificationKind {
@@ -916,6 +928,10 @@ pub struct ToolDetail {
     pub content: Patch<Vec<ToolItemForm>>,
     /// Content items and locations left out because they couldn't be read.
     pub unreadable: u32,
+    /// It has a field that no capture shows, at any depth, or one that is
+    /// dropped as it is read, so what is here may not be all of it (OpenSpec
+    /// change `agents-permission-rules`, decision 5).
+    pub odd: bool,
     pub locations: Patch<Vec<Location>>,
     /// The raw input and result, as text: a JSON string as itself,
     /// anything else as indented JSON. Not yet bounded.
@@ -958,6 +974,16 @@ pub struct ToolDetail {
     /// What it says of an MCP tool, in each agent's way of saying it
     /// (OpenSpec change `agents-mcp-server`, decision 8).
     pub mcp: McpWays,
+    /// The agent's own tool that it names (OpenSpec change
+    /// `agents-permission-rules`, decision 5).
+    pub tool: Option<OwnTool>,
+}
+
+/// One of the agents' own tools, and the kinds that a call of it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnTool {
+    pub name: &'static str,
+    pub kinds: &'static [ToolKind],
 }
 
 /// The MCP server and tool a call is of, whole as the agent's own program
@@ -1021,6 +1047,13 @@ pub struct McpWays {
     pub claude: McpSaid,
     pub codex: McpSaid,
     pub antigravity: McpSaid,
+    /// Whether a structured field of any of them has something of an MCP
+    /// call in it, read or not (OpenSpec change `agents-permission-rules`,
+    /// decision 5): one that can't be read is no plain call of another tool.
+    pub marked: bool,
+    /// Claude's joined name alone says which server and tool, and it could be
+    /// split in another place, or has no name on one side.
+    pub split_in_doubt: bool,
 }
 
 /// What a tool call's raw input says it runs (OpenSpec change
@@ -1054,6 +1087,7 @@ impl Default for ToolDetail {
         Self {
             content: Patch::Keep,
             unreadable: 0,
+            odd: false,
             locations: Patch::Keep,
             input: Patch::Keep,
             result: Patch::Keep,
@@ -1068,6 +1102,7 @@ impl Default for ToolDetail {
             directory: Patch::Keep,
             steps: None,
             mcp: McpWays::default(),
+            tool: None,
         }
     }
 }
@@ -1142,6 +1177,14 @@ pub struct PermissionRequest {
     /// It is of one call, its input, and its options, and carries nothing
     /// else (OpenSpec change `agents-mcp-server`, decision 8).
     pub bare: bool,
+    /// Its call's raw input as it was sent, whether or not the call reads
+    /// (OpenSpec change `agents-permission-rules`, decision 5): permission
+    /// rules look at it before the log cuts it.
+    pub raw_input: Option<Value>,
+    /// Every field of the request, of its call, and of its options is one
+    /// that is known, and could be read. What `call` counts as unreadable is
+    /// beside it.
+    pub whole: bool,
 }
 
 /// A permission request's `toolCall`.

@@ -465,6 +465,8 @@ impl Step<'_> {
         // entries and text stay, before the new process's tool epoch.
         self.s.process = Process::starting_at(self.s.transcript.next_id());
         self.s.phase = Phase::Spawning { start };
+        // What the old one said has no bearing on a call of the new one.
+        self.forget_heard_calls();
     }
 
     /// `AGENT_RESTART` while the agent needs a login (`agents-login`
@@ -1549,7 +1551,8 @@ mod tests {
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. }
-            | Event::RemoteControl { .. } => None,
+            | Event::RemoteControl { .. }
+            | Event::Rules { .. } => None,
         });
         assert!(matches!(last_agent, Some(AgentState::Failed { .. })));
     }
@@ -2989,6 +2992,7 @@ mod tests {
             now: agent.now,
             event_limit: MAX_EVENT,
             repeats: false,
+            doubled: false,
             asking: Vec::new(),
         };
         let next = step.s.transcript.next_id();

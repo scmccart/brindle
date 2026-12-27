@@ -290,9 +290,10 @@ impl Facts {
         moved
     }
 
-    /// The newest answered permission request that names tool entry `id`.
-    pub fn answer_of(&self, id: EntryId) -> Option<EntryId> {
-        self.answered.iter().rev().find(|(_, tool)| **tool == id).map(|(permission, _)| *permission)
+    /// The answered permission requests that name tool entry `id`, oldest
+    /// first.
+    pub fn answers_of(&self, id: EntryId) -> impl Iterator<Item = EntryId> {
+        self.answered.iter().filter(move |(_, tool)| **tool == id).map(|(permission, _)| *permission)
     }
 
     /// The newest waiting question that stands in for tool entry `id`.

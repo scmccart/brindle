@@ -553,6 +553,8 @@ impl RealCore {
             // The tool the server is given in `session/new` is a test's own
             // to switch on (`agents-mcp-server`): the fake agent ignores it.
             tools: false,
+            rules: None,
+            rules_paused: false,
         }
     }
 

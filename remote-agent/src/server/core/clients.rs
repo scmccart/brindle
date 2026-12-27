@@ -220,6 +220,7 @@ impl<L: EventLoop> Core<L> {
                 paced: policy::offers_paced(protocol),
                 small_pictures: policy::offers_small_pictures(protocol, platform::MAKES_PICTURES),
                 remote: policy::offers_remote_control(protocol),
+                rules: policy::offers_rules(protocol),
             }),
         );
         let ClientOptions {
@@ -407,6 +408,10 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentRemote(remote) => {
                 self.client_agent_command(client, AgentCommand::remote_control(remote))
             }
+            // The user's permission rules (`agents-permission-rules`,
+            // decision 8).
+            ToCore::AgentRules(rules) => self.client_agent_rules(client, rules),
+            ToCore::AgentRulesPause(pause) => self.client_agent_rules_pause(client, pause),
             ToCore::AgentRestart(restart) => self.client_agent_restart(client, restart),
             ToCore::AgentLogin(login) => {
                 self.client_agent_command(client, AgentCommand::login(login))

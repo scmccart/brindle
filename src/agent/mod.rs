@@ -29,6 +29,10 @@ pub mod commands;
 // chosen (OpenSpec change `agents-file-mentions`).
 pub mod mentions;
 
+// Which permission rules a session gets, and which sessions get new ones after
+// a reload (`agents-permission-rules`).
+pub mod rules;
+
 // Whether a close asks first, and what the confirmation says.
 pub mod close;
 
@@ -97,7 +101,9 @@ use crate::agent::transcript::{Conversation, EntryId, GoalAction, ThreadId};
 use crate::config::{Config, Profile, Suggestions};
 use crate::notify::osc::{Notice, Source};
 use crate::agent_options::RememberedValue;
-use brindle_remote_protocol::client::{KeptOption, OptionValue, PictureEdge, PromptAttachment, QuotaReader, Reply, StartingOption, UploadKind};
+use brindle_remote_protocol::client::{
+    KeptOption, OptionValue, PictureEdge, PromptAttachment, QuotaReader, Reply, RulesForm, StartingOption, UploadKind,
+};
 use brindle_remote_protocol::{RequestId, SessionId};
 use crate::server::agent::ReadPurpose;
 use crate::server::homes::{HostHomes, home_of};
@@ -172,6 +178,17 @@ pub trait Requests {
     /// Whether the session's core takes `AGENT_REMOTE` (its `WELCOME`'s
     /// `remote`).
     fn takes_remote_control(&self) -> bool;
+    /// `AGENT_RULES` (OpenSpec change `agents-permission-rules`): the session,
+    /// started with `profile`, is given its permission rules. `None` when this
+    /// link gave it these already. Never sent on a core that doesn't take them
+    /// ([`NotSent::NotOffered`]).
+    fn give_rules(&self, profile: &str, rules: &RulesForm) -> Result<Option<RequestId>, NotSent>;
+    /// `AGENT_RULES_PAUSE`: the session's rules stop deciding, or decide
+    /// again, and their state comes as a transcript event.
+    fn pause_rules(&self, paused: bool) -> Result<RequestId, NotSent>;
+    /// Whether the session's core takes permission rules (its `WELCOME`'s
+    /// `rules`); `None` until the session runs.
+    fn takes_rules(&self) -> Option<bool>;
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent>;
     /// `AGENT_REPLY` (OpenSpec change `agents-form-elicitation`): the
     /// question in entry `entry` answered with its values, or skipped.
@@ -306,6 +323,17 @@ fn written_suggestions(cx: &App) -> Option<Suggestions> {
     cx.try_global::<Settings>().and_then(|settings| settings.config.agent.prompt_suggestions)
 }
 
+/// The permission rules of a session of the profile called `profile` on `host`,
+/// as the config is now (OpenSpec change `agents-permission-rules`, decision
+/// 8). With no config read yet, nothing is known of them: both lists are
+/// broken, and nothing is allowed.
+fn rules_form(profile: &str, host: &Host, cx: &App) -> RulesForm {
+    match cx.try_global::<Settings>() {
+        Some(settings) => rules::form_for(settings, profile, host),
+        None => crate::config::Config::default().rules_form(false, profile, None, Vec::new()),
+    }
+}
+
 fn server_connect(local: crate::server::LocalServer) -> Connect {
     Box::new(move |host, start, sink| {
         crate::server::agent_link(host, local.clone(), start, Box::new(sink))
@@ -374,6 +402,18 @@ impl Requests for crate::server::AgentLink {
 
     fn takes_remote_control(&self) -> bool {
         crate::server::AgentLink::takes_remote_control(self)
+    }
+
+    fn give_rules(&self, profile: &str, rules: &RulesForm) -> Result<Option<RequestId>, NotSent> {
+        crate::server::AgentLink::give_rules(self, profile, rules)
+    }
+
+    fn pause_rules(&self, paused: bool) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::pause_rules(self, paused)
+    }
+
+    fn takes_rules(&self) -> Option<bool> {
+        crate::server::AgentLink::takes_rules(self)
     }
 
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
@@ -599,9 +639,22 @@ pub enum AgentAsk {
     /// decision 14): the window's palette of the sent files that can be
     /// shown in their folder.
     SentPalette,
-    /// A fork made conversation `id` in `cwd` (`AGENT_FORKED`, decision
-    /// 5): the window asks where to open it.
-    Forked { id: String, cwd: String },
+    /// A fork made a conversation (`AGENT_FORKED`, decision 5): the window
+    /// asks where to open it.
+    Forked(Fork),
+    /// `Open Config` in the `Rules` button's menu (OpenSpec change
+    /// `agents-permission-rules`, decision 10).
+    OpenConfig,
+}
+
+/// A fork's conversation in `cwd`, and whether the permission rules of the
+/// session it was made in were paused, as its own then start (OpenSpec change
+/// `agents-permission-rules`, decision 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fork {
+    pub conversation: String,
+    pub cwd: String,
+    pub rules_paused: bool,
 }
 
 /// A conversations palette's archive or rename (OpenSpec change
@@ -889,13 +942,15 @@ impl Agent {
     /// conversation `id` there (a conversation chosen from a list another
     /// zone's agent gave, decision 5): `SPAWN_AGENT` with the conversation,
     /// as a continue in a new session, bringing `kept`
-    /// (`agents-option-restore-fresh`).
+    /// (`agents-option-restore-fresh`). `rules_paused` for a fork whose source's
+    /// permission rules were (`agents-permission-rules`, decision 8).
     pub fn spawn_continuing(
         profile: &Profile,
         host: &Host,
         cwd: Option<PathBuf>,
         id: &str,
         kept: Vec<KeptOption>,
+        rules_paused: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let home = dirs::home_dir();
@@ -908,7 +963,7 @@ impl Agent {
             // The spawn's own directory when this machine can't say it (the
             // home directory on another host).
             let dir = dir.or_else(|| request.cwd.clone()).unwrap_or_default();
-            request.continuing_listed(&id, &dir, kept)
+            AgentSpawnRequest { rules_paused, ..request.continuing_listed(&id, &dir, kept) }
         };
         let starting = Starting { remembered: &[], launch: &[] };
         let mut agent = Self::spawned(model, profile, host, cwd, OpenedBy::Window, starting, shape, cx);
@@ -982,6 +1037,9 @@ impl Agent {
         let (sink, feed) = Sink::new();
         let keeping = spawn::Keeping::of(host, &Settings::get(cx).config);
         let suggestions = written_suggestions(cx);
+        // The profile's permission rules as they are now; a reload before the
+        // session runs gives it the new ones then ([`Self::follow_rules`]).
+        let rules = rules::form_of(Settings::get(cx), profile, host);
         // The profile's starting values with the remembered ones over them
         // and the launch's over both, for this start alone
         // (`agents-option-flags` decisions 5, 7; `agents-option-memory`
@@ -1008,7 +1066,8 @@ impl Agent {
                     crate::session_env::LOCAL_ENV_IGNORES_CASE,
                     LOCAL_PATH_STYLE,
                 );
-                let mut request = shape(AgentSpawnRequest { options, ..request }.keeping(keeping).suggesting(suggestions));
+                let request = AgentSpawnRequest { options, ..request }.keeping(keeping).suggesting(suggestions).ruled_by(rules, false);
+                let mut request = shape(request);
                 if let Some(on_thread) = on_thread {
                     on_thread.fill(&mut request.env)?;
                 }
@@ -1110,6 +1169,9 @@ impl Agent {
             if this.model.set_suggestions(suggestions) || plan {
                 cx.notify();
             }
+            // And to the session's permission rules
+            // (`agents-permission-rules`, decision 8).
+            this.follow_rules(cx);
         });
         Self {
             _settings: settings,
@@ -1464,6 +1526,9 @@ impl Agent {
         feed.shared.lock().start_over();
         let keeping = spawn::Keeping::of(&self.host, &Settings::get(cx).config);
         let suggestions = written_suggestions(cx);
+        // Only a person ends a pause, so it goes on in the zone's new session
+        // (`agents-permission-rules`, decision 8).
+        let (rules, rules_paused) = (rules_form(&profile.name, &self.host, cx), self.model.rules_paused());
         let host = self.host.clone();
         let (asked, on_thread) = Self::ask_secrets(profile, &host, cx);
         let (base, deferred) = Self::plan_base(&host, cx);
@@ -1484,7 +1549,8 @@ impl Agent {
                     crate::session_env::LOCAL_ENV_IGNORES_CASE,
                     LOCAL_PATH_STYLE,
                 );
-                let mut request = shape(AgentSpawnRequest { options, ..request }.keeping(keeping).suggesting(suggestions));
+                let request = AgentSpawnRequest { options, ..request }.keeping(keeping).suggesting(suggestions).ruled_by(rules, rules_paused);
+                let mut request = shape(request);
                 if let Some(on_thread) = on_thread {
                     on_thread.fill(&mut request.env)?;
                 }
@@ -1645,6 +1711,9 @@ impl Agent {
                     this.follow_send_now();
                     // And for the `Remote` button (`WELCOME.remote`).
                     this.follow_remote_control();
+                    // And for the permission rules (`WELCOME.rules`), which a
+                    // link that came up is given again.
+                    this.follow_rules(cx);
                     // It may have said its host's home directory, which
                     // every zone and palette on that host then shows by.
                     let home = this.requests().and_then(|requests| requests.home());
@@ -1782,7 +1851,8 @@ impl Agent {
             AgentEvent::Forked { request, conversation } => {
                 if self.model.forked(request) {
                     let ForkedConversation { id, cwd } = conversation;
-                    cx.emit(AgentAsk::Forked { id, cwd });
+                    let rules_paused = self.model.rules_paused();
+                    cx.emit(AgentAsk::Forked(Fork { conversation: id, cwd, rules_paused }));
                 }
                 cx.notify();
                 return;
@@ -2076,6 +2146,7 @@ impl Agent {
             | Replied::ForkRefused(text)
             | Replied::SendNowRefused(text)
             | Replied::RemoteRefused(text)
+            | Replied::RulesRefused(text)
             | Replied::BackgroundRefused(text) => cx.emit(OptionRefused(text)),
             Replied::Tidied(tidy, outcome) => cx.emit(AgentTidied(tidy, outcome)),
             Replied::Send(step) => self.send_step(step, cx),
@@ -2788,6 +2859,40 @@ impl Agent {
     fn follow_remote_control(&mut self) -> bool {
         let takes = self.requests().is_some_and(|requests| requests.takes_remote_control());
         self.model.set_takes_remote(takes)
+    }
+
+    /// Gives the session the config's permission rules as they are now, when it
+    /// doesn't have them (OpenSpec change `agents-permission-rules`, decision
+    /// 8): after an attach or a reconnect, and after a reload that changed
+    /// them; the `Rules` button follows what its core takes. One that couldn't
+    /// go is tried again at the next event, as while the session starts.
+    fn follow_rules(&mut self, cx: &mut Context<Self>) {
+        if !cx.has_global::<Settings>() {
+            return;
+        }
+        let profile = self.session_profile_name();
+        let rules = rules_form(&profile, &self.host, cx);
+        let takes = self.requests().and_then(|requests| requests.takes_rules());
+        if self.model.set_takes_rules(takes, !rules.is_none()) {
+            cx.notify();
+        }
+        if let Ok(Some(request)) = self.through(|requests| requests.give_rules(&profile, &rules)) {
+            self.model.sent(request, Sent::Rules);
+        }
+    }
+
+    /// `act` from the `Rules` button's menu, or from its palette command
+    /// (decision 10): the button changes when the server says so. Opening the
+    /// config is the window's to do.
+    pub fn rules_act(&mut self, act: model::RulesAct, cx: &mut Context<Self>) {
+        match act {
+            model::RulesAct::OpenConfig => cx.emit(AgentAsk::OpenConfig),
+            model::RulesAct::Pause | model::RulesAct::Resume => {
+                if let Some(paused) = self.model.rules_pause(act) {
+                    self.send(Sent::RulesPause, |requests| requests.pause_rules(paused), cx);
+                }
+            }
+        }
     }
 
     /// `act` from the `Remote` button's menu, or from its palette command

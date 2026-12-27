@@ -46,6 +46,7 @@ const ALLOWED: [(&str, &[&str]); 7] = [
             "agent-client-protocol-schema",
             "brindle-pictures",
             "brindle-remote-protocol",
+            "brindle-rules",
             "brindle-term-core",
             "brindle-transcript",
             "embed-resource",
@@ -743,14 +744,13 @@ gpui = { path = "../gpui" }
 }
 
 /// ports R1: the positive direction, so the rule can't hold vacuously.
-/// `brindle-rules` joins both lists with the change that first uses it
-/// (OpenSpec change `agents-permission-rules`, its second pull request).
 #[test]
 fn the_app_and_the_helper_build_on_the_shared_crates() {
     let app = dependencies(".", &["dependencies"]);
     for shared in [
         "brindle-ui",
         "brindle-pictures",
+        "brindle-rules",
         "brindle-term-core",
         "brindle-remote-protocol",
         "brindle-transcript",
@@ -758,7 +758,7 @@ fn the_app_and_the_helper_build_on_the_shared_crates() {
         assert!(app.contains(shared), "brindle must depend on {shared}");
     }
     let helper = dependencies("remote-agent", &["dependencies"]);
-    for shared in ["brindle-pictures", "brindle-term-core", "brindle-remote-protocol", "brindle-transcript"] {
+    for shared in ["brindle-pictures", "brindle-rules", "brindle-term-core", "brindle-remote-protocol", "brindle-transcript"] {
         assert!(
             helper.contains(shared),
             "brindle-remote-agent must depend on {shared}"
@@ -1356,7 +1356,7 @@ fn brindle_ui_does_no_io_of_its_own() {
 /// process R6: the protocols' message modules are codecs and nothing else.
 #[test]
 fn the_wire_modules_do_no_io() {
-    let files: Vec<PathBuf> = ["client", "holder", "wire", "version", "relay", "tools", "fuzz"]
+    let files: Vec<PathBuf> = ["client", "holder", "rules", "wire", "version", "relay", "tools", "fuzz"]
         .iter()
         .map(|module| PathBuf::from(format!("remote-protocol/src/{module}.rs")))
         .collect();
@@ -1699,6 +1699,7 @@ const PURE_MODULES: &[&str] = &[
     "src/server/client/pace.rs",
     "src/server/client/reads.rs",
     "src/server/client/upload.rs",
+    "src/server/client/server_rules.rs",
     "src/agent/login.rs",
     "src/agent/shared.rs",
     "src/agent/markdown.rs",
@@ -1749,6 +1750,7 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/model/selection.rs",
     "src/agent/model/request_places.rs",
     "src/agent/model/remote.rs",
+    "src/agent/model/rules.rs",
     "src/agent/model/held_key.rs",
     "src/agent/model/list/mod.rs",
     "src/agent/model/list/change.rs",
@@ -1757,6 +1759,8 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/model/list/facts.rs",
     "src/agent/conversations.rs",
     "src/agent/commands.rs",
+    "src/agent/rules.rs",
+    "src/permission_rules.rs",
     "src/layout.rs",
     "src/zone_tree.rs",
     "src/start_dir.rs",
@@ -1782,6 +1786,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-protocol/src/wire.rs",
     "remote-protocol/src/version.rs",
     "remote-protocol/src/relay.rs",
+    "remote-protocol/src/rules.rs",
     "remote-protocol/src/upgrade.rs",
     "remote-protocol/src/access.rs",
     "remote-protocol/src/hresult.rs",
@@ -1817,6 +1822,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/dialect.rs",
     "remote-agent/src/acp/v1/decode.rs",
     "remote-agent/src/acp/v1/encode.rs",
+    "remote-agent/src/acp/v1/known.rs",
     "remote-agent/src/acp/v1/mcp.rs",
     "remote-agent/src/acp/diff.rs",
     "remote-agent/src/acp/patch.rs",
@@ -1842,6 +1848,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/share.rs",
     "remote-agent/src/acp/quota.rs",
     "remote-agent/src/acp/remote_control.rs",
+    "remote-agent/src/acp/reduce/rules.rs",
     "remote-agent/src/acp/reduce/mod.rs",
     "remote-agent/src/acp/reduce/attach.rs",
     "remote-agent/src/acp/reduce/lifecycle.rs",
@@ -3820,6 +3827,7 @@ const APP_BANDS: &[(&str, usize)] = &[
     ("tray", 6),
     ("config", 7),
     ("config_edit", 7),
+    ("permission_rules", 7),
     ("settings", 7),
     ("theme", 7),
     ("win", 7),

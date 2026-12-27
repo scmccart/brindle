@@ -25,6 +25,7 @@ use super::super::failure::{ShownAction, shown_actions};
 use super::facts::Rows;
 use super::{ChatList, Context};
 use super::super::question;
+use super::super::rules::ruled_words;
 use super::super::startup::{Step, StepState};
 use super::steps::{self, Ask, Live, Role, SummaryTone};
 use super::super::attention::WorkingRow;
@@ -98,6 +99,8 @@ pub enum BlockBody {
         description: Option<SharedString>,
         options: Vec<PermissionButton>,
         outcome: Option<PermissionOutcome>,
+        /// The words of the rule that answered it ([`ruled_words`]).
+        ruled: Option<SharedString>,
         detail: Arc<[ShownPart]>,
         /// While pending, how it says what it approves, and the directory
         /// its command runs in (OpenSpec change `agents-permission-command`,
@@ -397,7 +400,8 @@ pub(in crate::agent::model) enum Place {
     /// Nothing: a call whose request `by` waits, or an answered request
     /// whose call `by` carries its answer.
     Hidden { by: EntryId },
-    /// A call's line, its answer first in its description.
+    /// A call's line, its answer first in its description; or a request that
+    /// a rule answered and whose call isn't held.
     Answered { answer: SharedString },
 }
 
@@ -417,10 +421,41 @@ pub fn line_summary(answer: Option<&SharedString>, summary: Option<&SharedString
 /// agent's, which may change it to anything after the answer.
 pub const ALLOWED_BY_BRINDLE: &str = "Brindle allowed send_files";
 
+/// The most rules that a call's line names.
+const RULES_NAMED: usize = 3;
+
+/// What a call's line says first of its `answered` requests, oldest first: the
+/// newest one's answer, as [`answer_words`] has it. A rule's is kept before it,
+/// whatever came later: nobody looked when a rule decided, so the line is the
+/// one sign of it, and an agent can ask again and take that back.
+fn answers_words(answered: &[&Entry], profile: &str) -> Option<SharedString> {
+    let newest = answer_words(answered.last()?, profile)?;
+    let mut words: Vec<SharedString> = Vec::new();
+    for entry in answered {
+        if let Entry::Permission { outcome: Some(PermissionOutcome::Ruled { rule, .. }), .. } = entry {
+            let said = SharedString::from(ruled_words(rule, profile));
+            if !words.contains(&said) {
+                words.push(said);
+            }
+        }
+    }
+    if words.len() > RULES_NAMED {
+        let more = words.len() - RULES_NAMED;
+        words.truncate(RULES_NAMED);
+        words.push(format!("and by {more} more").into());
+    }
+    if !words.contains(&newest) && !matches!(answered.last(), Some(Entry::Permission { outcome: Some(PermissionOutcome::Ruled { .. }), .. })) {
+        words.push(newest);
+    }
+    Some(words.iter().map(SharedString::as_ref).collect::<Vec<_>>().join(" \u{b7} ").into())
+}
+
 /// What an answered permission request's call line says first: the chosen
 /// option's name (its id when the request lists none by it), or
 /// `Cancelled`; `None` for a request not answered.
-pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
+/// A rule of the user's is named, by its list's name when it has none:
+/// `profile` is the session's.
+pub(super) fn answer_words(entry: &Entry, profile: &str) -> Option<SharedString> {
     let Entry::Permission { options, outcome: Some(outcome), .. } = entry else { return None };
     Some(match outcome {
         PermissionOutcome::Selected { option } => match options.iter().find(|own| own.id == *option) {
@@ -429,6 +464,7 @@ pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
         },
         PermissionOutcome::Cancelled => "Cancelled".into(),
         PermissionOutcome::AllowedByBrindle { .. } => ALLOWED_BY_BRINDLE.into(),
+        PermissionOutcome::Ruled { rule, .. } => ruled_words(rule, profile).into(),
     })
 }
 
@@ -720,6 +756,10 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             },
             options: buttons(options),
             outcome: outcome.clone(),
+            ruled: match draw.place {
+                Place::Answered { answer } => Some(answer),
+                Place::Own | Place::Hidden { .. } => None,
+            },
             detail: if outcome.is_none() { draw.detail.into() } else { Arc::from([]) },
             shows: if outcome.is_none() { draw.shows } else { None },
             call: if outcome.is_none() { draw.call } else { None },
@@ -994,7 +1034,7 @@ impl ChatList {
         let refused = |entry: &Entry| {
             matches!(entry, Entry::Permission { options, outcome: Some(outcome), .. } if outcome.refused(options))
         };
-        if self.facts.answer_of(call).and_then(|request| self.held(request)).is_some_and(refused) {
+        if self.facts.answers_of(call).last().and_then(|request| self.held(request)).is_some_and(refused) {
             return None;
         }
         tool::message_line(*thread, Some(text), children)
@@ -1016,14 +1056,20 @@ impl ChatList {
                 if let Some(by) = self.facts.question_for(id) {
                     return Place::Hidden { by };
                 }
-                match self.facts.answer_of(id).and_then(|permission| self.held(permission)).and_then(answer_words) {
+                let answered: Vec<&Entry> = self.facts.answers_of(id).filter_map(|permission| self.held(permission)).collect();
+                match answers_words(&answered, &self.profile) {
                     Some(answer) => Place::Answered { answer },
                     None => Place::Own,
                 }
             }
-            Entry::Permission { outcome: Some(_), .. } => match self.facts.answered.get(&id) {
-                Some(tool) if self.held(*tool).is_some() => Place::Hidden { by: *tool },
-                Some(_) | None => Place::Own,
+            Entry::Permission { outcome: Some(outcome), .. } => match (self.facts.answered.get(&id), outcome) {
+                (Some(tool), _) if self.held(*tool).is_some() => Place::Hidden { by: *tool },
+                // A row of its own names the rule too: it isn't an option.
+                (Some(_) | None, PermissionOutcome::Ruled { rule, .. }) => Place::Answered { answer: ruled_words(rule, &self.profile).into() },
+                (
+                    Some(_) | None,
+                    PermissionOutcome::Selected { .. } | PermissionOutcome::Cancelled | PermissionOutcome::AllowedByBrindle { .. },
+                ) => Place::Own,
             },
             Entry::Permission { outcome: None, .. }
             | Entry::Question { .. }
@@ -2604,6 +2650,77 @@ mod tests {
         assert_eq!(line_summary(Some(&"Allow once".into()), Some(&"+12 \u{2212}3".into())).map(|s| s.to_string()).as_deref(), Some("Allow once · +12 \u{2212}3"));
     }
 
+    /// `agents-permission-rules` 6.1: a call that a rule decided names the
+    /// rule in place of an option, whatever the agent calls the call, and a
+    /// request whose call isn't held names it on its own line.
+    #[test]
+    fn a_ruled_request_names_its_rule_on_its_calls_line() {
+        use crate::agent::transcript::{RuleDecision, RuleList, RuleRef};
+        let ruled = |list, name: Option<&str>, decision| PermissionOutcome::Ruled {
+            option: "allow-once".into(),
+            rule: RuleRef { list, number: 2, name: name.map(str::to_owned), decision },
+        };
+        for (outcome, words) in [
+            (ruled(RuleList::Profile, Some("cargo\u{7} test"), RuleDecision::Allow), "Allowed by rule \"cargo test\""),
+            (ruled(RuleList::Profile, None, RuleDecision::Deny), "Denied by rule 2 (Fake)"),
+            (ruled(RuleList::Global, None, RuleDecision::Deny), "Denied by rule 2 (global)"),
+        ] {
+            let with = |call: Option<&str>| {
+                let Entry::Permission { title, options, .. } = permission("Run it") else { unreachable!() };
+                let call = call.map(str::to_owned);
+                Entry::Permission { call, title, description: None, asks: None, options, outcome: Some(outcome.clone()) }
+            };
+            let mut zone = Zone::ready();
+            // As the server adds it: with its answer.
+            zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
+            zone.feed(&[added(2, in_progress("c1", Vec::new())), added(3, with(Some("c1"))), added(4, with(None))]);
+            assert!(hidden(&zone.model, 3) && zone.model.pending_permissions().is_empty());
+            assert_eq!(answer_on(&zone.model, 2).as_deref(), Some(words));
+            let BlockBody::Permission { ruled, .. } = own(&zone.model, 4) else { panic!("its own line") };
+            assert_eq!(ruled.as_deref(), Some(words));
+            assert_drawn_afresh(&zone.model);
+        }
+    }
+
+    /// The third review's S3: a later request for a call never hides which rule
+    /// decided an earlier one, whatever it comes to.
+    #[test]
+    fn a_later_request_doesnt_hide_the_rule() {
+        use crate::agent::transcript::{RuleDecision, RuleList, RuleRef};
+        let ruled = |number, decision| PermissionOutcome::Ruled {
+            option: "allow-once".into(),
+            rule: RuleRef { list: RuleList::Global, number, name: None, decision },
+        };
+        let allowed = || ruled(2, RuleDecision::Allow);
+        let deny = |number| ruled(number, RuleDecision::Deny);
+        let cancelled = || PermissionOutcome::Cancelled;
+        let selected = || PermissionOutcome::Selected { option: "reject-once".into() };
+        for (outcomes, words) in [
+            (vec![allowed(), cancelled()], "Allowed by rule 2 (global) \u{b7} Cancelled"),
+            (vec![allowed(), selected()], "Allowed by rule 2 (global) \u{b7} Reject"),
+            (vec![allowed(), deny(3)], "Allowed by rule 2 (global) \u{b7} Denied by rule 3 (global)"),
+            (vec![selected(), allowed()], "Allowed by rule 2 (global)"),
+            (vec![deny(3), deny(3), cancelled()], "Denied by rule 3 (global) \u{b7} Cancelled"),
+            (vec![selected(), cancelled()], "Cancelled"),
+            (
+                vec![deny(1), deny(3), deny(4), deny(5), deny(6)],
+                "Denied by rule 1 (global) \u{b7} Denied by rule 3 (global) \u{b7} Denied by rule 4 (global) \u{b7} and by 2 more",
+            ),
+        ] {
+            let mut zone = Zone::ready();
+            zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, in_progress("c1", Vec::new()))]);
+            for (at, outcome) in outcomes.into_iter().enumerate() {
+                let Entry::Permission { title, options, .. } = permission("Run it") else { unreachable!() };
+                let id = 3 + at as u64;
+                let entry = Entry::Permission { call: Some("c1".into()), title, description: None, asks: None, options, outcome: None };
+                zone.feed(&[added(id, entry), Event::Answered { id: EntryId(id), outcome }]);
+                assert!(hidden(&zone.model, id));
+            }
+            assert_eq!(answer_on(&zone.model, 2).as_deref(), Some(words));
+            assert_drawn_afresh(&zone.model);
+        }
+    }
+
     /// OpenSpec change `agents-mcp-server`, tasks 2.2 and 5.4: sent files
     /// are a block of their own, which holds the caption and the entry's
     /// files (the view draws their rows), and a look that ends draws it
@@ -2860,7 +2977,7 @@ mod tests {
     fn a_pending_request_shows_the_command_its_title_doesnt_hold() {
         let asking = |command: Option<AskedCommand>| {
             let Entry::Permission { call, title, description, options, outcome, .. } = named_permission("c1") else { unreachable!() };
-            let asks = command.map(|command| Asked { run: Some(AskedRun::Command(command)), input: None });
+            let asks = command.map(|command| Asked { by_hand: None, run: Some(AskedRun::Command(command)), input: None });
             Entry::Permission { call, title, description, asks, options, outcome }
         };
         let command = AskedCommand { text: "rm a\u{202e}b\nmake".into(), cwd: Some(AskedDir { path: "/srv/app".into(), session: false }), cut: false };
@@ -2950,7 +3067,7 @@ mod tests {
             call,
             title: bad.clone(),
             description: Some(bad.clone()),
-            asks: Some(Asked { run, input: None }),
+            asks: Some(Asked { by_hand: None, run, input: None }),
             options,
             outcome,
         };

@@ -827,11 +827,15 @@ fn a_pending_permission_shows_its_calls_diff_and_allowing_it_returns_the_line() 
         if allow {
             real.cx.simulate_keystrokes("tab tab enter");
             let dump = real.until(&["outcome=selected:allow-once"]);
-            assert!(entry(&dump, 3).contains("outcome=selected:allow-once \"Write a file\""), "{label}: {dump}");
+            let answered = entry(&dump, 3);
+            assert!(answered.contains("outcome=selected:allow-once ") && answered.ends_with("\"Write a file\""), "{label}: {dump}");
             assert!(entry(&dump, 2).contains(&format!("status=in_progress {row} items=1")), "{label}: {dump}");
         } else {
             assert!(entry(&dump, 2).contains(&format!("status=in_progress {row} items=1")), "{label}: {dump}");
-            assert!(entry(&dump, 3).contains("outcome=pending detail=1 \"Write a file\""), "{label}: {dump}");
+            // On Windows it also says that no rule may allow it: `/w` is no
+            // whole path there.
+            let asked = entry(&dump, 3);
+            assert!(asked.contains("outcome=pending detail=1 ") && asked.ends_with("\"Write a file\""), "{label}: {dump}");
         }
         assert_eq!(items(&dump, 2), [NOTES_ITEM], "{label}: {dump}");
         real.stop();

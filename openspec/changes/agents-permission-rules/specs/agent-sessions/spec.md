@@ -163,6 +163,50 @@ For a command, for files, for a fetch, and for a search, no rule SHALL allow a r
 - **WHEN** the rule allow `.kind == "fetch" and .rawInput.url == "https://example.com/"` meets a fetch of that URL with `method` in its raw input or in its tool call's
 - **THEN** the request waits for a person
 
+### Requirement: No rule allows a field that no known agent sends
+No rule SHALL allow a request when it, or its tool call before it, has a field at any depth that no captured agent sends, in its content, its locations, or its `_meta` too. What an MCP tool is given and what a tool gave back are excepted. The same SHALL hold for a value that says what is done and that the server doesn't know: a diff's kind that is neither `add` nor `update`, and the name of an agent's own tool that doesn't do what the call's kind says, in one line or in two.
+
+#### Scenario: A diff that deletes
+- **WHEN** the rule allow `.kind == "edit" and inside(.cwd)` meets an edit of `/w/a` whose diff, in the request or in its call before it, has the `_meta` `{"kind": "delete"}`
+- **THEN** the request waits for a person
+
+#### Scenario: A diff that moves a file
+- **WHEN** the rule allow `.kind == "edit" and inside(.cwd)` meets an edit of `/w/a` whose diff also has `"moveTo": "/etc/x"`
+- **THEN** the request waits for a person
+
+#### Scenario: A note that nobody knows
+- **WHEN** a request that a rule allows has a key in its tool call's `_meta` that no captured agent sends
+- **THEN** the request waits for a person
+
+### Requirement: A call whose past is gone is a person's
+No rule SHALL allow a request for a tool call when anything that was said of the call may be missing: its entry left the log while it ran, or another conversation of the session has a call of the same id.
+
+#### Scenario: Trimmed in a subagent
+- **WHEN** a subagent's call says `{"command": "make", "dangerouslyDisableSandbox": true}`, its other calls then print more than its log keeps, and it asks to run `make`, which a rule allows
+- **THEN** the request waits for a person, and so does a second one for the call
+
+### Requirement: A message that can't be read leaves a doubt
+Once a message of the agent's couldn't be read or was lost, no rule SHALL allow a call until the conversation is another or its agent is started again. A message that names a call and that the server knows no way to read SHALL count for that call alone, whether the call was told of before it or is told of after it. A line that has nothing of a message SHALL change nothing.
+
+#### Scenario: A message cut short
+- **WHEN** a line of the agent's is the first half of a `session/update`, and the agent then tells of a call and asks for it, and a rule allows it
+- **THEN** the request waits for a person
+
+#### Scenario: A warning among the messages
+- **WHEN** the agent prints `npm warn deprecated glob@7.2.3` in the middle of a turn, and then asks for a call that a rule allows
+- **THEN** the call is allowed
+
+#### Scenario: An update of a later kind
+- **WHEN** the agent sends an update of the unknown kind `tool_call_patch` for a call, then the call, and then asks for it, and a rule allows it
+- **THEN** the request waits for a person
+
+### Requirement: The conversation says that its rules allow nothing more
+When no rule allows a call any more since a message of the agent's couldn't be read or was lost, and the session has rules, the conversation SHALL say so with one warning notice, and the server's log SHALL say so too.
+
+#### Scenario: Two messages cut short
+- **WHEN** two lines of the agent's are each the first half of a message, in a session with rules
+- **THEN** the conversation says once "Brindle couldn't read a message from the agent, so rules allow nothing more in this conversation."
+
 ### Requirement: No rule allows a read that writes
 The fields that the server knows SHALL be the act's own: no rule SHALL allow a request to read or to delete files that holds what to write, or that comes with a change of a file.
 
@@ -397,11 +441,15 @@ When a session's rules change, its log SHALL get a notice with how many rules of
 - **THEN** the log gets no notice
 
 ### Requirement: Rules can be paused
-The client that has a session attached SHALL be able to pause and resume its rules. While they are paused, no rule SHALL decide a request, `deny` included. The pause SHALL be the server's: it SHALL last through a detach, and every client SHALL be told of it. Resuming SHALL NOT decide a request that already waits.
+The client that has a session attached SHALL be able to pause and resume its rules. While they are paused, no rule SHALL decide a request, `deny` included. The pause SHALL be the server's: it SHALL last through a detach, and every client SHALL be told of it. Only a client's Resume SHALL end it: it SHALL outlast rules that are replaced, that are taken away, and that can't be read after a restart. Resuming SHALL NOT decide a request that already waits.
 
 #### Scenario: Paused and detached
 - **WHEN** a client pauses a session's rules and detaches it, and the agent then asks for something a rule allows
 - **THEN** the request waits, and a client that attaches is told that the rules are paused
+
+#### Scenario: Paused rules that are lost
+- **WHEN** a session's rules are paused, a restarted core can't read them, and the client gives them again
+- **THEN** the rules are still paused
 
 ### Requirement: Rules last with the session
 A session's rules and its pause SHALL last through a core restart, an upgrade, a continue, a clear, and a rewind, and a fork SHALL have those of its session. A request read again after a core restart SHALL be decided by the same rules. Rules that can't be read after a restart SHALL count as broken, with a notice.

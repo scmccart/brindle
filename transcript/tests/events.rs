@@ -44,7 +44,7 @@ use brindle_transcript::{
     Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
 };
 use brindle_transcript::AgentTurn;
-use brindle_transcript::{RemoteControl, RemoteLink};
+use brindle_transcript::{ByHand, RemoteControl, RemoteLink, RuleDecision, RuleList, RuleRef, RulesState};
 use brindle_transcript::{Point, PointUse};
 use brindle_transcript::{
     Ask, BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
@@ -84,7 +84,11 @@ forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
     Conversation, Trimmed, Window, Commands, Options, Plan, PlanAppended, PlanRemoved, Cited, Revised,
     Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound, Child, Asked, AskSettled, Cut, SentLooked, Task, TaskRemoved, Goal,
-    RemoteControl);
+    RemoteControl, Rules);
+forms!(rule_list_form, RULE_LIST_FORMS, RuleList, "RuleList::": Global, Profile);
+forms!(rule_decision_form, RULE_DECISION_FORMS, RuleDecision, "RuleDecision::": Allow, Deny);
+forms!(by_hand_form, BY_HAND_FORMS, ByHand, "ByHand::":
+    Unread, AskedAgain, TooLarge, MoreThanOne, UnknownField, Paths, Plan, OwnFiles, Options, NothingToSuggest, Unknown);
 forms!(remote_control_form, REMOTE_CONTROL_FORMS, RemoteControl, "RemoteControl::": Off, On, Changing);
 forms!(sent_files_form, SENT_FILES_FORMS, SentFiles, "SentFiles::": Looking, Looked);
 forms!(sent_state_form, SENT_STATE_FORMS, SentState, "SentState::": There, NotShown);
@@ -142,7 +146,7 @@ forms!(notice_level_form, NOTICE_LEVEL_FORMS, NoticeLevel, "NoticeLevel::": Info
 forms!(notice_weight_form, NOTICE_WEIGHT_FORMS, NoticeWeight, "NoticeWeight::": Normal, Detail);
 forms!(permission_kind_form, PERMISSION_KIND_FORMS, PermissionKind, "PermissionKind::":
     AllowOnce, AllowAlways, RejectOnce, RejectAlways);
-forms!(outcome_form, OUTCOME_FORMS, PermissionOutcome, "PermissionOutcome::": Selected, Cancelled, AllowedByBrindle);
+forms!(outcome_form, OUTCOME_FORMS, PermissionOutcome, "PermissionOutcome::": Selected, Cancelled, AllowedByBrindle, Ruled);
 forms!(asked_run_form, ASKED_RUN_FORMS, AskedRun, "AskedRun::": Command, Unread, Missing, Garbled);
 forms!(slot_form, SLOT_FORMS, Slot, "Slot::": Empty, Waiting, Held, Sending);
 forms!(sending_form, SENDING_FORMS, SendingHow, "SendingHow::": Steering, Stopping);
@@ -223,6 +227,9 @@ fn expected_forms() -> Vec<&'static str> {
         GOAL_STATUS_FORMS,
         GOAL_ACTION_FORMS,
         REMOTE_CONTROL_FORMS,
+        RULE_LIST_FORMS,
+        RULE_DECISION_FORMS,
+        BY_HAND_FORMS,
         SENT_FILES_FORMS,
         SENT_STATE_FORMS,
         NOT_SHOWN_FORMS,
@@ -327,6 +334,7 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             options, outcome, asks, ..
         } => {
             forms.extend(asks.iter().filter_map(|asks| asks.run.as_ref()).map(asked_run_form));
+            forms.extend(asks.iter().filter_map(|asks| asks.by_hand.as_ref()).map(by_hand_form));
             forms.extend(
                 options
                     .iter()
@@ -377,7 +385,12 @@ fn forms(event: &Event) -> Vec<&'static str> {
             }
         }
         Event::ToolOutput { exit, .. } => forms.extend(exit.iter().map(exit_form)),
-        Event::Answered { outcome, .. } => forms.push(outcome_form(outcome)),
+        Event::Answered { outcome, .. } => {
+            forms.push(outcome_form(outcome));
+            if let PermissionOutcome::Ruled { rule, .. } = outcome {
+                forms.extend([rule_list_form(&rule.list), rule_decision_form(&rule.decision)]);
+            }
+        }
         Event::Pointed { point, .. } => forms.extend(point.iter().map(|point| point_use_form(&point.uses))),
         Event::Replied { outcome, .. } => question_outcome_forms(outcome, &mut forms),
         Event::Queue { slot } => {
@@ -455,6 +468,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
             }
         }
         Event::RemoteControl { state } => forms.extend(state.as_ref().map(remote_control_form)),
+        Event::Rules { state } => forms.extend(state.iter().flat_map(|state| &state.broken).map(rule_list_form)),
         Event::Appended { .. }
         | Event::AskSettled { .. }
         | Event::TaskRemoved { .. }
@@ -709,6 +723,17 @@ fn asking(asks: Asked) -> Event {
             outcome: None,
         },
     )
+}
+
+/// A permission request that no rule may allow, and why.
+fn by_hand(why: ByHand) -> Event {
+    asking(Asked { by_hand: Some(why), ..Default::default() })
+}
+
+/// A rule's answer.
+fn ruled(option: &str, list: RuleList, number: u32, name: Option<&str>, decision: RuleDecision) -> Event {
+    let rule = RuleRef { list, number, name: name.map(str::to_owned), decision };
+    Event::Answered { id: id(7), outcome: PermissionOutcome::Ruled { option: option.into(), rule } }
 }
 
 /// Every fixture: its name and its event.
@@ -2245,6 +2270,33 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ("remote-control-turning-on", Event::RemoteControl { state: Some(RemoteControl::Changing { on: true }) }),
         ("remote-control-turning-off", Event::RemoteControl { state: Some(RemoteControl::Changing { on: false }) }),
         ("remote-control-unknown", Event::RemoteControl { state: None }),
+        // `agents-permission-rules`, its design decisions 7, 8, and 11.
+        ("rules", Event::Rules { state: Some(RulesState { allow: 4, ask: 1, deny: 2, ..Default::default() }) }),
+        (
+            "rules-paused",
+            Event::Rules { state: Some(RulesState { allow: 4, ask: 1, deny: 2, paused: true, broken: Vec::new() }) },
+        ),
+        (
+            "rules-broken",
+            Event::Rules {
+                state: Some(RulesState { deny: 2, broken: vec![RuleList::Global, RuleList::Profile], ..Default::default() }),
+            },
+        ),
+        ("rules-none", Event::Rules { state: None }),
+        ("answered-by-a-rule", ruled("allow_once", RuleList::Global, 1, Some("cargo test"), RuleDecision::Allow)),
+        ("answered-by-a-rule-denied", ruled("reject_once", RuleList::Profile, 3, None, RuleDecision::Deny)),
+        ("added-permission-by-hand-unread", by_hand(ByHand::Unread)),
+        ("added-permission-by-hand-asked-again", by_hand(ByHand::AskedAgain)),
+        ("added-permission-by-hand-too-large", by_hand(ByHand::TooLarge)),
+        ("added-permission-by-hand-more-than-one", by_hand(ByHand::MoreThanOne)),
+        ("added-permission-by-hand-unknown-field", by_hand(ByHand::UnknownField { name: "cmd".into() })),
+        ("added-permission-by-hand-paths", by_hand(ByHand::Paths)),
+        ("added-permission-by-hand-plan", by_hand(ByHand::Plan)),
+        ("added-permission-by-hand-own-files", by_hand(ByHand::OwnFiles)),
+        ("added-permission-by-hand-options", by_hand(ByHand::Options)),
+        ("added-permission-by-hand-nothing-to-suggest", by_hand(ByHand::NothingToSuggest)),
+        // What a reader that doesn't know a reason makes of it.
+        ("added-permission-by-hand-unknown", by_hand(ByHand::Unknown)),
         (
             "tool-backgrounded",
             added(
@@ -2327,6 +2379,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     cut: false,
                 })),
                 input: Some("{\n  \"command\": \"npm publish\",\n  \"cwd\": \"/srv/app\"\n}".into()),
+                by_hand: None,
             }),
         ),
         (
@@ -2341,6 +2394,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     cut: true,
                 })),
                 input: None,
+                by_hand: None,
             }),
         ),
         (
@@ -2348,6 +2402,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             asking(Asked {
                 run: Some(AskedRun::Unread),
                 input: Some("[\n  \"ls\"\n]".into()),
+                by_hand: None,
             }),
         ),
         (
@@ -2355,6 +2410,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             asking(Asked {
                 run: Some(AskedRun::Missing),
                 input: None,
+                by_hand: None,
             }),
         ),
         (
@@ -2362,6 +2418,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             asking(Asked {
                 run: Some(AskedRun::Garbled),
                 input: Some("{\n  \"rawInput\": {\n    \"command\": \"rm -rf x\"\n  }\n}".into()),
+                by_hand: None,
             }),
         ),
         (
@@ -2369,6 +2426,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             asking(Asked {
                 run: None,
                 input: Some("{\n  \"url\": \"https://e.example\"\n}".into()),
+                by_hand: None,
             }),
         ),
         (

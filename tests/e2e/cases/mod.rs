@@ -16,6 +16,7 @@ mod agent_shared;
 mod agent_start;
 mod agent_options;
 mod agent_plans;
+mod agent_rules;
 mod agent_send_files;
 mod agent_background;
 mod agent_settings;
@@ -254,6 +255,7 @@ fn unix() -> Vec<Case> {
         display("agent-fork-whole", agent_air_sessions::fork_whole).needs_fake_agent(),
         display("agent-send-now-steer", agent_send_now::steer).needs_fake_agent(),
         display("agent-send-now-stop", agent_send_now::stops_then_sends).needs_fake_agent(),
+        display("agent-permission-rules", agent_rules::permission_rules).needs_fake_agent(),
         display("agent-shared-process", agent_shared::shared_process).needs_fake_agent(),
         display("agent-conversations-archived", agent_air_sessions::conversations_archived).needs_fake_agent(),
         display("agent-conversations-archive-rename", agent_air_sessions::conversations_archive_rename).needs_fake_agent(),

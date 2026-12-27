@@ -183,6 +183,26 @@ impl AgentLink {
         self.0.takes_remote_control()
     }
 
+    /// Gives the session, started with `profile`, its permission rules
+    /// (`AGENT_RULES`, OpenSpec change `agents-permission-rules`), as
+    /// [`AgentLink::prompt`]; `None` when it has these, and never to a core
+    /// that doesn't take them.
+    pub fn give_rules(&self, profile: &str, rules: &brindle_remote_protocol::client::RulesForm) -> Result<Option<brindle_remote_protocol::RequestId>, NotSent> {
+        self.0.give_rules(profile, rules)
+    }
+
+    /// Pauses the session's permission rules, or has them decide again
+    /// (`AGENT_RULES_PAUSE`), as [`AgentLink::give_rules`].
+    pub fn pause_rules(&self, paused: bool) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.pause_rules(paused)
+    }
+
+    /// Whether the session's core takes permission rules; `None` until it
+    /// runs.
+    pub fn takes_rules(&self) -> Option<bool> {
+        self.0.takes_rules()
+    }
+
     /// Answers the permission request in entry `entry` (`None`: cancelled),
     /// as [`AgentLink::prompt`].
     pub fn answer(&self, entry: u64, option: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
@@ -460,6 +480,18 @@ impl AgentLink {
     }
 
     pub fn takes_remote_control(&self) -> bool {
+        match *self {}
+    }
+
+    pub fn give_rules(&self, _profile: &str, _rules: &brindle_remote_protocol::client::RulesForm) -> Result<Option<brindle_remote_protocol::RequestId>, NotSent> {
+        match *self {}
+    }
+
+    pub fn pause_rules(&self, _paused: bool) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn takes_rules(&self) -> Option<bool> {
         match *self {}
     }
 

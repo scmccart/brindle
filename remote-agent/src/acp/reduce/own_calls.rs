@@ -47,7 +47,7 @@ pub const MAX_OWN_CALL_ID: usize = 256;
 /// Whose way of naming an MCP call an agent has, by the name it gives itself
 /// in `initialize`: the programs that a capture pins, and no other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pinned {
+pub(super) enum Pinned {
     Claude,
     Codex,
     Antigravity,
@@ -56,7 +56,7 @@ enum Pinned {
 impl Pinned {
     /// Copilot isn't one: it was given the server and never called it
     /// (1.0.129), so how it would name a call isn't known.
-    fn of(name: &str) -> Option<Self> {
+    pub(super) fn of(name: &str) -> Option<Self> {
         match name {
             "@agentclientprotocol/claude-agent-acp" | "claude-agent-acp" => Some(Self::Claude),
             "@agentclientprotocol/codex-acp" => Some(Self::Codex),
@@ -65,7 +65,7 @@ impl Pinned {
         }
     }
 
-    fn way(self, ways: &McpWays) -> &McpSaid {
+    pub(super) fn way(self, ways: &McpWays) -> &McpSaid {
         match self {
             Self::Claude => &ways.claude,
             Self::Codex => &ways.codex,

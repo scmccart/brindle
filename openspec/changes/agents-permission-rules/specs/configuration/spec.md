@@ -33,6 +33,21 @@ Saving the config SHALL give the agent sessions the new rules when they differ, 
 - **WHEN** the user changes only the theme and saves
 - **THEN** no session is given rules, and no notice speaks of them
 
+### Requirement: Detached sessions follow the config
+Once Brindle is connected to a server that takes permission rules, every agent session there that no client has SHALL end with the rules the config gives its profile now, whatever happened to a connection, a server, or Brindle since they last changed. When the config has no such profile, or doesn't have that remote, no rule SHALL allow a request of the session.
+
+#### Scenario: A rule removed while the connection is lost
+- **WHEN** the user removes an `allow` rule while Brindle has lost its connection to a remote with a detached session of the profile, and the connection comes back
+- **THEN** the next request that the rule would have allowed waits for a person
+
+#### Scenario: Changed while Brindle was closed
+- **WHEN** a profile with an `allow` rule is taken out of the config while Brindle is closed, and Brindle then starts and connects to a server with a detached session of that profile
+- **THEN** no rule allows a request of that session any more
+
+#### Scenario: A remote taken out of the config
+- **WHEN** the user takes a remote out of the config while a tab is still open on it, and changes a rule later
+- **THEN** no rule allows a request of a detached session on that remote
+
 ### Requirement: Warnings about a permission rule
 When a config is read with an `allow` rule that reads only a part of a command, that goes by a word anywhere in one, that goes by `runs` being false, that names a command and no directory, that reads words the agent chooses, or that allows everything, the window's notice line SHALL say so once, naming the rule. The rule SHALL apply.
 

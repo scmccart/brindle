@@ -57,7 +57,7 @@ use brindle_ui::{
 };
 
 use crate::actions::{
-    AgentRemoteControlOff, AgentRemoteControlOn, CopyRemoteControlLink,
+    AgentPauseRules, AgentRemoteControlOff, AgentRemoteControlOn, AgentResumeRules, CopyRemoteControlLink,
     Copy as CopySelection, AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentSendNow, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock, CopyLastTableHtml, CopyLastTableMarkdown,
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentSteps, ToggleAgentThoughts, ToggleDetailNotices,
     AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall, AgentRewind, AgentFork,
@@ -73,13 +73,13 @@ use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
 use crate::agent::model::sent::Looked;
 use crate::agent::model::{ALLOWED_BY_BRINDLE, ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
-    QueueRow, RemoteAct, RemoteLook, RemoteView, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
+    QueueRow, RemoteAct, RemoteLook, RemoteView, Removal, Resend, RulesAct, RulesLook, RulesView, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
     BackgroundChoice, DirFit, Finished, LineFit, LinePart, LineWidths, LinePress, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
     AskRow, RequestKey, WAITING_BADGE, ellipsize, fit_line, short_dir,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
-use crate::agent::transcript::{Attachment, EntryId, GoalAction, HoldReason, NoticeLevel, PermissionKind, PermissionOutcome, Severity, ThreadId};
+use crate::agent::transcript::{Attachment, EntryId, GoalAction, HoldReason, NoticeLevel, PermissionKind, PermissionOutcome, RuleDecision, Severity, ThreadId};
 use crate::agent::{Agent, AgentAsk, AgentUpdate, AttachNotice};
 use crate::directory_palette::directory_label;
 use crate::server::homes::home_of;
@@ -528,6 +528,25 @@ pub fn remote_item(view: &RemoteView) -> FooterItem {
                 })
             })
             .collect(),
+    }
+}
+
+/// The `Rules` button's key, which no option's id is.
+pub const RULES_ITEM: &str = "brindle-permission-rules";
+
+/// The `Rules` button after `Remote` (OpenSpec change
+/// `agents-permission-rules`, decision 10).
+pub fn rules_item(view: &RulesView) -> FooterItem {
+    FooterItem::Status {
+        key: RULES_ITEM.into(),
+        label: view.look.label().into(),
+        name: view.look.name().into(),
+        heading: view.heading.clone().into(),
+        mark: match view.look {
+            RulesLook::Active => FooterMark::On,
+            RulesLook::Paused | RulesLook::Off => FooterMark::Off,
+        },
+        choices: view.rows.iter().map(|act| MenuEntry::Item(MenuItem::new(act.label()).key(act.key()))).collect(),
     }
 }
 
@@ -2234,6 +2253,11 @@ impl AgentView {
                     self.agent.update(cx, |agent, cx| agent.remote_act(act, cx));
                 }
             }
+            PromptInputEvent::FooterChoice { item, choice } if item.as_ref() == RULES_ITEM => {
+                if let Some(act) = RulesAct::keyed(choice) {
+                    self.agent.update(cx, |agent, cx| agent.rules_act(act, cx));
+                }
+            }
             PromptInputEvent::FooterChoice { item, choice } => {
                 let (item, choice) = (item.to_string(), choice.to_string());
                 self.agent.update(cx, |agent, cx| agent.footer_chose(&item, &choice, cx));
@@ -2401,6 +2425,7 @@ impl AgentView {
         let mut footer = footer_of(&agent.model().option_items());
         footer.extend(pending_footer(agent.model().pending_options()));
         footer.extend(agent.model().remote_view().as_ref().map(remote_item));
+        footer.extend(agent.model().rules_view().as_ref().map(rules_item));
         let next_change = agent.model().limits_note(now).and_then(|view| view.next_change);
         let context = agent.model().context(now).map(context_values_of);
         let crumb_root = crumb_root_of(agent, cx);
@@ -3057,6 +3082,17 @@ impl AgentView {
 
     fn copy_remote_link(&mut self, _: &CopyRemoteControlLink, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |agent, cx| agent.remote_act(RemoteAct::CopyLink, cx));
+    }
+
+    /// `agent_pause_rules` and `agent_resume_rules` (OpenSpec change
+    /// `agents-permission-rules`): each as its row of the `Rules` button's
+    /// menu.
+    fn pause_rules(&mut self, _: &AgentPauseRules, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.rules_act(RulesAct::Pause, cx));
+    }
+
+    fn resume_rules(&mut self, _: &AgentResumeRules, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.rules_act(RulesAct::Resume, cx));
     }
 
     /// `agent_next_mode`: the mode after the current one.
@@ -4691,8 +4727,15 @@ fn block_element(
         }
         // `description` (the agent's reason, then the call's summary) in
         // Confirmation's description slot.
-        BlockBody::Permission { title, description, options, outcome, detail, spoken, call, .. } => {
+        BlockBody::Permission { title, description, options, outcome, ruled, detail, spoken, call, .. } => {
             let state = match outcome {
+                Some(PermissionOutcome::Ruled { rule, .. }) => {
+                    let label = ruled.clone().unwrap_or_default();
+                    match rule.decision {
+                        RuleDecision::Allow => ConfirmationState::Accepted { label },
+                        RuleDecision::Deny => ConfirmationState::Rejected { label },
+                    }
+                }
                 None => ConfirmationState::Requested,
                 Some(PermissionOutcome::Selected { option }) => match options.iter().find(|o| o.id.as_ref() == option) {
                     Some(chosen) if allows(chosen.kind) => ConfirmationState::Accepted { label: chosen.name.clone() },
@@ -5303,6 +5346,8 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::remote_on))
             .on_action(cx.listener(Self::remote_off))
             .on_action(cx.listener(Self::copy_remote_link))
+            .on_action(cx.listener(Self::pause_rules))
+            .on_action(cx.listener(Self::resume_rules))
             .on_action(cx.listener(Self::next_mode))
             .on_action(cx.listener(Self::copy_queued))
             .on_action(cx.listener(Self::attach_file))

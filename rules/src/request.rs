@@ -15,7 +15,7 @@ use std::fmt;
 use serde_json::{Map, Value, json};
 
 use crate::command;
-use crate::own::{self, Own};
+use crate::own::Own;
 use crate::patch;
 use crate::path::{self, Place};
 
@@ -445,16 +445,15 @@ impl Found {
         let terminal = facts.terminal.as_ref();
         let terminal = terminal.map(|run| Run { command: Some(run.text.clone()), directory: run.directory.clone() }).unwrap_or_default();
         let named = own.clone().or(&call);
-        let differs = |command: &String| {
-            let elsewhere = match (&named.directory, &terminal.directory) {
-                (Some(said), Some(runs)) => !is_same_place(said, runs, &facts.cwd),
-                // It runs where the session does.
-                (Some(said), None) => !is_same_place(said, &facts.cwd, &facts.cwd),
-                (None, _) => false,
-            };
-            facts.terminal.is_some() && (terminal.command.as_ref() != Some(command) || elsewhere)
+        // An input may name the directory alone.
+        let elsewhere = match (&named.directory, &terminal.directory) {
+            (Some(said), Some(runs)) => !is_same_place(said, runs, &facts.cwd),
+            // It runs where the session does.
+            (Some(said), None) => !is_same_place(said, &facts.cwd, &facts.cwd),
+            (None, _) => false,
         };
-        let terminal_differs = named.command.as_ref().is_some_and(differs);
+        let another = named.command.is_some() && named.command != terminal.command;
+        let terminal_differs = facts.terminal.is_some() && (another || elsewhere);
         // One that can't be read is none: another must not stand for it where
         // an `allow` rule looks.
         let mut now = if odd { own.clone() } else { named.clone().or(&terminal) };
@@ -577,11 +576,12 @@ fn shown(name: &str) -> String {
 
 /// What the request asks for, but for its options.
 fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
-    if facts.reading != Reading::Whole {
-        return Err(Unclear::NotReadWhole(facts.reading));
-    }
+    // First, since it says more than what else is wrong with the request.
     if facts.asked == Asked::Again {
         return Err(Unclear::AskedAgain);
+    }
+    if facts.reading != Reading::Whole {
+        return Err(Unclear::NotReadWhole(facts.reading));
     }
     let mut values = 0;
     each_text(inputs(facts), |_| values += 1);
@@ -752,14 +752,10 @@ fn own_files(facts: &Facts, found: &Found, paths: &Paths, act: &Act) -> Result<(
         // use of them.
         Act::Files => {}
         Act::Command { .. } => {
-            let before = Some(&found.before).filter(|before| **before != found.now);
-            for run in [&found.now].into_iter().chain(before) {
-                // The words are paths from the command's directory, which may
-                // itself be one from the session's.
-                let directory = own::joined(cwd, run.directory.as_deref().unwrap_or_default());
-                // There, any name is one of its files.
-                let named = run.command.as_ref().is_some_and(|text| own.is_named_in(text, &directory));
-                reached |= named || own.holds(&directory, cwd);
+            let others = [&found.before, &found.by_the_terminal].into_iter().filter(|other| **other != found.now);
+            for run in [&found.now].into_iter().chain(others) {
+                let text = run.command.as_deref().unwrap_or_default();
+                reached |= own.is_run_on(text, run.directory.as_deref(), cwd);
             }
             in_doubt = false;
         }
@@ -1174,6 +1170,21 @@ mod tests {
             let facts = Facts { terminal, ..ls(cwd) };
             if clear { is(facts, simple("ls")) } else { unclear(facts, Unclear::MoreThanOne) }
         }
+        // An input that names the directory alone, in the request or its call.
+        for (cwd, there, clear) in [("/w", Some("/w"), true), ("/w", None, true), ("/w", Some("/etc"), false), ("/w/a", None, false)] {
+            for earlier in [false, true] {
+                let input = Some(json!({"cwd": cwd}));
+                let (raw_input, earlier_input) = if earlier { (None, input) } else { (input, None) };
+                let facts = Facts { terminal: run("ls", there), raw_input, earlier_input, ..facts(ToolKind::Execute) };
+                if clear { is(facts, simple("ls")) } else { unclear(facts, Unclear::MoreThanOne) }
+            }
+        }
+        // The terminal's own words and place are looked at for Brindle's files.
+        for (text, there) in [("rm brindle/config.toml", Some("/home/u/.config")), ("rm config.toml", Some("/home/u/.config/brindle")), ("rm -r ~/.config", None)] {
+            unclear(Facts { terminal: run(text, there), ..facts(ToolKind::Execute) }, Unclear::OwnFiles);
+            let named = input(facts(ToolKind::Execute), json!({"command": text}));
+            unclear(Facts { terminal: run(text, there), ..named }, Unclear::OwnFiles);
+        }
         // Where it runs, when only the terminal says so.
         let there = Request::new(Facts { terminal: run("ls", Some("/x")), ..ls(Value::Null) });
         assert_eq!(there.json()["directory"], "/x");
@@ -1308,6 +1319,27 @@ mod tests {
         let windows = |facts: Facts| Facts { cwd: "C:\\w".into(), own: vec!["C:\\Users\\u\\AppData\\Roaming\\brindle".into()], ..facts };
         unclear(windows(files(ToolKind::Edit, &["c:/users/U/appdata/roaming/Brindle/config.toml"])), Unclear::OwnFiles);
         unclear(windows(command("type %APPDATA%\\..\\roaming\\brindle\\a")), Unclear::OwnFiles);
+        // A variable in the command's directory, in every spelling, and in
+        // the directory of the terminal.
+        let there = |text: &str, directory: &str| windows(input(facts(ToolKind::Execute), json!({"command": text, "cwd": directory})));
+        for (text, directory) in [
+            ("del config.toml", "%APPDATA%\\brindle"),
+            ("del config.toml", "${env:APPDATA}\\brindle"),
+            ("del brindle\\config.toml", "%APPDATA%"),
+            ("del a", "%CD%"),
+            ("del a", "%CD%\\.."),
+            ("del a", "${X:-b}/roaming/brindle"),
+        ] {
+            unclear(there(text, directory), Unclear::OwnFiles);
+            let terminal = Some(TerminalCommand { text: text.into(), directory: Some(directory.into()) });
+            unclear(windows(Facts { terminal, ..facts(ToolKind::Execute) }), Unclear::OwnFiles);
+        }
+        is(there("make", "%APPDATA%\\a"), simple("make"));
+        let at_config = |text: &str| input(facts(ToolKind::Execute), json!({"command": text, "cwd": "%USERPROFILE%\\.config"}));
+        unclear(at_config("rm brindle/config.toml"), Unclear::OwnFiles);
+        for text in ["type %CD%", "del %cd%\\brindle\\config.toml", "del %CD%\\..", "del %AB%\\brindle\\config.toml"] {
+            unclear(windows(command(text)), Unclear::OwnFiles);
+        }
     }
 
     #[test]

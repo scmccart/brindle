@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use brindle_remote_protocol::client::{AgentConversation, ListedConversation, NoPicture, SpawnStart, StartingOption};
+use brindle_remote_protocol::client::{AgentConversation, ListedConversation, NoPicture, RulesForm, SpawnStart, StartingOption};
 
 use crate::config::{Config, ProfileBilling};
 pub use crate::config::Suggestions;
@@ -172,6 +172,8 @@ debug_without_env_values!(AgentSpawnRequest {
     alone,
     billing,
     tools,
+    rules,
+    rules_paused,
 });
 debug_without_env_values!(AgentRestartRequest { command, args, terminals, suggestions, alone, billing, tools });
 
@@ -229,6 +231,13 @@ pub struct AgentSpawnRequest {
     /// `tools`, the profile's `brindle_tools`; OpenSpec change
     /// `agents-mcp-server`, decision 15).
     pub tools: bool,
+    /// The user's permission rules for the session (`SPAWN_AGENT`'s `rules`,
+    /// OpenSpec change `agents-permission-rules`, decision 8); never sent to a
+    /// core that doesn't take them. `None` only in a test.
+    pub rules: Option<RulesForm>,
+    /// The rules start paused, as those of the conversation it goes on with
+    /// were (`rules_paused`): only a person ends a pause.
+    pub rules_paused: bool,
 }
 
 /// Codex's own switch for its predicted prompt (codex-acp's AIR doc,
@@ -240,6 +249,52 @@ pub fn codex_suggestions(written: Option<Suggestions>) -> Option<(&'static str, 
         Suggestions::Off => "false",
     };
     Some(("CODEX_ACP_PROMPT_SUGGESTIONS", value))
+}
+
+/// The permission rules that the config has for the agent sessions of one
+/// server that no window has (OpenSpec change `agents-permission-rules`,
+/// decision 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerForms {
+    /// Each agent profile's, by its name.
+    pub profiles: Vec<(String, RulesForm)>,
+    /// That of any other name: a profile that isn't there any more allows
+    /// nothing.
+    pub other: RulesForm,
+}
+
+impl ServerForms {
+    /// A session's profile is looked up as the config looks one up: the case
+    /// doesn't count.
+    pub fn of(&self, profile: &str) -> &RulesForm {
+        let is_it = |(name, _): &&(String, RulesForm)| name.eq_ignore_ascii_case(profile);
+        self.profiles.iter().find(is_it).map_or(&self.other, |(_, form)| form)
+    }
+}
+
+/// The same for every server there may be, from the config alone: those that
+/// it has, and any other that Brindle is still connected to, or connects to
+/// from a saved tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigForms {
+    /// This machine's.
+    pub local: ServerForms,
+    /// Each remote's, by its name, which is what it is known by.
+    pub remotes: BTreeMap<String, ServerForms>,
+    /// That of a server that the config doesn't have, for any profile: nothing
+    /// is allowed.
+    pub elsewhere: RulesForm,
+}
+
+impl ConfigForms {
+    /// Those of this machine's server, or of the remote called `remote`.
+    pub fn of(&self, remote: Option<&str>) -> ServerForms {
+        let Some(name) = remote else { return self.local.clone() };
+        self.remotes.get(name).cloned().unwrap_or_else(|| ServerForms {
+            profiles: Vec::new(),
+            other: RulesForm { host: name.to_owned(), ..self.elsewhere.clone() },
+        })
+    }
 }
 
 impl AgentSpawnRequest {
@@ -259,6 +314,11 @@ impl AgentSpawnRequest {
     /// there, so the server refuses rather than start the agent at home.
     pub fn required(self, dir: String) -> Self {
         Self { cwd: Some(dir), cwd_required: true, ..self }
+    }
+
+    /// This start with the permission rules `rules`, `paused` or not.
+    pub fn ruled_by(self, rules: RulesForm, paused: bool) -> Self {
+        Self { rules: Some(rules), rules_paused: paused, ..self }
     }
 
     /// This start keeping attached text as `keeping` says.
@@ -471,6 +531,8 @@ mod tests {
             alone: false,
             billing: ProfileBilling::Auto,
             tools: true,
+            rules: None,
+            rules_paused: false,
         };
         let printed = format!("{spawn:?} {:?}", spawn.clone().restart());
         assert!(printed.contains("OPENAI_API_KEY"), "{printed}");
@@ -496,6 +558,8 @@ mod tests {
             alone: false,
             billing: ProfileBilling::Subscription,
             tools: true,
+            rules: None,
+            rules_paused: false,
         };
         let keeping = Keeping { dir: Some("/att".into()), keep_days: Some(7) };
         assert_eq!(base.clone().keeping(keeping.clone()).keeping, keeping);

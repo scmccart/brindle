@@ -14,6 +14,7 @@ use crate::acp::{diff, patch, plain};
 
 use super::Step;
 use super::plans::keep_plan_file;
+use super::rules::Told;
 use super::text::{bound, cut_at, path_text, raw_text, text_item};
 
 /// The most outputs a session still appends to (`agents-tool-content`
@@ -222,6 +223,9 @@ impl Step<'_> {
         let said = self.mcp_said(&id, &call.call, &call.detail.mcp);
         let held = self.tool(thread, &id);
         let opened = held.is_none();
+        // Before the log takes it, cut and cleaned
+        // (`agents-permission-rules`, decision 5).
+        self.hear_call(thread, &id, &call.call, if opened { Told::New } else { Told::Again }, Some(call.kind), &call.detail);
         let entry = match held {
             // An agent may send `tool_call` again for a call it already
             // named: its fields change the entry.
@@ -257,7 +261,9 @@ impl Step<'_> {
             .or_reset(|| id.clone());
         let kind = change.kind.or_reset(|| ToolKind::Other);
         let status = change.status.or_reset(|| ToolStatus::Pending);
-        let entry = match self.tool(thread, &id) {
+        let held = self.tool(thread, &id);
+        self.hear_call(thread, &id, &change.call, if held.is_none() { Told::Late } else { Told::Again }, kind, &change.detail);
+        let entry = match held {
             Some(entry) => {
                 self.change_tool(thread, entry, title, kind, status);
                 entry
@@ -921,6 +927,7 @@ mod tests {
             now: agent.now,
             event_limit: MAX_EVENT,
             repeats: false,
+            doubled: false,
             asking: Vec::new(),
         };
         step.tool_change(Thread::Main, change(Patch::Keep, Patch::Keep, Patch::Keep));
@@ -1167,6 +1174,7 @@ mod tests {
             now: agent.now,
             event_limit: MAX_EVENT,
             repeats: false,
+            doubled: false,
             asking: Vec::new(),
         };
         step.respawn(Start::New);
@@ -1271,6 +1279,7 @@ mod tests {
             now: agent.now,
             event_limit: MAX_EVENT,
             repeats: false,
+            doubled: false,
             asking: Vec::new(),
         };
         let filler = "f".repeat(TEXT_CHUNK);
@@ -1367,7 +1376,8 @@ mod tests {
                 | Event::Task { .. }
                 | Event::TaskRemoved { .. }
                 | Event::Goal { .. }
-                | Event::RemoteControl { .. } => None,
+                | Event::RemoteControl { .. }
+                | Event::Rules { .. } => None,
             })
             .collect();
         assert_eq!(
@@ -1451,6 +1461,7 @@ mod tests {
             now: agent.now,
             event_limit: MAX_EVENT,
             repeats: false,
+            doubled: false,
             asking: Vec::new(),
         };
         let filler = "f".repeat(TEXT_CHUNK);

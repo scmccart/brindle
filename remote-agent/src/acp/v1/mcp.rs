@@ -24,7 +24,9 @@ use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_remote_protocol::tools::{MAX_SEND_FILES, MAX_SEND_PATH};
 
 use crate::acp::air::{self, AirRecord};
-use crate::acp::forms::{McpCall, McpSaid, McpWays, Said, SendForm};
+use crate::acp::forms::{McpCall, McpSaid, McpWays, OwnTool, Said, SendForm};
+
+use super::known;
 
 /// What `call` (a tool call, its update, or a permission request's
 /// `toolCall`) says, read each agent's way.
@@ -34,7 +36,103 @@ pub fn ways(call: &Value) -> McpWays {
         claude: McpSaid { call: claude(call), input: input.map_or(Said::Nothing, send) },
         codex: input.map_or_else(McpSaid::default, |input| codex(call, input)),
         antigravity: input.map_or_else(McpSaid::default, |input| antigravity(call, input)),
+        marked: marked(call),
+        split_in_doubt: split_in_doubt(call),
     }
+}
+
+/// Whether `call` has something of an MCP call in a field that one of the
+/// agents says it in ([`McpWays::marked`]).
+fn marked(call: &Value) -> bool {
+    call.as_object().is_some_and(marked_in)
+}
+
+fn marked_in(call: &Map<String, Value>) -> bool {
+    let starts = |name: Option<&Value>| name.and_then(Value::as_str).is_some_and(|name| name.starts_with("mcp__"));
+    let (meta, input) = (call.get("_meta"), call.get("rawInput"));
+    let has = |of: Option<&Value>, pointer: &str| of.and_then(|of| of.pointer(pointer)).is_some_and(|value| !value.is_null());
+    let claudes = starts(meta.and_then(|meta| meta.pointer("/claudeCode/toolName"))) || starts(call.get("name"));
+    let records = has(meta, "/is_mcp_tool_call") || has(meta, "/jetbrains/air/mcp");
+    let inputs = (has(input, "/server") && has(input, "/tool")) || has(input, "/ServerName") || has(input, "/ToolName");
+    claudes || records || inputs
+}
+
+/// Whether [`joined`]'s split of Claude's name is a guess
+/// ([`McpWays::split_in_doubt`]): a server's name may have a `__` of its own,
+/// and AIR's record beside it says which it is.
+fn split_in_doubt(call: &Value) -> bool {
+    if call.pointer("/_meta/jetbrains/air/mcp").is_some_and(|record| !record.is_null()) {
+        return false;
+    }
+    let names = [call.pointer("/_meta/claudeCode/toolName"), call.get("name")];
+    names.into_iter().flatten().map(joined).any(|name| match name {
+        Said::Is(McpCall { server, tool }) => server.is_empty() || tool.is_empty() || tool.contains("__") || server.ends_with('_') || tool.starts_with('_'),
+        Said::Nothing | Said::Unreadable => false,
+    })
+}
+
+/// Whether a permission request has no field that isn't known, and none that
+/// was dropped as it was read (OpenSpec change `agents-permission-rules`,
+/// decision 5).
+pub fn whole(params: &Value) -> bool {
+    let Some(request) = params.as_object() else {
+        return false;
+    };
+    let Some(call) = request.get("toolCall").and_then(Value::as_object) else {
+        return false;
+    };
+    only(request, &["sessionId", "toolCall", "options", "_meta"])
+        && known::request_meta(request.get("_meta"))
+        && call_whole(call)
+        && options_read(request.get("options"))
+}
+
+/// The same of a call, of its update, and of a request's `toolCall`: every field
+/// is one that a capture pins ([`known`]), and says one thing.
+pub fn call_whole(call: &Map<String, Value>) -> bool {
+    // The crate drops a kind and a status that it doesn't know.
+    let kinds = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
+    let statuses = ["pending", "in_progress", "completed", "failed"];
+    let one_of = |key: &str, names: &[&str]| given_in(call, key).is_none_or(|name| name.as_str().is_some_and(|name| names.contains(&name)));
+    known::call(call)
+        && one_of("kind", &kinds)
+        && one_of("status", &statuses)
+        && own_tool(call).is_ok()
+        // Antigravity says its input twice.
+        && given_in(call, "args").is_none_or(|args| call.get("rawInput") == Some(args))
+}
+
+/// The line names a tool that nobody knows, or two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolInDoubt;
+
+/// The agent's own tool that `call` names, if it names one. An MCP tool's name
+/// is [`ways`]' to read, and no own tool's.
+pub fn own_tool(call: &Map<String, Value>) -> Result<Option<OwnTool>, ToolInDoubt> {
+    let code = call.get("_meta").and_then(|meta| meta.pointer("/claudeCode/toolName"));
+    let mut tools = [call.get("name"), code].into_iter().flatten().filter_map(Value::as_str).map(known::tool);
+    if marked_in(call) {
+        return if tools.all(|tool| tool.is_none()) { Ok(None) } else { Err(ToolInDoubt) };
+    }
+    match (tools.next(), tools.next()) {
+        (None, _) => Ok(None),
+        (Some(Some(tool)), other) if other.is_none_or(|other| other == Some(tool)) => Ok(Some(tool)),
+        (Some(_), _) => Err(ToolInDoubt),
+    }
+}
+
+fn given_in<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    object.get(key).filter(|value| !value.is_null())
+}
+
+/// Whether every option has an id, a name, and a kind, so none was left out, and
+/// nothing else, which could say how far its answer reaches.
+fn options_read(options: Option<&Value>) -> bool {
+    let keys = ["optionId", "name", "kind"];
+    let text = |option: &Value, key: &str| option.get(key).is_some_and(Value::is_string);
+    options.and_then(Value::as_array).is_some_and(|options| {
+        options.iter().all(|option| option.as_object().is_some_and(|option| only(option, &keys)) && keys.into_iter().all(|key| text(option, key)))
+    })
 }
 
 /// Whether a permission request is of one call, its input, and its options,
@@ -381,6 +479,74 @@ mod tests {
         ] {
             assert_eq!(ways(&with(antigravitys(), pointer, change.clone())).antigravity.call, Said::Unreadable, "{pointer} {change}");
         }
+    }
+
+    /// `agents-permission-rules`, task 4.1: a sign of an MCP call is seen
+    /// though the call can't be read, and none is where there is none.
+    #[test]
+    fn a_sign_of_an_mcp_call_is_seen_whether_or_not_it_reads() {
+        let marks = |call: &Value| ways(call).marked;
+        for call in [claudes(), codexs(), antigravitys()] {
+            assert!(marks(&call), "{call}");
+        }
+        for (call, pointer, change) in [
+            (claudes(), "/_meta/claudeCode/toolName", json!("Bash")),
+            (claudes(), "/_meta", Value::Null),
+            (claudes(), "/_meta/jetbrains/air/mcp", json!("x")),
+            (codexs(), "/rawInput/more", json!(1)),
+            (codexs(), "/_meta", Value::Null),
+            (antigravitys(), "/rawInput/ServerName", Value::Null),
+        ] {
+            assert!(marks(&with(call, pointer, change.clone())), "{pointer} {change}");
+        }
+        for call in [
+            json!({"toolCallId": "c1", "name": "Bash", "rawInput": {"command": "ls"}, "_meta": {"claudeCode": {"toolName": "Bash"}}}),
+            json!({"toolCallId": "c1", "title": "mcp__a__b", "rawInput": {"server": "a"}}),
+            json!({"toolCallId": "c1", "rawInput": "mcp__a__b"}),
+        ] {
+            assert!(!marks(&call), "{call}");
+        }
+    }
+
+    /// The same: Claude's joined name is one server and one tool only where
+    /// nothing else fits, or AIR's record says which.
+    #[test]
+    fn a_joined_name_that_splits_in_two_ways_is_in_doubt() {
+        let named = |name: &str| json!({"toolCallId": "c1", "_meta": {"claudeCode": {"toolName": name}}});
+        for name in ["mcp__github__get_issue", "Bash", "mcp__a__b"] {
+            assert!(!ways(&named(name)).split_in_doubt, "{name}");
+        }
+        for name in ["mcp__a__b__c", "mcp____b", "mcp__a__", "mcp__a___b", "mcp__a____b"] {
+            assert!(ways(&named(name)).split_in_doubt, "{name}");
+        }
+        let recorded = json!({"toolCallId": "c1", "_meta": {"claudeCode": {"toolName": "mcp__a__b__c"},
+            "jetbrains": {"air": {"version": 1, "mcp": {"server": "a", "tool": "b__c"}}}}});
+        assert!(!ways(&recorded).split_in_doubt);
+    }
+
+    /// The same: a request is whole only when nothing of it was dropped or
+    /// isn't known. Every captured one is.
+    #[test]
+    fn a_request_with_a_field_that_is_dropped_or_unknown_isnt_whole() {
+        for call in [claudes(), codexs(), antigravitys(), json!({"toolCallId": "c1", "kind": "edit", "title": null, "rawInput": null})] {
+            assert!(whole(&asked(call)));
+        }
+        for (pointer, change) in [
+            ("/more", json!(1)),
+            ("/toolCall", Value::Null),
+            ("/toolCall/more", json!(1)),
+            ("/toolCall/kind", json!("teleport")),
+            ("/toolCall/kind", json!(7)),
+            ("/toolCall/title", json!(["rm"])),
+            ("/toolCall/args", json!({"files": ["/other"]})),
+            ("/options", json!("x")),
+            ("/options", json!([{"optionId": "a", "name": "A", "kind": "allow_once"}, {"optionId": "b", "kind": "reject_once"}])),
+            ("/options", json!([{"optionId": 1, "name": "A", "kind": "allow_once"}])),
+            ("/options", json!([7])),
+        ] {
+            assert!(!whole(&with(asked(claudes()), pointer, change.clone())), "{pointer} {change}");
+        }
+        assert!(!whole(&json!([])));
     }
 
     #[test]

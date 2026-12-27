@@ -587,7 +587,7 @@ impl ChatModel {
         }
         let fresh = !matches!(&self.threads.copy, Some((held, _)) if *held == thread);
         if fresh {
-            self.threads.copy = Some((thread, ChatList::default()));
+            self.threads.copy = Some((thread, ChatList::of(&self.profile)));
         }
         if let Some((_, list)) = &mut self.threads.copy {
             list.absorb(&changes, entries);

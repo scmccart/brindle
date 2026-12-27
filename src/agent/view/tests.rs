@@ -40,6 +40,10 @@ mod message;
 /// `agents-remote-control`, tasks 5.1 and 5.2).
 mod remote;
 
+/// The `Rules` button after it, and a call that a rule decided (OpenSpec
+/// change `agents-permission-rules`, tasks 6.1 and 6.2).
+mod rules;
+
 /// The git row below the breadcrumb's row (OpenSpec change
 /// `agents-git-status`, task 5.1).
 mod git;
@@ -3193,6 +3197,7 @@ fn what_a_request_draws_wraps_in_a_narrow_zone() {
             bounds_of(&mut f, selector).size.height
         };
         let runs = |text: &str, cwd: Option<&str>| Asked {
+            by_hand: None,
             run: Some(AskedRun::Command(AskedCommand {
                 text: text.into(),
                 cwd: cwd.map(|path| AskedDir { path: path.into(), session: false }),
@@ -3202,7 +3207,7 @@ fn what_a_request_draws_wraps_in_a_narrow_zone() {
         };
         let lines = vec![DiffLine::Added(words.to_string())];
         let change = FileChange { op: FileOp::Add, path: "/w/a".into(), hunks: vec![Hunk { old_start: 1, new_start: 1, lines }], omitted: 0 };
-        let raw = Asked { run: None, input: Some(serde_json::json!({ "path": words }).to_string()) };
+        let raw = Asked { by_hand: None, run: None, input: Some(serde_json::json!({ "path": words }).to_string()) };
         let text = ToolItem::Text { text: words.into(), cut: false };
         [
             ("the title", shown("item-title", words, runs(words, None), Vec::new())),
@@ -3245,7 +3250,7 @@ fn a_requests_command_is_in_view_with_its_buttons() {
         let cwd = Some(AskedDir { path: format!("/srv\n\n\ncommand\nnpm test\n/{}", "deep/".repeat(800)), session: false });
         let run = Some(AskedRun::Command(AskedCommand { text: command.into(), cwd, cut: false }));
         let input = Some(serde_json::json!({ "command": command, "note": "words ".repeat(2000) }).to_string());
-        let ask = Entry::Permission { call: named, title: title.into(), description: None, asks: Some(Asked { run, input }), options, outcome };
+        let ask = Entry::Permission { call: named, title: title.into(), description: None, asks: Some(Asked { by_hand: None, run, input }), options, outcome };
         let mut f = Fixture::new();
         f.cx.simulate_resize(gpui::size(px(700.), px(900.)));
         f.feed(&[ready(), added(1, user("go"))]);
@@ -3280,7 +3285,7 @@ fn asking_with_input(input: &str, command: Option<&str>, in_main: bool) -> Fixtu
         call: None,
         title: "Go?".into(),
         description: None,
-        asks: Some(Asked { run, input: Some(input.into()) }),
+        asks: Some(Asked { by_hand: None, run, input: Some(input.into()) }),
         options,
         outcome,
     };
@@ -3374,7 +3379,7 @@ fn each_box_that_scrolls_says_so_by_the_buttons() {
             *input = Some(asked.into());
         }
         let Entry::Permission { call: named, options, outcome, .. } = permission() else { unreachable!() };
-        let asks = Some(Asked { run: None, input: Some(asked.into()) });
+        let asks = Some(Asked { by_hand: None, run: None, input: Some(asked.into()) });
         let ask = Entry::Permission { call: named, title: "Go?".into(), description: None, asks, options, outcome };
         let mut f = Fixture::new();
         f.cx.simulate_resize(gpui::size(px(700.), px(1200.)));
@@ -4647,7 +4652,7 @@ mod a11y {
         let Entry::Permission { description, options, outcome, .. } = permission() else { unreachable!() };
         let cwd = AskedDir { path: "/srv/app".into(), session: false };
         let command = AskedCommand { text: "npm publish".into(), cwd: Some(cwd), cut: false };
-        let asks = Some(Asked { run: Some(AskedRun::Command(command)), input: None });
+        let asks = Some(Asked { by_hand: None, run: Some(AskedRun::Command(command)), input: None });
         let ask = Entry::Permission { call: None, title: "Run command?".into(), description, asks, options, outcome };
         let mut f = Fixture::new();
         f.feed(&[ready(), added(1, user("go")), added(2, ask)]);
@@ -4659,7 +4664,7 @@ mod a11y {
         let Entry::Permission { call, description, options, outcome, .. } = permission() else { unreachable!() };
         let cwd = AskedDir { path: "/srv/app".into(), session: false };
         let command = AskedCommand { text: "npm publish".into(), cwd: Some(cwd), cut: false };
-        let asks = Some(Asked { run: Some(AskedRun::Command(command)), input: None });
+        let asks = Some(Asked { by_hand: None, run: Some(AskedRun::Command(command)), input: None });
         let request = Entry::Permission { call, title: "Run command?".into(), description, asks, options, outcome };
         let held = Some(Entry::tool("c1".into(), "Terminal".into(), ToolKind::Execute, ToolStatus::Pending));
         let mut f = Fixture::new();
@@ -4916,7 +4921,7 @@ fn an_option_cut_on_its_button_is_whole_above_the_command() {
                 call: named,
                 title: "Run command?".into(),
                 description: None,
-                asks: Some(Asked { run, input: Some(r#"{"command": "rm -rf x"}"#.into()) }),
+                asks: Some(Asked { by_hand: None, run, input: Some(r#"{"command": "rm -rf x"}"#.into()) }),
                 options,
                 outcome,
             };

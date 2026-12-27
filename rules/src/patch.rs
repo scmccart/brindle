@@ -31,7 +31,10 @@ pub(crate) fn is_patch_of(text: &str, paths: &[String], cwd: &str) -> bool {
 /// change of the mode, a link, a binary patch, and a second file leave a doubt.
 /// So does a removed line that starts with `-- ` right before an added one that
 /// starts with `++ `, which look like the heads of another file.
-pub(crate) fn is_diff_of(text: &str, paths: &[String], cwd: &str) -> bool {
+///
+/// The server asks it of a change that comes as a patch beside a path: it is a
+/// change of that path alone only when this holds.
+pub fn is_diff_of(text: &str, paths: &[String], cwd: &str) -> bool {
     // `a/` and `b/` stand before a path that may have lost its root.
     let is_file = |head: &str, side: &str| {
         let path = head.strip_prefix(side).unwrap_or(head);
@@ -72,17 +75,21 @@ pub(crate) fn is_diff_of(text: &str, paths: &[String], cwd: &str) -> bool {
         None if git.is_some() => return false,
         None => {}
     }
+    // The last line that isn't empty: a reader may drop those between.
     let mut before = "";
     left.all(|line| {
         let is_head = before.starts_with("--- ") && line.starts_with("+++ ");
-        before = line;
+        if !line.is_empty() {
+            before = line;
+        }
         !is_head && (line.is_empty() || line.starts_with([' ', '+', '-', '\\']) || line.starts_with("@@ "))
     })
 }
 
-/// A lone `\r` ends a line for some readers, and not for others.
+/// `\r\n` ends one line. A lone `\r` ends one for some readers, and not for
+/// others.
 fn lines(text: &str) -> impl Iterator<Item = &str> {
-    text.split(['\n', '\r'])
+    text.split('\n').flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'))
 }
 
 fn is_each(file: &str, paths: &[String], cwd: &str) -> bool {
@@ -170,7 +177,14 @@ mod tests {
         // with the ends of Windows' lines.
         let text = "@@ -1,2 +1,2 @@\n copy this\n rename that\r\n--- a\n+b\n-c\n+++ d\n\\ No newline at end of file\n";
         assert!(is(&(diff("a/w/a.rs", "b/w/a.rs") + text), "/w/a.rs", "/w"));
+        // With the ends of Windows' lines throughout.
+        assert!(is(&diff("a/w/a.rs", "b/w/a.rs").replace('\n', "\r\n"), "/w/a.rs", "/w"));
         for other in [
+            // A second file, after lines that end in each way.
+            (diff("a/w/a.rs", "b/w/a.rs") + "--- a/etc/x\n+++ b/etc/x\n").replace('\n', "\r\n"),
+            diff("a/w/a.rs", "b/w/a.rs") + "--- a/etc/x\r\n+++ b/etc/x\r\n",
+            diff("a/w/a.rs", "b/w/a.rs") + "--- a/etc/x\r\r\n+++ b/etc/x\n",
+            diff("a/w/a.rs", "b/w/a.rs") + "--- a/etc/x\n\n+++ b/etc/x\n",
             // The first line names another file, or can't be split for sure.
             diff("a/w/a.rs", "b/w/a.rs").replace("--git a/w/a.rs b/w/a.rs", "--git a/etc/x b/etc/x"),
             diff("a/w/a.rs", "b/w/a.rs").replace("--git a/w/a.rs b/w/a.rs", "--git a/w/a.rs b/etc/x"),

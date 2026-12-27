@@ -14,6 +14,17 @@ use crate::agent::transcript::{
 use super::list::change::Copied;
 use super::{Absorbed, ChatModel};
 
+/// The slash commands, the session's options, Remote Control's state (OpenSpec
+/// change `agents-remote-control`), and the permission rules' (OpenSpec change
+/// `agents-permission-rules`).
+#[derive(Debug, Clone, PartialEq)]
+struct Lists {
+    commands: Vec<SlashCommand>,
+    options: Vec<SessionOption>,
+    remote: Option<crate::agent::transcript::RemoteControl>,
+    rules: Option<crate::agent::transcript::RulesState>,
+}
+
 /// What the first half copied under the lock: the changes as taken, the
 /// entries that changed, and the session's values when they may have
 /// moved (decision 2).
@@ -29,10 +40,9 @@ pub struct ChangeCopy {
     slot: Option<Slot>,
     /// The transcript's window, as every absorb follows it.
     window: Option<Window>,
-    /// The slash commands, the session's options, and Remote Control's
-    /// state (OpenSpec change `agents-remote-control`), when `reset` or
+    /// What the prompt input's footer and palettes read, when `reset` or
     /// `lists_changed`.
-    lists: Option<(Vec<SlashCommand>, Vec<SessionOption>, Option<crate::agent::transcript::RemoteControl>)>,
+    lists: Option<Lists>,
     /// The agent's plans, when `reset` or `plans_changed` (OpenSpec change
     /// `agents-plans`, decision 12).
     plans: Option<Vec<Plan>>,
@@ -102,7 +112,12 @@ impl ChatModel {
         });
         let slot = (changes.reset || changes.slot_changed).then(|| transcript.slot().clone());
         let lists = (changes.reset || changes.lists_changed)
-            .then(|| (transcript.commands().to_vec(), transcript.options().to_vec(), transcript.remote_control().cloned()));
+            .then(|| Lists {
+                commands: transcript.commands().to_vec(),
+                options: transcript.options().to_vec(),
+                remote: transcript.remote_control().cloned(),
+                rules: transcript.rules().cloned(),
+            });
         let plans = (changes.reset || changes.plans_changed).then(|| transcript.plans().to_vec());
         let suggestion =
             (changes.reset || changes.suggestion_changed).then(|| transcript.suggestion().map(str::to_string));
@@ -170,10 +185,11 @@ impl ChatModel {
             }
             self.session.set_slot(slot);
         }
-        if let Some((commands, options, remote)) = lists {
+        if let Some(Lists { commands, options, remote, rules }) = lists {
             self.commands = commands;
             self.options = options;
             self.remote = remote;
+            self.rules = rules;
             self.refresh_completion();
         }
         // The plan block's parts are built here, outside the lock.

@@ -522,6 +522,8 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::RemoteControl { state } => {
                 format!("remote {}", state.as_ref().map_or("unknown", brindle_transcript::RemoteControl::name))
             }
+            Event::Rules { state: Some(_) } => "rules".into(),
+            Event::Rules { state: None } => "no rules".into(),
         })
         .collect()
 }

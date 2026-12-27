@@ -36,6 +36,7 @@ use crate::acp::limits::ANCHORS_LIMIT;
 use crate::acp::reduce::{Anchors, REWOUND, UsageFacts, anchor_bound, anchor_weight};
 use crate::acp::reduce::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Starts, Told, ToolStart, Tools};
 use crate::acp::reduce::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
+use crate::acp::reduce::{HeardCall, HeardCalls, Lost, MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, SessionRules};
 use crate::acp::reduce::{Instructions, SentStore};
 use crate::acp::remote_control::{Change, Heard};
 use brindle_transcript::RemoteControl;
@@ -388,6 +389,16 @@ pub(super) fn write_state(
     // left out when there are none.
     if !session.own_calls.0.is_empty() {
         state.value("own_calls", &own_calls_value(&session.own_calls)?)?;
+    }
+    // What was heard of the calls that run (`agents-permission-rules`,
+    // decision 5), whole in every record, left out when there are none.
+    if !session.heard_calls.calls.is_empty() {
+        state.value("heard_calls", &heard_calls_value(&session.heard_calls))?;
+    }
+    match session.heard_calls.lost {
+        Lost::None => {}
+        Lost::Unheard => state.value("heard_lost", &json!("unheard"))?,
+        Lost::Any => state.value("heard_lost", &json!("any"))?,
     }
     // Left out when on (`agents-air-extensions`, decision 8).
     if session.suggestions == Suggestions::Off {
@@ -1719,6 +1730,10 @@ pub(super) fn restore(
         login,
         tools: tools_server,
         own_calls,
+        // The core keeps them in the session's meta
+        // (`agents-permission-rules`, decision 8).
+        rules: SessionRules::default(),
+        heard_calls: restore_heard_calls(state, dialect),
         tool_supply: None,
         instructions,
     };
@@ -1918,6 +1933,81 @@ fn restore_own_calls(state: &Map<String, Value>, has: impl Fn(Thread, &str) -> b
         calls.push_back(OwnCall { thread, call: call.to_owned(), server: text("server", MAX_SERVER_NAME)?.to_owned(), stage });
     }
     Ok(OwnCalls(calls))
+}
+
+/// What was heard of the calls that run (OpenSpec change
+/// `agents-permission-rules`, decision 5) as the state's `heard_calls`,
+/// oldest first: each its call, its `thread` when it is a subagent's, its
+/// `mcp` server and tool, its agent's own `tool` by name, and `loose`, `doubt`,
+/// `asked`, and `named`, each left out when it isn't so.
+fn heard_calls_value(calls: &HeardCalls) -> Value {
+    let value = |held: &HeardCall| {
+        let HeardCall { thread, call, mcp, tool, loose, doubt, asked, named } = held;
+        let mut value = json!({"call": call});
+        if let Thread::Child(child) = thread {
+            value["thread"] = json!(child.0);
+        }
+        if let Some((server, tool)) = mcp {
+            value["mcp"] = json!([server, tool]);
+        }
+        if let Some(tool) = tool {
+            value["tool"] = json!(tool.name);
+        }
+        for (name, set) in [("loose", loose), ("doubt", doubt), ("asked", asked), ("named", named)] {
+            if *set {
+                value[name] = json!(true);
+            }
+        }
+        value
+    };
+    calls.calls.iter().map(value).collect()
+}
+
+/// The state's `heard_calls`, and `heard_lost`, of which calls something was
+/// lost. Calls or a mark that don't read leave none, and that it may be of any:
+/// every call is in doubt then, so no permission rule allows a request for one,
+/// and nothing else goes by them.
+fn restore_heard_calls(state: &Map<String, Value>, dialect: Dialect) -> HeardCalls {
+    let read = |held: &Value| {
+        let flag = |name: &str| match held.get(name) {
+            None => Some(false),
+            Some(set) => set.as_bool(),
+        };
+        let thread = match held.get("thread") {
+            None => Thread::Main,
+            Some(child) => Thread::Child(ThreadId(u32::try_from(child.as_u64()?).ok()?)),
+        };
+        let mcp = match held.get("mcp") {
+            None => None,
+            Some(names) => {
+                let (server, tool): (String, String) = serde_json::from_value(names.clone()).ok()?;
+                (server.len() + tool.len() <= MAX_HEARD_MCP).then_some(())?;
+                Some((server, tool))
+            }
+        };
+        let call = held.get("call")?.as_str().filter(|call| call.len() <= MAX_HEARD_ID)?.to_owned();
+        let tool = match held.get("tool") {
+            None => None,
+            Some(name) => Some(dialect.own_tool(name.as_str()?)?),
+        };
+        Some(HeardCall { thread, call, mcp, tool, loose: flag("loose")?, doubt: flag("doubt")?, asked: flag("asked")?, named: flag("named")? })
+    };
+    let calls = match state.get("heard_calls") {
+        None => Some(VecDeque::new()),
+        Some(stored) => {
+            let stored = stored.as_array().filter(|stored| stored.len() <= MAX_HEARD_CALLS);
+            stored.and_then(|stored| stored.iter().map(read).collect::<Option<_>>())
+        }
+    };
+    let lost = match state.get("heard_lost") {
+        None => Lost::None,
+        Some(lost) if lost == "unheard" => Lost::Unheard,
+        Some(_) => Lost::Any,
+    };
+    match calls {
+        Some(calls) => HeardCalls { calls, lost },
+        None => HeardCalls { calls: VecDeque::new(), lost: Lost::Any },
+    }
 }
 
 /// The session's starts as the state's `tools` object: `now`, `next`, and
@@ -5095,6 +5185,68 @@ mod tests {
             let mut odd = state.clone();
             odd["own_calls"] = whole;
             assert_eq!(decode(&rebuild(&odd, &partial), agent.now), Err(Unreadable::Field { name: "own_calls" }));
+        }
+    }
+
+    /// `agents-permission-rules`, decision 5: what was heard of the calls
+    /// that run, in either log, through the checkpoint. A state from before
+    /// it, or one that doesn't read, has none, which leaves every running
+    /// call in doubt.
+    #[test]
+    fn the_heard_calls_round_trip_and_bad_ones_are_none() {
+        let mut agent = codex_agent();
+        agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "kid", "name": "Kid", "task": "look"})));
+        let kid = agent.s.transcript().children().last().expect("a subagent").thread;
+        for (session, call) in [("s1", "c-1"), ("s1", "c-2"), ("kid", "c-1")] {
+            agent.feed(&line(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
+                "update": {"sessionUpdate": "tool_call", "toolCallId": call, "title": "t", "status": "pending"}}})));
+        }
+        assert_eq!(agent.s.heard_calls.calls.len(), 3);
+        assert_eq!(agent.round_trip(), agent.s);
+        agent.s.heard_calls.calls[1].mcp = Some(("a \"b\"".into(), "c".into()));
+        agent.s.heard_calls.calls[1].loose = true;
+        agent.s.heard_calls.calls[2].doubt = true;
+        agent.s.heard_calls.calls[2].asked = true;
+        agent.s.heard_calls.calls[2].named = true;
+        agent.s.heard_calls.calls[2].tool =agent.s.rpc.dialect().own_tool("Bash");
+        for lost in [Lost::Unheard, Lost::Any, Lost::None] {
+            agent.s.heard_calls.lost = lost;
+            assert_eq!(agent.round_trip(), agent.s);
+        }
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(
+            state["heard_calls"],
+            json!([
+                {"call": "c-1"},
+                {"call": "c-2", "mcp": ["a \"b\"", "c"], "loose": true},
+                {"call": "c-1", "thread": kid.0, "tool": "Bash", "doubt": true, "asked": true, "named": true},
+            ])
+        );
+        let read = |state: &Value| decode(&rebuild(state, &partial), agent.now).expect("it reads").heard_calls;
+        let mut old = state.clone();
+        old.as_object_mut().expect("an object").remove("heard_calls");
+        assert_eq!(read(&old), HeardCalls::default());
+        let lost = HeardCalls { lost: Lost::Any, ..HeardCalls::default() };
+        old["heard_lost"] = json!("later");
+        assert_eq!(read(&old), lost);
+        for (key, value) in [
+            ("call", json!(7)),
+            ("call", json!("c".repeat(MAX_HEARD_ID + 1))),
+            ("thread", json!(-1)),
+            ("tool", json!("Later")),
+            ("mcp", json!(["a"])),
+            ("mcp", json!(["a", "b".repeat(MAX_HEARD_MCP)])),
+            ("doubt", json!("yes")),
+            ("asked", Value::Null),
+        ] {
+            let mut odd = state.clone();
+            odd["heard_calls"][0][key] = value;
+            assert_eq!(read(&odd), lost, "{}", odd["heard_calls"][0]);
+        }
+        for whole in [json!({}), json!([1]), json!(vec![state["heard_calls"][0].clone(); MAX_HEARD_CALLS + 1])] {
+            let mut odd = state.clone();
+            odd["heard_calls"] = whole;
+            assert_eq!(read(&odd), lost);
         }
     }
 

@@ -55,7 +55,7 @@ macro_rules! forms {
 forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Hello, Spawn, Data, Resize, Close, Attach, Detach, List, Kill, Status, Stop, StepDown,
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
-    AgentResend, AgentSendNow, AgentRemote, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
+    AgentResend, AgentSendNow, AgentRemote, AgentRules, AgentRulesPause, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
     AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply, Usage,
     AgentRewind, AgentFork, AgentArchive, AgentRename, AgentWatch, AgentStopTask, AgentGoal, QuotaRead,
@@ -194,6 +194,52 @@ const REMOTE_FORMS: &[&str] = &[
     "client::Welcome.remote=false",
     "client::AgentRemote.on=true",
     "client::AgentRemote.on=false",
+];
+
+forms!(rule_decision_form, RULE_DECISION_FORMS, client::RuleDecision, "client::RuleDecision::": Allow, Ask, Deny);
+forms!(rule_list_form, RULE_LIST_FORMS, client::RuleListForm, "client::RuleListForm::": Ready, Broken);
+forms!(kept_rules_form, KEPT_RULES_FORMS, holder::KeptRules, "holder::KeptRules::": Whole, Lost);
+
+/// The forms `agents-permission-rules` adds: whether a `WELCOME` takes rules,
+/// whose rules an `AGENT_RULES` replaces, and which way a pause asks.
+fn rules_offer_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.rules {
+        true => "client::Welcome.rules=true",
+        false => "client::Welcome.rules=false",
+    }
+}
+fn rules_session_form(rules: &client::AgentRules) -> &'static str {
+    match rules.session {
+        Some(_) => "client::AgentRules.session=Some",
+        None => "client::AgentRules.session=None",
+    }
+}
+fn rules_paused_form(pause: &client::AgentRulesPause) -> &'static str {
+    match pause.paused {
+        true => "client::AgentRulesPause.paused=true",
+        false => "client::AgentRulesPause.paused=false",
+    }
+}
+fn spawn_rules_form(spawn: &client::SpawnAgent) -> &'static str {
+    match spawn.rules {
+        Some(_) => "client::SpawnAgent.rules=Some",
+        None => "client::SpawnAgent.rules=None",
+    }
+}
+fn rules_forms(rules: &client::RulesForm) -> Vec<&'static str> {
+    let lists = [&rules.global, &rules.profile];
+    let decisions = lists.into_iter().flat_map(|list| list.rules()).map(|rule| rule_decision_form(&rule.decision));
+    lists.into_iter().map(rule_list_form).chain(decisions).collect()
+}
+const RULES_FORMS: &[&str] = &[
+    "client::Welcome.rules=true",
+    "client::Welcome.rules=false",
+    "client::AgentRules.session=Some",
+    "client::AgentRules.session=None",
+    "client::AgentRulesPause.paused=true",
+    "client::AgentRulesPause.paused=false",
+    "client::SpawnAgent.rules=Some",
+    "client::SpawnAgent.rules=None",
 ];
 
 /// The forms `remotes-pace-transfers` adds: whether a `WELCOME` takes paced
@@ -708,6 +754,10 @@ fn expected_forms() -> Vec<&'static str> {
         HOME_FORMS,
         SEND_NOW_FORMS,
         REMOTE_FORMS,
+        RULES_FORMS,
+        RULE_DECISION_FORMS,
+        RULE_LIST_FORMS,
+        KEPT_RULES_FORMS,
         PACED_FORMS,
         SMALL_PICTURE_FORMS,
         GIT_COMMAND_FORMS,
@@ -825,6 +875,7 @@ impl Step {
                     forms.push(suggestions_form(&spawn.suggestions));
                     forms.push(spawn_alone_form(spawn));
                     forms.push(spawn_tools_form(spawn));
+                    forms.push(spawn_rules_form(spawn));
                     forms.push(billing_form(&spawn.billing));
                 }
                 if let client::ToCore::AgentChoose(choose) = message {
@@ -867,6 +918,13 @@ impl Step {
                 if let client::ToCore::AgentRemote(remote) = message {
                     forms.push(remote_on_form(remote));
                 }
+                if let client::ToCore::AgentRules(rules) = message {
+                    forms.push(rules_session_form(rules));
+                    forms.extend(rules_forms(&rules.rules));
+                }
+                if let client::ToCore::AgentRulesPause(pause) = message {
+                    forms.push(rules_paused_form(pause));
+                }
                 if let client::ToCore::AgentFetch(fetch) = message {
                     forms.extend(thread_form(fetch.thread, "client::AgentFetch.thread=Some"));
                 }
@@ -892,6 +950,7 @@ impl Step {
                     forms.push(home_form(welcome));
                     forms.push(send_now_form(welcome));
                     forms.push(remote_form(welcome));
+                    forms.push(rules_offer_form(welcome));
                     forms.push(paced_form(welcome));
                     forms.push(small_pictures_form(welcome));
                 }
@@ -957,6 +1016,8 @@ impl Step {
                     _ => None,
                 };
                 forms.extend(meta.and_then(meta_share).map(|share| share_form(&share)));
+                let read = meta.and_then(|meta| holder::SessionMeta::from_value(meta).ok());
+                forms.extend(read.and_then(|meta| meta.rules).map(|rules| kept_rules_form(&rules)));
                 forms
             }
             Self::Holder(message) => {
@@ -1349,6 +1410,7 @@ fn welcome_2() -> Step {
         paced: false,
         small_pictures: false,
         remote: false,
+        rules: false,
     }))
 }
 
@@ -1383,6 +1445,7 @@ fn welcome() -> Step {
         paced: false,
         small_pictures: false,
         remote: false,
+        rules: false,
     }))
 }
 
@@ -1680,6 +1743,7 @@ fn transcripts() -> Vec<Transcript> {
                         paced: false,
                         small_pictures: false,
                         remote: false,
+                        rules: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -2323,6 +2387,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(clear_transcripts())
     .chain(send_now_transcripts())
     .chain(remote_control_transcripts())
+    .chain(rules_transcripts())
     .chain([paced_transcript(), small_pictures_transcript()])
     .chain(reply_transcripts())
     .chain(usage_transcripts())
@@ -2833,6 +2898,7 @@ fn welcome_4_usage() -> Step {
         paced: false,
         small_pictures: false,
         remote: false,
+        rules: false,
     }))
 }
 
@@ -2989,6 +3055,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 usage(2, None),
                 error(Some(2), None, "USAGE needs client protocol 4"),
@@ -3214,6 +3281,7 @@ fn welcome_4_quota() -> Step {
         paced: false,
         small_pictures: false,
         remote: false,
+        rules: false,
     }))
 }
 
@@ -3283,6 +3351,7 @@ fn welcome_4_git() -> Step {
         paced: false,
         small_pictures: false,
         remote: false,
+        rules: false,
     }))
 }
 
@@ -3880,6 +3949,7 @@ fn reply_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 reply(2, 2, 1, client::Reply::Skip),
                 error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
@@ -3929,6 +3999,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 c(client::ToCore::SpawnAgent(client::SpawnAgent {
                     req: 1,
@@ -3998,6 +4069,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 clear(2, 2),
                 error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
@@ -4116,9 +4188,191 @@ fn remote_control_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 remote(2, 2, true),
                 error(Some(2), Some(2), "AGENT_REMOTE needs client protocol 4"),
+            ],
+        },
+    ]
+}
+
+/// Added by `agents-permission-rules`, amending the released protocol 4 in
+/// place (its design decision 8).
+fn rules_transcripts() -> Vec<Transcript> {
+    let rule = |number, name: Option<&str>, decision, when: &str| client::RuleForm {
+        decision,
+        name: name.map(str::to_owned),
+        number,
+        when: when.into(),
+    };
+    let allow = || rule(1, Some("cargo test"), client::RuleDecision::Allow, "runs(\"cargo test\")");
+    let deny = || rule(1, None, client::RuleDecision::Deny, "mentions(\"rm\")");
+    let fetch = || rule(2, None, client::RuleDecision::Ask, ".kind == \"fetch\"");
+    let rules = |global, profile| client::RulesForm {
+        host: "local".into(),
+        global,
+        profile,
+        own: vec!["/home/u/.config/brindle".into(), "/home/u/.local/state/brindle".into()],
+    };
+    let whole_list = |rules| client::RuleListForm::Ready { rules };
+    let broken = |rules| client::RuleListForm::Broken { why: "rule 3: `def` isn't something a rule can use (at 1)".into(), rules };
+    let whole = || rules(whole_list(vec![deny(), fetch()]), whole_list(vec![allow()]));
+    let give = |req, session, rules| {
+        c(client::ToCore::AgentRules(client::AgentRules { req, session, profile: "Agent".into(), rules }))
+    };
+    let pause = |req, session, paused| c(client::ToCore::AgentRulesPause(client::AgentRulesPause { req, session, paused }));
+    let state = |state: serde_json::Value| json!({"event": "rules", "state": state});
+    let spawn = |rules| {
+        c(client::ToCore::SpawnAgent(client::SpawnAgent {
+            req: 1,
+            command: "fake-acp-agent".into(),
+            cwd: Some("~/src".into()),
+            env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+            policy: Policy::Detach,
+            profile: Some("Agent".into()),
+            rules,
+            ..Default::default()
+        }))
+    };
+    let ruled = || {
+        let mut entry = permission_entry(Some("call_1"), "cargo test -p app");
+        entry["outcome"] = json!({"outcome": "ruled", "option": "allow-once",
+            "rule": {"list": "profile", "number": 1, "name": "cargo test", "decision": "allow"}});
+        entry
+    };
+    let waiting = || {
+        let mut entry = permission_entry(Some("call_2"), "cat ~/.config/brindle/config.toml");
+        entry["asks"] = json!({"by_hand": {"why": "own_files"}});
+        entry
+    };
+    let Step::CoreToClient(client::ToClient::Welcome(welcome)) = welcome_4_paced() else { unreachable!("a WELCOME") };
+    let Step::CoreToClient(client::ToClient::Welcome(old)) = welcome_4_paced() else { unreachable!("a WELCOME") };
+    let kept = |rules| {
+        ch(holder::ToHolder::SetMeta(holder::SetMeta {
+            session: 1,
+            meta: holder::SessionMeta {
+                key: KEY.into(),
+                policy: Policy::Detach,
+                profile: Some("Agent".into()),
+                rules: Some(rules),
+                started: 1_794_000_000,
+                ..Default::default()
+            }
+            .to_value(),
+        }))
+    };
+    let none = || client::Welcome { protocol: 3, core_version: "0.7.0".into(), ..old.clone() };
+    vec![
+        Transcript {
+            name: "client-agent-rules",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with permission rules: a core that takes them says so in its WELCOME, and the agent starts with both of the user's lists. A rule decides a request as it comes, and the log says which; another is a person's, and says why no rule may allow it. The client replaces the rules, one list now with an error, then pauses and resumes them, and replaces those of the profile's detached sessions. It is refused for a session that another client has. A fork of a paused session starts paused.",
+            steps: vec![
+                hello_4(TOKEN),
+                s(client::ToClient::Welcome(client::Welcome { small_pictures: true, remote: true, rules: true, ..welcome })),
+                spawn(Some(Box::new(whole()))),
+                spawned(1, 1, 5000),
+                transcript(1, vec![state(json!({"allow": 1, "ask": 1, "deny": 1}))]),
+                transcript(1, vec![conversation("resume_and_load"), ready()]),
+                prompt(2, 1, "test it"),
+                ok(2),
+                transcript(1, vec![added(1, text_entry("user", "test it")), turn(json!({"turn": "working"}))]),
+                transcript(1, vec![added(2, ruled())]),
+                transcript(1, vec![added(3, waiting()), turn(json!({"turn": "blocked"}))]),
+                give(3, Some(1), rules(broken(vec![deny()]), whole_list(vec![allow()]))),
+                transcript(
+                    1,
+                    vec![
+                        added(4, notice("Permission rules changed. Now 1 allow, 0 ask, 1 deny. The global list has an error, so nothing is allowed.")),
+                        state(json!({"allow": 1, "ask": 0, "deny": 1, "broken": ["global"]})),
+                    ],
+                ),
+                ok(3),
+                pause(4, 1, true),
+                transcript(1, vec![state(json!({"allow": 1, "ask": 0, "deny": 1, "paused": true, "broken": ["global"]}))]),
+                ok(4),
+                pause(5, 1, false),
+                transcript(1, vec![state(json!({"allow": 1, "ask": 0, "deny": 1, "broken": ["global"]}))]),
+                ok(5),
+                give(6, None, whole()),
+                ok(6),
+                give(7, Some(2), whole()),
+                error(Some(7), Some(2), "session 2 isn't attached to this client"),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 8,
+                    command: "fake-acp-agent".into(),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    conversation: Some(client::AgentConversation { id: "f1".into(), cwd: "/home/u/src".into(), kept: Vec::new() }),
+                    rules: Some(Box::new(whole())),
+                    rules_paused: true,
+                    ..Default::default()
+                })),
+                spawned(8, 3, 5000),
+                transcript(3, vec![state(json!({"allow": 1, "ask": 1, "deny": 1, "paused": true}))]),
+            ],
+        },
+        Transcript {
+            name: "client-agent-rules-old-core",
+            protocol: Protocol::Client4,
+            about: "A protocol 4 core from before permission rules: its WELCOME doesn't take them, so the client starts the agent without them and sends none.",
+            steps: vec![
+                hello_4(TOKEN),
+                s(client::ToClient::Welcome(client::Welcome { small_pictures: true, remote: true, ..old.clone() })),
+                spawn(None),
+                spawned(1, 1, 5000),
+            ],
+        },
+        Transcript {
+            name: "client-agent-rules-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_RULES or AGENT_RULES_PAUSE is refused, and a protocol 3 WELCOME doesn't take them.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    find_files: false,
+                    find_dirs: false,
+                    clear: false,
+                    usage: false,
+                    manage: false,
+                    background: false,
+                    quota: false,
+                    git: false,
+                    home: None,
+                    send_now: false,
+                    paced: false,
+                    ..none()
+                })),
+                give(2, Some(2), whole()),
+                error(Some(2), Some(2), "AGENT_RULES needs client protocol 4"),
+                pause(3, 2, true),
+                error(Some(3), Some(2), "AGENT_RULES_PAUSE needs client protocol 4"),
+            ],
+        },
+        Transcript {
+            name: "holder-meta-rules",
+            protocol: Protocol::Holder,
+            about: "H1 version 3: the core keeps an agent session's permission rules and their pause in its meta, for the next core, and says when there were some that it couldn't keep.",
+            steps: vec![
+                ch(holder::ToHolder::Hello(holder::Hello { min: 1, max: 3, core_build: "b1d0".into(), instance: 1 })),
+                h(holder::ToCore::Welcome(holder::Welcome {
+                    protocol: 3,
+                    build: "b1d0".into(),
+                    pid: 4243,
+                    previous: Previous::None,
+                    sessions: Vec::new(),
+                })),
+                kept(holder::KeptRules::Whole { paused: false, rules: whole() }),
+                kept(holder::KeptRules::Whole { paused: true, rules: rules(broken(vec![deny()]), whole_list(Vec::new())) }),
+                kept(holder::KeptRules::Lost { paused: false }),
+                kept(holder::KeptRules::Lost { paused: true }),
             ],
         },
     ]
@@ -4388,6 +4642,7 @@ fn send_now_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 send_now(2, 2),
                 error(Some(2), Some(2), "AGENT_SEND_NOW needs client protocol 4"),
@@ -4416,6 +4671,7 @@ fn welcome_4_manage() -> Step {
         paced: false,
         small_pictures: false,
         remote: false,
+        rules: false,
     }))
 }
 
@@ -4506,6 +4762,7 @@ fn welcome_4_background() -> Step {
         paced: false,
         small_pictures: false,
         remote: false,
+        rules: false,
     }))
 }
 
@@ -4776,6 +5033,7 @@ fn background_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 watch(2, 2, Some(1)),
                 error(Some(2), Some(2), "AGENT_WATCH needs client protocol 4"),
@@ -4953,6 +5211,7 @@ fn manage_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 rewind(2, 2, 3),
                 error(Some(2), Some(2), "AGENT_REWIND needs client protocol 4"),
@@ -5124,6 +5383,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -5233,6 +5493,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -5785,6 +6046,7 @@ fn welcome_4_files() -> Step {
         paced: false,
         small_pictures: false,
         remote: false,
+        rules: false,
     }))
 }
 
@@ -5885,6 +6147,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -5939,6 +6202,7 @@ fn welcome_4_dirs() -> Step {
         paced: false,
         small_pictures: false,
         remote: false,
+        rules: false,
     }))
 }
 
@@ -6013,6 +6277,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -6204,6 +6469,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -6485,6 +6751,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -6862,6 +7129,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -6940,6 +7208,7 @@ fn welcome_4() -> Step {
         paced: false,
         small_pictures: false,
         remote: false,
+        rules: false,
     }))
 }
 
@@ -7233,6 +7502,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -7765,6 +8035,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     paced: false,
                     small_pictures: false,
                     remote: false,
+                    rules: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {
