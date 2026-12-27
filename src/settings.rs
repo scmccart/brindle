@@ -418,7 +418,7 @@ impl Settings {
             None => own_places(&self.config_path, self.state_dir.as_deref()),
             Some(_) => Vec::new(),
         };
-        self.config.rules_form(!self.has_config_error(), profile, remote.unwrap_or("local"), own)
+        self.config.rules_form(!self.has_config_error(), profile, remote, own)
     }
 
     /// What the notice line says of the permission rules after this load

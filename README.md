@@ -1954,7 +1954,12 @@ command palette has Pause Permission Rules and Resume Permission Rules (the
 actions `agent_pause_rules` and `agent_resume_rules`; neither has a default
 key). On a server from before the rules, everything is asked, and the button
 says so. A session knows its profile by its name. When two agent profiles
-have one name and either has rules, no rule allows anything for them.
+have one name and either has rules, no rule allows anything for them, and
+nothing is allowed for a profile or a remote that the config doesn't have any
+more. That holds for a remote that two machines use, too: when one connects
+whose config lacks a profile, the other's detached conversations of it ask
+about everything until the other connects again. With a profile of the same
+name on both, the last one to connect says the rules.
 
 **What isn't protected.** Rules save you presses. They don't lock an agent
 in:

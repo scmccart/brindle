@@ -12,64 +12,50 @@
 
 use brindle_remote_protocol::client::RulesForm;
 
-use crate::config::{Config, Profile, ProfileKind};
+use crate::config::{Profile, ProfileKind};
 use crate::server::Host;
-use crate::server::agent::ServerForms;
+use crate::server::agent::{ConfigForms, ServerForms};
 use crate::settings::Settings;
 
 /// The rules of a session of the profile called `profile` on `host`, as the
 /// config is now.
 pub fn form_for(settings: &Settings, profile: &str, host: &Host) -> RulesForm {
-    let remote = match host {
-        Host::Local => None,
-        Host::Remote { name, .. } => Some(name.as_str()),
-    };
-    settings.rules_form(profile, remote)
+    settings.rules_form(profile, remote_of(host))
 }
 
 /// The rules of a session that starts with `profile`, the one that was chosen:
 /// its own, also when another has its name.
 pub fn form_of(settings: &Settings, profile: &Profile, host: &Host) -> RulesForm {
     let form = form_for(settings, &profile.name, host);
-    match settings.has_config_error() {
-        true => form,
-        false => RulesForm { profile: profile.rules.form(), ..form },
+    if settings.has_config_error() || !settings.config.has_server(remote_of(host)) {
+        return form;
     }
+    RulesForm { profile: profile.rules.form(), ..form }
 }
 
-/// What each server should give the agent sessions that no window has, at a
-/// start and after a reload: this machine's, and that of each remote that the
-/// config has, or had `before`. An open zone follows the settings itself.
-pub fn for_servers(before: Option<&Settings>, now: &Settings) -> Vec<(Host, ServerForms)> {
-    let configs = before.into_iter().chain([now]).map(|settings| &settings.config);
-    let mut hosts = vec![Host::Local];
-    for host in configs.flat_map(remotes) {
-        // By its keys too: the tabs open on a remote whose keys changed keep
-        // the connection they have.
-        if !hosts.iter().any(|held| target_of(held) == target_of(&host)) {
-            hosts.push(host);
-        }
-    }
-    let forms = |host: &Host| ServerForms {
-        profiles: agent_profiles(&now.config).map(|name| (name.to_owned(), form_for(now, name, host))).collect(),
+/// What every server there may be should give the agent sessions that no window
+/// has, from the settings alone: not from what they were, nor from which
+/// servers Brindle knows. An open zone follows the settings itself.
+pub fn for_servers(settings: &Settings) -> ConfigForms {
+    let profiles = settings.config.profiles.iter().filter(|profile| profile.kind() == ProfileKind::Agent);
+    let names: Vec<&str> = profiles.map(|profile| profile.name.as_str()).collect();
+    let of = |remote: Option<&str>| ServerForms {
+        profiles: names.iter().map(|name| ((*name).to_owned(), settings.rules_form(name, remote))).collect(),
         // No profile has an empty name.
-        other: form_for(now, "", host),
+        other: settings.rules_form("", remote),
     };
-    hosts.into_iter().map(|host| (host.clone(), forms(&host))).collect()
+    ConfigForms {
+        local: of(None),
+        remotes: settings.config.remotes.keys().map(|name| (name.as_str().to_owned(), of(Some(name.as_str())))).collect(),
+        // Nor has a remote.
+        elsewhere: settings.rules_form("", Some("")),
+    }
 }
 
-fn agent_profiles(config: &Config) -> impl Iterator<Item = &str> {
-    config.profiles.iter().filter(|profile| profile.kind() == ProfileKind::Agent).map(|profile| profile.name.as_str())
-}
-
-fn remotes(config: &Config) -> impl Iterator<Item = Host> {
-    config.remotes.iter().map(|(name, remote)| Host::Remote { name: name.clone(), target: remote.target.clone() })
-}
-
-fn target_of(host: &Host) -> Option<(&str, &crate::config::RemoteTarget)> {
+fn remote_of(host: &Host) -> Option<&str> {
     match host {
         Host::Local => None,
-        Host::Remote { name, target } => Some((name.as_str(), target)),
+        Host::Remote { name, .. } => Some(name.as_str()),
     }
 }
 
@@ -78,7 +64,7 @@ mod tests {
     use brindle_remote_protocol::client::RuleListForm;
 
     use super::*;
-    use crate::config::ConfigReport;
+    use crate::config::{Config, ConfigReport};
 
     const TWO: &str = "
 [[profiles]]
@@ -104,25 +90,30 @@ command = \"codex\"
         matches!(form, RuleListForm::Broken { .. })
     }
 
-    /// Every server gets every agent profile's rules, those with none too: a
-    /// rule may have gone while Brindle was closed. A remote that went is told
-    /// as well, since its connection may be open still.
+    /// Every server that the config has gets every agent profile's rules, those
+    /// with none too: a rule may have gone while Brindle was closed. Any other
+    /// server, whether it was in the config once or never, allows nothing, and
+    /// so does an open zone there.
     #[test]
-    fn every_server_gets_every_profiles_rules() {
-        let now = settings(&format!("{TWO}{RULE}"));
-        let hosts = |before: Option<&Settings>, now: &Settings| -> Vec<String> {
-            let servers = for_servers(before, now);
-            servers.iter().map(|(host, _)| target_of(host).map_or("local".to_owned(), |(name, _)| name.to_owned())).collect()
+    fn every_server_gets_every_profiles_rules_and_one_the_config_lacks_none() {
+        let now = settings(&format!("{BOX}{TWO}{RULE}"));
+        let forms = for_servers(&now);
+        for remote in [None, Some("box")] {
+            let of = forms.of(remote);
+            let counts: Vec<(&str, usize)> = of.profiles.iter().map(|(name, form)| (name.as_str(), form.profile.rules().len())).collect();
+            assert_eq!(counts, [("Claude", 0), ("Codex", 1)], "{remote:?}");
+            assert_eq!((of.of("codex"), of.of("Codex").host.as_str()), (&now.rules_form("Codex", remote), remote.unwrap_or("local")));
+        }
+        let elsewhere = forms.of(Some("old"));
+        for name in ["Claude", "Codex", "Gone"] {
+            assert!(is_broken(&elsewhere.of(name).profile) && elsewhere.of(name).host == "old", "{name}");
+        }
+        let old = Host::Remote {
+            name: crate::config::RemoteName::new("old").expect("a name"),
+            target: now.config.remotes.values().next().expect("the box").target.clone(),
         };
-        assert_eq!(hosts(None, &now), ["local"]);
-        let with_box = settings(&format!("{BOX}{TWO}"));
-        assert_eq!(hosts(None, &with_box), ["local", "box"]);
-        assert_eq!(hosts(Some(&with_box), &with_box), ["local", "box"], "once each");
-        assert_eq!(hosts(Some(&with_box), &now), ["local", "box"]);
-        let (_, forms) = &for_servers(None, &now)[0];
-        let counts: Vec<(&str, usize)> = forms.profiles.iter().map(|(name, form)| (name.as_str(), form.profile.rules().len())).collect();
-        assert_eq!(counts, [("Claude", 0), ("Codex", 1)]);
-        assert_eq!((forms.of("codex"), forms.of("Codex").profile.rules().len()), (&form_for(&now, "Codex", &Host::Local), 1));
+        assert_eq!(form_for(&now, "Codex", &old), *elsewhere.of("Codex"), "as its zone gives it");
+        assert!(is_broken(&form_of(&now, &now.config.profiles[1], &old).profile));
     }
 
     /// A profile that went leaves its sessions a broken list, and so does a
@@ -130,13 +121,13 @@ command = \"codex\"
     #[test]
     fn what_isnt_known_any_more_is_sent_as_broken() {
         let one = settings("[[profiles]]\nname = \"Claude\"\ntype = \"agent\"\ncommand = \"claude\"\n");
-        let (_, forms) = &for_servers(None, &one)[0];
+        let forms = for_servers(&one).local;
         assert!(forms.of("Claude").is_none());
         assert!(!is_broken(&forms.of("Codex").global) && is_broken(&forms.of("Codex").profile));
         let report = ConfigReport { error: Some("bad".into()), ..ConfigReport::default() };
         let bad = Settings::new(Config::default(), report, Vec::new(), "/home/u/.config/brindle/config.toml".into())
             .with_state_dir(Some("/home/u/.local/state/brindle".into()));
-        let (_, forms) = &for_servers(Some(&one), &bad)[0];
+        let forms = for_servers(&bad).local;
         assert!(is_broken(&forms.of("Claude").global) && is_broken(&forms.of("Claude").profile));
         let started = form_of(&bad, &one.config.profiles[0], &Host::Local);
         assert!(is_broken(&started.global) && is_broken(&started.profile));
@@ -153,7 +144,7 @@ command = \"codex\"
         assert!(!is_broken(&started(second)));
         for name in ["codex", "Codex"] {
             assert!(is_broken(&form_for(&settings, name, &Host::Local).profile), "{name}");
-            assert!(is_broken(&for_servers(None, &settings)[0].1.of(name).profile), "{name}");
+            assert!(is_broken(&for_servers(&settings).local.of(name).profile), "{name}");
         }
     }
 
@@ -163,7 +154,7 @@ command = \"codex\"
         let settings = settings(&format!("{BOX}{TWO}"));
         let here = form_for(&settings, "claude", &Host::Local);
         assert_eq!((here.host.as_str(), &here.own[..]), ("local", &["/home/u/.config/brindle".to_owned(), "/home/u/.local/state/brindle".to_owned()][..]));
-        let there = form_for(&settings, "Claude", &remotes(&settings.config).next().expect("the remote"));
+        let there = settings.rules_form("Claude", Some("box"));
         assert_eq!((there.host.as_str(), there.own.len()), ("box", 0));
         assert!(here.is_none() && there.is_none());
     }

@@ -330,7 +330,7 @@ fn written_suggestions(cx: &App) -> Option<Suggestions> {
 fn rules_form(profile: &str, host: &Host, cx: &App) -> RulesForm {
     match cx.try_global::<Settings>() {
         Some(settings) => rules::form_for(settings, profile, host),
-        None => crate::config::Config::default().rules_form(false, profile, "local", Vec::new()),
+        None => crate::config::Config::default().rules_form(false, profile, None, Vec::new()),
     }
 }
 

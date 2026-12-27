@@ -272,6 +272,31 @@ impl ServerForms {
     }
 }
 
+/// The same for every server there may be, from the config alone: those that
+/// it has, and any other that Brindle is still connected to, or connects to
+/// from a saved tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigForms {
+    /// This machine's.
+    pub local: ServerForms,
+    /// Each remote's, by its name, which is what it is known by.
+    pub remotes: BTreeMap<String, ServerForms>,
+    /// That of a server that the config doesn't have, for any profile: nothing
+    /// is allowed.
+    pub elsewhere: RulesForm,
+}
+
+impl ConfigForms {
+    /// Those of this machine's server, or of the remote called `remote`.
+    pub fn of(&self, remote: Option<&str>) -> ServerForms {
+        let Some(name) = remote else { return self.local.clone() };
+        self.remotes.get(name).cloned().unwrap_or_else(|| ServerForms {
+            profiles: Vec::new(),
+            other: RulesForm { host: name.to_owned(), ..self.elsewhere.clone() },
+        })
+    }
+}
+
 impl AgentSpawnRequest {
     /// This start asking for predicted prompts as `[agent]
     /// prompt_suggestions` says, `written` being the key's value as written

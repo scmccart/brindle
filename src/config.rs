@@ -1670,12 +1670,22 @@ impl Config {
     }
 
     /// The permission rules of a session that was started with the profile
-    /// called `profile`, on `host` (`local`, or a remote's name), where
+    /// called `profile`, on this machine or on the remote called `remote`, where
     /// Brindle's own directories are `own`. `is_readable` is whether this is
     /// what the file says, and not the defaults in its place. The name is all
     /// that a session keeps of its profile, and two may have one.
-    pub fn rules_form(&self, is_readable: bool, profile: &str, host: &str, own: Vec<String>) -> RulesForm {
-        permission_rules::form(&self.agent.rules, Named::among(self.agents_named(profile).map(|agent| &agent.rules)), is_readable, host, own)
+    pub fn rules_form(&self, is_readable: bool, profile: &str, remote: Option<&str>, own: Vec<String>) -> RulesForm {
+        let named = match self.has_server(remote) {
+            true => Named::among(self.agents_named(profile).map(|agent| &agent.rules)),
+            false => Named::Elsewhere,
+        };
+        permission_rules::form(&self.agent.rules, named, is_readable, remote.unwrap_or("local"), own)
+    }
+
+    /// Whether the config has the remote called `remote`, by its name alone,
+    /// which is what a remote is known by. `None` is this machine.
+    pub fn has_server(&self, remote: Option<&str>) -> bool {
+        remote.is_none_or(|name| self.remotes.contains_key(name))
     }
 
     fn agents_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Profile> {
@@ -1691,7 +1701,7 @@ impl Config {
             let count = named.len();
             match Named::among(named) {
                 Named::Several => Some(ConfigFinding::SharedRules { name: profile.name.clone(), count }),
-                Named::One(_) | Named::None => None,
+                Named::One(_) | Named::None | Named::Elsewhere => None,
             }
         };
         self.profiles.iter().filter(is_first).filter_map(shared)
@@ -2502,7 +2512,7 @@ mod tests {
         let good = format!("[[agent.rules]]\n{rule}\n{AGENT}\n[[profiles.rules]]\n{rule}");
         let loaded = Config::parse(&good).expect("it loads");
         assert!(loaded.findings.is_empty() && loaded.rule_warnings.is_empty(), "{loaded:?}");
-        let form = loaded.config.rules_form(true, "agent", "local", Vec::new());
+        let form = loaded.config.rules_form(true, "agent", None, Vec::new());
         assert_eq!((form.global.rules().len(), form.profile.rules().len()), (1, 1));
         assert!(matches!((&form.global, &form.profile), (RuleListForm::Ready { .. }, RuleListForm::Ready { .. })));
 
@@ -2518,7 +2528,7 @@ mod tests {
             profile,
             "profile \"Agent\": permission rule 2 \"later\" (line 15) can't be used: `decision` is `allow`, `ask`, or `deny`; no rule allows anything until it is fixed"
         );
-        let form = loaded.config.rules_form(true, "Agent", "local", Vec::new());
+        let form = loaded.config.rules_form(true, "Agent", None, Vec::new());
         assert!(matches!((&form.global, &form.profile), (RuleListForm::Broken { .. }, RuleListForm::Broken { .. })));
         assert_eq!(form.profile.rules().len(), 1, "its denial goes on");
 
@@ -2545,7 +2555,7 @@ mod tests {
         ] {
             let loaded = Config::parse(&text).expect("it loads");
             for name in ["Agent", "agent"] {
-                let form = loaded.config.rules_form(true, name, "local", Vec::new());
+                let form = loaded.config.rules_form(true, name, None, Vec::new());
                 assert!(matches!(&form.profile, RuleListForm::Broken { rules, .. } if rules.is_empty()), "{form:?} of\n{text}");
             }
             let found: Vec<String> = loaded.config.findings().iter().map(ToString::to_string).collect();
@@ -2556,10 +2566,10 @@ mod tests {
         // None of them has any, and a terminal's name isn't in the way.
         let loaded = Config::parse(&format!("{}{}", agent("Agent"), agent("Agent"))).expect("it loads");
         assert!(loaded.config.findings().is_empty());
-        assert!(loaded.config.rules_form(true, "Agent", "local", Vec::new()).is_none());
+        assert!(loaded.config.rules_form(true, "Agent", None, Vec::new()).is_none());
         let loaded = Config::parse(&format!("[[profiles]]\nname = \"Agent\"\n{}{rule}", agent("Agent"))).expect("it loads");
         assert!(loaded.config.findings().is_empty());
-        assert_eq!(loaded.config.rules_form(true, "Agent", "local", Vec::new()).profile.rules().len(), 1);
+        assert_eq!(loaded.config.rules_form(true, "Agent", None, Vec::new()).profile.rules().len(), 1);
     }
 
     /// A terminal profile's are ignored, as its `options` are; a session of
@@ -2571,7 +2581,7 @@ mod tests {
         let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
         assert_eq!(lines, ["profile \"work\": rules is ignored: only an agent profile takes it"]);
         for name in ["work", "gone"] {
-            let form = loaded.config.rules_form(true, name, "local", Vec::new());
+            let form = loaded.config.rules_form(true, name, None, Vec::new());
             assert!(matches!(form.profile, RuleListForm::Broken { .. }), "{name}");
         }
     }
@@ -2859,7 +2869,7 @@ mod tests {
         };
         let loaded = Config::parse(block("toml")).expect("it loads");
         assert!(loaded.findings.is_empty() && loaded.rule_warnings.is_empty(), "{:?} {:?}", loaded.findings, loaded.rule_warnings);
-        let form = loaded.config.rules_form(true, "Claude", "local", Vec::new());
+        let form = loaded.config.rules_form(true, "Claude", None, Vec::new());
         let decisions = |list: &brindle_remote_protocol::client::RuleListForm| list.rules().iter().map(|rule| rule.decision).collect::<Vec<_>>();
         assert_eq!(decisions(&form.global), [RuleDecision::Deny, RuleDecision::Ask]);
         assert_eq!(decisions(&form.profile), [RuleDecision::Allow; 2]);

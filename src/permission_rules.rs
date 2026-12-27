@@ -240,6 +240,8 @@ pub enum Named<'a> {
     None,
     /// Several have the name, and one of them has rules.
     Several,
+    /// The session is on a remote that the config doesn't have.
+    Elsewhere,
 }
 
 impl<'a> Named<'a> {
@@ -265,6 +267,7 @@ pub fn form(global: &RuleList, profile: Named, is_readable: bool, host: &str, ow
         (true, Named::One(profile)) => (global.form(), profile.form()),
         (true, Named::None) => (global.form(), broken("the config has no such agent profile")),
         (true, Named::Several) => (global.form(), broken("several agent profiles have this one's name")),
+        (true, Named::Elsewhere) => (global.form(), broken("the config has no such remote")),
     };
     RulesForm { host: host.to_owned(), global, profile, own }
 }
