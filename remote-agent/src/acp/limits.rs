@@ -875,7 +875,7 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
 /// The most the state's `heard_calls` and `heard_lost` encode to (OpenSpec
 /// change `agents-permission-rules`, decision 5): [`MAX_HEARD_CALLS`] calls,
 /// each with its id and the names of its MCP server and tool, escaped, the name
-/// of its agent's own tool, its thread, and three flags; and one mark.
+/// of its agent's own tool, its thread, and four flags; and one mark.
 pub const HEARD_CALLS_STATE: usize = MAX_HEARD_CALLS * (2 * (MAX_HEARD_ID + MAX_HEARD_MCP) + 128) + 64;
 
 /// The most the state's `tools` encodes to (OpenSpec change
@@ -1557,6 +1557,7 @@ mod tests {
             loose: true,
             doubt: true,
             asked: true,
+            named: true,
         };
         HeardCalls { calls: (0..MAX_HEARD_CALLS).map(call).collect(), lost: Lost::Unheard }
     }

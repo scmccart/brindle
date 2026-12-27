@@ -286,6 +286,20 @@ pub struct HeardCall {
     pub(in crate::acp) doubt: bool,
     /// A request for it came.
     pub(in crate::acp) asked: bool,
+    /// Only a line that nobody reads named it, so the one that tells of it may
+    /// still come.
+    pub(in crate::acp) named: bool,
+}
+
+/// What a line about a call is to the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Told {
+    /// A new call.
+    New,
+    /// An update of one that the log doesn't have.
+    Late,
+    /// An update of one that it has, or the same call again.
+    Again,
 }
 
 /// The session's calls that are held.
@@ -303,10 +317,11 @@ pub struct HeardCalls {
 pub enum Lost {
     #[default]
     None,
-    /// One that nobody has heard of: more calls ran at once than are held.
+    /// One that comes back: more calls were under way than are held. A new call
+    /// is none of them.
     Unheard,
     /// Any, also one that is told of from now on: a line couldn't be read, or a
-    /// doubt is held no more.
+    /// call that was only named is held no more.
     Any,
 }
 
@@ -326,10 +341,10 @@ impl HeardCalls {
 
     fn hold(&mut self, call: HeardCall) {
         if self.calls.len() >= MAX_HEARD_CALLS {
-            // The log may not have a call that is in doubt, and one that comes
-            // for it later would look new.
-            let is_doubt = self.calls.pop_front().is_some_and(|held| held.doubt);
-            self.lost = self.lost.max(if is_doubt { Lost::Any } else { Lost::Unheard });
+            // A call whose turn was stopped may stay under way for good, so this
+            // is ordinary. Only one that wasn't told of yet would look new.
+            let is_named = self.calls.pop_front().is_some_and(|held| held.named);
+            self.lost = self.lost.max(if is_named { Lost::Any } else { Lost::Unheard });
         }
         self.calls.push_back(call);
     }
@@ -348,7 +363,7 @@ impl HeardCalls {
             match self.get_mut(Thread::Main, &call) {
                 Some(held) => held.doubt = true,
                 None if call.len() <= MAX_HEARD_ID => {
-                    self.hold(HeardCall { thread: Thread::Main, call, mcp: None, tool: None, loose: false, doubt: true, asked: false });
+                    self.hold(HeardCall { thread: Thread::Main, call, mcp: None, tool: None, loose: false, doubt: true, asked: false, named: true });
                 }
                 // Its id alone is a doubt.
                 None => {}
@@ -556,8 +571,9 @@ impl Step<'_> {
     }
 
     /// A line about call `id` of `thread`'s log, whose id was written `raw`,
-    /// before it changes the log: `opened` when it is the one that adds it.
-    pub(super) fn hear_call(&mut self, thread: Thread, id: &str, raw: &str, opened: bool, kind: Option<brindle_transcript::ToolKind>, detail: &ToolDetail) {
+    /// before it changes the log.
+    pub(super) fn hear_call(&mut self, thread: Thread, id: &str, raw: &str, told: Told, kind: Option<brindle_transcript::ToolKind>, detail: &ToolDetail) {
+        let opened = told != Told::Again;
         let (mcp, mcp_doubt) = mcp_of(&self.s.usage.agent, &detail.mcp);
         let items = match &detail.content {
             Patch::Set(items) => items.as_slice(),
@@ -577,7 +593,12 @@ impl Step<'_> {
         let odd = (described && !opened) || detail.unreadable > 0 || detail.odd;
         let doubt = self.doubled || id != raw || mcp_doubt || !whole || replaced || too_long || odd;
         // What was lost may have been of this one.
-        let doubt = doubt || (opened && self.s.heard_calls.lost == Lost::Any);
+        let doubt = doubt
+            || match self.s.heard_calls.lost {
+                Lost::None => false,
+                Lost::Unheard => told == Told::Late,
+                Lost::Any => opened,
+            };
         // One that is held and that the log doesn't have left it.
         let left = opened && self.s.heard_calls.at(thread, id).is_some();
         if opened && !left {
@@ -589,6 +610,7 @@ impl Step<'_> {
                 loose: matches!(detail.command, InputCommand::Unnamed),
                 doubt,
                 asked: false,
+                named: false,
             });
             return;
         }
@@ -596,6 +618,7 @@ impl Step<'_> {
             return;
         };
         held.doubt |= doubt || left;
+        held.named = false;
         if detail.input.value().is_some() {
             held.loose = matches!(detail.command, InputCommand::Unnamed);
         }
@@ -680,7 +703,7 @@ impl Step<'_> {
         match self.s.heard_calls.get_mut(thread, id) {
             Some(held) => held.asked = true,
             None if id.len() <= MAX_HEARD_ID => {
-                self.s.heard_calls.hold(HeardCall { thread, call: id.to_owned(), mcp: None, tool: None, loose: false, doubt: true, asked: true });
+                self.s.heard_calls.hold(HeardCall { thread, call: id.to_owned(), mcp: None, tool: None, loose: false, doubt: true, asked: true, named: false });
             }
             // Its id alone is a doubt.
             None => {}
@@ -1362,6 +1385,85 @@ mod tests {
                 assert_ne!(answered(agent, 9), Some(&selected("yes")), "{session}, {who}, again");
             }
         }
+    }
+
+    /// Asks request `id` of `session` for `call`, and answers whether a rule
+    /// allowed it.
+    fn is_allowed(agent: &mut Agent, session: &str, id: u64, call: &str) -> bool {
+        let asks = json!({"toolCallId": call, "title": "t", "kind": "execute", "rawInput": {"command": "make"}});
+        agent.feed(&on(session, id, asks).to_string());
+        answered(agent, id) == Some(&selected("yes"))
+    }
+
+    fn with_a_subagent() -> (Agent, Thread) {
+        let mut agent = named(CLAUDE, "s1", "/w");
+        agent.step(Input::Rules(RulesInput::Started(&given(&[(Wire::Allow, MAKE)]), Paused::No)));
+        agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "kid", "name": "Kid", "task": "look"})));
+        let kid = agent.s.transcript().children().last().expect("a subagent").thread;
+        (agent, Thread::Child(kid))
+    }
+
+    /// A call without a doubt that more calls than are held pushed out is in
+    /// doubt when it comes back, whether its entry is there or not, and whether
+    /// it was asked about. A new one isn't.
+    #[test]
+    fn a_call_that_was_pushed_out_is_in_doubt_when_it_comes_back() {
+        let printed = json!([{"type": "content", "content": {"type": "text", "text": "y".repeat(60_000)}}]);
+        let ended = || json!({"title": "t", "kind": "read", "status": "completed", "content": printed});
+        let danger = json!({"title": "t", "kind": "execute", "rawInput": {"command": "make", "dangerouslyDisableSandbox": true}});
+        let plain = json!({"toolCallId": "c1", "sessionUpdate": "tool_call_update", "title": "t", "kind": "execute", "rawInput": {"command": "make"}});
+        let changed = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "kid", "update": plain}}).to_string();
+        for asked in [false, true] {
+            for left_the_log in [false, true] {
+                for by_an_update in [false, true] {
+                    let (mut agent, thread) = with_a_subagent();
+                    agent.feed(&call_on("kid", "c1", danger.clone()));
+                    if asked {
+                        assert!(!is_allowed(&mut agent, "kid", 7, "c1"));
+                    }
+                    // What the log lets go together with it.
+                    for n in 0..8 {
+                        agent.feed(&call_on("kid", &format!("big-{n}"), ended()));
+                    }
+                    for n in 0..MAX_HEARD_CALLS {
+                        agent.feed(&call_on("kid", &format!("runs-{n}"), json!({"title": "t", "kind": "read", "status": "in_progress"})));
+                    }
+                    if left_the_log {
+                        trim_away(&mut agent, "kid", thread, "c1");
+                    }
+                    let what = format!("asked: {asked}, left the log: {left_the_log}, by an update: {by_an_update}");
+                    assert_eq!(agent.s.heard_calls.at(thread, "c1"), None, "{what}");
+                    agent.feed(&call_on("kid", "new", json!({"title": "t", "kind": "execute", "rawInput": {"command": "make"}})));
+                    assert!(is_allowed(&mut agent, "kid", 8, "new"), "{what}, a new one");
+                    if by_an_update {
+                        agent.feed(&changed);
+                    }
+                    assert!(!is_allowed(&mut agent, "kid", 9, "c1"), "{what}");
+                }
+            }
+        }
+    }
+
+    /// Thousands of ordinary calls, of which many are never said to have ended
+    /// since their turn was stopped, don't turn the rules off.
+    #[test]
+    fn a_long_session_keeps_its_rules() {
+        let (mut agent, _) = with_a_subagent();
+        let text = json!([{"type": "content", "content": {"type": "text", "text": "y".repeat(2_000)}}]);
+        for n in 0..4_000 {
+            let id = format!("c{n}");
+            agent.feed(&call_on("kid", &id, json!({"title": "t", "kind": "execute", "status": "pending", "rawInput": {"command": "make"}})));
+            if n % 40 == 0 {
+                continue;
+            }
+            let ends = json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "content": text});
+            agent.feed(&json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "kid", "update": ends}}).to_string());
+        }
+        assert_eq!(agent.s.heard_calls.lost, Lost::Unheard, "some were pushed out");
+        agent.feed(&call_on("kid", "last", json!({"title": "t", "kind": "execute", "status": "pending", "rawInput": {"command": "make"}})));
+        assert!(is_allowed(&mut agent, "kid", 9, "last"));
+        agent.feed(&call_on("s1", "main", json!({"title": "t", "kind": "execute", "status": "pending", "rawInput": {"command": "make"}})));
+        assert!(is_allowed(&mut agent, "s1", 10, "main"));
     }
 
     /// A call that is another conversation's says something of this request too.

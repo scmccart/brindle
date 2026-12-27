@@ -14,6 +14,7 @@ use crate::acp::{diff, patch, plain};
 
 use super::Step;
 use super::plans::keep_plan_file;
+use super::rules::Told;
 use super::text::{bound, cut_at, path_text, raw_text, text_item};
 
 /// The most outputs a session still appends to (`agents-tool-content`
@@ -224,7 +225,7 @@ impl Step<'_> {
         let opened = held.is_none();
         // Before the log takes it, cut and cleaned
         // (`agents-permission-rules`, decision 5).
-        self.hear_call(thread, &id, &call.call, opened, Some(call.kind), &call.detail);
+        self.hear_call(thread, &id, &call.call, if opened { Told::New } else { Told::Again }, Some(call.kind), &call.detail);
         let entry = match held {
             // An agent may send `tool_call` again for a call it already
             // named: its fields change the entry.
@@ -261,7 +262,7 @@ impl Step<'_> {
         let kind = change.kind.or_reset(|| ToolKind::Other);
         let status = change.status.or_reset(|| ToolStatus::Pending);
         let held = self.tool(thread, &id);
-        self.hear_call(thread, &id, &change.call, held.is_none(), kind, &change.detail);
+        self.hear_call(thread, &id, &change.call, if held.is_none() { Told::Late } else { Told::Again }, kind, &change.detail);
         let entry = match held {
             Some(entry) => {
                 self.change_tool(thread, entry, title, kind, status);

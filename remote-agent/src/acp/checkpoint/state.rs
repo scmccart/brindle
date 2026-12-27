@@ -1939,10 +1939,10 @@ fn restore_own_calls(state: &Map<String, Value>, has: impl Fn(Thread, &str) -> b
 /// `agents-permission-rules`, decision 5) as the state's `heard_calls`,
 /// oldest first: each its call, its `thread` when it is a subagent's, its
 /// `mcp` server and tool, its agent's own `tool` by name, and `loose`, `doubt`,
-/// and `asked`, each left out when it isn't so.
+/// `asked`, and `named`, each left out when it isn't so.
 fn heard_calls_value(calls: &HeardCalls) -> Value {
     let value = |held: &HeardCall| {
-        let HeardCall { thread, call, mcp, tool, loose, doubt, asked } = held;
+        let HeardCall { thread, call, mcp, tool, loose, doubt, asked, named } = held;
         let mut value = json!({"call": call});
         if let Thread::Child(child) = thread {
             value["thread"] = json!(child.0);
@@ -1953,7 +1953,7 @@ fn heard_calls_value(calls: &HeardCalls) -> Value {
         if let Some(tool) = tool {
             value["tool"] = json!(tool.name);
         }
-        for (name, set) in [("loose", loose), ("doubt", doubt), ("asked", asked)] {
+        for (name, set) in [("loose", loose), ("doubt", doubt), ("asked", asked), ("named", named)] {
             if *set {
                 value[name] = json!(true);
             }
@@ -1990,7 +1990,7 @@ fn restore_heard_calls(state: &Map<String, Value>, dialect: Dialect) -> HeardCal
             None => None,
             Some(name) => Some(dialect.own_tool(name.as_str()?)?),
         };
-        Some(HeardCall { thread, call, mcp, tool, loose: flag("loose")?, doubt: flag("doubt")?, asked: flag("asked")? })
+        Some(HeardCall { thread, call, mcp, tool, loose: flag("loose")?, doubt: flag("doubt")?, asked: flag("asked")?, named: flag("named")? })
     };
     let calls = match state.get("heard_calls") {
         None => Some(VecDeque::new()),
@@ -5207,7 +5207,8 @@ mod tests {
         agent.s.heard_calls.calls[1].loose = true;
         agent.s.heard_calls.calls[2].doubt = true;
         agent.s.heard_calls.calls[2].asked = true;
-        agent.s.heard_calls.calls[2].tool = agent.s.rpc.dialect().own_tool("Bash");
+        agent.s.heard_calls.calls[2].named = true;
+        agent.s.heard_calls.calls[2].tool =agent.s.rpc.dialect().own_tool("Bash");
         for lost in [Lost::Unheard, Lost::Any, Lost::None] {
             agent.s.heard_calls.lost = lost;
             assert_eq!(agent.round_trip(), agent.s);
@@ -5218,7 +5219,7 @@ mod tests {
             json!([
                 {"call": "c-1"},
                 {"call": "c-2", "mcp": ["a \"b\"", "c"], "loose": true},
-                {"call": "c-1", "thread": kid.0, "tool": "Bash", "doubt": true, "asked": true},
+                {"call": "c-1", "thread": kid.0, "tool": "Bash", "doubt": true, "asked": true, "named": true},
             ])
         );
         let read = |state: &Value| decode(&rebuild(state, &partial), agent.now).expect("it reads").heard_calls;
