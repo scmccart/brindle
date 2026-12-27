@@ -26,6 +26,8 @@ use brindle_remote_protocol::tools::{MAX_SEND_FILES, MAX_SEND_PATH};
 use crate::acp::air::{self, AirRecord};
 use crate::acp::forms::{McpCall, McpSaid, McpWays, Said, SendForm};
 
+use super::known;
+
 /// What `call` (a tool call, its update, or a permission request's
 /// `toolCall`) says, read each agent's way.
 pub fn ways(call: &Value) -> McpWays {
@@ -66,8 +68,7 @@ fn split_in_doubt(call: &Value) -> bool {
 
 /// Whether a permission request has no field that isn't known, and none that
 /// was dropped as it was read (OpenSpec change `agents-permission-rules`,
-/// decision 5). What its content and its places hold is counted where they
-/// are read, and AIR's records only word what is asked.
+/// decision 5).
 pub fn whole(params: &Value) -> bool {
     let Some(request) = params.as_object() else {
         return false;
@@ -75,20 +76,24 @@ pub fn whole(params: &Value) -> bool {
     let Some(call) = request.get("toolCall").and_then(Value::as_object) else {
         return false;
     };
-    let text = |key: &str| call.get(key).is_none_or(|value| value.is_null() || value.is_string());
-    let known = [
-        "sessionUpdate", "toolCallId", "name", "title", "kind", "status", "rawInput", "rawOutput", "args", "content", "locations", "_meta",
-    ];
-    // The crate drops a kind that it doesn't know.
-    let kinds = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
-    let kind = given_in(call, "kind").is_none_or(|kind| kind.as_str().is_some_and(|kind| kinds.contains(&kind)));
     only(request, &["sessionId", "toolCall", "options", "_meta"])
-        && only(call, &known)
-        && ["title", "name"].into_iter().all(text)
-        && kind
+        && known::request_meta(request.get("_meta"))
+        && call_whole(call)
+        && options_read(request.get("options"))
+}
+
+/// The same of a call, of its update, and of a request's `toolCall`: every field
+/// is one that a capture pins ([`known`]), and says one thing.
+pub fn call_whole(call: &Map<String, Value>) -> bool {
+    // The crate drops a kind and a status that it doesn't know.
+    let kinds = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
+    let statuses = ["pending", "in_progress", "completed", "failed"];
+    let one_of = |key: &str, names: &[&str]| given_in(call, key).is_none_or(|name| name.as_str().is_some_and(|name| names.contains(&name)));
+    known::call(call)
+        && one_of("kind", &kinds)
+        && one_of("status", &statuses)
         // Antigravity says its input twice.
         && given_in(call, "args").is_none_or(|args| call.get("rawInput") == Some(args))
-        && options_read(request.get("options"))
 }
 
 fn given_in<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {

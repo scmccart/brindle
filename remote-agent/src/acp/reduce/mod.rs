@@ -2389,13 +2389,19 @@ impl Step<'_> {
         match head {
             Head::Request { id, method } => {
                 let kind = self.s.rpc.dialect().request_kind(&method);
+                if kind == RequestKind::Permission {
+                    self.s.heard_calls.line_lost();
+                }
                 self.oversized_request(kind, &id, len);
             }
             Head::Answer { id } => match self.s.rpc.answered(&id) {
                 Some(purpose) => self.response(purpose, Answer::Unread(Unread::TooLong { len })),
                 None => self.dropped_line(len),
             },
-            Head::Notification { .. } | Head::Unknown => self.dropped_line(len),
+            Head::Notification { .. } | Head::Unknown => {
+                self.s.heard_calls.line_lost();
+                self.dropped_line(len);
+            }
         }
     }
 
@@ -2468,6 +2474,7 @@ impl Step<'_> {
         if self.s.slot().is_none() {
             self.s.process.lines.cut_front();
         }
+        self.s.heard_calls.line_lost();
         if self.ended() {
             return;
         }
@@ -2699,7 +2706,13 @@ impl Step<'_> {
             Message::Notification { method, params } => {
                 match self.s.rpc.dialect().notification_kind(&method) {
                     NotificationKind::SessionUpdate => {
-                        match self.s.rpc.dialect().session_update(params) {
+                        let is_calls = self.s.rpc.dialect().tells_of_a_call(&params);
+                        let update = self.s.rpc.dialect().session_update(params);
+                        // What it said of a call is lost.
+                        if is_calls && update.is_err() {
+                            self.s.heard_calls.line_lost();
+                        }
+                        match update {
                             Ok(update) => {
                                 self.flush_bad();
                                 self.update(update);

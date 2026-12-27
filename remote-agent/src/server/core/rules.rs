@@ -129,9 +129,8 @@ impl<L: EventLoop> Core<L> {
         self.agent_step(id, Input::Rules(RulesInput::Adopted(held.as_ref().map(|(given, paused)| (given, *paused)))));
         if let Some((given, paused)) = replaced {
             self.agent_step(id, Input::Rules(RulesInput::Replaced(&given)));
-            if paused == Paused::Yes {
-                self.agent_step(id, Input::Rules(RulesInput::Paused(paused)));
-            }
+            // Whether a client paused them meanwhile, or resumed them.
+            self.agent_step(id, Input::Rules(RulesInput::Paused(paused)));
         }
         self.keep_a_lost_pause(id);
     }
@@ -210,23 +209,28 @@ impl<L: EventLoop> Core<L> {
     /// to pause.
     pub(super) fn client_agent_rules_pause(&mut self, client: Token, pause: AgentRulesPause) {
         let AgentRulesPause { req, session: id, paused: wanted } = pause;
-        let Some(session) = self.attached_session(client, id, Some(req)) else {
+        if self.attached_session(client, id, Some(req)).is_none() {
             return;
+        }
+        let answer = match self.pause_rules(id, wanted) {
+            Ok(()) => ToClient::Ok(client::Request { req }),
+            Err(refusal) => error(Some(req), Some(id), format!("session {id}: {refusal}")),
         };
-        let refusal = match (session.kind(), &mut session.meta.rules) {
-            (SessionKind::Terminal, _) => Some("it isn't an agent session"),
-            (SessionKind::Agent, None) => Some("the session has no permission rules"),
-            (SessionKind::Agent, Some(KeptRules::Whole { paused, .. } | KeptRules::Lost { paused })) => {
-                *paused = wanted;
-                None
-            }
+        self.send_client(client, answer);
+    }
+
+    fn pause_rules(&mut self, id: SessionId, wanted: bool) -> Result<(), &'static str> {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return Err("it isn't there");
         };
-        if let Some(refusal) = refusal {
-            return self.send_client(client, error(Some(req), Some(id), format!("session {id}: {refusal}")));
+        match (session.kind(), &mut session.meta.rules) {
+            (SessionKind::Terminal, _) => return Err("it isn't an agent session"),
+            (SessionKind::Agent, None) => return Err("the session has no permission rules"),
+            (SessionKind::Agent, Some(KeptRules::Whole { paused, .. } | KeptRules::Lost { paused })) => *paused = wanted,
         }
         self.store_meta(id);
         self.agent_step(id, Input::Rules(RulesInput::Paused(Paused::from(wanted))));
-        self.send_client(client, ToClient::Ok(client::Request { req }));
+        Ok(())
     }
 
     /// Session `id`'s meta as `holder` is to keep it, with its rules only as
@@ -253,9 +257,22 @@ impl<L: EventLoop> Core<L> {
 
 #[cfg(test)]
 mod tests {
-    use brindle_remote_protocol::rules::{RuleDecision, RuleForm};
+    use std::time::Instant;
 
+    use brindle_remote_protocol::holder::{HeldSession, SessionMeta, SpawnMode};
+    use brindle_remote_protocol::rules::{RuleDecision, RuleForm};
+    use brindle_transcript::Entry;
+
+    use super::super::agents::Agent;
+    use super::super::sessions::Session;
+    use super::super::usage::Usage;
+    use super::super::{Claim, Paths, claim};
     use super::*;
+    use crate::acp::checkpoint;
+    use crate::acp::reduce::{self, AgentSession};
+    use crate::server::dir::tests::TempDir;
+    use crate::server::event_loop::Loop;
+    use crate::server::platform::{self, listen::Identity};
 
     fn form(rules: Vec<RuleForm>) -> RulesForm {
         RulesForm { host: "local".into(), global: RuleListForm::Ready { rules }, profile: RuleListForm::none(), own: Vec::new() }
@@ -263,6 +280,84 @@ mod tests {
 
     fn rule() -> RuleForm {
         RuleForm { decision: RuleDecision::Allow, name: None, number: 1, when: "true".into() }
+    }
+
+    const SESSION: SessionId = 3;
+
+    /// A core in `temp` that adopts agent session [`SESSION`], of the profile
+    /// `Claude`, whose log and whose meta have `rules`, paused: its tail hasn't
+    /// come.
+    fn adopting(temp: &TempDir, rules: RulesForm) -> Core<Loop> {
+        let mut before = AgentSession::new("/w".into(), "test".into(), platform::DIRECTORY_STYLE);
+        let given = GivenRules { rules: Some(rules.clone()), profile: "Claude".into(), own: Vec::new() };
+        let _ = reduce::step(&mut before, Input::Rules(RulesInput::Started(&given, Paused::Yes)), Instant::now());
+        let stored = checkpoint::encode(&before).expect("it fits").bytes;
+        let paths = Paths::new(&temp.0).expect("the paths");
+        let Claim::Core(lock) = claim(&paths).expect("the lock") else {
+            panic!("another core holds the lock");
+        };
+        let usage = Usage::open(&temp.0, None, 0);
+        let mut core = Core::new(Loop::new().expect("the loop"), temp.0.clone(), paths, lock, "test".into(), Identity::own(), usage).expect("the core");
+        let meta = SessionMeta {
+            cwd: Some("/w".into()),
+            profile: Some("Claude".into()),
+            rules: Some(KeptRules::Whole { paused: true, rules }),
+            ..SessionMeta::default()
+        };
+        let held = HeldSession {
+            session: SESSION,
+            pid: 42,
+            cols: 0,
+            rows: 0,
+            exit: None,
+            meta: meta.to_value(),
+            truncated: false,
+            mode: SpawnMode::Pipes,
+        };
+        let (mut session, _) = Session::adopted(7, held, Instant::now()).expect("adopted");
+        let agent = session.agent().expect("an agent session");
+        *agent = Agent::adopting();
+        agent.checkpoint_read(&stored);
+        core.sessions.insert(SESSION, session);
+        core
+    }
+
+    fn acp(core: &Core<Loop>) -> &AgentSession {
+        core.sessions[&SESSION].agent_ref().and_then(|agent| agent.acp()).expect("it runs")
+    }
+
+    /// Rules and a pause that come while a session is being adopted are its
+    /// own once it is, and the log says that they changed. A person who
+    /// resumed them meanwhile did.
+    #[test]
+    fn rules_that_come_while_a_session_is_adopted_count() {
+        for resumed in [false, true] {
+            let temp = TempDir::new("rules-adopting");
+            let mut core = adopting(&temp, form(vec![rule()]));
+            let deny = RuleForm { decision: RuleDecision::Deny, ..rule() };
+            core.replace_rules(SESSION, &form(vec![rule(), deny]));
+            if resumed {
+                core.pause_rules(SESSION, false).expect("it has some");
+            }
+            core.agent_adopted(SESSION, false, b"");
+            let state = acp(&core).transcript().rules().cloned().expect("it has some");
+            assert_eq!((state.allow, state.deny, state.paused), (1, 1, !resumed));
+            let kept = core.sessions[&SESSION].meta.rules.clone();
+            assert_eq!(is_paused(kept.as_ref()), !resumed);
+            let said = acp(&core).transcript().entries().any(|(_, entry)| matches!(entry, Entry::Notice { text, .. } if text.starts_with("Permission rules changed: 1 new")));
+            assert!(said);
+        }
+    }
+
+    /// The server's own directories count as Brindle's, whatever the client
+    /// said of its own.
+    #[test]
+    fn the_servers_own_directories_are_given_with_the_rules() {
+        let temp = TempDir::new("rules-own");
+        let core = adopting(&temp, form(vec![rule()]));
+        let (given, _) = core.given(&KeptRules::Whole { paused: false, rules: form(vec![rule()]) }, Some("Claude"));
+        let expected = [Some(temp.0.clone()), dir::state_directory()].into_iter().flatten().map(|dir| dir.to_string_lossy().into_owned());
+        assert_eq!(given.own, expected.collect::<Vec<_>>());
     }
 
     #[test]

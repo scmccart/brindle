@@ -77,7 +77,7 @@ mod run;
 mod suggest;
 
 pub use decide::{
-    Decided, Decision, Fault, FaultWhy, LIST_TEXT, List, ListForm, NAME, RULES, Rule, RuleForm, RuleSet, Verdict, WhyAsked, decide,
+    Decided, Decision, Fault, FaultWhy, LIST_TEXT, List, ListForm, NAME, RULES, Rule, RuleForm, RuleSet, Verdict, WhyAsked, decide, is_name,
 };
 pub use filter::Filter;
 pub use lint::{Warning, lint};

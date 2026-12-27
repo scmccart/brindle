@@ -122,13 +122,18 @@ fn a_detached_session_is_decided_by_its_profiles_rules() {
 
     // Another client, whose window doesn't have the session, for the profile.
     let mut other = TestClient::hello(&dir.path, "token-rules-other");
+    let another = |req| {
+        let rules = rules(&[(RuleDecision::Deny, "true")]);
+        client::ToCore::AgentRules(client::AgentRules { req, session: None, profile: "Another".into(), rules })
+    };
+    other.done(another).unwrap();
     other.rules(None, rules(&[(RuleDecision::Ask, "true")])).unwrap();
     second.open();
     other.attach_agent(id).unwrap();
     let log = other.transcript_until(id, "waits on the third request", blocked);
     let shown = outcomes(&log);
     assert!(is_ruled(&shown[0], 1) && is_ruled(&shown[1], 2) && shown[2].is_none(), "{shown:?}");
-    assert!(notices(&log).contains(&"Permission rules changed: 1 new (ask rule 1 (global)). Now 0 allow, 1 ask, 0 deny.".to_owned()), "{:?}", notices(&log));
+    assert_eq!(notices(&log), ["Permission rules changed: 1 new (ask rule 1 (global)). Now 0 allow, 1 ask, 0 deny."], "another profile's aren't its own");
     other.answer(id, permissions(&log)[2].0, Some("allow-once")).unwrap();
     assert_eq!(outcome_sent(&answered(&record, 3)[2], "p3"), allowed());
 }
@@ -152,6 +157,9 @@ fn only_the_sessions_own_client_changes_its_rules() {
     assert_eq!(other.pause_rules(id, true).unwrap_err().message, refused.message);
     // One that a client has isn't among the profile's.
     other.rules(None, everything()).unwrap();
+    assert!(listed(&mut client, id).is_some(), "a round trip, after which it was told");
+    let own = RulesState { allow: 0, ask: 0, deny: 1, paused: false, broken: Vec::new() };
+    assert_eq!(client.transcript(id).rules(), Some(&own));
 
     client.rules(Some(id), everything()).unwrap();
     let log = client.transcript(id);
@@ -201,7 +209,10 @@ fn rules_and_their_pause_outlast_a_killed_core() {
     let log = client.transcript_until(id, "has the answer", |log| outcomes(log).iter().any(|outcome| is_ruled(outcome, 1)));
     assert_eq!(notices(&log), Vec::<String>::new(), "nothing changed");
 
+    // Killed right after the pause, with the session attached.
     client.pause_rules(id, true).unwrap();
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    client.reconnect_replay();
     client.transcript_until(id, "is paused", is_paused(true));
     client.detach(id);
     assert!(listed(&mut client, id).is_some_and(|info| !info.attached), "let go before the kill");
@@ -327,8 +338,18 @@ fn rules_past_what_a_holder_keeps_are_lost_with_the_core() {
         client.transcript_until(id, "is ready", ready);
         id
     };
-    let long = RulesForm { own: vec!["/x".repeat(100 * 1024)], ..tests_only() };
+    // In the rules alone, each of which can be used: 63 KiB in each list, so
+    // that both together pass what a session keeps once their quotes are
+    // escaped.
+    let list = || {
+        let when = format!("mentions(\"{}\")", "\\\"".repeat(1000));
+        let rule = |number| RuleForm { decision: RuleDecision::Deny, name: None, number, when: when.clone() };
+        RuleListForm::Ready { rules: (1..=30).map(rule).collect() }
+    };
+    let long = RulesForm { global: list(), profile: list(), ..tests_only() };
     let (long, short) = (start(&mut client, "long", long), start(&mut client, "short", tests_only()));
+    let log = client.transcript(long);
+    assert_eq!(log.rules(), Some(&RulesState { allow: 0, ask: 0, deny: 60, paused: false, broken: Vec::new() }), "they count in this core");
 
     let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
     client.reconnect_replay();

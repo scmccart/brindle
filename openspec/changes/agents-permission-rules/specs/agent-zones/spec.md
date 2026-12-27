@@ -28,6 +28,10 @@ A tool call whose permission a rule decided SHALL show no permission row and SHA
 - **WHEN** the third rule of the profile `Claude`, which has no name, denied a call
 - **THEN** the call's line says `Denied by rule 3 (Claude)`, with the look of a rejected call
 
+#### Scenario: Asked again
+- **WHEN** the rule named `tests` allowed a call, and a second request for the call is cancelled
+- **THEN** the call's line says `Allowed by rule "tests"` and `Cancelled`
+
 ### Requirement: The rules button
 While its session's rules hold at least one rule, an agent zone SHALL show a `Rules` button in its prompt input after the session's options, with a dot while the rules decide, and muted, reading `Rules paused` or `Rules off`, while they are paused or can't be used. Its menu SHALL say how many rules of each kind there are, or why they can't be used, and SHALL offer to open the config.
 

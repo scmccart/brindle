@@ -170,6 +170,7 @@ impl Step<'_> {
         self.cancel_from(entry);
         self.emit(Event::Rewound { from: entry });
         self.forget_from(entry);
+        self.forget_heard_calls();
         // All the subagents are forgotten, whatever the cut took of where
         // they started and were messaged: one that started before it may
         // have worked after it (`agents-air-background-work`).

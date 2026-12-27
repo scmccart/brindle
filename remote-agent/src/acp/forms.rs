@@ -916,6 +916,10 @@ pub struct ToolDetail {
     pub content: Patch<Vec<ToolItemForm>>,
     /// Content items and locations left out because they couldn't be read.
     pub unreadable: u32,
+    /// It has a field that no capture shows, at any depth, or one that is
+    /// dropped as it is read, so what is here may not be all of it (OpenSpec
+    /// change `agents-permission-rules`, decision 5).
+    pub odd: bool,
     pub locations: Patch<Vec<Location>>,
     /// The raw input and result, as text: a JSON string as itself,
     /// anything else as indented JSON. Not yet bounded.
@@ -1061,6 +1065,7 @@ impl Default for ToolDetail {
         Self {
             content: Patch::Keep,
             unreadable: 0,
+            odd: false,
             locations: Patch::Keep,
             input: Patch::Keep,
             result: Patch::Keep,

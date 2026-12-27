@@ -113,7 +113,7 @@ use crate::acp::forms::AgentNotice;
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
 use crate::acp::forms::{CommandForm, InputCommand, RequestedCall};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
-use super::mcp;
+use super::{known, mcp};
 
 pub fn request_kind(method: &str) -> RequestKind {
     match method {
@@ -1266,6 +1266,7 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         .and_then(Value::as_str)
         .ok_or_else(|| BadParams::missing("sessionId"))?
         .to_owned();
+    let is_bare = known::is_bare_update(&params);
     let update = params
         .get_mut("update")
         .filter(|update| update.is_object())
@@ -1305,8 +1306,16 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         // ACP's session cursors (`agents-air-session-management`, decision
         // 3): one Brindle can't read is ignored, never a failure.
         "cursor_update" => cursor(&update).map_or(Update::Ignored { kind }, Update::Cursor),
-        "tool_call" => Update::ToolCall(tool_call(update)?),
-        "tool_call_update" => Update::ToolChanged(tool_change(update)?),
+        "tool_call" => {
+            let mut call = tool_call(update)?;
+            call.detail.odd |= !is_bare;
+            Update::ToolCall(call)
+        }
+        "tool_call_update" => {
+            let mut change = tool_change(update)?;
+            change.detail.odd |= !is_bare;
+            Update::ToolChanged(change)
+        }
         "session_info_update" => Update::SessionInfo(session_info(update)),
         "available_commands_update" => commands(&update)?,
         "config_option_update" => options_update(&update)?,
@@ -1916,12 +1925,18 @@ fn split(mut rest: Value) -> (Value, Map<String, Value>) {
     (rest, taken)
 }
 
+/// Whether `call` has a field that isn't known, or one that is dropped as it is
+/// read ([`ToolDetail::odd`]).
+fn is_odd(call: &Value) -> bool {
+    !call.as_object().is_some_and(mcp::call_whole)
+}
+
 fn tool_call(update: Value) -> Result<ToolCall, BadParams> {
-    let mcp = mcp::ways(&update);
+    let (mcp, odd) = (mcp::ways(&update), is_odd(&update));
     let (rest, taken) = split(update);
     let call: acp::ToolCall =
         serde_json::from_value(rest).map_err(|e| BadParams::from_serde(&e))?;
-    let mut detail = ToolDetail { mcp, ..tool_detail(taken) };
+    let mut detail = ToolDetail { mcp, odd, ..tool_detail(taken) };
     // A new call with no content has none.
     if detail.content == Patch::Keep {
         detail.content = Patch::Set(Vec::new());
@@ -1936,7 +1951,7 @@ fn tool_call(update: Value) -> Result<ToolCall, BadParams> {
 }
 
 fn tool_change(update: Value) -> Result<ToolChange, BadParams> {
-    let mcp = mcp::ways(&update);
+    let (mcp, odd) = (mcp::ways(&update), is_odd(&update));
     let (rest, taken) = split(update);
     let update: acp::ToolCallUpdate =
         serde_json::from_value(rest).map_err(|e| BadParams::from_serde(&e))?;
@@ -1946,7 +1961,7 @@ fn tool_change(update: Value) -> Result<ToolChange, BadParams> {
         title: Patch::kept_or_set(update.fields.title),
         kind: Patch::kept_or_set(update.fields.kind.map(tool_kind)),
         status: Patch::kept_or_set(update.fields.status.and_then(tool_status)),
-        detail: ToolDetail { mcp, ..tool_detail(taken) },
+        detail: ToolDetail { mcp, odd, ..tool_detail(taken) },
     })
 }
 
@@ -5916,7 +5931,8 @@ pub(crate) mod tests {
             title: Patch::Set("Teleport a file".into()),
             kind: Patch::Set(ToolKind::Other),
             status,
-            detail: ToolDetail::default(),
+            // Its kind isn't one that anybody knows.
+            detail: ToolDetail { odd: true, ..ToolDetail::default() },
         };
         let option = |id: &str, name: &str, kind| RequestedOption {
             id: id.into(),
@@ -5938,6 +5954,7 @@ pub(crate) mod tests {
                     kind: ToolKind::Other,
                     status: ToolStatus::Pending,
                     detail: ToolDetail {
+                        odd: true,
                         content: Patch::Set(Vec::new()),
                         ..ToolDetail::default()
                     },
@@ -6423,6 +6440,8 @@ pub(crate) mod tests {
             kind: Patch::Set(ToolKind::Edit),
             status: Patch::Set(ToolStatus::InProgress),
             detail: ToolDetail {
+                // Its hologram.
+                odd: true,
                 command: InputCommand::Absent,
                 directory: Patch::Keep,
                 content: Patch::Set(vec![
@@ -6538,7 +6557,8 @@ pub(crate) mod tests {
                 presentation: AirRecord::Absent,
                 bare: false,
                 raw_input: Some(json!({"path": "a.txt"})),
-                whole: true,
+                // Its hologram.
+                whole: false,
             })
         );
     }

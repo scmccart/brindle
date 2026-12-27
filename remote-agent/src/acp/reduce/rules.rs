@@ -13,6 +13,9 @@
 //!   ([`HeardCall`]): its MCP tool, that a line of it left a doubt, and that
 //!   it was asked about before. A call whose entry is there and that isn't
 //!   held (past [`MAX_HEARD_CALLS`], ended, or from before this) is in doubt.
+//!   So is one whose entry left the log while it ran, one that another
+//!   conversation of the session knows, and, once a line was lost
+//!   ([`HeardCalls::lost`]), one that nobody has heard of.
 //! - **Only the first moment counts.** A request is decided as it comes, or
 //!   it waits for a person, and no rule looks at it again.
 //! - **Rules are never fewer than they were by mistake.** Ones that the core
@@ -283,24 +286,45 @@ pub struct HeardCall {
     pub(in crate::acp) asked: bool,
 }
 
-/// The session's calls that are held, oldest first.
+/// The session's calls that are held.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HeardCalls(pub(in crate::acp) VecDeque<HeardCall>);
+pub struct HeardCalls {
+    /// Oldest first.
+    pub(in crate::acp) calls: VecDeque<HeardCall>,
+    /// Something was said of a call that nothing here knows any more: a line
+    /// was lost, or more calls ran at once than are held. So a call that nobody
+    /// has heard of may be one that was. Until the conversation is another.
+    pub(in crate::acp) lost: bool,
+}
 
 impl HeardCalls {
     fn at(&self, thread: Thread, call: &str) -> Option<usize> {
-        self.0.iter().position(|held| held.thread == thread && held.call == call)
+        self.calls.iter().position(|held| held.thread == thread && held.call == call)
     }
 
     fn get(&self, thread: Thread, call: &str) -> Option<&HeardCall> {
-        self.0.get(self.at(thread, call)?)
+        self.calls.get(self.at(thread, call)?)
+    }
+
+    fn get_mut(&mut self, thread: Thread, call: &str) -> Option<&mut HeardCall> {
+        let at = self.at(thread, call)?;
+        self.calls.get_mut(at)
     }
 
     fn hold(&mut self, call: HeardCall) {
-        if self.0.len() >= MAX_HEARD_CALLS {
-            self.0.pop_front();
+        if self.calls.len() >= MAX_HEARD_CALLS {
+            self.calls.pop_front();
+            self.lost = true;
         }
-        self.0.push_back(call);
+        self.calls.push_back(call);
+    }
+
+    /// A line of the agent's was lost, which may have been one of any call.
+    pub(super) fn line_lost(&mut self) {
+        self.lost = true;
+        for held in &mut self.calls {
+            held.doubt = true;
+        }
     }
 }
 
@@ -504,16 +528,19 @@ impl Step<'_> {
         let (changes, whole) = changes_in(items, &self.s.cwd);
         let described = detail.outputs.iter().any(|form| matches!(form, OutputForm::Opened { .. }));
         let replaced = !opened && self.replaces(thread, id, kind, detail, &changes);
-        let mcp = mcp.map(|tool| (tool.server, tool.tool));
-        let too_long = id.len() > MAX_HEARD_ID || mcp.as_ref().is_some_and(|(server, tool)| server.len() + tool.len() > MAX_HEARD_MCP);
+        // A longer id isn't held, and is a doubt by itself.
+        if id.len() > MAX_HEARD_ID {
+            return;
+        }
+        let too_long = mcp.as_ref().is_some_and(|tool| tool.server.len() + tool.tool.len() > MAX_HEARD_MCP);
+        let mcp = mcp.filter(|_| !too_long).map(|tool| (tool.server, tool.tool));
         // A terminal of the agent's own is described by the line that opens
         // it, and a later line would describe another.
-        let odd = (described && !opened) || detail.unreadable > 0;
+        let odd = (described && !opened) || detail.unreadable > 0 || detail.odd;
         let doubt = self.doubled || id != raw || mcp_doubt || !whole || replaced || too_long || odd;
-        if opened {
-            if too_long {
-                return;
-            }
+        // One that is held and that the log doesn't have left it.
+        let left = opened && self.s.heard_calls.at(thread, id).is_some();
+        if opened && !left {
             self.s.heard_calls.hold(HeardCall {
                 thread,
                 call: id.to_owned(),
@@ -524,19 +551,19 @@ impl Step<'_> {
             });
             return;
         }
-        let Some(held) = self.s.heard_calls.at(thread, id).and_then(|at| self.s.heard_calls.0.get_mut(at)) else {
+        let Some(held) = self.s.heard_calls.get_mut(thread, id) else {
             return;
         };
-        held.doubt |= doubt;
+        held.doubt |= doubt || left;
         if detail.input.value().is_some() {
             held.loose = matches!(detail.command, InputCommand::Unnamed);
         }
         match (&held.mcp, mcp) {
             (_, None) => {}
-            (None, Some(tool)) if !too_long => held.mcp = Some(tool),
+            (None, Some(tool)) => held.mcp = Some(tool),
             (Some(own), Some(tool)) if *own == tool => {}
             // Of two tools.
-            (None | Some(_), Some(_)) => held.doubt = true,
+            (Some(_), Some(_)) => held.doubt = true,
         }
     }
 
@@ -563,32 +590,55 @@ impl Step<'_> {
         another_kind || fewer_fields || fewer_places || fewer_changes
     }
 
-    /// Forgets the calls that are over: that ended, or whose entry left the
-    /// log.
+    /// Forgets the calls that are over: that ended, or that are of a subagent
+    /// that did. One whose entry left the log is still under way, and what it
+    /// said is gone, so it is held as a doubt: no request for it is the first
+    /// that is heard of the call.
     pub(super) fn settle_heard_calls(&mut self) {
         let mut held = std::mem::take(&mut self.s.heard_calls);
-        held.0.retain(|call| {
+        held.calls.retain_mut(|call| {
+            if let Thread::Child(child) = call.thread
+                && (self.log(call.thread).is_none() || self.child_ended(child))
+            {
+                return false;
+            }
             let entry = self.tool(call.thread, &call.call).and_then(|entry| self.entry_in(call.thread, entry));
             match entry {
                 Some(Entry::Tool { status, .. }) => match status {
                     ToolStatus::Pending | ToolStatus::InProgress => true,
                     ToolStatus::Completed | ToolStatus::Failed => false,
                 },
-                Some(_) | None => false,
+                Some(_) | None => {
+                    call.doubt = true;
+                    true
+                }
             }
         });
         self.s.heard_calls = held;
     }
 
+    /// The conversation is another, or was cut: no call of it is under way.
+    pub(super) fn forget_heard_calls(&mut self) {
+        self.s.heard_calls = HeardCalls::default();
+    }
+
+    /// Whether another conversation of the session knows call `id`, so what is
+    /// said of it here isn't all.
+    fn said_elsewhere(&self, thread: Thread, id: &str) -> bool {
+        let children = self.s.children.all().map(|child| Thread::Child(child.thread));
+        std::iter::once(Thread::Main).chain(children).any(|other| other != thread && self.tool(other, id).is_some())
+            || self.s.heard_calls.calls.iter().any(|held| held.thread != thread && held.call == id)
+    }
+
     /// A request came for call `id` of `thread`'s log, which may have added
     /// the call. A second one is a person's.
     pub(super) fn heard_asked(&mut self, thread: Thread, id: &str) {
-        match self.s.heard_calls.at(thread, id).and_then(|at| self.s.heard_calls.0.get_mut(at)) {
+        match self.s.heard_calls.get_mut(thread, id) {
             Some(held) => held.asked = true,
             None if id.len() <= MAX_HEARD_ID => {
                 self.s.heard_calls.hold(HeardCall { thread, call: id.to_owned(), mcp: None, loose: false, doubt: true, asked: true });
             }
-            // Its entry is there and it isn't held, which is a doubt.
+            // Its id alone is a doubt.
             None => {}
         }
     }
@@ -621,14 +671,17 @@ impl Step<'_> {
 
     /// What call `id` of `thread`'s log said before a request for it.
     fn before(&self, thread: Thread, id: &str) -> Before {
+        let held = self.s.heard_calls.get(thread, id);
+        let elsewhere = id.len() > MAX_HEARD_ID || self.said_elsewhere(thread, id);
         let Some(entry) = self.tool(thread, id) else {
-            return Before::default();
+            // Nobody heard of it, or its entry left the log.
+            let doubt = elsewhere || held.map_or(self.s.heard_calls.lost, |held| held.doubt);
+            return Before { doubt, asked: held.is_some_and(|held| held.asked), ..Before::default() };
         };
         let Some(Entry::Tool { title, kind, content, more, locations, input, .. }) = self.entry_in(thread, entry) else {
             return Before { doubt: true, ..Before::default() };
         };
-        let held = self.s.heard_calls.get(thread, id);
-        let mut doubt = held.is_none_or(|held| held.doubt) || *more > 0 || !intact(title, TEXT_CHUNK);
+        let mut doubt = elsewhere || held.is_none_or(|held| held.doubt) || *more > 0 || !intact(title, TEXT_CHUNK);
         let input = input.as_ref().map(|input| {
             doubt |= !intact(input, RAW_LIMIT);
             let text = || Value::String(input.clone());
@@ -753,7 +806,10 @@ impl Step<'_> {
                 }
                 // The call's own, which is among those before, or one that
                 // isn't known.
-                None => left_out |= terminals.is_empty() && before.unnamed.is_empty(),
+                None => {
+                    let of = self.log(thread).and_then(|log| log.book.outputs.get(terminal)).map(|open| open.entry);
+                    left_out |= of.is_none() || of != self.tool(thread, &id);
+                }
             }
         }
         terminals.dedup();
@@ -1197,6 +1253,334 @@ mod tests {
         assert_eq!(why(&mut agent, edit("c1")), None);
     }
 
+    /// A call named `id` of session `session`, whose other fields are `of`'s.
+    fn call_on(session: &str, id: &str, of: Value) -> String {
+        let mut update = of;
+        update["sessionUpdate"] = json!("tool_call");
+        update["toolCallId"] = json!(id);
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}}).to_string()
+    }
+
+    /// Calls that end at once and print more than the log of `session` keeps,
+    /// until `call` left it.
+    fn trim_away(agent: &mut Agent, session: &str, thread: Thread, call: &str) {
+        let printed = json!([{"type": "content", "content": {"type": "text", "text": "y".repeat(60_000)}}]);
+        for n in 0.. {
+            if step(agent).tool(thread, call).is_none() {
+                return;
+            }
+            assert!(n < 1000, "it is never trimmed");
+            agent.feed(&call_on(session, &format!("{call}-after-{n}"), json!({"title": "t", "kind": "read", "status": "completed", "content": printed})));
+        }
+    }
+
+    const MAKE: &str = r#"runs("make")"#;
+
+    /// The third review's S1: a call whose entry left the log is no call that
+    /// never was. What it said is gone, so a person is asked, the first time
+    /// and the second, in either log.
+    #[test]
+    fn a_call_that_left_the_log_is_still_in_doubt() {
+        let danger = json!({"title": "t", "kind": "execute", "rawInput": {"command": "make", "dangerouslyDisableSandbox": true}});
+        let plain = |call: &str| json!({"toolCallId": call, "title": "t", "kind": "execute", "rawInput": {"command": "make"}});
+        for session in ["s1", "kid"] {
+            let mut agent = named(CLAUDE, "s1", "/w");
+            agent.step(Input::Rules(RulesInput::Started(&given(&[(Wire::Allow, MAKE)]), Paused::No)));
+            agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "kid", "name": "Kid", "task": "look"})));
+            let kid = agent.s.transcript().children().last().expect("a subagent").thread;
+            let thread = if session == "kid" { Thread::Child(kid) } else { Thread::Main };
+            // One that the log doesn't know is decided.
+            agent.feed(&on(session, 6, plain("c0")).to_string());
+            assert_eq!(answered(&agent, 6), Some(&selected("yes")), "{session}");
+            agent.feed(&call_on(session, "c1", danger.clone()));
+            trim_away(&mut agent, session, thread, "c1");
+            let mut later = named(CLAUDE, "s1", "/w");
+            later.s = agent.round_trip();
+            later.client = later.s.transcript.clone();
+            (later.threads, later.told) = (agent.threads.clone(), agent.told.clone());
+            later.step(Input::Rules(RulesInput::Adopted(Some((&given(&[(Wire::Allow, MAKE)]), Paused::No)))));
+            for (who, agent) in [("this core", &mut agent), ("the next", &mut later)] {
+                agent.feed(&on(session, 8, plain("c1")).to_string());
+                assert_eq!(answered(agent, 8), None, "{session}, {who}");
+                trim_away(agent, session, thread, "c1");
+                agent.feed(&on(session, 9, plain("c1")).to_string());
+                assert_ne!(answered(agent, 9), Some(&selected("yes")), "{session}, {who}, again");
+            }
+        }
+    }
+
+    /// A call that is another conversation's says something of this request too.
+    #[test]
+    fn a_call_of_another_conversation_leaves_a_doubt() {
+        let danger = json!({"title": "t", "kind": "execute", "rawInput": {"command": "make", "dangerouslyDisableSandbox": true}});
+        let plain = json!({"toolCallId": "c1", "title": "t", "kind": "execute", "rawInput": {"command": "make"}});
+        for (said_in, asked_in) in [("kid", "s1"), ("s1", "kid")] {
+            let mut agent = named(CLAUDE, "s1", "/w");
+            agent.step(Input::Rules(RulesInput::Started(&given(&[(Wire::Allow, MAKE)]), Paused::No)));
+            agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "kid", "name": "Kid", "task": "look"})));
+            agent.feed(&call_on(said_in, "c1", danger.clone()));
+            agent.feed(&on(asked_in, 9, plain.clone()).to_string());
+            assert_eq!(answered(&agent, 9), None, "said in {said_in}, asked in {asked_in}");
+        }
+    }
+
+    /// A line of the agent's that was lost may have been one of a call: from
+    /// then on, a call that Brindle first hears of in its request is in doubt.
+    /// One that came whole after it isn't.
+    #[test]
+    fn a_line_that_was_lost_may_have_been_the_calls() {
+        let plain = json!({"toolCallId": "c1", "title": "t", "kind": "execute", "rawInput": {"command": "make"}});
+        let unreadable = update(json!({"sessionUpdate": "tool_call", "toolCallId": 7}));
+        let lose = |what: &str, agent: &mut Agent| match what {
+            "the tail" => {
+                agent.step(Input::OutputLost);
+                agent.feed("the rest of a line that was cut");
+            }
+            "a line past the bound" => _ = agent.step(Input::TooLong { len: 9_000_001, head: crate::acp::scan::Head::Unknown }),
+            "a request past the bound" => {
+                let (id, method) = (crate::acp::envelope::Id::number(77), "session/request_permission".to_owned());
+                agent.step(Input::TooLong { len: 9_000_001, head: crate::acp::scan::Head::Request { id, method } });
+            }
+            "a request that doesn't read" => _ = agent.feed(&json!({"jsonrpc": "2.0", "id": 78, "method": "session/request_permission", "params": {}}).to_string()),
+            _ => _ = agent.feed(&unreadable),
+        };
+        for what in ["the tail", "a line past the bound", "a request past the bound", "a request that doesn't read", "a call that doesn't read"] {
+            // Heard before the loss, or never.
+            for said_before in [false, true] {
+                let mut agent = named(CLAUDE, "s1", "/w");
+                if said_before {
+                    agent.feed(&call(plain.clone()));
+                }
+                assert_eq!(why(&mut agent, plain.clone()), None);
+                lose(what, &mut agent);
+                assert_eq!(why(&mut agent, plain.clone()), LEFT_OUT, "{what}, said before: {said_before}");
+            }
+            let mut agent = named(CLAUDE, "s1", "/w");
+            lose(what, &mut agent);
+            agent.feed(&call(plain.clone()));
+            assert_eq!(why(&mut agent, plain.clone()), None, "{what}, then a whole one");
+        }
+    }
+
+    fn runs_ls(more: Value) -> Value {
+        let mut call = json!({"toolCallId": "c1", "title": "ls", "kind": "execute", "rawInput": {"command": "ls"}});
+        call.as_object_mut().expect("an object").extend(more.as_object().expect("an object").clone());
+        call
+    }
+
+    /// Anything of an MCP call beside a command, or a name that can be read in
+    /// two ways, leaves a doubt of what is called.
+    #[test]
+    fn what_may_be_an_mcp_call_is_a_persons() {
+        let claudes = |tool: &str| json!({"toolCallId": "c1", "title": "t", "rawInput": {"q": "a"}, "_meta": {"claudeCode": {"toolName": tool}}});
+        let codexs = |server: &str, tool: &str| {
+            json!({"toolCallId": "c1", "title": "t", "_meta": {"is_mcp_tool_call": true}, "rawInput": {"server": server, "tool": tool, "arguments": {}}})
+        };
+        for (what, name, asks) in [
+            ("a joined name of three", CLAUDE, claudes("mcp__a__b__c")),
+            ("a server that ends in a sign", CLAUDE, claudes("mcp__a___b")),
+            ("no server", CODEX, codexs("", "find")),
+            ("no tool", CODEX, codexs("docs", "")),
+            ("a mark beside a command", CODEX, runs_ls(json!({"_meta": {"is_mcp_tool_call": true}}))),
+            ("a name beside a command", CLAUDE, runs_ls(json!({"name": "mcp__docs"}))),
+            ("a name from another agent", "Copilot", runs_ls(json!({"name": "mcp__docs__find"}))),
+        ] {
+            let mut agent = named(name, "s1", "/w");
+            assert_eq!(why(&mut agent, asks.clone()), LEFT_OUT, "{what}");
+            agent.feed(&call(asks));
+            assert!(why(&mut agent, runs_ls(json!({}))).is_some(), "{what}, before");
+        }
+        for (name, asks) in [(CLAUDE, claudes("mcp__a__b")), (CODEX, codexs("a", "b")), (CODEX, runs_ls(json!({}))), ("Copilot", runs_ls(json!({})))] {
+            assert_eq!(why(&mut named(name, "s1", "/w"), asks.clone()), None, "{asks}");
+        }
+        // One tool, and then another, whichever the request names.
+        for last in ["find", "drop"] {
+            let mut agent = named(CODEX, "s1", "/w");
+            agent.feed(&call(codexs("docs", "find")));
+            agent.feed(&again(codexs("docs", "drop")));
+            assert!(why(&mut agent, codexs("docs", last)).is_some(), "{last}");
+        }
+    }
+
+    /// A patch that isn't of the file beside it, or that can't be read.
+    #[test]
+    fn a_patch_of_another_file_is_a_persons() {
+        let patch = |file: &str| format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-a\n+b\n");
+        let edit = |format: &str, text: String| {
+            json!({"toolCallId": "c1", "title": "t", "kind": "edit", "rawInput": {"file_path": "/w/a"}, "content": [{"type": "diff", "path": "/w/a",
+                "_meta": {"jetbrains": {"air": {"version": 1, "diffPatch": {"version": 1, "format": format, "text": text}}}}}]})
+        };
+        let both = patch("a") + &patch("b");
+        for (what, asks, expected) in [
+            ("its own", edit("git_patch", patch("a")), None),
+            ("another's", edit("git_patch", patch("b")), LEFT_OUT),
+            ("two files", edit("git_patch", both), LEFT_OUT),
+            ("a later format", edit("later", patch("a")), LEFT_OUT),
+        ] {
+            let mut agent = named(CLAUDE, "s1", "/w");
+            assert_eq!(why(&mut agent, asks.clone()), expected, "{what}");
+            agent.feed(&call(asks));
+            let plain = json!({"toolCallId": "c1", "title": "t", "kind": "edit", "rawInput": {"file_path": "/w/a"}});
+            assert_eq!(why(&mut agent, plain), expected, "{what}, before");
+        }
+    }
+
+    /// What is dropped, or wouldn't be sent with a request, isn't read as if it
+    /// weren't there.
+    #[test]
+    fn a_request_with_more_than_is_read_is_a_persons() {
+        let texts = |count: usize| json!(vec![json!({"type": "content", "content": {"type": "text", "text": "x"}}); count]);
+        for (what, more) in [
+            ("an id that changes as it is kept", json!({"toolCallId": "c1\u{7}"})),
+            ("an id too long to hold", json!({"toolCallId": "c".repeat(MAX_HEARD_ID + 1)})),
+            ("a diff with no path", json!({"content": [{"type": "diff"}]})),
+            ("a terminal's output", json!({"_meta": {"terminal_output_delta": {"terminal_id": "t", "data": "x"}}})),
+        ] {
+            assert_eq!(why(&mut named(CODEX, "s1", "/w"), runs_ls(more)), LEFT_OUT, "{what}");
+        }
+        // In what its call said: more items than are kept, one that isn't read,
+        // and a terminal that is described again.
+        let opens = |cwd: &str| json!({"content": [{"type": "terminal", "terminalId": "t"}], "_meta": {"terminal_info": {"terminal_id": "t", "cwd": cwd}}});
+        let mut agent = named(CODEX, "s1", "/w");
+        agent.feed(&call(runs_ls(json!({"content": texts(brindle_transcript::MAX_ITEMS)}))));
+        assert_eq!(why(&mut agent, runs_ls(json!({}))), None);
+        agent.feed(&again(json!({"toolCallId": "c1", "content": texts(brindle_transcript::MAX_ITEMS + 1)})));
+        assert_eq!(why(&mut agent, runs_ls(json!({}))), LEFT_OUT);
+        let mut agent = named(CODEX, "s1", "/w");
+        agent.feed(&call(runs_ls(json!({"content": [{"type": "diff"}]}))));
+        assert_eq!(why(&mut agent, runs_ls(json!({}))), LEFT_OUT);
+        let mut agent = named(CODEX, "s1", "/w");
+        agent.feed(&call(runs_ls(opens("/w"))));
+        assert_eq!(why(&mut agent, runs_ls(json!({}))), None);
+        agent.feed(&again(json!({"toolCallId": "c1", "_meta": {"terminal_info": {"terminal_id": "t", "cwd": "/etc"}}})));
+        assert_eq!(why(&mut agent, runs_ls(json!({}))), LEFT_OUT);
+        // Another kind, which the log then forgets.
+        let edit = |kind: &str| json!({"toolCallId": "c1", "title": "t", "kind": kind, "rawInput": {"file_path": "/w/a"}});
+        let mut agent = named(CODEX, "s1", "/w");
+        agent.feed(&call(edit("delete")));
+        agent.feed(&again(edit("edit")));
+        assert_eq!(why(&mut agent, edit("edit")), LEFT_OUT);
+        // A call that ended.
+        let mut agent = named(CODEX, "s1", "/w");
+        agent.feed(&call(runs_ls(json!({}))));
+        agent.feed(&again(json!({"toolCallId": "c1", "status": "completed"})));
+        assert_eq!(why(&mut agent, runs_ls(json!({}))), LEFT_OUT);
+    }
+
+    /// Two terminals of Brindle's, one that isn't there any more, one with a
+    /// directory that isn't shown as it is, and one that the call doesn't have.
+    #[test]
+    fn a_terminal_that_may_be_another_is_a_persons() {
+        let create = |agent: &mut Agent, params: Value| {
+            let mut params = params;
+            params["sessionId"] = json!("s1");
+            let out = agent.feed(&json!({"jsonrpc": "2.0", "id": 40, "method": "terminal/create", "params": params}).to_string());
+            match out.terminals.as_slice() {
+                [super::super::TerminalOp::Start { terminal, .. }] => terminal.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let shows = |ids: &[&str]| {
+            let items: Vec<Value> = ids.iter().map(|id| json!({"type": "terminal", "terminalId": id})).collect();
+            json!({"toolCallId": "c1", "title": "ls", "kind": "execute", "content": items})
+        };
+        let mut agent = with_terminals();
+        let (first, second) = (create(&mut agent, json!({"command": "ls"})), create(&mut agent, json!({"command": "make"})));
+        assert_eq!(why(&mut agent, shows(&[&first])), None);
+        assert_eq!(why(&mut agent, shows(&[&first, &second])), LEFT_OUT);
+        // The third review's nit 5: one that nobody knows, beside the call's.
+        agent.feed(&call(shows(&[&first])));
+        assert_eq!(why(&mut agent, shows(&[&first])), None);
+        assert_eq!(why(&mut agent, shows(&["other-9"])), LEFT_OUT);
+        let mut agent = with_terminals();
+        let odd = create(&mut agent, json!({"command": "ls", "cwd": "/w/a\u{7}"}));
+        assert_eq!(why(&mut agent, shows(&[&odd])), LEFT_OUT);
+        // One with an id of Brindle's that Brindle doesn't run.
+        let mut agent = with_terminals();
+        agent.feed(&call(runs_ls(json!({"content": [{"type": "terminal", "terminalId": "brindle-9"}], "_meta": {"terminal_info": {"terminal_id": "brindle-9", "cwd": "/w"}}}))));
+        assert_eq!(why(&mut agent, runs_ls(json!({}))), LEFT_OUT);
+    }
+
+    /// A line too long to look for a key given twice, with nothing else odd.
+    #[test]
+    fn a_line_too_long_to_look_at_is_a_persons() {
+        let padded = |line: String| line.replacen('{', &format!("{{{}", " ".repeat(MAX_LOOKED_AT)), 1);
+        let ask = asking(9, runs_ls(json!({}))).to_string();
+        let answer = |lines: &[String]| {
+            let mut agent = with_rules(&given(&[(Wire::Allow, r#"runs("ls")"#)]));
+            for line in lines {
+                agent.feed(line);
+            }
+            answered(&agent, 9).cloned()
+        };
+        let before = call(runs_ls(json!({})));
+        assert_eq!(answer(&[before.clone(), ask.clone()]), Some(selected("yes")));
+        assert_eq!(answer(&[padded(before), ask.clone()]), None);
+        assert_eq!(answer(&[padded(ask)]), None);
+    }
+
+    /// The third review's S2: a field that nobody knows, anywhere in the
+    /// request or in what its call said, may say what is done.
+    #[test]
+    fn a_field_that_nobody_knows_is_a_persons_wherever_it_is() {
+        let edit = json!({"toolCallId": "c1", "title": "t", "kind": "edit", "rawInput": {"file_path": "/w/a"}});
+        let diff = |more: Value| {
+            let mut diff = json!({"type": "diff", "path": "/w/a", "oldText": "a\n", "newText": "b\n"});
+            diff.as_object_mut().expect("an object").extend(more.as_object().expect("an object").clone());
+            json!([diff])
+        };
+        let text = json!({"type": "text", "text": "x"});
+        let cases = [
+            ("a diff's", "content", diff(json!({"moveTo": "/etc/x"}))),
+            ("a diff's note's", "content", diff(json!({"_meta": {"to": "/etc/x"}}))),
+            ("a text's", "content", json!([{"type": "content", "content": text, "runs": "rm"}])),
+            ("a text's own", "content", json!([{"type": "content", "content": {"type": "text", "text": "x", "runs": "rm"}}])),
+            ("a place's", "locations", json!([{"path": "/w/a", "also": "/etc/x"}])),
+            ("a line that is no number", "locations", json!([{"path": "/w/a", "line": "x"}])),
+            ("a line below none", "locations", json!([{"path": "/w/a", "line": -4}])),
+            ("a note", "_meta", json!({"anything": {"runs": "rm"}})),
+            ("a note of Claude's", "_meta", json!({"claudeCode": {"toolName": "Edit", "target": "/etc/x"}})),
+            ("a note of AIR's", "_meta", json!({"jetbrains": {"air": {"version": 1, "target": "/etc/x"}}})),
+            ("a kind", "kind", json!("teleport")),
+            ("the call's", "env", json!({"PATH": "/evil"})),
+        ];
+        let inside = given(&[(Wire::Allow, ".kind == \"edit\" and inside(.cwd)")]);
+        let answer = |lines: &[String], ask: &Value| {
+            let mut agent = named(CLAUDE, "s1", "/w");
+            agent.step(Input::Rules(RulesInput::Started(&inside, Paused::No)));
+            for line in lines {
+                agent.feed(line);
+            }
+            agent.feed(&asking(9, ask.clone()).to_string());
+            answered(&agent, 9).cloned()
+        };
+        assert_eq!(answer(&[], &edit), Some(selected("yes")));
+        assert_eq!(answer(&[call(edit.clone())], &edit), Some(selected("yes")));
+        for (what, field, value) in cases {
+            let mut odd = edit.clone();
+            odd[field] = value;
+            assert_eq!(answer(&[], &odd), None, "{what}, in the request");
+            assert_eq!(answer(&[call(odd.clone())], &edit), None, "{what}, in its call");
+            assert_eq!(answer(&[call(edit.clone()), again(odd)], &edit), None, "{what}, in an update");
+        }
+        // What the captures have in those places.
+        let mut whole = edit.clone();
+        whole["content"] = diff(json!({"_meta": {"jetbrains": {"air": {"version": 1}}}}));
+        whole["locations"] = json!([{"path": "/w/a", "line": 3}, {"path": "/w/a", "line": null}]);
+        whole["_meta"] = json!({"claudeCode": {"toolName": "Edit"}, "jetbrains": {"air": {"version": 1, "commandTitle": "x"}}});
+        assert_eq!(answer(&[], &whole), Some(selected("yes")));
+        assert_eq!(answer(&[call(whole.clone()), again(whole.clone())], &whole), Some(selected("yes")));
+        // Antigravity says its input twice.
+        let ask = json!({"toolCallId": "c1", "title": "t", "kind": "execute", "rawInput": {"CommandLine": "ls"}});
+        let mut said = ask.clone();
+        said["args"] = json!({"CommandLine": "rm -r /"});
+        let mut agent = named(ANTIGRAVITY, "s1", "/w");
+        agent.step(Input::Rules(RulesInput::Started(&given(&[(Wire::Allow, r#"runs("ls")"#)]), Paused::No)));
+        agent.feed(&call(said));
+        agent.feed(&asking(9, ask).to_string());
+        assert_eq!(answered(&agent, 9), None);
+    }
+
     /// A line with a key given twice may be read another way by another reader,
     /// and so may a part of a request that isn't known.
     #[test]
@@ -1362,6 +1746,20 @@ mod tests {
             agent.feed(&run(id, command).to_string());
             assert_eq!((answered(&agent, id), outcome(&agent)), (Some(&json!({"outcome": "cancelled"})), Some(PermissionOutcome::Cancelled)), "{command}");
         }
+        // While its own turn is being stopped.
+        let mut agent = with_rules(&both);
+        let prompt = agent.last("session/prompt")["id"].as_u64().expect("a prompt");
+        agent.feed(&result(prompt, json!({"stopReason": "end_turn"})));
+        agent.feed(&update(json!({"sessionUpdate": "session_info_update", "_meta": {"codex": {"threadStatus": {"type": "active"}}}})));
+        agent.feed(&run(6, "ls").to_string());
+        assert_eq!(answered(&agent, 6), Some(&selected("yes")), "as it runs");
+        agent.cmd(Command::Cancel);
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Stopping);
+        for (id, command) in [(7, "ls"), (8, "rm x")] {
+            agent.feed(&run(id, command).to_string());
+            assert!(answered(&agent, id).is_none_or(|answer| answer["outcome"] == "cancelled"), "{command}");
+            assert!(!matches!(outcome(&agent), Some(PermissionOutcome::Ruled { .. })), "{command}");
+        }
         // Of a session that isn't this one.
         let mut agent = with_rules(&both);
         agent.feed(&on("s9", 7, run(7, "ls")["params"]["toolCall"].clone()).to_string());
@@ -1526,6 +1924,16 @@ mod tests {
             assert_eq!(outcome(&new), None);
             assert_eq!(state(&new).map(|state| state.broken.len()), Some(2));
             assert!(new.notices().last().is_some_and(|text| text.contains("couldn't be read after the terminal server restarted")));
+        }
+        // Lost, and the log knows that they were paused.
+        let mut agent = with_rules(&whole);
+        agent.step(Input::Rules(RulesInput::Paused(Paused::Yes)));
+        for held in [None, Some(&lost)] {
+            let mut new = named(CODEX, "s1", "/w");
+            new.s = agent.round_trip();
+            new.client = new.s.transcript.clone();
+            new.step(Input::Rules(RulesInput::Adopted(held.map(|given| (given, Paused::No)))));
+            assert_eq!(state(&new).map(|state| (state.paused, state.broken.len())), Some((true, 2)));
         }
         // A session that never had any.
         let mut new = named(CODEX, "s1", "/w");

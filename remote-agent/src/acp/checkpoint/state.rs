@@ -392,8 +392,11 @@ pub(super) fn write_state(
     }
     // What was heard of the calls that run (`agents-permission-rules`,
     // decision 5), whole in every record, left out when there are none.
-    if !session.heard_calls.0.is_empty() {
+    if !session.heard_calls.calls.is_empty() {
         state.value("heard_calls", &heard_calls_value(&session.heard_calls))?;
+    }
+    if session.heard_calls.lost {
+        state.value("heard_lost", &json!(true))?;
     }
     // Left out when on (`agents-air-extensions`, decision 8).
     if session.suggestions == Suggestions::Off {
@@ -1952,12 +1955,13 @@ fn heard_calls_value(calls: &HeardCalls) -> Value {
         }
         value
     };
-    calls.0.iter().map(value).collect()
+    calls.calls.iter().map(value).collect()
 }
 
-/// The state's `heard_calls`. One that doesn't read leaves none: a call that
-/// the log has and that isn't held is in doubt, so no permission rule allows
-/// a request for it, and nothing else goes by them.
+/// The state's `heard_calls`, and `heard_lost`, whether something of a call was
+/// lost. One that doesn't read leaves none, and that they were lost: a call
+/// that isn't held is in doubt then, whether the log has it or not, so no
+/// permission rule allows a request for it, and nothing else goes by them.
 fn restore_heard_calls(state: &Map<String, Value>) -> HeardCalls {
     let read = |held: &Value| {
         let flag = |name: &str| match held.get(name) {
@@ -1979,8 +1983,15 @@ fn restore_heard_calls(state: &Map<String, Value>) -> HeardCalls {
         let call = held.get("call")?.as_str().filter(|call| call.len() <= MAX_HEARD_ID)?.to_owned();
         Some(HeardCall { thread, call, mcp, loose: flag("loose")?, doubt: flag("doubt")?, asked: flag("asked")? })
     };
-    let stored = state.get("heard_calls").and_then(Value::as_array).filter(|stored| stored.len() <= MAX_HEARD_CALLS);
-    HeardCalls(stored.and_then(|stored| stored.iter().map(read).collect::<Option<_>>()).unwrap_or_default())
+    let calls = match state.get("heard_calls") {
+        None => Some(VecDeque::new()),
+        Some(stored) => {
+            let stored = stored.as_array().filter(|stored| stored.len() <= MAX_HEARD_CALLS);
+            stored.and_then(|stored| stored.iter().map(read).collect::<Option<_>>())
+        }
+    };
+    let lost = calls.is_none() || state.get("heard_lost").is_some_and(|lost| *lost != json!(false));
+    HeardCalls { calls: calls.unwrap_or_default(), lost }
 }
 
 /// The session's starts as the state's `tools` object: `now`, `next`, and
@@ -5174,13 +5185,16 @@ mod tests {
             agent.feed(&line(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
                 "update": {"sessionUpdate": "tool_call", "toolCallId": call, "title": "t", "status": "pending"}}})));
         }
-        assert_eq!(agent.s.heard_calls.0.len(), 3);
+        assert_eq!(agent.s.heard_calls.calls.len(), 3);
         assert_eq!(agent.round_trip(), agent.s);
-        agent.s.heard_calls.0[1].mcp = Some(("a \"b\"".into(), "c".into()));
-        agent.s.heard_calls.0[1].loose = true;
-        agent.s.heard_calls.0[2].doubt = true;
-        agent.s.heard_calls.0[2].asked = true;
+        agent.s.heard_calls.calls[1].mcp = Some(("a \"b\"".into(), "c".into()));
+        agent.s.heard_calls.calls[1].loose = true;
+        agent.s.heard_calls.calls[2].doubt = true;
+        agent.s.heard_calls.calls[2].asked = true;
         assert_eq!(agent.round_trip(), agent.s);
+        agent.s.heard_calls.lost = true;
+        assert_eq!(agent.round_trip(), agent.s);
+        agent.s.heard_calls.lost = false;
         let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
         assert_eq!(
             state["heard_calls"],
@@ -5194,6 +5208,7 @@ mod tests {
         let mut old = state.clone();
         old.as_object_mut().expect("an object").remove("heard_calls");
         assert_eq!(read(&old), HeardCalls::default());
+        let lost = HeardCalls { lost: true, ..HeardCalls::default() };
         for (key, value) in [
             ("call", json!(7)),
             ("call", json!("c".repeat(MAX_HEARD_ID + 1))),
@@ -5205,12 +5220,12 @@ mod tests {
         ] {
             let mut odd = state.clone();
             odd["heard_calls"][0][key] = value;
-            assert_eq!(read(&odd), HeardCalls::default(), "{}", odd["heard_calls"][0]);
+            assert_eq!(read(&odd), lost, "{}", odd["heard_calls"][0]);
         }
         for whole in [json!({}), json!([1]), json!(vec![state["heard_calls"][0].clone(); MAX_HEARD_CALLS + 1])] {
             let mut odd = state.clone();
             odd["heard_calls"] = whole;
-            assert_eq!(read(&odd), HeardCalls::default());
+            assert_eq!(read(&odd), lost);
         }
     }
 

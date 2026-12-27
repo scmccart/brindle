@@ -144,8 +144,7 @@ fn crate_form(rule: &RuleForm) -> rules::RuleForm {
 /// The name of an entry that can't be used, if a line can show it.
 fn named(value: &toml::Value) -> Option<String> {
     let name = value.get("name")?.as_str()?;
-    let is_shown = !name.is_empty() && name.chars().count() <= rules::NAME && !name.contains(char::is_control);
-    is_shown.then(|| name.to_owned())
+    rules::is_name(name).then(|| name.to_owned())
 }
 
 /// Reads one entry's keys. Its name's length and its filter are the crate's to
@@ -392,8 +391,8 @@ mod tests {
             ("decision = \"allow\"\nwhen = 1".to_owned(), "`when` is a text"),
             ("decision = \"allow\"\nwhen = \"true\"\nname = 1".to_owned(), "`name` is a text"),
             ("decision = \"allow\"\nwhen = \"true\"\nif = 1".to_owned(), "a rule has no `if`, only `name`, `decision`, and `when`"),
-            (format!("decision = \"allow\"\nwhen = \"true\"\nname = \"{long}\""), "a name has 1 to 80 characters, and no control character"),
-            ("decision = \"allow\"\nwhen = \"true\"\nname = \"\"".to_owned(), "a name has 1 to 80 characters, and no control character"),
+            (format!("decision = \"allow\"\nwhen = \"true\"\nname = \"{long}\""), "a name has 1 to 80 characters, all of which a line can show"),
+            ("decision = \"allow\"\nwhen = \"true\"\nname = \"\"".to_owned(), "a name has 1 to 80 characters, all of which a line can show"),
             ("decision = \"allow\"\nwhen = \".command |\"".to_owned(), "(at 11)"),
         ] {
             let text = format!("{TWO}\n[[rules]]\n{bad}\n");

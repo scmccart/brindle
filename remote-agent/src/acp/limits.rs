@@ -872,11 +872,11 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + SENT_STORE_STATE
     + STATE_PARTS) as u64;
 
-/// The most the state's `heard_calls` encodes to (OpenSpec change
-/// `agents-permission-rules`, decision 5): [`MAX_HEARD_CALLS`] calls, each
-/// with its id and the names of its MCP server and tool, escaped, its thread,
-/// and three flags.
-pub const HEARD_CALLS_STATE: usize = MAX_HEARD_CALLS * (2 * (MAX_HEARD_ID + MAX_HEARD_MCP) + 96) + 32;
+/// The most the state's `heard_calls` and `heard_lost` encode to (OpenSpec
+/// change `agents-permission-rules`, decision 5): [`MAX_HEARD_CALLS`] calls,
+/// each with its id and the names of its MCP server and tool, escaped, its
+/// thread, and three flags; and one flag.
+pub const HEARD_CALLS_STATE: usize = MAX_HEARD_CALLS * (2 * (MAX_HEARD_ID + MAX_HEARD_MCP) + 96) + 64;
 
 /// The most the state's `tools` encodes to (OpenSpec change
 /// `agents-mcp-server`, decision 5): two starts, each with its token's 32
@@ -1557,7 +1557,7 @@ mod tests {
             doubt: true,
             asked: true,
         };
-        HeardCalls((0..MAX_HEARD_CALLS).map(call).collect())
+        HeardCalls { calls: (0..MAX_HEARD_CALLS).map(call).collect(), lost: true }
     }
 
     /// `agents-permission-rules`, decision 5: as the test below, for them.
@@ -1645,9 +1645,9 @@ mod tests {
         assert_eq!(TOOLS_STATE, 7_040);
         assert_eq!(OWN_CALLS_STATE, 1_469_472);
         assert_eq!(SENT_STORE_STATE, 96);
-        assert_eq!(HEARD_CALLS_STATE, 35_872);
-        assert_eq!(LARGEST_CHECKPOINT, 85_016_238 + 7_040 + 1_469_472 + 35_872 + 96);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_134_578);
+        assert_eq!(HEARD_CALLS_STATE, 35_904);
+        assert_eq!(LARGEST_CHECKPOINT, 85_016_238 + 7_040 + 1_469_472 + 35_904 + 96);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_134_546);
     }
 
     /// OpenSpec change `agents-prompt-paste-attachment`, task 3.3: what a

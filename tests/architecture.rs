@@ -1822,6 +1822,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/dialect.rs",
     "remote-agent/src/acp/v1/decode.rs",
     "remote-agent/src/acp/v1/encode.rs",
+    "remote-agent/src/acp/v1/known.rs",
     "remote-agent/src/acp/v1/mcp.rs",
     "remote-agent/src/acp/diff.rs",
     "remote-agent/src/acp/patch.rs",

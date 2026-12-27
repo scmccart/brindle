@@ -163,6 +163,24 @@ For a command, for files, for a fetch, and for a search, no rule SHALL allow a r
 - **WHEN** the rule allow `.kind == "fetch" and .rawInput.url == "https://example.com/"` meets a fetch of that URL with `method` in its raw input or in its tool call's
 - **THEN** the request waits for a person
 
+### Requirement: No rule allows a field that no known agent sends
+No rule SHALL allow a request when it, or its tool call before it, has a field at any depth that no captured agent sends, in its content, its locations, or its `_meta` too. What an MCP tool is given and what a tool gave back are excepted.
+
+#### Scenario: A diff that moves a file
+- **WHEN** the rule allow `.kind == "edit" and inside(.cwd)` meets an edit of `/w/a` whose diff also has `"moveTo": "/etc/x"`
+- **THEN** the request waits for a person
+
+#### Scenario: A note that nobody knows
+- **WHEN** a request that a rule allows has a key in its tool call's `_meta` that no captured agent sends
+- **THEN** the request waits for a person
+
+### Requirement: A call whose past is gone is a person's
+No rule SHALL allow a request for a tool call when anything that was said of the call may be missing: its entry left the log while it ran, a line of the agent's was lost since the conversation began and the call wasn't told of after that, or another conversation of the session has a call of the same id.
+
+#### Scenario: Trimmed in a subagent
+- **WHEN** a subagent's call says `{"command": "make", "dangerouslyDisableSandbox": true}`, its other calls then print more than its log keeps, and it asks to run `make`, which a rule allows
+- **THEN** the request waits for a person, and so does a second one for the call
+
 ### Requirement: No rule allows a read that writes
 The fields that the server knows SHALL be the act's own: no rule SHALL allow a request to read or to delete files that holds what to write, or that comes with a change of a file.
 
