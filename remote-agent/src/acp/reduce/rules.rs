@@ -427,7 +427,10 @@ impl Step<'_> {
             }
             RulesInput::Adopted(Some((given, paused))) => {
                 let known = self.s.transcript.rules().is_some_and(|state| state.broken.len() == 2);
-                let faults = self.take_rules(given, paused);
+                // Rules that are lost don't say for sure that they weren't
+                // paused.
+                let was_paused = given.rules.is_none() && self.was_paused();
+                let faults = self.take_rules(given, if was_paused { Paused::Yes } else { paused });
                 // Their faults were said when they came.
                 if given.rules.is_none() && !known {
                     self.say_lost();
@@ -438,7 +441,7 @@ impl Step<'_> {
             // The log says that there were some.
             RulesInput::Adopted(None) if self.s.transcript.rules().is_some() => {
                 let given = GivenRules { rules: None, profile: String::new(), own: Vec::new() };
-                self.take_rules(&given, Paused::No);
+                self.take_rules(&given, Paused::from(self.was_paused()));
                 self.say_lost();
             }
             RulesInput::Adopted(None) => {}
@@ -457,6 +460,12 @@ impl Step<'_> {
             RulesInput::Paused(paused) => self.s.rules.paused = paused,
         }
         self.show_rules();
+    }
+
+    /// Whether the log says that the rules are paused, which only a person
+    /// ends.
+    fn was_paused(&self) -> bool {
+        self.s.transcript.rules().is_some_and(|state| state.paused)
     }
 
     fn take_rules(&mut self, given: &GivenRules, paused: Paused) -> Vec<Fault> {

@@ -162,8 +162,18 @@ impl<'de> Deserialize<'de> for RulesForm {
 pub enum KeptRules {
     Whole { paused: bool, rules: RulesForm },
     /// There were some, and they aren't there: they couldn't be read, or were
-    /// too long to keep. Never taken for a session without rules.
-    Lost,
+    /// too long to keep. Never taken for a session without rules. The pause
+    /// outlives them: only a person ends one, and one that can't be read
+    /// counts as one.
+    Lost { paused: bool },
+}
+
+impl KeptRules {
+    pub fn paused(&self) -> bool {
+        match self {
+            Self::Whole { paused, .. } | Self::Lost { paused } => *paused,
+        }
+    }
 }
 
 impl Serialize for KeptRules {
@@ -175,25 +185,26 @@ impl Serialize for KeptRules {
             #[serde(skip_serializing_if = "Option::is_none")]
             rules: Option<&'a RulesForm>,
         }
-        match self {
-            Self::Whole { paused, rules } => Kept { paused: paused.then_some(true), rules: Some(rules) },
-            Self::Lost => Kept { paused: None, rules: None },
-        }
-        .serialize(serializer)
+        let rules = match self {
+            Self::Whole { rules, .. } => Some(rules),
+            Self::Lost { .. } => None,
+        };
+        Kept { paused: self.paused().then_some(true), rules }.serialize(serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for KeptRules {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Kept {
-            #[serde(default)]
-            paused: bool,
-            rules: RulesForm,
-        }
-        Ok(match Kept::deserialize(Value::deserialize(deserializer)?) {
-            Ok(Kept { paused, rules }) => Self::Whole { paused, rules },
-            Err(_) => Self::Lost,
+        let value = Value::deserialize(deserializer)?;
+        let paused = match value.as_object().map(|kept| kept.get("paused")) {
+            Some(None) => Some(false),
+            Some(Some(paused)) => paused.as_bool(),
+            None => None,
+        };
+        let rules = value.get("rules").and_then(|rules| RulesForm::deserialize(rules).ok());
+        Ok(match (paused, rules) {
+            (Some(paused), Some(rules)) => Self::Whole { paused, rules },
+            (paused, _) => Self::Lost { paused: paused.unwrap_or(true) },
         })
     }
 }
@@ -311,10 +322,23 @@ mod tests {
             assert_eq!(value.get("paused").is_some(), paused);
             assert_eq!(serde_json::from_value::<KeptRules>(value).expect("kept"), kept);
         }
-        assert_eq!(serde_json::to_string(&KeptRules::Lost).expect("a text"), "{}");
+        assert_eq!(serde_json::to_string(&KeptRules::Lost { paused: false }).expect("a text"), "{}");
+        assert_eq!(serde_json::to_string(&KeptRules::Lost { paused: true }).expect("a text"), r#"{"paused":true}"#);
         let rules = serde_json::to_value(rules()).expect("a value");
-        for value in [json!({}), json!(7), json!([]), json!("x"), json!({"rules": {}}), json!({"rules": rules, "paused": "x"}), json!({"paused": true})] {
-            assert_eq!(serde_json::from_value::<KeptRules>(value.clone()).expect("kept"), KeptRules::Lost, "{value}");
+        for (value, paused) in [
+            (json!({}), false),
+            (json!({"rules": {}}), false),
+            (json!({"rules": 7, "paused": false}), false),
+            (json!({"rules": 7, "paused": true}), true),
+            (json!({"paused": true}), true),
+            // A pause that can't be read counts as one.
+            (json!({"rules": rules, "paused": "x"}), true),
+            (json!({"rules": rules, "paused": null}), true),
+            (json!(7), true),
+            (json!([]), true),
+            (json!("x"), true),
+        ] {
+            assert_eq!(serde_json::from_value::<KeptRules>(value.clone()).expect("kept"), KeptRules::Lost { paused }, "{value}");
         }
     }
 }

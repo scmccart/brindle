@@ -218,6 +218,75 @@ fn rules_and_their_pause_outlast_a_killed_core() {
     client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
 }
 
+/// Kills the client's core, makes the rules in session `id`'s meta ones that
+/// can't be read, saying nothing of a pause, and starts another core.
+fn restarted_with_odd_rules(dir: &mut TempDir, client: &mut TestClient, token: &str, id: SessionId) -> TestClient {
+    kill(client.core_pid());
+    assert!(client.closes());
+    let meta_of = |adopted: &Adopted| adopted.welcome().sessions.iter().find(|held| held.session == id).expect("the session").meta.clone();
+    let mut core = TestCore::connect_to(dir);
+    let mut meta = meta_of(&core.hello(7));
+    assert!(meta["rules"]["rules"]["lists"].is_array(), "{meta}");
+    meta["rules"] = json!({"rules": 7});
+    core.send(ToHolder::SetMeta(SetMeta { session: id, meta: meta.clone() }));
+    drop(core);
+    // The holder has it once it says so to another core.
+    let mut instance = 7;
+    until("the holder keeps the meta", TIMEOUT, || {
+        instance += 1;
+        (meta_of(&TestCore::connect_to(dir).hello(instance)) == meta).then_some(())
+    });
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    client.reconnect_replay();
+    client
+}
+
+/// Decision 8: only a person ends a pause. It outlasts rules that were lost,
+/// those that take their place, and an upgrade.
+#[test]
+fn a_pause_outlasts_lost_rules_and_an_upgrade() {
+    let token = "token-rules-paused";
+    let (mut dir, mut client) = agent_core("rules-paused", &[]);
+    let (mut script, record) = started(&dir.path, "paused");
+    script.step("expect session/prompt");
+    let gate = script.gate();
+    script.step(asks("p1", "cargo test")).step(r#"expect-response "p1""#).step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, with_rules(&script.write(), tests_only()));
+    client.prompt(id, "go").unwrap();
+    client.transcript_until(id, "works", |log| *log.turn() == TurnState::Working);
+    client.pause_rules(id, true).unwrap();
+    // The log has the pause from here on: a detach stores it.
+    client.detach(id);
+    client.attach_agent(id).unwrap();
+
+    let mut client = restarted_with_odd_rules(&mut dir, &mut client, token, id);
+    let lost = |log: &Transcript| log.rules().is_some_and(|state| state.paused && state.broken.len() == 2);
+    client.transcript_until(id, "is paused with its rules lost", lost);
+    // Said to the next core too.
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    client.reconnect_replay();
+    client.transcript_until(id, "is still paused", lost);
+    client.rules(Some(id), tests_only()).unwrap();
+    let whole = |log: &Transcript| log.rules().is_some_and(|state| state.paused && state.allow == 1 && state.broken.is_empty());
+    client.transcript_until(id, "has rules again, paused", whole);
+
+    let old = client.core_pid();
+    client.step_down();
+    assert!(client.closes() && gone(old));
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    client.reconnect_replay();
+    client.transcript_until(id, "is paused after the upgrade", whole);
+    gate.open();
+    let log = client.transcript_until(id, "waits on the request", blocked);
+    client.pause_rules(id, false).unwrap();
+    client.answer(id, permissions(&log)[0].0, Some("allow-once")).unwrap();
+    answered(&record, 1);
+}
+
 /// Decision 8: a meta whose rules can't be read allows nothing, and the
 /// session says so.
 #[test]
@@ -232,30 +301,12 @@ fn rules_that_cant_be_read_back_allow_nothing() {
     client.prompt(id, "go").unwrap();
     client.transcript_until(id, "works", |log| *log.turn() == TurnState::Working);
 
-    kill(client.core_pid());
-    assert!(client.closes());
-    let meta_of = |adopted: &Adopted| adopted.welcome().sessions.iter().find(|held| held.session == id).expect("the session").meta.clone();
-    let mut core = TestCore::connect_to(&dir);
-    let mut meta = meta_of(&core.hello(7));
-    assert!(meta["rules"]["rules"]["lists"].is_array(), "{meta}");
-    meta["rules"] = json!({"rules": 7});
-    core.send(ToHolder::SetMeta(SetMeta { session: id, meta: meta.clone() }));
-    drop(core);
-    // The holder has it once it says so to another core.
-    let mut instance = 7;
-    until("the holder keeps the meta", TIMEOUT, || {
-        instance += 1;
-        (meta_of(&TestCore::connect_to(&dir).hello(instance)) == meta).then_some(())
-    });
-    start_core(&dir.path, &[]).unwrap();
-    let mut client = TestClient::hello(&dir.path, token);
-    dir.track(client.core_pid());
-    client.reconnect_replay();
+    let mut client = restarted_with_odd_rules(&mut dir, &mut client, token, id);
     gate.open();
     let log = client.transcript_until(id, "waits on the request", blocked);
     assert_eq!(log.rules().map(|state| state.broken.len()), Some(2));
     assert!(notices(&log).iter().any(|text| text.contains("couldn't be read after the terminal server restarted")), "{:?}", notices(&log));
-    assert_eq!(client.pause_rules(id, true).unwrap_err().message, format!("session {id} lost its permission rules, which have to be sent again first"));
+    assert_eq!(log.rules().map(|state| state.paused), Some(false));
     // Sent again, they count for the next request.
     client.rules(Some(id), tests_only()).unwrap();
     let log = client.transcript_until(id, "has its rules", |log| log.rules().is_some_and(|state| state.broken.is_empty()));
@@ -329,4 +380,33 @@ fn a_fork_of_a_paused_session_is_paused() {
     assert_eq!(asked.by_hand, None::<ByHand>, "a rule could have allowed it");
     client.answer(paused, *entry, Some("allow-once")).unwrap();
     client.transcript_until(paused, "has the turn's end", turn_is(end(StopReason::EndTurn)));
+}
+
+/// The same when the core is killed between the fork and its start: the
+/// client says that the source was paused.
+#[test]
+fn a_fork_continued_after_a_killed_core_is_paused() {
+    let token = "token-rules-fork-killed";
+    let (mut dir, mut client) = agent_core("rules-fork-killed", &[]);
+    let forks = r#"{"loadSession":true,"sessionCapabilities":{"fork":{},"close":{}}}"#;
+    let (mut script, _) = initialized(&dir.path, "fork", forks);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/fork")
+        .step(r#"respond {"sessionId":"f1"}"#)
+        .step("expect session/close")
+        .step("respond {}")
+        .step("expect session/load")
+        .step("respond {}");
+    let script = script.write();
+    let (source, _) = spawned(&mut client, &mut dir, with_rules(&script, tests_only()));
+    client.transcript_until(source, "is ready", ready);
+    client.pause_rules(source, true).unwrap();
+    let fork = client.fork(source, None).unwrap();
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    client.reconnect_replay();
+    let start = client::SpawnAgent { conversation: Some(fork), rules_paused: true, ..with_rules(&script, tests_only()) };
+    let (forked, _) = spawned(&mut client, &mut dir, start);
+    client.transcript_until(forked, "is paused as its source", is_paused(true));
 }

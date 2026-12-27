@@ -397,11 +397,15 @@ When a session's rules change, its log SHALL get a notice with how many rules of
 - **THEN** the log gets no notice
 
 ### Requirement: Rules can be paused
-The client that has a session attached SHALL be able to pause and resume its rules. While they are paused, no rule SHALL decide a request, `deny` included. The pause SHALL be the server's: it SHALL last through a detach, and every client SHALL be told of it. Resuming SHALL NOT decide a request that already waits.
+The client that has a session attached SHALL be able to pause and resume its rules. While they are paused, no rule SHALL decide a request, `deny` included. The pause SHALL be the server's: it SHALL last through a detach, and every client SHALL be told of it. Only a client's Resume SHALL end it: it SHALL outlast rules that are replaced, that are taken away, and that can't be read after a restart. Resuming SHALL NOT decide a request that already waits.
 
 #### Scenario: Paused and detached
 - **WHEN** a client pauses a session's rules and detaches it, and the agent then asks for something a rule allows
 - **THEN** the request waits, and a client that attaches is told that the rules are paused
+
+#### Scenario: Paused rules that are lost
+- **WHEN** a session's rules are paused, a restarted core can't read them, and the client gives them again
+- **THEN** the rules are still paused
 
 ### Requirement: Rules last with the session
 A session's rules and its pause SHALL last through a core restart, an upgrade, a continue, a clear, and a rewind, and a fork SHALL have those of its session. A request read again after a core restart SHALL be decided by the same rules. Rules that can't be read after a restart SHALL count as broken, with a notice.

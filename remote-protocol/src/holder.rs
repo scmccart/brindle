@@ -1487,11 +1487,12 @@ mod tests {
             );
             assert_eq!(SessionMeta::from_value(&meta.to_value()), Ok(meta));
         }
-        let lost = meta(KeptRules::Lost);
-        assert_eq!(SessionMeta::from_value(&lost.to_value()), Ok(lost.clone()));
-        for odd in [serde_json::json!(7), serde_json::json!({"rules": {"lists": []}}), serde_json::json!("x")] {
+        let lost = |paused| meta(KeptRules::Lost { paused });
+        assert_eq!(SessionMeta::from_value(&lost(true).to_value()), Ok(lost(true)));
+        assert_eq!(SessionMeta::from_value(&lost(false).to_value()), Ok(lost(false)));
+        for (odd, paused) in [(serde_json::json!(7), true), (serde_json::json!({"rules": {"lists": []}}), false), (serde_json::json!("x"), true)] {
             let value = serde_json::json!({"key": "m1", "owner": "o", "rules": odd});
-            assert_eq!(SessionMeta::from_value(&value), Ok(lost.clone()), "{odd}");
+            assert_eq!(SessionMeta::from_value(&value), Ok(lost(paused)), "{odd}");
         }
         let none = serde_json::json!({"rules": null});
         assert_eq!(SessionMeta::from_value(&none).unwrap().rules, None);

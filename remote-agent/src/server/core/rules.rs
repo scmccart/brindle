@@ -11,15 +11,16 @@
 //!   `WELCOME` carries every session's meta in one frame, and a core that
 //!   can't read that adopts nothing. Rules past the bound still decide in this
 //!   core. The next finds them lost, says so, and allows nothing.
-//! - **A fork starts paused when its session was.** The client sends a fork's
-//!   rules as it does any start's, but it can't tell that. Memory only: after
-//!   a core restart, a fork that nothing continued yet starts with its rules
-//!   deciding.
+//! - **Only a person ends a pause.** It is kept when the rules are lost, or
+//!   gone, or replaced, and one that can't be read counts as one. A fork starts
+//!   paused when its session was: the client says so with the start
+//!   (`rules_paused`), and this core remembers it too, in memory, for a client
+//!   that doesn't.
 
 use std::collections::VecDeque;
 
 use brindle_remote_protocol::client::{self, AgentRules, AgentRulesPause, ToClient};
-use brindle_remote_protocol::rules::{KeptRules, RulesForm};
+use brindle_remote_protocol::rules::{KeptRules, RuleListForm, RulesForm};
 use brindle_remote_protocol::{SessionId, serde_json};
 
 use super::clients::error;
@@ -61,10 +62,11 @@ fn kept(rules: RulesForm, paused: bool) -> Option<KeptRules> {
 }
 
 fn is_paused(kept: Option<&KeptRules>) -> bool {
-    match kept {
-        Some(KeptRules::Whole { paused, .. }) => *paused,
-        Some(KeptRules::Lost) | None => false,
-    }
+    kept.is_some_and(KeptRules::paused)
+}
+
+fn no_rules() -> RulesForm {
+    RulesForm { host: String::new(), global: RuleListForm::none(), profile: RuleListForm::none(), own: Vec::new() }
 }
 
 /// How long `kept` is in a session's meta.
@@ -79,7 +81,7 @@ impl<L: EventLoop> Core<L> {
         let given = GivenRules {
             rules: match kept {
                 KeptRules::Whole { rules, .. } => Some(rules.clone()),
-                KeptRules::Lost => None,
+                KeptRules::Lost { .. } => None,
             },
             profile: profile.unwrap_or_default().to_owned(),
             own: own.into_iter().flatten().map(|dir| dir.to_string_lossy().into_owned()).collect(),
@@ -90,9 +92,10 @@ impl<L: EventLoop> Core<L> {
     /// The rules that a `SPAWN_AGENT` for session `id` came with are its own
     /// from now on. One that continues a fork is paused when its source was.
     pub(super) fn keep_spawned_rules(&mut self, id: SessionId, spawn: &client::SpawnAgent) {
-        let paused = spawn.conversation.as_ref().is_some_and(|conversation| self.paused_forks.take(&conversation.id));
-        if let (Some(rules), Some(session)) = (&spawn.rules, self.sessions.get_mut(&id)) {
-            session.meta.rules = kept(RulesForm::clone(rules), paused);
+        let was_paused = spawn.conversation.as_ref().is_some_and(|conversation| self.paused_forks.take(&conversation.id));
+        if let Some(session) = self.sessions.get_mut(&id) {
+            let rules = spawn.rules.as_deref().cloned().unwrap_or_else(no_rules);
+            session.meta.rules = kept(rules, was_paused || spawn.rules_paused);
         }
     }
 
@@ -121,18 +124,30 @@ impl<L: EventLoop> Core<L> {
         let (now, profile) = (session.meta.rules.clone(), session.meta.profile.clone());
         let given = |kept: &KeptRules| self.given(kept, profile.as_deref());
         let held = came.as_ref().map_or(now.as_ref(), Option::as_ref).map(given);
-        let replaced = came.is_some().then(|| now.as_ref().map_or_else(|| self.no_rules(profile.as_deref()), given));
+        let none = KeptRules::Whole { paused: false, rules: no_rules() };
+        let replaced = came.is_some().then(|| given(now.as_ref().unwrap_or(&none)));
         self.agent_step(id, Input::Rules(RulesInput::Adopted(held.as_ref().map(|(given, paused)| (given, *paused)))));
         if let Some((given, paused)) = replaced {
             self.agent_step(id, Input::Rules(RulesInput::Replaced(&given)));
-            self.agent_step(id, Input::Rules(RulesInput::Paused(paused)));
+            if paused == Paused::Yes {
+                self.agent_step(id, Input::Rules(RulesInput::Paused(paused)));
+            }
         }
+        self.keep_a_lost_pause(id);
     }
 
-    fn no_rules(&self, profile: Option<&str>) -> (GivenRules, Paused) {
-        let none = brindle_remote_protocol::rules::RuleListForm::none;
-        let rules = RulesForm { host: String::new(), global: none(), profile: none(), own: Vec::new() };
-        self.given(&KeptRules::Whole { paused: false, rules }, profile)
+    /// Session `id`'s meta lost its rules, and its log knows that it had some
+    /// or that they were paused: the meta says so again.
+    fn keep_a_lost_pause(&mut self, id: SessionId) {
+        let Some(session) = self.sessions.get_mut(&id) else { return };
+        let shown = session.agent_ref().and_then(|agent| agent.acp()).and_then(|acp| acp.transcript().rules());
+        let Some(was_paused) = shown.map(|state| state.paused) else { return };
+        match &mut session.meta.rules {
+            Some(KeptRules::Whole { paused, .. } | KeptRules::Lost { paused }) if was_paused && !*paused => *paused = true,
+            Some(KeptRules::Whole { .. } | KeptRules::Lost { .. }) => return,
+            None => session.meta.rules = Some(KeptRules::Lost { paused: was_paused }),
+        }
+        self.store_meta(id);
     }
 
     /// `AGENT_RULES`: the rules of the session that `client` has attached, or
@@ -201,8 +216,7 @@ impl<L: EventLoop> Core<L> {
         let refusal = match (session.kind(), &mut session.meta.rules) {
             (SessionKind::Terminal, _) => Some("isn't an agent session"),
             (SessionKind::Agent, None) => Some("has no permission rules"),
-            (SessionKind::Agent, Some(KeptRules::Lost)) => Some("lost its permission rules, which have to be sent again first"),
-            (SessionKind::Agent, Some(KeptRules::Whole { paused, .. })) => {
+            (SessionKind::Agent, Some(KeptRules::Whole { paused, .. } | KeptRules::Lost { paused })) => {
                 *paused = wanted;
                 None
             }
@@ -230,7 +244,7 @@ impl<L: EventLoop> Core<L> {
         session.rules_stored = wanted;
         if !policy::keeps_rules(wanted, others) {
             log!("session {id}: its holder has no room for its {wanted} bytes of permission rules; a new core will find them lost");
-            meta.rules = Some(KeptRules::Lost);
+            meta.rules = Some(KeptRules::Lost { paused: is_paused(meta.rules.as_ref()) });
             session.rules_stored = 0;
         }
         Some(meta.to_value())
@@ -239,7 +253,7 @@ impl<L: EventLoop> Core<L> {
 
 #[cfg(test)]
 mod tests {
-    use brindle_remote_protocol::rules::{RuleDecision, RuleForm, RuleListForm};
+    use brindle_remote_protocol::rules::{RuleDecision, RuleForm};
 
     use super::*;
 
@@ -258,7 +272,8 @@ mod tests {
         assert!(is_paused(paused.as_ref()));
         let whole = kept(form(vec![rule()]), false);
         assert!(whole.is_some() && !is_paused(whole.as_ref()));
-        assert!(!is_paused(Some(&KeptRules::Lost)) && !is_paused(None));
+        assert!(is_paused(Some(&KeptRules::Lost { paused: true })));
+        assert!(!is_paused(Some(&KeptRules::Lost { paused: false })) && !is_paused(None));
     }
 
     #[test]

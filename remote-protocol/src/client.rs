@@ -1162,11 +1162,17 @@ pub struct SpawnAgent {
     /// every request is a person's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<Box<RulesForm>>,
+    /// The rules start paused: the session continues a conversation whose
+    /// rules were, a fork's or one that lost its session
+    /// (`agents-permission-rules`, decision 8). The core pauses a fork whose
+    /// source it knows to be paused whatever this says.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rules_paused: bool,
 }
 
 debug_without_env_values!(SpawnAgent {
     req, command, args, cwd, policy, profile, conversation, start, attachments_dir, attachments_keep_days, options, terminals,
-    cwd_required, suggestions, alone, billing, tools, rules,
+    cwd_required, suggestions, alone, billing, tools, rules, rules_paused,
 });
 
 /// How an agent profile says its agent is paid for (its `billing`;
@@ -3474,6 +3480,7 @@ pub(crate) mod samples {
                 billing: BillingSetting::Auto,
                 tools: false,
                 rules: Some(Box::new(crate::rules::samples::rules())),
+                rules_paused: true,
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -3504,6 +3511,7 @@ pub(crate) mod samples {
                 billing: BillingSetting::Subscription,
                 tools: true,
                 rules: None,
+                rules_paused: false,
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
             ToCore::AgentUploadBegin(AgentUploadBegin {
@@ -5471,6 +5479,8 @@ mod tests {
         let spawn = |rules| ToCore::SpawnAgent(SpawnAgent { req: 1, rules, ..Default::default() }).encode().unwrap().payload;
         assert!(!String::from_utf8(spawn(None)).unwrap().contains("rules"));
         assert!(String::from_utf8(spawn(Some(Box::new(none())))).unwrap().ends_with(&format!(r#","rules":{lists}}}"#)));
+        let paused = ToCore::SpawnAgent(SpawnAgent { req: 1, rules_paused: true, ..Default::default() }).encode().unwrap();
+        assert!(paused.payload.ends_with(br#","rules_paused":true}"#));
         assert_eq!(
             ToCore::QuotaRead(QuotaRead { req: 4, ..Default::default() }).encode().unwrap().payload,
             br#"{"req":4}"#

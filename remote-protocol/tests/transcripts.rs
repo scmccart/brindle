@@ -4267,7 +4267,7 @@ fn rules_transcripts() -> Vec<Transcript> {
         Transcript {
             name: "client-agent-rules",
             protocol: Protocol::Client4,
-            about: "Protocol 4 with permission rules: a core that takes them says so in its WELCOME, and the agent starts with both of the user's lists. A rule decides a request as it comes, and the log says which; another is a person's, and says why no rule may allow it. The client replaces the rules, one list now with an error, then pauses and resumes them, and replaces those of the profile's detached sessions. It is refused for a session that another client has.",
+            about: "Protocol 4 with permission rules: a core that takes them says so in its WELCOME, and the agent starts with both of the user's lists. A rule decides a request as it comes, and the log says which; another is a person's, and says why no rule may allow it. The client replaces the rules, one list now with an error, then pauses and resumes them, and replaces those of the profile's detached sessions. It is refused for a session that another client has. A fork of a paused session starts paused.",
             steps: vec![
                 hello_4(TOKEN),
                 s(client::ToClient::Welcome(client::Welcome { small_pictures: true, remote: true, rules: true, ..welcome })),
@@ -4284,8 +4284,8 @@ fn rules_transcripts() -> Vec<Transcript> {
                 transcript(
                     1,
                     vec![
-                        state(json!({"allow": 1, "ask": 0, "deny": 1, "broken": ["global"]})),
                         added(4, notice("Permission rules changed. Now 1 allow, 0 ask, 1 deny. The global list has an error, so nothing is allowed.")),
+                        state(json!({"allow": 1, "ask": 0, "deny": 1, "broken": ["global"]})),
                     ],
                 ),
                 ok(3),
@@ -4298,7 +4298,19 @@ fn rules_transcripts() -> Vec<Transcript> {
                 give(6, None, whole()),
                 ok(6),
                 give(7, Some(2), whole()),
-                error(Some(7), Some(2), "session 2 is not attached by this client"),
+                error(Some(7), Some(2), "session 2 isn't attached to this client"),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 8,
+                    command: "fake-acp-agent".into(),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    conversation: Some(client::AgentConversation { id: "f1".into(), cwd: "/home/u/src".into(), kept: Vec::new() }),
+                    rules: Some(Box::new(whole())),
+                    rules_paused: true,
+                    ..Default::default()
+                })),
+                spawned(8, 3, 5000),
+                transcript(3, vec![state(json!({"allow": 1, "ask": 1, "deny": 1, "paused": true}))]),
             ],
         },
         Transcript {
@@ -4359,7 +4371,8 @@ fn rules_transcripts() -> Vec<Transcript> {
                 })),
                 kept(holder::KeptRules::Whole { paused: false, rules: whole() }),
                 kept(holder::KeptRules::Whole { paused: true, rules: rules(broken(vec![deny()]), whole_list(Vec::new())) }),
-                kept(holder::KeptRules::Lost),
+                kept(holder::KeptRules::Lost { paused: false }),
+                kept(holder::KeptRules::Lost { paused: true }),
             ],
         },
     ]
