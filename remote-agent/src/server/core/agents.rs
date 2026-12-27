@@ -1750,6 +1750,8 @@ impl<L: EventLoop> Core<L> {
             instructions,
             // Logged by the step (`agents-stop-own-turn`, decision 5).
             stop: _,
+            // And this (`agents-permission-rules`, decision 5).
+            calls_in_doubt: _,
         } = output;
         // So that a person can find out what the agent is told, and why it
         // refused (`agents-brindle-instructions`, decision 5).

@@ -237,6 +237,14 @@ impl Dialect {
         }
     }
 
+    /// Whether a line that isn't a message has something of one: it was cut, run
+    /// together with other text, or a batch.
+    pub fn may_be_a_message(self, line: &[u8]) -> bool {
+        match self {
+            Self::V1 => v1::decode::may_be_a_message(line),
+        }
+    }
+
     /// The agents' own tool of this name, if it is known.
     pub fn own_tool(self, name: &str) -> Option<OwnTool> {
         match self {

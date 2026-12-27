@@ -179,19 +179,26 @@ No rule SHALL allow a request when it, or its tool call before it, has a field a
 - **THEN** the request waits for a person
 
 ### Requirement: A call whose past is gone is a person's
-No rule SHALL allow a request for a tool call when anything that was said of the call may be missing: its entry left the log while it ran, a line of the agent's couldn't be read or was lost since the conversation began, or another conversation of the session has a call of the same id. A line that names the call and that the server knows no way to read SHALL count the same for that call, whether the call was told of before it or is told of after it.
-
-#### Scenario: A line that is no message
-- **WHEN** the agent prints a line that is no JSON, then tells of a call, and then asks for it, and a rule allows it
-- **THEN** the request waits for a person
-
-#### Scenario: An update of a later kind
-- **WHEN** the agent sends an update of the unknown kind `tool_call_patch` for a call, then the call, and then asks for it, and a rule allows it
-- **THEN** the request waits for a person
+No rule SHALL allow a request for a tool call when anything that was said of the call may be missing: its entry left the log while it ran, or another conversation of the session has a call of the same id.
 
 #### Scenario: Trimmed in a subagent
 - **WHEN** a subagent's call says `{"command": "make", "dangerouslyDisableSandbox": true}`, its other calls then print more than its log keeps, and it asks to run `make`, which a rule allows
 - **THEN** the request waits for a person, and so does a second one for the call
+
+### Requirement: A message that can't be read leaves a doubt
+Once a message of the agent's couldn't be read or was lost, no rule SHALL allow a call until the conversation is another, and the server's log SHALL say so once. A message that names a call and that the server knows no way to read SHALL count for that call alone, whether the call was told of before it or is told of after it. A line that has nothing of a message SHALL change nothing.
+
+#### Scenario: A message cut short
+- **WHEN** a line of the agent's is the first half of a `session/update`, and the agent then tells of a call and asks for it, and a rule allows it
+- **THEN** the request waits for a person
+
+#### Scenario: A warning among the messages
+- **WHEN** the agent prints `npm warn deprecated glob@7.2.3` in the middle of a turn, and then asks for a call that a rule allows
+- **THEN** the call is allowed
+
+#### Scenario: An update of a later kind
+- **WHEN** the agent sends an update of the unknown kind `tool_call_patch` for a call, then the call, and then asks for it, and a rule allows it
+- **THEN** the request waits for a person
 
 ### Requirement: No rule allows a read that writes
 The fields that the server knows SHALL be the act's own: no rule SHALL allow a request to read or to delete files that holds what to write, or that comes with a change of a file.

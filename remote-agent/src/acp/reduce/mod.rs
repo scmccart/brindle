@@ -1729,6 +1729,10 @@ pub struct Output {
     /// The stop the step took, for the core's log (OpenSpec change
     /// `agents-stop-own-turn`, decision 5).
     pub stop: Option<Stopped>,
+    /// No permission rule allows a call of the conversation any more, since
+    /// something its agent said was lost (OpenSpec change
+    /// `agents-permission-rules`, decision 5), for the core's log.
+    pub calls_in_doubt: bool,
 }
 
 /// The answer to a client's rewind, fork, archive or rename `req`: what it
@@ -1776,6 +1780,7 @@ impl Output {
             look,
             instructions,
             stop,
+            calls_in_doubt,
         } = later;
         let mut both = self;
         both.events.extend(events);
@@ -1798,6 +1803,7 @@ impl Output {
             tool: tool.or(both.tool),
             instructions: instructions.or(both.instructions),
             stop: stop.or(both.stop),
+            calls_in_doubt,
             ..both
         }
     }
@@ -1961,6 +1967,7 @@ impl Step<'_> {
         self.trim_children();
         self.settle_own_calls();
         self.settle_heard_calls();
+        self.out.calls_in_doubt = self.s.calls_in_doubt();
         self.settle_asks(asks);
         self.out.wake = self.s.process.bad.map(|bad| bad.last + BAD_RUN_QUIET);
         self.out
@@ -2659,7 +2666,10 @@ impl Step<'_> {
                     self.flush_bad();
                     self.response(purpose, Answer::Unread(Unread::BadShape));
                 }
-                None => self.bad_line(),
+                None => {
+                    self.s.heard_calls.line_lost();
+                    self.bad_line();
+                }
             },
             // A batch is skipped and counted, never answered.
             Err(
@@ -2669,8 +2679,11 @@ impl Step<'_> {
                 | Malformed::NotJsonRpc
                 | Malformed::BadShape,
             ) => {
-                // It may have told of any call.
-                self.s.heard_calls.line_lost();
+                // A message, whole or not, may have told of any call. What else
+                // an adapter prints didn't.
+                if self.s.rpc.dialect().may_be_a_message(line) {
+                    self.s.heard_calls.line_lost();
+                }
                 self.bad_line();
             }
         }
@@ -7371,6 +7384,7 @@ mod tests {
             look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(1), paths: Vec::new() }],
             instructions: Some("is given the text".into()),
             stop: Some(Stopped { of: StopOf::Own, did: StopDid::Asked }),
+            calls_in_doubt: false,
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -7399,8 +7413,10 @@ mod tests {
             look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(2), paths: Vec::new() }],
             instructions: None,
             stop: None,
+            calls_in_doubt: true,
         };
         let both = earlier.clone().then(later);
+        assert!(both.calls_in_doubt, "as the later left it");
         assert_eq!(both.stop, earlier.stop);
         assert_eq!(both.instructions, earlier.instructions, "the earlier start's, the later having none");
         assert_eq!(both.look.iter().map(|look| look.entry.0).collect::<Vec<_>>(), [1, 2], "both outputs' files, in order");

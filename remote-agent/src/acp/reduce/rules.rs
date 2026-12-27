@@ -47,7 +47,7 @@ use crate::acp::limits::MAX_PERMISSION_OPTIONS;
 use super::lifecycle::Phase;
 use super::own_calls::Pinned;
 use super::text::{bound, sendable_id};
-use super::{Moment, Step};
+use super::{AgentSession, Moment, Step};
 
 /// The most calls held at once, a session. More of them open at a time cost
 /// the oldest its rules, never more.
@@ -486,6 +486,13 @@ pub(super) struct Ruled {
     pub(super) by_hand: Option<ByHand>,
     /// The rules that failed on it, with why, to be named.
     failed: Vec<(List, u32, String)>,
+}
+
+impl AgentSession {
+    /// Whether every call of the conversation is in doubt ([`Lost::Any`]).
+    pub fn calls_in_doubt(&self) -> bool {
+        self.heard_calls.lost == Lost::Any
+    }
 }
 
 impl Step<'_> {
@@ -1515,6 +1522,9 @@ mod tests {
             "a line that is no JSON" => _ = agent.feed(r#"{"jsonrpc": "2.0", "method": "session/up"#),
             "a batch" => _ = agent.feed(&format!("[{}]", call(plain.clone()))),
             "a message of no kind" => _ = agent.feed(r#"{"jsonrpc": "2.0", "method": 7, "params": {"toolCallId": "c1"}}"#),
+            "a message cut before its version" => _ = agent.feed(r#"{"method": "session/update", "params": {"update": {"sessionUpdate": "tool_ca"#),
+            "the end of a message" => _ = agent.feed(r#"lear", "toolCallId": "c1"}}}"#),
+            "a warning and a message on one line" => _ = agent.feed(&format!("npm warn deprecated glob@7.2.3{}", call(plain.clone()))),
             "a request of no kind" => _ = agent.feed(r#"{"jsonrpc": "2.0", "id": 9, "method": 7, "params": {"toolCallId": "c1"}}"#),
             "a call that doesn't read" => _ = agent.feed(&unreadable),
             _ => unreachable!("{what}"),
@@ -1528,6 +1538,9 @@ mod tests {
             "a batch",
             "a message of no kind",
             "a request of no kind",
+            "a message cut before its version",
+            "the end of a message",
+            "a warning and a message on one line",
             "a call that doesn't read",
         ] {
             // Heard before the loss, or never.
@@ -1544,6 +1557,36 @@ mod tests {
             lose(what, &mut agent);
             agent.feed(&call(plain.clone()));
             assert_eq!(why(&mut agent, plain.clone()), LEFT_OUT, "{what}, then a whole one");
+        }
+    }
+
+    /// What an adapter prints beside its messages was no message, so nothing of a
+    /// call was lost, before the session and in the middle of a turn.
+    #[test]
+    fn a_line_that_was_no_message_changes_nothing() {
+        let plain = json!({"toolCallId": "c1", "title": "t", "kind": "execute", "rawInput": {"command": "make"}});
+        for line in [
+            "npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported",
+            r#"{"level": "debug", "msg": "spawned", "pid": 7, "args": ["--acp"]}"#,
+            "{ sessionId: 's1', cwd: '/w' }",
+            r#"["debug", 1]"#,
+            "7",
+            "",
+            "   ",
+        ] {
+            let mut agent = Agent::in_dir("/w");
+            agent.spawned();
+            agent.feed(line);
+            agent.feed(&result(1, json!({"protocolVersion": 1, "agentInfo": {"name": CLAUDE, "version": "1"}})));
+            agent.feed(line);
+            agent.feed(&result(2, json!({"sessionId": "s1"})));
+            agent.step(Input::Rules(RulesInput::Started(&given(&[(Wire::Allow, MAKE)]), Paused::No)));
+            agent.turn("go");
+            agent.feed(&call(plain.clone()));
+            agent.feed(line);
+            assert_eq!(agent.s.heard_calls.lost, Lost::None, "{line:?}");
+            assert!(is_allowed(&mut agent, "s1", 7, "c1"), "{line:?}, one under way");
+            assert!(is_allowed(&mut agent, "s1", 8, "c2"), "{line:?}, one that comes later");
         }
     }
 

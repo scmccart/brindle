@@ -2348,6 +2348,14 @@ pub fn tells_of_a_call(params: &Value) -> bool {
     params.pointer("/update/toolCallId").is_some()
 }
 
+/// Whether `line`, which isn't a message, has a name in it that every message
+/// has, or every one that tells of a call. A warning or a debug print has none.
+pub fn may_be_a_message(line: &[u8]) -> bool {
+    [r#""jsonrpc""#, r#""toolCallId""#, r#""sessionUpdate""#]
+        .iter()
+        .any(|name| line.windows(name.len()).any(|part| part == name.as_bytes()))
+}
+
 /// What a session update's `params` say of tool calls, by its kind.
 pub fn told_of_calls(params: &Value) -> ToldOfCalls {
     let update = params.get("update");
