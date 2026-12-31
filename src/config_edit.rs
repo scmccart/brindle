@@ -109,18 +109,28 @@ pub enum ConfigEdit {
     SetGlobalSecret { name: String, on: bool },
     /// One permission rule, last in a list (OpenSpec change
     /// `agents-permission-rules`): [`add_rule`].
-    #[allow(dead_code, reason = "the rule editor makes it (`agents-permission-rules` 7.5)")]
     AddRule { list: RulesOf, rule: NewRule },
 }
 
 /// The list that a new permission rule goes in.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code, reason = "the rule editor makes it (`agents-permission-rules` 7.5)")]
 pub enum RulesOf {
     /// `[[agent.rules]]`.
     EveryAgent,
     /// An agent profile's `[[profiles.rules]]`.
     Profile(ProfileRef),
+}
+
+/// The agent profile named `name` as [`ConfigEdit::AddRule`] takes it: the
+/// first in the file, whatever the case of its letters. A name that several
+/// agent profiles have is [`add_rule`]'s to refuse.
+pub fn agent_profile_ref(doc: &DocumentMut, name: &str) -> Result<ProfileRef, String> {
+    let read = profiles(doc).map_err(|shape| shape.describe(Path::new("the config file")))?;
+    let found = read.iter().enumerate().find(|(_, (own, read))| {
+        own.as_deref().is_some_and(|own| own.eq_ignore_ascii_case(name)) && read.as_ref().is_ok_and(|profile| profile.kind() == ProfileKind::Agent)
+    });
+    let Some((index, (name, _))) = found else { return Err(format!("The config has no agent profile named {name:?}.")) };
+    Ok(ProfileRef { index, name: name.clone() })
 }
 
 /// A permission rule that isn't in the file yet, so it has no number.

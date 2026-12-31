@@ -6,6 +6,8 @@
 //! (`Workspace::launch`), so the profile, directory, and kind a start asks
 //! for are what the window's own code decided.
 
+mod rule_editor;
+
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;

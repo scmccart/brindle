@@ -6,9 +6,13 @@
 //! The state is the server's, never what the config has or what was pressed:
 //! it says paused only once the server has paused them.
 
-use crate::agent::transcript::{ByHand, RuleDecision, RuleList, RuleRef, RulesState};
+use gpui::SharedString;
 
-use super::{ChatModel, Sent};
+use crate::agent::transcript::{ByHand, EntryId, PermissionKind, RuleDecision, RuleList, RuleRef, RulesState, ThreadId};
+
+use super::asks::AskRow;
+use super::list::blocks::BlockBody;
+use super::{ChatModel, Sent, Which};
 
 /// How the button reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +164,51 @@ pub fn by_hand_word(by_hand: Option<&ByHand>) -> String {
     }
 }
 
+/// The label of a pending request's option that opens the rule editor
+/// (decision 11). It is Brindle's own option, never the agent's.
+pub const ALWAYS_ALLOW: &str = "Yes, and always allow in Brindle";
+
+/// Brindle's own option on a pending request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlwaysAllow {
+    /// Its action's key, which none of the agent's options has: what tells a
+    /// press on it from one on an option.
+    pub key: String,
+    /// Why it is off, when no rule could allow the request.
+    pub off: Option<String>,
+}
+
+/// Brindle's option for a pending request with the agent's options `ids`, on
+/// a session whose server takes rules (`takes`); none for an older server.
+pub fn always_allow<'a>(takes: Option<bool>, by_hand: Option<&ByHand>, ids: impl Iterator<Item = &'a str> + Clone) -> Option<AlwaysAllow> {
+    if takes != Some(true) {
+        return None;
+    }
+    let mut key = String::from("brindle:always-allow");
+    while ids.clone().any(|id| id == key) {
+        key.push('+');
+    }
+    Some(AlwaysAllow { key, off: by_hand.map(off_words) })
+}
+
+/// Why [`ALWAYS_ALLOW`] is off, as the row says it beside the option.
+fn off_words(why: &ByHand) -> String {
+    let why = match why {
+        ByHand::Unread => "Brindle can't read all of this request".to_owned(),
+        ByHand::AskedAgain => "the agent asked about this call before".to_owned(),
+        ByHand::TooLarge => "this request is too large for a rule".to_owned(),
+        ByHand::MoreThanOne => "this request asks for more than one thing".to_owned(),
+        ByHand::UnknownField { name } => format!("this request has a field that Brindle doesn't know, `{name}`"),
+        ByHand::Paths => "Brindle can't tell which files this request names".to_owned(),
+        ByHand::Plan => "only a person approves a plan".to_owned(),
+        ByHand::OwnFiles => "this request may reach Brindle's own files".to_owned(),
+        ByHand::Options => "the agent offers no one way to allow this once".to_owned(),
+        ByHand::NothingToSuggest => "Brindle has no rule to suggest for this".to_owned(),
+        ByHand::Unknown => "the server says that no rule can allow this".to_owned(),
+    };
+    format!("Always allow is off: {why}.")
+}
+
 /// The server's refusal of a pause or of rules, as the notice line says it.
 pub fn rules_refused(why: &str) -> String {
     format!("the permission rules weren't changed: {}", super::queue::without_session(why))
@@ -174,6 +223,59 @@ impl ChatModel {
         let changed = self.takes_rules != now;
         self.takes_rules = now;
         changed
+    }
+
+    /// Whether the session's core takes permission rules, so that a pending
+    /// request offers Brindle's option.
+    pub fn takes_rules(&self) -> Option<bool> {
+        self.takes_rules.0
+    }
+
+    /// Brindle's own option on the permission request that `body` draws, while
+    /// it waits.
+    pub fn always_allow_of(&self, body: &BlockBody) -> Option<AlwaysAllow> {
+        let BlockBody::Permission { outcome: None, options, by_hand, .. } = body else { return None };
+        always_allow(self.takes_rules(), by_hand.as_ref(), options.iter().map(|option| option.id.as_ref()))
+    }
+
+    /// The buttons that are focus stops of the request that `body` draws and
+    /// whose options are `ids`: the agent's, then Brindle's while it is on.
+    fn with_always_allow(&self, body: Option<&BlockBody>, mut ids: Vec<SharedString>) -> Vec<SharedString> {
+        let always = body.and_then(|body| self.always_allow_of(body)).filter(|always| always.off.is_none());
+        ids.extend(always.map(|always| SharedString::from(always.key)));
+        ids
+    }
+
+    /// The buttons of each pending request of the conversation shown, as
+    /// [`ChatModel::shown_pending_permissions`] has them, with Brindle's.
+    pub fn shown_permission_buttons(&self) -> Vec<(EntryId, Vec<SharedString>)> {
+        let blocks = self.blocks_of(self.shown_which());
+        let drawn = |entry| self.permission_block(entry).and_then(|ix| blocks.get(ix)).map(|block| &block.body);
+        let pending = self.shown_pending_permissions().into_iter();
+        pending.map(|(entry, ids)| (entry, self.with_always_allow(drawn(entry), ids))).collect()
+    }
+
+    /// The buttons of the subagents' requests that the main conversation
+    /// draws, in the order they are drawn.
+    pub fn ask_buttons(&self) -> Vec<(ThreadId, EntryId, SharedString)> {
+        let of = |row: &AskRow| {
+            let BlockBody::Permission { options, .. } = &row.block.body else { return Vec::new() };
+            let ids = options.iter().map(|option| option.id.clone()).collect();
+            self.with_always_allow(Some(&row.block.body), ids).into_iter().map(|id| (row.thread, row.entry, id)).collect::<Vec<_>>()
+        };
+        self.ask_rows().iter().flat_map(of).collect()
+    }
+
+    /// The `allow_once` option of pending request `entry`, of subagent
+    /// `thread` or of the main conversation; `None` once it no longer waits.
+    pub fn allow_once_of(&self, thread: Option<ThreadId>, entry: EntryId) -> Option<String> {
+        let body = match thread {
+            None => &self.blocks_of(Which::Main).get(self.list.permission_block(entry)?)?.body,
+            Some(thread) => &self.ask_rows().iter().find(|row| (row.thread, row.entry) == (thread, entry))?.block.body,
+        };
+        let BlockBody::Permission { outcome: None, options, .. } = body else { return None };
+        let once = options.iter().find(|option| option.kind == PermissionKind::AllowOnce)?;
+        Some(once.id.to_string())
     }
 
     /// The `Rules` button and its menu, while it shows.
@@ -235,6 +337,37 @@ mod tests {
     use super::super::{ReplyError, Replied};
     use super::*;
     use crate::agent::transcript::Event;
+
+    #[test]
+    fn brindles_option_needs_a_server_that_takes_rules_and_a_key_of_its_own() {
+        let ids = ["allow-once", "brindle:always-allow"];
+        for takes in [None, Some(false)] {
+            assert_eq!(always_allow(takes, None, ids.into_iter()), None);
+        }
+        let shown = always_allow(Some(true), None, ids.into_iter()).unwrap();
+        assert_eq!((shown.key.as_str(), shown.off), ("brindle:always-allow+", None));
+    }
+
+    #[test]
+    fn brindles_option_is_off_with_each_reason_beside_it() {
+        let reasons = [
+            (ByHand::Unread, "Brindle can't read all of this request"),
+            (ByHand::AskedAgain, "the agent asked about this call before"),
+            (ByHand::TooLarge, "this request is too large for a rule"),
+            (ByHand::MoreThanOne, "this request asks for more than one thing"),
+            (ByHand::UnknownField { name: "sudo".into() }, "this request has a field that Brindle doesn't know, `sudo`"),
+            (ByHand::Paths, "Brindle can't tell which files this request names"),
+            (ByHand::Plan, "only a person approves a plan"),
+            (ByHand::OwnFiles, "this request may reach Brindle's own files"),
+            (ByHand::Options, "the agent offers no one way to allow this once"),
+            (ByHand::NothingToSuggest, "Brindle has no rule to suggest for this"),
+            (ByHand::Unknown, "the server says that no rule can allow this"),
+        ];
+        for (by_hand, why) in reasons {
+            let off = always_allow(Some(true), Some(&by_hand), std::iter::empty()).unwrap().off;
+            assert_eq!(off, Some(format!("Always allow is off: {why}.")), "{by_hand:?}");
+        }
+    }
 
     fn state(allow: u32, ask: u32, deny: u32) -> RulesState {
         RulesState { allow, ask, deny, paused: false, broken: Vec::new() }

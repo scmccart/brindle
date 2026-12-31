@@ -302,6 +302,7 @@ impl Gallery {
             put_demo_tokens(&mut area, cx);
             area
         });
+        let area_code = cx.new(|cx| TextArea::new("runs(\"cargo test\")\n  and .cwd == \"/w\"", cx).with_name("Filter"));
         let group_area = cx.new(|cx| TextArea::new("", cx).with_placeholder("Ask, search or chat…").with_name("Ask"));
         let shell = cx.new(|cx| Select::new(shells(), Some(0), cx).with_name("Shell"));
         let editor = cx.new(|cx| {
@@ -618,6 +619,7 @@ impl Gallery {
             area_read_only,
             area_tokens,
             removed_tokens: Vec::new(),
+            area_code,
             group_area,
             hover: HoverCardState::closed(Instant::now()),
             hover_timer: None,

@@ -149,7 +149,7 @@ pub use remote::{RemoteAct, RemoteDoes, RemoteLook, RemoteView};
 #[cfg(test)]
 pub use remote::REMOTE_WHILE_WORKING;
 // The permission rules beside them (`agents-permission-rules`).
-pub use rules::{RulesAct, RulesLook, RulesView};
+pub use rules::{ALWAYS_ALLOW, AlwaysAllow, RulesAct, RulesLook, RulesView};
 pub use selection::{ChatPoint, Place};
 pub use limits::EpochSeconds;
 // The settings dialog's Usage section reads a ledger's limits and figures

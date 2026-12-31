@@ -27,7 +27,7 @@ use crate::agent::conversations::{ZoneAt, ZoneFacts, ZoneRun};
 use crate::agent::{Agent, AgentAsk, AttachNotice, Fork, LoginZone, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::agent::transcript::EntryId;
-use crate::agent::view::{AgentView, ConfirmLink};
+use crate::agent::view::{AgentView, ConfirmLink, RuleEditorAsk};
 use brindle_ui::FocusStops as _;
 use gpui::Focusable as _;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind, RemoteProblem};
@@ -839,6 +839,8 @@ impl EventEmitter<OptionRefused> for ZoneTreeView {}
 impl EventEmitter<LinkFailed> for ZoneTreeView {}
 /// An agent zone's link asks before it opens, passed on to the window.
 impl EventEmitter<ConfirmLink> for ZoneTreeView {}
+/// An agent zone's ask for the rule editor, passed on to the window.
+impl EventEmitter<RuleEditorAsk> for ZoneTreeView {}
 /// An agent zone's `/clear` and `/rename`, passed on to the window.
 impl EventEmitter<ConversationAsk> for ZoneTreeView {}
 
@@ -952,6 +954,7 @@ impl ZoneTreeView {
                 // and a link that asks first for the window's confirmation.
                 let link_failed = cx.subscribe(&view, |_, _, failed: &LinkFailed, cx| cx.emit(failed.clone()));
                 let confirm_link = cx.subscribe(&view, |_, _, confirm: &ConfirmLink, cx| cx.emit(confirm.clone()));
+                let rule_editor = cx.subscribe(&view, |_, _, ask: &RuleEditorAsk, cx| cx.emit(ask.clone()));
                 // A terminal login's zone, beside this one.
                 let login = cx.subscribe_in(&agent, window, move |this, _, event: &LoginZone, window, cx| {
                     this.on_login_zone(id, event, window, cx);
@@ -988,7 +991,7 @@ impl ZoneTreeView {
                 // An attachment the zone refused, for the notice line too.
                 let attach = cx.subscribe(&agent, |_, _, refused: &AttachNotice, cx| cx.emit(refused.clone()));
                 let title: SharedString = agent.read(cx).title().into();
-                (ZoneContent::Agent(view), title, vec![events, link_failed, confirm_link, login, ask, refused, attach])
+                (ZoneContent::Agent(view), title, vec![events, link_failed, confirm_link, rule_editor, login, ask, refused, attach])
             }
         };
         let mut focused = vec![content.focus_handle(cx)];

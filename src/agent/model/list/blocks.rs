@@ -14,7 +14,7 @@ use crate::agent::table_copy;
 use crate::agent::asked::{self, Call, Heading, Pending, Says};
 use crate::agent::tool::{self, DetailPart, HintIcon, MessageLine, RowState, SpawnLine};
 use crate::agent::transcript::{
-    Attachment, Child, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, FileChange, MessagePhase,
+    Attachment, ByHand, Child, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, FileChange, MessagePhase,
     NoticeLevel, PermissionKind, PermissionOption, PermissionOutcome, SentFiles, Severity, ThreadId, ToolHint, ToolKind, ToolStatus,
 };
 
@@ -116,6 +116,9 @@ pub enum BlockBody {
         /// While pending, the kind of the call it shows and whether that is
         /// a review: the request's media is the call's icon (decision 2).
         call: Option<(ToolKind, bool)>,
+        /// While pending, why no rule could allow it, as the server says
+        /// (`agents-permission-rules`, decision 11).
+        by_hand: Option<ByHand>,
     },
     Notice { level: NoticeLevel, text: SharedString },
     /// A question (OpenSpec change `agents-form-elicitation`, decision 10):
@@ -743,7 +746,8 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
                 answer,
             })
         }
-        Entry::Permission { title, options, outcome, description, .. } => one(BlockBody::Permission {
+        Entry::Permission { title, options, outcome, description, asks, .. } => one(BlockBody::Permission {
+            by_hand: asks.as_ref().filter(|_| outcome.is_none()).and_then(|asked| asked.by_hand.clone()),
             title: asked::written_out(title).into(),
             says: draw.says,
             directory: draw.directory,
@@ -1614,7 +1618,7 @@ impl ChatList {
     /// `None` when `entry` is no pending request (OpenSpec change
     /// `agents-zone-focus-and-scroll` decision 4), read from the pending
     /// set (`agents-absorb-cost` decision 7).
-    pub(super) fn permission_block(&self, entry: EntryId) -> Option<usize> {
+    pub(in crate::agent::model) fn permission_block(&self, entry: EntryId) -> Option<usize> {
         if !self.facts.pending.contains_key(&entry) {
             return None;
         }

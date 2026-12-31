@@ -45,6 +45,9 @@ pub enum OverlayKind {
     /// The confirmation for a link an agent wrote (it replaces what is
     /// open).
     LinkConfirm,
+    /// The rule editor, for a pending permission request (it replaces what
+    /// is open).
+    RuleEditor,
 }
 
 /// How asking for an overlay treats the one open.
@@ -83,7 +86,7 @@ pub fn toggle(open: Option<OverlayKind>, wanted: OverlayKind, how: Opens) -> Tog
 mod tests {
     use super::*;
 
-    const KINDS: [OverlayKind; 14] = [
+    const KINDS: [OverlayKind; 15] = [
         OverlayKind::Palette(PaletteRole::AgentPoints),
         OverlayKind::Palette(PaletteRole::NewTab),
         OverlayKind::Palette(PaletteRole::Commands),
@@ -98,6 +101,7 @@ mod tests {
         OverlayKind::ContextMenu,
         OverlayKind::CloseConfirm,
         OverlayKind::LinkConfirm,
+        OverlayKind::RuleEditor,
     ];
 
     /// The workspace's rule before this function, for a palette asked for

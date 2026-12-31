@@ -1884,89 +1884,20 @@ when = '.kind == "edit" and inside(.cwd)'
 | `when` | the filter: which requests the rule is for |
 | `name` | optional, up to 80 characters, how Brindle names the rule |
 
-A `deny` that matches wins, then an `ask`, then an `allow`. **Everything else
-is shown to you, as without rules**, and so is every doubt: a `deny` or `ask`
-rule that fails, a list with an error, a request that Brindle can't read
-whole, one that asks for more than one thing, a plan, and one that names
-Brindle's own files. A list has at most 256 rules and 64 KiB, and a filter
-4 KiB. The config line names a rule that can't be used, with its line. Until
-it is fixed no rule of either list allows anything, and the `deny` and `ask`
-rules that can be read go on.
+A `deny` that matches wins, then an `ask`, then an `allow`, and everything
+else is shown to you. The rules are decided on the terminal server, so they go
+on while Brindle is closed. [`docs/permission-rules.md`](docs/permission-rules.md)
+has the filter's language, the fields of a request and what each agent sends,
+examples, the limits, and how to pause the rules.
 
-A rule that allows chooses the agent's option to allow once, and one that
-denies its option to reject once, never one that lasts. The call's line in
-the conversation says which rule it was: `Allowed by rule "tests"`.
-
-**A filter** is written in jq's syntax, of which it can use a small part:
-`.a.b`, `.[0]`, `.[]`, `|`, `,`, `//`, `and`, `or`, `not`, the comparisons,
-`any`, `all`, `length`, `type`, `startswith`, `endswith`, `contains`, and
-`ascii_downcase`. It has three functions of Brindle's, which look at the
-whole request:
-
-- `runs("cargo test")` is for allowing. It is true for one simple command
-  that begins with these words, in the session's directory or below it. It
-  isn't for `cargo test && rm -rf ~`, nor for any command with `;`, `|`, `$`,
-  a redirect, or the like.
-- `mentions("rm")` is for denying. It is true when the word stands anywhere
-  in the command. A part of a command's options isn't a good thing to deny by:
-  `rm -r -f`, `rm -fr`, and `rm --recursive` are written in many ways.
-- `inside(.cwd)` is true when every path that the request names is in that
-  directory. A path with `..`, or with a name below the directory that starts
-  with a dot (`.git`, `.envrc`), isn't.
-
-The fields of a request:
-
-| Field | Is |
-| --- | --- |
-| `.kind` | `execute` for a command, `mcp` for an MCP tool, else `edit`, `read`, `delete`, `move`, `search`, `fetch`, or `other` |
-| `.command`, `.directory` | the command, and the directory it runs in when the agent says one |
-| `.paths`, `.locations` | the files it names; an `allow` rule sees them for a read, an edit, or a delete only |
-| `.mcp` | `{"server": …, "tool": …}` |
-| `.rawInput` | what the agent sent for the tool, in the agent's own words |
-| `.title` | the title, which the model words |
-| `.options` | the kinds of the options it offers |
-| `.profile`, `.cwd`, `.host` | the profile's name, the session's directory, and `local` or the remote's name |
-
-More filters:
-
-```jq
-.command == "cargo test 2>&1 | tail -20" and (.directory == null or .directory == .cwd)
-.kind == "read" and inside(.cwd)
-.mcp.server == "github" and .mcp.tool == "list_issues"
-.kind == "fetch" and (.rawInput.url | startswith("https://docs.rs/"))
-.host == "local" and runs("make")
-```
-
-Of the agents tried, only Codex says a command's directory, so a filter that
-goes by it has to say what holds without one.
-
-Brindle warns once, on the notice line, of a rule that may do what you didn't
-mean, such as one that goes by a title.
-
-After a `deny`, Claude goes on working. Codex, Copilot, and Antigravity end
-their turn, as when you press Reject.
-
-**The rules decide on the terminal server**, so they go on while Brindle is
-closed. A conversation starts with the config's rules. A change of the config
-applies at once, to later requests only, and to every conversation, a
-detached one too, once Brindle is connected to its server. Each conversation
-says that its rules changed. While a conversation has rules, a `Rules` button
-stands after the options. It has a dot while they decide, and its menu says
-how many there are, pauses them, and opens the config. While they are paused
-every request is shown to you, `deny` or not, until you resume them. (Brindle's
-own tool, with which an agent shows you files, is allowed before any rule is
-looked at, paused or not. `brindle_tools = false` in the profile turns it
-off.) The command palette has Pause Permission Rules and Resume Permission Rules (the
-actions `agent_pause_rules` and `agent_resume_rules`; neither has a default
-key). On a server from before the rules, everything is asked, and the button
-says so. A session knows its profile by its name. When two agent profiles
-have one name and either has rules, no rule allows anything for them, and
-nothing is allowed for a profile or a remote that the config doesn't have any
-more. That holds for a terminal server that two Brindles with two configs use,
-too, such as a remote that two machines connect to: when one connects whose
-config lacks a profile, the other's detached conversations of it ask about
-everything until the other connects again. With a profile of the same name in
-both, the last one to connect says the rules.
+**From a request.** A request that waits has one more option, after the
+agent's own: **Yes, and always allow in Brindle**. It answers nothing by
+itself. It opens a dialog where you pick what to allow from Brindle's
+suggestions, or write the filter yourself, and see whether it matches this
+request. Give the rule a name if you like, and save it in the profile's list
+or for every agent. **Save and Allow Once** writes it to the config and then
+allows this request. When no rule could allow the request, the option is off,
+and the row says why. It isn't there on a server from before the rules.
 
 **What isn't protected.** Rules save you presses. They don't lock an agent
 in. They guard against what the model chooses: a tool, its arguments, and

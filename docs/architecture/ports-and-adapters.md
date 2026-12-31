@@ -86,7 +86,7 @@ The composition root is `src/main.rs`: it takes the instance lock and handles `-
   - **`brindle` bands (1 = top, 7 = bottom):**
     - Band 1 (Composition): `instance`
     - Band 2 (Window): `workspace`
-    - Band 3 (Window contents): `zone_view`, `picker`, `settings_dialog`, `close_confirm`, `link_confirm`
+    - Band 3 (Window contents): `zone_view`, `picker`, `settings_dialog`, `close_confirm`, `link_confirm`, `rule_editor`
     - Band 4 (Zone content): `agent`, `terminal_view`, `terminal_element`, `find_bar`
     - Band 5 (Sessions and state): `terminal`, `session`, `reattach`, `layout`, `zone_tree`, `start_dir`, `actions`, `motion`, `latency`, `recent_dirs`, `directory_palette`, `agent_options`
     - Band 6 (Server access, shared plumbing and services): `server`, `notify`, `zone_feed`, `links`, `downloads`, `session_env`, `grid_size`, `tab_note`, `palette_rows`, `mark`, `ids`, `queue_marks`, `cursor`, `desktop`, `icon`, `primary`, `pointer_hook`, `tray`

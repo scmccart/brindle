@@ -421,6 +421,26 @@ mod tests {
 
     use super::*;
 
+    /// `docs/permission-rules.md` names every word and operator that a filter
+    /// can use (`agents-permission-rules` 8.1b).
+    #[test]
+    fn the_reference_names_every_word_and_operator() {
+        let reference = include_str!("../../docs/permission-rules.md");
+        // The words are the arms of `Word::of`.
+        let source = include_str!("read.rs");
+        let of = &source[source.find("fn of(name: &str)").expect("Word::of")..];
+        let arms = &of[..of.find("_ => return None").expect("its end")];
+        let words: Vec<&str> = arms.lines().filter_map(|line| line.trim().strip_prefix('"')?.split_once('"').map(|arm| arm.0)).collect();
+        assert!(words.len() >= 17 && words.iter().all(|word| Word::of(word).is_some()), "{words:?}");
+        for word in words {
+            let written = [format!("`{word}`"), format!("`{word}("), format!(" {word} b`"), format!("\\| {word}`")];
+            assert!(written.iter().any(|written| reference.contains(written)), "{word}");
+        }
+        for operator in [".a", ".[0]", ".[]", "a \\| b", "a, b", "a // b", "==", "!=", "<", "<=", ">", ">=", "( … )"] {
+            assert!(reference.contains(&format!("`{operator}`")), "{operator}");
+        }
+    }
+
     fn text(node: &str) -> Node {
         Node::Literal(json!(node))
     }

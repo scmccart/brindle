@@ -2037,6 +2037,10 @@ forces it), an *approved gap* (naming the change and gap id), or a
   turning `loader-circle`, and no menu. Its menu is a `DropdownMenu` as the
   options' are, headed by the owner's words. Its accessible name is the
   owner's too, since the word says nothing of the state.
+- **G49, a textarea in the code font** (`agents-permission-rules`, approved
+  by the user 2026-12-26): the reference's textarea takes a font by a class
+  (`font-mono`), and a component here sets its own styling, so
+  `Textarea::code_font` offers it. Nothing else of the textarea changes.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`
@@ -2249,6 +2253,9 @@ the additions listed for it.
 - `TextArea::insert_token` (G37): an inline token in a text area's text, one
   unit for the cursor and Backspace, whose removal by an edit the owner is
   told (a large paste's place in the prompt, `agents-prompt-paste-attachment`).
+- `Textarea::code_font` (G49): a textarea's text in the code font, shadcn's
+  `font-mono` class, for code that is edited (a permission rule's filter,
+  `agents-permission-rules`).
 - `AttachmentSize::Inline` (G37): an attachment within a line of text, its
   icon and its title alone, no taller than the line and cut at its width (an
   inline token, and a placed attachment in a sent message's text,

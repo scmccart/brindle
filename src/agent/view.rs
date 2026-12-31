@@ -53,7 +53,7 @@ use crate::agent::asked;
 use crate::agent::tool::InputOf;
 use std::cell::RefCell;
 use brindle_ui::{
-    Attachment as UiAttachment, AttachmentSize, ChatInset, ChatSurface, Empty, FieldError, PartSpace, chat_inset, drop_frame,
+    Attachment as UiAttachment, AttachmentSize, ChatInset, ChatSurface, Empty, FieldDescription, FieldError, PartSpace, chat_inset, drop_frame,
 };
 
 use crate::actions::{
@@ -71,6 +71,7 @@ use brindle_ui::{HitTargetExt as _, PromptTarget, ResponseTarget};
 use std::rc::Rc;
 use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
 use crate::agent::model::sent::Looked;
+use crate::agent::model::{ALWAYS_ALLOW, AlwaysAllow};
 use crate::agent::model::{ALLOWED_BY_BRINDLE, ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, RemoteAct, RemoteLook, RemoteView, Removal, Resend, RulesAct, RulesLook, RulesView, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
@@ -96,6 +97,17 @@ use crate::theme::Theme;
 pub struct ConfirmLink {
     pub uri: String,
     pub back: FocusHandle,
+}
+
+/// A press on a pending request's `Yes, and always allow in Brindle`
+/// (`agents-permission-rules`, decision 11): the window opens the rule editor
+/// for request `entry` of subagent `thread`, or of the main conversation.
+/// Nothing is answered.
+#[derive(Clone)]
+pub struct RuleEditorAsk {
+    pub agent: Entity<Agent>,
+    pub thread: Option<ThreadId>,
+    pub entry: EntryId,
 }
 
 /// What a press released on a link with `modifiers` does: nothing without
@@ -1096,6 +1108,7 @@ pub struct AgentView {
 
 impl EventEmitter<LinkFailed> for AgentView {}
 impl EventEmitter<ConfirmLink> for AgentView {}
+impl EventEmitter<RuleEditorAsk> for AgentView {}
 
 impl Focusable for AgentView {
     /// The prompt input's: focusing the zone puts the caret in the prompt;
@@ -2491,7 +2504,7 @@ impl AgentView {
         let agent = self.agent.read(cx);
         // The conversation shown's: a subagent's requests are answered in
         // its conversation (decision 13).
-        let pending = agent.model().shown_pending_permissions();
+        let pending = agent.model().shown_permission_buttons();
         // The set (16 requests at most) as the handles were built from:
         // kept while it is the same, as while a message streams.
         let keys = pending.iter().flat_map(|(entry, options)| options.iter().map(move |option| (*entry, option)));
@@ -2905,30 +2918,7 @@ impl AgentView {
             });
         }
         // The requests' buttons, keyed by thread, entry and option.
-        let model = self.agent.read(cx).model();
-        let keys: Vec<(ThreadId, EntryId, SharedString)> = model
-            .ask_rows()
-            .iter()
-            .flat_map(|row| match &row.block.body {
-                BlockBody::Permission { options, .. } => {
-                    options.iter().map(|option| (row.thread, row.entry, option.id.clone())).collect::<Vec<_>>()
-                }
-                BlockBody::UserText { .. }
-                | BlockBody::AgentPart { .. }
-                | BlockBody::Thought { .. }
-                | BlockBody::Tool { .. }
-                | BlockBody::Notice { .. }
-                | BlockBody::Question { .. }
-                | BlockBody::Failure { .. }
-                | BlockBody::Compaction { .. }
-                | BlockBody::Relayed { .. }
-                | BlockBody::Commentary { .. }
-                | BlockBody::Sent { .. }
-                | BlockBody::Subagent { .. }
-                | BlockBody::SubagentMessage { .. }
-                | BlockBody::Steps { .. } => Vec::new(),
-            })
-            .collect();
+        let keys = self.agent.read(cx).model().ask_buttons();
         if !keys.iter().eq(self.asks.iter().map(|(key, _)| key)) {
             let mut kept = std::mem::take(&mut self.asks);
             for key in keys {
@@ -3580,6 +3570,16 @@ impl AgentView {
         }
     }
 
+    /// A press on Brindle's own option of pending request `entry`, of subagent
+    /// `thread` or of the conversation shown: asks for the rule editor.
+    pub fn open_rule_editor(&mut self, thread: Option<ThreadId>, entry: EntryId, cx: &mut Context<Self>) {
+        let thread = thread.or_else(|| match self.agent.read(cx).model().shown() {
+            Shown::Child(thread) => Some(thread),
+            Shown::Main => None,
+        });
+        cx.emit(RuleEditorAsk { agent: self.agent.clone(), thread, entry });
+    }
+
     fn toggle_thoughts(&mut self, _: &ToggleAgentThoughts, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |agent, cx| agent.toggle_thoughts(cx));
     }
@@ -3860,7 +3860,8 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
                         let boxes = this.input_boxes(Some(*thread), *entry);
                         let request = RequestKey { drawn_in: model.shown(), asker: Some(*thread), entry: *entry };
                         let guard = (&this.request_guard, request);
-                        let element = ask_element(view.clone(), row, this.ask_lights(row), &handles, &boxes, &code_font, guard);
+                        let always = this.agent.read(cx).model().always_allow_of(&row.block.body);
+                        let element = ask_element(view.clone(), row, this.ask_lights(row), (&handles, always), &boxes, &code_font, guard);
                         chat_inset(ChatInset::Item { top: true, bottom: true }).child(element).into_any_element()
                     }
                     None => div().into_any_element(),
@@ -3950,10 +3951,11 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
         names: brindle_ui::hit_targets_enabled(cx),
     };
     let request = RequestKey { drawn_in: this.agent.read(cx).model().shown(), asker: None, entry: block.entry };
+    let always = this.agent.read(cx).model().always_allow_of(&block.body);
     let body = card.unwrap_or_else(|| block_element(
         view.clone(),
         &block,
-        (&handles, &boxes, code_font, (&this.request_guard, request)),
+        Held { handles: &handles, always, boxes: &boxes, code_font, guard: (&this.request_guard, request) },
         actions,
         speech,
         (
@@ -3985,7 +3987,7 @@ fn ask_element(
     view: WeakEntity<AgentView>,
     row: &AskRow,
     lights: Vec<PartLights>,
-    handles: &[(SharedString, FocusHandle)],
+    (handles, always): (&[(SharedString, FocusHandle)], Option<AlwaysAllow>),
     boxes: &[InputBox],
     code_font: &SharedString,
     (guard, request): Guarding,
@@ -4020,12 +4022,32 @@ fn ask_element(
     let id = |k| ElementId::Name(format!("agent-ask-detail-{}-{}-{k}", thread.0, entry.0).into());
     let parts = request_parts(&view, id, detail, lights, boxes, code_font, Some(thread));
     let confirmation = confirmation
-        .when(!parts.is_empty(), |c| c.child(div().debug_selector(|| "agent-ask-detail".into()).flex().flex_col().children(parts)))
+        .when(!parts.is_empty(), |c| c.child(div().debug_selector(|| "agent-ask-detail".into()).flex().flex_col().children(parts)));
+    let confirmation = brindle_option(confirmation, always.as_ref(), handles)
         .on_action(move |key: &ItemKey, _, cx| {
             let option = key.as_str().to_string();
-            view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.answer_ask(thread, entry, &option, cx))).ok();
+            let editor = always.as_ref().is_some_and(|always| always.key == option);
+            view.update(cx, |view, cx| match editor {
+                true => view.open_rule_editor(Some(thread), entry, cx),
+                false => view.agent.update(cx, |agent, cx| agent.answer_ask(thread, entry, &option, cx)),
+            })
+            .ok();
         });
     div().debug_selector(|| "agent-ask".into()).child(guard.over(confirmation, request)).into_any_element()
+}
+
+/// Brindle's own option, last in a pending request's row
+/// (`agents-permission-rules`, decision 11), and why it is off when it is.
+fn brindle_option(confirmation: Confirmation, always: Option<&AlwaysAllow>, handles: &[(SharedString, FocusHandle)]) -> Confirmation {
+    let Some(always) = always else { return confirmation };
+    let mut action = ConfirmationAction::new(ALWAYS_ALLOW)
+        .key(ItemKey::new(always.key.clone()))
+        .variant(permission_variant(PermissionKind::AllowAlways))
+        .disabled(always.off.is_some());
+    if let Some((_, handle)) = handles.iter().find(|(own, _)| *own == always.key) {
+        action = action.focus(handle);
+    }
+    confirmation.when_some(always.off.clone(), |c, why| c.child(FieldDescription::new(why))).action(action)
 }
 
 /// The handles a user message's bubble tracks: the attachment row whose
@@ -4464,10 +4486,21 @@ fn detail_element(
     }
 }
 
+/// What a block's element takes of its view besides the block: the handles of
+/// its buttons by option, Brindle's option on a pending request, its raw
+/// inputs' boxes, the code font, and the guard over its request.
+struct Held<'a> {
+    handles: &'a [(SharedString, FocusHandle)],
+    always: Option<AlwaysAllow>,
+    boxes: &'a [InputBox],
+    code_font: SharedString,
+    guard: Guarding<'a>,
+}
+
 fn block_element(
     view: WeakEntity<AgentView>,
     block: &Block,
-    (handles, boxes, code_font, (guard, request)): (&[(SharedString, FocusHandle)], &[InputBox], SharedString, Guarding),
+    Held { handles, always, boxes, code_font, guard: (guard, request) }: Held,
     actions: MessageActions,
     (as_user, as_agent): (Speech, Speech),
     (focus, motion, open_citation, places, line, lights): (
@@ -4772,15 +4805,18 @@ fn block_element(
             // between the title and the buttons.
             let id = |k| ElementId::Name(format!("agent-permission-detail-{}-{k}", entry.0).into());
             let parts = request_parts(&view, id, detail, lights.parts, boxes, &code_font, None);
-            guard
-                .over(confirmation, request)
-                .when(!parts.is_empty(), |c| {
-                    c.child(div().debug_selector(|| "agent-permission-detail".into()).flex().flex_col().children(parts))
-                })
+            let confirmation = guard.over(confirmation, request).when(!parts.is_empty(), |c| {
+                c.child(div().debug_selector(|| "agent-permission-detail".into()).flex().flex_col().children(parts))
+            });
+            brindle_option(confirmation, always.as_ref(), handles)
                 .on_action(move |key: &ItemKey, _, cx| {
                     let option = key.as_str().to_string();
-                    view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.answer(entry, &option, cx)))
-                        .ok();
+                    let editor = always.as_ref().is_some_and(|always| always.key == option);
+                    view.update(cx, |view, cx| match editor {
+                        true => view.open_rule_editor(None, entry, cx),
+                        false => view.agent.update(cx, |agent, cx| agent.answer(entry, &option, cx)),
+                    })
+                    .ok();
                 })
                 .into_any_element()
         }

@@ -111,6 +111,7 @@ fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
             spoken: request.spoken,
             shows: None,
             call: kind.map(|kind| (kind, review)),
+            by_hand: asks.as_ref().and_then(|asked| asked.by_hand.clone()),
         },
         inset: Inset::None,
     };

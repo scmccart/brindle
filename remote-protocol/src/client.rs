@@ -577,7 +577,7 @@ use serde::{Deserialize, Serialize};
 use crate::Frame;
 use crate::wire::{self, RequestId, SessionId};
 
-pub use crate::rules::{RuleAllows, RuleDecision, RuleForm, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
+pub use crate::rules::{RULE_TRY_REPLACED, RuleAllows, RuleDecision, RuleForm, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
 pub use crate::version::{NegotiationError, VersionRange, negotiate};
 
 /// The client protocol versions this build speaks.

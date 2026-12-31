@@ -209,6 +209,10 @@ impl<'de> Deserialize<'de> for KeptRules {
     }
 }
 
+/// What the `ERROR` that answers an `AGENT_RULE_TRY` says when a newer one of
+/// the client's took its place before it began, so that the sender asks again.
+pub const RULE_TRY_REPLACED: &str = "a newer AGENT_RULE_TRY took its place";
+
 /// What an `AGENT_RULE_TRY` came to (decision 11), tagged `state`; an unknown
 /// one is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

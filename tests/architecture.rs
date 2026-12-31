@@ -1763,6 +1763,7 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/commands.rs",
     "src/agent/rules.rs",
     "src/permission_rules.rs",
+    "src/rule_editor/model.rs",
     "src/layout.rs",
     "src/zone_tree.rs",
     "src/start_dir.rs",
@@ -3793,6 +3794,7 @@ const APP_BANDS: &[(&str, usize)] = &[
     ("settings_dialog", 3),
     ("close_confirm", 3),
     ("link_confirm", 3),
+    ("rule_editor", 3),
     ("agent", 4),
     ("terminal_view", 4),
     ("terminal_element", 4),
@@ -4679,8 +4681,9 @@ fn styling_lines(text: &str) -> Vec<usize> {
 
 /// The views `design R5` binds; the rest are on the exceptions table in
 /// `docs/architecture/README.md` until they are next changed.
-const COMPOSING_VIEWS: [&str; 7] = [
+const COMPOSING_VIEWS: [&str; 8] = [
     "src/agent/view.rs",
+    "src/rule_editor.rs",
     "src/terminal_view/waiting.rs",
     "src/settings_dialog.rs",
     "src/settings_dialog/remotes_view.rs",

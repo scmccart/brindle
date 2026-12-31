@@ -886,6 +886,19 @@ mod tests {
     use super::samples::{command, facts, fetch, files, mcp, offered};
     use super::*;
 
+    /// `docs/permission-rules.md` is the reference for people who write rules
+    /// (`agents-permission-rules` 8.1b): it names every field a request has.
+    #[test]
+    fn the_reference_names_every_field() {
+        let reference = include_str!("../../docs/permission-rules.md");
+        let request = Request::new(facts(ToolKind::Edit));
+        let fields = request.json().as_object().expect("an object");
+        assert!(!fields.is_empty());
+        for field in fields.keys() {
+            assert!(reference.contains(&format!("| `.{field}` |")), "{field}");
+        }
+    }
+
     #[track_caller]
     fn is(facts: Facts, wanted: Act) {
         assert_eq!(Request::new(facts.clone()).act(), Ok(&wanted), "{facts:?}");

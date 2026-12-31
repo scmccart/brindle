@@ -85,8 +85,9 @@ use crate::zone_view::{
 use crate::agent::close::{BusyAgent, ClosePlan, clear_text, close_plan, close_text, describe_busy};
 use crate::agent::model::{confirm_line, rewind_text};
 use crate::agent::transcript::EntryId;
-use crate::agent::view::ConfirmLink;
+use crate::agent::view::{ConfirmLink, RuleEditorAsk};
 use crate::link_confirm::{self, LinkConfirm, OpenLink};
+use crate::rule_editor::{RuleEditor, RuleSaved};
 use crate::links;
 use crate::close_confirm::{CloseConfirm, Confirmed};
 
@@ -569,6 +570,8 @@ enum Overlay {
     /// The link confirmation: the link it asks about, and the agent zone's
     /// prompt input, which has focus again when it closes.
     LinkConfirm { uri: String, back: FocusHandle },
+    /// The rule editor.
+    RuleEditor,
 }
 
 /// What the close confirmation closes once the user confirms.
@@ -599,6 +602,7 @@ impl Overlay {
             Self::ContextMenu { .. } => Some(OverlayKind::ContextMenu),
             Self::CloseConfirm { .. } => Some(OverlayKind::CloseConfirm),
             Self::LinkConfirm { .. } => Some(OverlayKind::LinkConfirm),
+            Self::RuleEditor => Some(OverlayKind::RuleEditor),
         }
     }
 }
@@ -779,7 +783,11 @@ pub struct Workspace {
     /// The link confirmation's modal slot (`agents-markdown` design.md
     /// decision 7), open while `overlay` is [`Overlay::LinkConfirm`].
     link_confirm: UiOverlay<LinkConfirm>,
-    /// The open confirmation's subscriptions, the close or the link one
+    /// The rule editor's modal slot (`agents-permission-rules`), open while
+    /// `overlay` is [`Overlay::RuleEditor`].
+    rule_editor: UiOverlay<RuleEditor>,
+    /// The open dialog's subscriptions, the close or the link confirmation's
+    /// or the rule editor's
     /// (one overlay is open at most).
     _confirm_subscriptions: Vec<Subscription>,
     /// The strip's `⌄` button and its profile menu, the third overlay: at
@@ -906,6 +914,7 @@ impl Workspace {
             settings_from: None,
             confirm: UiOverlay::modal(),
             link_confirm: UiOverlay::modal(),
+            rule_editor: UiOverlay::modal(),
             _confirm_subscriptions: Vec::new(),
             profile_menu,
             _profile_menu_subscription: profile_menu_subscription,
@@ -1752,6 +1761,9 @@ impl Workspace {
             cx.subscribe_in(view, window, |this, _, confirm: &ConfirmLink, window, cx| {
                 this.open_link_confirm(confirm.uri.clone(), confirm.back.clone(), window, cx);
             }),
+            cx.subscribe_in(view, window, |this, _, ask: &RuleEditorAsk, window, cx| {
+                this.open_rule_editor(ask.clone(), window, cx);
+            }),
             cx.subscribe_in(view, window, |this, view, ask: &SplitAsk, window, cx| {
                 let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 this.open_split_palette(tab, ask, window, cx);
@@ -2373,6 +2385,40 @@ impl Workspace {
         self._confirm_subscriptions = vec![opened, dismissed];
         self.overlay = Overlay::LinkConfirm { uri, back };
         self.link_confirm.open(dialog, |this| &mut this.link_confirm, window, cx);
+        cx.notify();
+    }
+
+    /// Opens the rule editor on a pending permission request, in place of any
+    /// overlay. Cancel, escape and the backdrop write and answer nothing;
+    /// Save writes the rule, and the request is allowed once the config has
+    /// been read again, so that the server has the rule before the answer.
+    /// Focus goes back to the option that opened it.
+    fn open_rule_editor(&mut self, ask: RuleEditorAsk, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_overlay(OverlayKind::RuleEditor, window, cx);
+        let dialog = cx.new(|cx| RuleEditor::new(&ask, cx));
+        let saved = cx.subscribe(&dialog, move |_, _, saved: &RuleSaved, cx| {
+            let applied = crate::request_config_reload_then(cx);
+            if !saved.answer {
+                return;
+            }
+            let (agent, thread, entry) = (ask.agent.clone(), ask.thread, ask.entry);
+            cx.spawn(async move |_, cx| {
+                // With no reload worker there is nothing to wait for.
+                applied.await.ok();
+                agent.update(cx, |agent, cx| agent.allow_once(thread, entry, cx));
+            })
+            .detach();
+        });
+        // The slot closes itself on the dialog's `DismissEvent`.
+        let dismissed = cx.subscribe(&dialog, |this, _, _: &gpui::DismissEvent, cx| {
+            if matches!(this.overlay, Overlay::RuleEditor) {
+                this.overlay = Overlay::Closed;
+            }
+            cx.notify();
+        });
+        self._confirm_subscriptions = vec![saved, dismissed];
+        self.overlay = Overlay::RuleEditor;
+        self.rule_editor.open(dialog, |this| &mut this.rule_editor, window, cx);
         cx.notify();
     }
 
@@ -3087,7 +3133,8 @@ impl Workspace {
             | Overlay::ProfileMenu
             | Overlay::ContextMenu { .. }
             | Overlay::CloseConfirm { .. }
-            | Overlay::LinkConfirm { .. } => {}
+            | Overlay::LinkConfirm { .. }
+            | Overlay::RuleEditor => {}
         }
     }
 
@@ -3229,6 +3276,7 @@ impl Workspace {
         self.palette.is_open()
             || self.confirm.is_open()
             || self.link_confirm.is_open()
+            || self.rule_editor.is_open()
             || self.profile_menu.read(cx).is_open()
             || self.context_menu.read(cx).is_open()
     }
@@ -3243,6 +3291,7 @@ impl Workspace {
             OverlayKind::ContextMenu => self.context_menu.read(cx).is_open(),
             OverlayKind::CloseConfirm => self.confirm.is_open(),
             OverlayKind::LinkConfirm => self.link_confirm.is_open(),
+            OverlayKind::RuleEditor => self.rule_editor.is_open(),
         };
         open.then_some(kind)
     }
@@ -3270,6 +3319,7 @@ impl Workspace {
         self.overlay = Overlay::Closed;
         self.confirm.close(window, cx);
         self.link_confirm.close(window, cx);
+        self.rule_editor.close(window, cx);
         self._confirm_subscriptions.clear();
         self.profile_menu.update(cx, |menu, cx| menu.close(window, cx));
         self.context_menu.update(cx, |menu, cx| menu.close(window, cx));
@@ -3392,6 +3442,14 @@ impl Workspace {
     /// find bar's in the active terminal, or the active agent zone's
     /// prompt.
     fn focused_input(&self, window: &Window, cx: &App) -> Option<FocusedInput> {
+        if let Some(editor) = self.rule_editor.view() {
+            let editor = editor.read(cx);
+            if editor.filter_area().read(cx).focus_handle(cx).is_focused(window) {
+                return Some(FocusedInput::Area(editor.filter_area().clone()));
+            }
+            let name = editor.name_input().clone();
+            return name.read(cx).is_focused(window).then_some(FocusedInput::Line(name));
+        }
         if let Some(palette) = self.palette.view() {
             let input = palette.read(cx).input(cx);
             return input.read(cx).is_focused(window).then_some(FocusedInput::Line(input));
@@ -3601,6 +3659,9 @@ impl Workspace {
         if let (Overlay::LinkConfirm { uri, .. }, true) = (&self.overlay, self.link_confirm.is_open()) {
             out.push_str(&link_confirm::describe(uri));
         }
+        if let Some(editor) = self.rule_editor.view() {
+            out.push_str(&editor.read(cx).describe());
+        }
         if let Some(input) = self.focused_input(window, cx) {
             out.push_str(&format!("--- input {}\n", input.describe(cx)));
         }
@@ -3624,7 +3685,10 @@ impl Workspace {
     /// `queued:send-again`, `queued:discard`, `permission:ENTRY:OPTION`,
     /// `stop`), `palette` (inside an open palette), `confirm stop=cancel|close`
     /// (the close confirmation), `confirm stop=cancel|open` (the link
-    /// confirmation), `settings stop=NAME` (inside the settings dialog, on the control
+    /// confirmation), `rule-editor stop=NAME` (inside the rule editor, on
+    /// `fields` while they scroll, `suggestions`, `link`, `rule`, `name`,
+    /// `save-in`, `cancel` or `save`),
+    /// `settings stop=NAME` (inside the settings dialog, on the control
     /// `NAME`), `tabs` (the tab strip, on the active tab), `menu` (an open
     /// menu: the profile menu, or a tab or zone menu), `none`, or
     /// `other`; then the window's `modality=keyboard|pointer`, which
@@ -3656,6 +3720,11 @@ impl Workspace {
             match dialog.read(cx).focused_stop(window) {
                 Some(stop) => format!("confirm stop={}", stop.word()),
                 None => "confirm".to_string(),
+            }
+        } else if let Some(dialog) = self.rule_editor.view().filter(|d| d.read(cx).contains_focused(window, cx)) {
+            match dialog.read(cx).focused_stop(window, cx) {
+                Some(stop) => format!("rule-editor stop={stop}"),
+                None => "rule-editor".to_string(),
             }
         } else if self.strip_focus.is_focused(window) {
             "tabs".to_string()
@@ -4589,7 +4658,7 @@ impl Render for Workspace {
         // The close and link confirmations hold the window shortcuts back:
         // their own buttons, escape and backdrop are what act. The settings
         // tab holds nothing back (OpenSpec change `settings-in-a-tab`).
-        let confirming = self.confirm.is_open() || self.link_confirm.is_open();
+        let confirming = self.confirm.is_open() || self.link_confirm.is_open() || self.rule_editor.is_open();
         let body = div()
             .id("workspace")
             .key_context("Workspace")
@@ -4689,6 +4758,7 @@ impl Render for Workspace {
             .children(self.palette.render(window, cx))
             .children(self.confirm.render(window, cx))
             .children(self.link_confirm.render(window, cx))
+            .children(self.rule_editor.render(window, cx))
             // The tab and zone menus: drawn deferred, taking no room here.
             .child(self.context_menu.clone());
 

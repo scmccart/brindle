@@ -33,6 +33,7 @@ mod pointer_hook;
 mod primary;
 mod queue_marks;
 mod reattach;
+mod rule_editor;
 mod recent_dirs;
 mod agent_options;
 mod session;
@@ -1577,9 +1578,17 @@ pub fn open_window(
 /// The queue of config reloads ([`request_config_reload`]), which one
 /// worker task takes in request order ([`start_config_reloads`],
 /// design.md decision 4).
-struct ConfigReloads(futures::channel::mpsc::UnboundedSender<Vec<(String, String)>>);
+struct ConfigReloads(futures::channel::mpsc::UnboundedSender<Reload>);
 
 impl Global for ConfigReloads {}
+
+/// One request to read the config again.
+struct Reload {
+    /// The profiles the settings dialog renamed.
+    renames: Vec<(String, String)>,
+    /// Told once the config read for this request has been applied.
+    applied: Option<futures::channel::oneshot::Sender<()>>,
+}
 
 /// Asks for the config file to be read again and applied to every window,
 /// after the reloads asked for before. `renames` are profiles renamed in
@@ -1587,8 +1596,21 @@ impl Global for ConfigReloads {}
 /// once: the worker reads the file off the UI thread, and applies it
 /// outside any window's update, so a window's own handler can ask.
 pub(crate) fn request_config_reload(renames: Vec<(String, String)>, cx: &mut App) {
+    send_reload(Reload { renames, applied: None }, cx);
+}
+
+/// [`request_config_reload`], answered once the file has been read and
+/// applied, so that what is sent after it comes after the new config's rules.
+/// The answer is an error where no worker runs.
+pub(crate) fn request_config_reload_then(cx: &mut App) -> futures::channel::oneshot::Receiver<()> {
+    let (applied, then) = futures::channel::oneshot::channel();
+    send_reload(Reload { renames: Vec::new(), applied: Some(applied) }, cx);
+    then
+}
+
+fn send_reload(reload: Reload, cx: &mut App) {
     if let Some(reloads) = cx.try_global::<ConfigReloads>() {
-        reloads.0.unbounded_send(renames).ok();
+        reloads.0.unbounded_send(reload).ok();
     }
 }
 
@@ -1601,7 +1623,7 @@ pub(crate) fn request_config_reload(renames: Vec<(String, String)>, cx: &mut App
 fn start_config_reloads(cx: &mut App) {
     use futures::StreamExt as _;
 
-    let (requests, mut queued) = futures::channel::mpsc::unbounded::<Vec<(String, String)>>();
+    let (requests, mut queued) = futures::channel::mpsc::unbounded::<Reload>();
     cx.set_global(ConfigReloads(requests));
     let path = Settings::get(cx).config_path().to_path_buf();
     cx.spawn(async move |cx| {
@@ -1610,10 +1632,14 @@ fn start_config_reloads(cx: &mut App) {
             while let Ok(more) = queued.try_recv() {
                 batch.push(more);
             }
-            let renames = merge_renames(batch);
+            let (renames, applied): (Vec<_>, Vec<_>) = batch.into_iter().map(|reload| (reload.renames, reload.applied)).unzip();
+            let renames = merge_renames(renames);
             let path = path.clone();
             let (config, report) = cx.background_executor().spawn(async move { Config::load_or_default(&path) }).await;
             cx.update(|cx| apply_config(config, report, &renames, cx));
+            for applied in applied.into_iter().flatten() {
+                applied.send(()).ok();
+            }
         }
     })
     .detach();

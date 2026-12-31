@@ -283,7 +283,7 @@ impl<L: EventLoop> Core<L> {
             return;
         }
         if let Some(older) = self.rule_tries.ask(client, ask) {
-            self.send_client(client, error(Some(older.req), Some(older.session), "a newer AGENT_RULE_TRY took its place"));
+            self.send_client(client, error(Some(older.req), Some(older.session), client::RULE_TRY_REPLACED));
         }
     }
 
