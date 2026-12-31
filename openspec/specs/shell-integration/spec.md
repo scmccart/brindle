@@ -81,7 +81,7 @@ A mark SHALL stay on its text line as lines scroll into the scrollback and as th
 - **THEN** exactly the lines `ls` printed are highlighted
 
 ### Requirement: Failed command mark
-When `mark_failed_commands` is on (the default), a terminal SHALL draw a thin vertical bar in the theme's red (ANSI color 1) at the left edge of the grid, beside the rows from a command's prompt start to its command start, for every visible command that finished with a non-zero exit status. The bar SHALL NOT cover text in a padded terminal, and it SHALL scroll with its prompt.
+When `mark_failed_commands` is on (the default), a terminal SHALL draw a thin vertical bar in the theme's red (ANSI color 1) at the left edge of the grid, beside the rows from a command's prompt start to its command start, for every visible command that finished with a non-zero exit status. The bar SHALL NOT cover text in a padded terminal, and it SHALL scroll with its prompt. No bar SHALL be drawn while the alternate screen is up.
 
 #### Scenario: Failure marked
 - **WHEN** the user runs `false` and then `true`
@@ -90,6 +90,10 @@ When `mark_failed_commands` is on (the default), a terminal SHALL draw a thin ve
 #### Scenario: Turned off
 - **WHEN** `mark_failed_commands = false`
 - **THEN** no bars are drawn
+
+#### Scenario: A full-screen program
+- **WHEN** the user runs `false`, and then opens and quits `vim`
+- **THEN** no bar is drawn while `vim` is open, and the bar beside the `false` prompt is back once it quits
 
 ### Requirement: Shipped shell scripts
 Brindle SHALL ship integration scripts for bash, zsh, fish and PowerShell that emit `A`, `B` (where the shell allows it), `C` and `D;<exit status>`, and, just before `C`, the command line with OSC 633 `E` (see Shipped scripts report command lines). The PowerShell script SHALL work in PowerShell 7 (`pwsh`) and Windows PowerShell 5.1, and SHALL also report the working directory with OSC 7 at each prompt. Brindle SHALL print the scripts with `brindle --shell-integration <shell>`, and they SHALL also be readable as files in the source tree. A script SHALL do nothing in a non-interactive shell, SHALL keep `$?` and any existing prompt hooks working, and SHALL be safe to load twice. Brindle SHALL NOT change shells' startup files or inject the scripts itself.
