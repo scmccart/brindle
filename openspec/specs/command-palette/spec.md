@@ -50,8 +50,8 @@ Typed text SHALL filter the list by a case-insensitive subsequence match on the 
 Running a command SHALL close the palette, return keyboard focus to the tab, and act exactly as the command's keybinding would in that tab.
 
 #### Scenario: Same as the shortcut
-- **WHEN** the user runs "Split Terminal Right" from the palette in a tab
-- **THEN** the active zone is split, as with its shortcut, and focus moves to the new zone
+- **WHEN** the user runs "Close Zone" from the palette in a split tab
+- **THEN** the active zone closes, as with its shortcut, and focus moves to the zone left
 
 ### Requirement: Sessions palette
 The `Attach Session…` command (Linux and Windows) SHALL open a palette listing the detached sessions of the local terminal server and of every remote endpoint Brindle is connected to. The rows SHALL be grouped by endpoint, local first, then remote endpoints in profile order. Within a group they SHALL be newest first. Each row SHALL show the session's title (else its command), its working directory and how long ago it started. Each endpoint Brindle is connecting to, or that is offline, SHALL be listed as a row saying so. An offline endpoint's row SHALL say, on its one line, why its last attempt failed, with the SSH or container engine's own error when there was one. The palette SHALL open without waiting for an endpoint that is slow to answer. Until such an endpoint answers, it SHALL be listed as a row saying its sessions are being listed. Typed text SHALL filter the rows as in the command palette. Once every endpoint has answered, with no detached sessions anywhere the palette SHALL say so, after any endpoint's row. When the rows change while the palette is open, the filter text SHALL be kept, and the highlighted session SHALL stay highlighted while it is listed. Sessions attached to any client SHALL NOT be listed.
@@ -118,19 +118,19 @@ In the sessions palette, enter SHALL attach the selected session into a new tab 
 - **THEN** the new tab has profile `Remote`, and it and its splits run on `old-host`
 
 ### Requirement: Commands listed for the active tab
-The palette SHALL list the commands that apply to the zone that had focus when it opened, and to its tab, each with a readable name. Commands that do not apply there SHALL NOT be listed. Commands that only work inside a palette, and the "none" action, SHALL NOT be listed. The list SHALL be in a stable order. The `Rename Tab` command SHALL be listed for every tab. The split commands for a kind SHALL be listed only while the config has a profile of that kind.
+The palette SHALL list the commands that apply to the zone that had focus when it opened, and to its tab, each with a readable name, in a stable order. Commands that don't apply there, commands that only work inside a palette, and the "none" action SHALL NOT be listed. `Rename Tab` SHALL be listed for every tab. The only splits listed SHALL be the two that ask which profile.
 
 #### Scenario: Shell tab
 - **WHEN** a shell tab is active and the user opens the palette
-- **THEN** commands such as "Reload Config", "Clear Scrollback", "Rename Tab" and "Split Terminal Right" are listed, and no command whose name starts with `tmux:` is listed
+- **THEN** commands such as "Reload Config", "Clear Scrollback", "Rename Tab" and "Split Right With Profile…" are listed, and no command whose name starts with `tmux:` is listed
 
 #### Scenario: Both kinds of split
 - **WHEN** the config has a terminal profile and an agent profile, and the user opens the palette in a shell
-- **THEN** it lists "Split Terminal Right", "Split Terminal Down", "Split Agent Right", "Split Agent Down", "Split Right With Profile…" and "Split Down With Profile…"
+- **THEN** it lists "Split Right With Profile…" and "Split Down With Profile…", and no "Split Terminal" or "Split Agent" command
 
 #### Scenario: No agent profile
 - **WHEN** the config has no agent profile and the user opens the palette
-- **THEN** it lists neither "Split Agent Right" nor "Split Agent Down"
+- **THEN** it lists "Split Right With Profile…" and "Split Down With Profile…"
 
 #### Scenario: A mixed tab
 - **WHEN** a tab holds a shell and an agent zone, and the palette is opened from the agent zone

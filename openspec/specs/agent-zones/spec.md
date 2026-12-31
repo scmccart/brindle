@@ -613,7 +613,7 @@ While an agent zone has focus, the command palette SHALL list Stop Agent Turn, R
 
 #### Scenario: Palette in an agent zone
 - **WHEN** an agent zone has focus and the user opens the command palette
-- **THEN** it lists "Stop Agent Turn", "Copy Last Code Block", "Toggle Tool Details", "Split Agent Right" and "Split Terminal Right", and not "Clear Scrollback"
+- **THEN** it lists "Stop Agent Turn", "Copy Last Code Block", "Toggle Tool Details" and "Split Right With Profile…", and not "Clear Scrollback"
 
 ### Requirement: Markdown in agent messages and thoughts
 Agent messages and thoughts SHALL be rendered as CommonMark with GitHub's strikethrough, task lists, tables and autolinks: paragraphs, headings, emphasis, inline code, code blocks, lists, quotes, rules and links. Footnotes, math and smart punctuation SHALL NOT be interpreted; their text shows as written. A line break inside a paragraph SHALL read as a space, as CommonMark says. A list of any length SHALL read as one list: its items evenly spaced from its first to its last, and a numbered list's numbers going on without a break.
@@ -3020,7 +3020,7 @@ When the dock's line changes height, a conversation following its end SHALL stay
 - **THEN** the text stays, the prompt input says the queued message is with the agent, and the conversation goes on
 
 ### Requirement: The cleared conversation can be found again
-`/clear` SHALL leave the old conversation to the agent, so an agent that lists conversations SHALL list it under Agent Conversations…. When the agent lists conversations, the window's notice line SHALL say the earlier conversation is there.
+`/clear` SHALL leave the old conversation to the agent, so an agent that lists conversations SHALL list it under Agent Conversations…. The window SHALL show no notice saying a new conversation started or where the earlier one is.
 
 #### Scenario: Listed again
 - **WHEN** the user sends `/clear` in a zone whose agent lists conversations, and then opens Agent Conversations…
@@ -3028,7 +3028,7 @@ When the dock's line changes height, a conversation following its end SHALL stay
 
 #### Scenario: Said once
 - **WHEN** the new conversation of a zone whose agent lists conversations is ready after `/clear`
-- **THEN** the notice line says the earlier conversation is under Agent Conversations…
+- **THEN** no notice line comes up about it
 
 ### Requirement: /clear asks first while the agent works
 While the agent is working or waiting for permission, or a prompt waits for the server's answer, its uploads included, `/clear` SHALL ask for confirmation, naming the agent, with Cancel focused, before anything is sent. Confirming SHALL stop the turn, or the uploads of a prompt the server doesn't have yet, whose attachments stay in the input, and then clear; cancelling SHALL leave the turn or the prompt going and focus in the empty prompt input.
