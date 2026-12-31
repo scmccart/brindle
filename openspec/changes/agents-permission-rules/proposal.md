@@ -61,6 +61,7 @@ The question these left open, vetting `jaq` and its budget, is answered in desig
 - While either list has an error, nothing is allowed by either. The `deny` and `ask` rules that can be read keep working.
 - Detached sessions get the new rules too.
 - G49, a text area in the code font, is approved.
+- (2026-12-31) The option on the prompt reads "Yes, and always allow in Brindle", beside the agent's own options and apart from each of them. This replaces the words "Always allow in Brindle…" throughout. The editor links to `docs/permission-rules.md` on GitHub, which documents the rule language and the fields.
 
 Out of scope, each for a later change: the rules listed and edited in Settings, compound commands allowed by their parts, links followed for `inside`, "Always deny", regular expressions, and rules for questions or plans.
 
