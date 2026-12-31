@@ -14,6 +14,7 @@ use brindle_ui::filter::fuzzy_match;
 
 use crate::agent::commands::{Completion, Pick, Stage, Suggestion};
 use crate::agent::mentions::{self, Mention};
+use crate::agent::transcript::clean;
 use brindle_remote_protocol::RequestId;
 
 use super::attach::Draft;
@@ -148,8 +149,20 @@ impl ChatModel {
     /// The mention under the draft's cursor, unless the slash list shows.
     pub(super) fn follow_mention(&mut self, slash_shows: bool) -> Option<Completion> {
         let mention = if slash_shows { None } else { mentions::word(&self.draft.0, self.draft.1) };
+        // The word of a file already attached (a chosen one's, with the
+        // cursor back on it) lists nothing: enter there sends, and doesn't
+        // attach the file again.
+        let mention = mention.filter(|mention| !self.links_to(&mention.query));
         self.mentions.follow(mention.as_ref());
         mention.and_then(|mention| self.mentions.completion(&mention))
+    }
+
+    /// Whether a link to `path` is attached to the draft.
+    fn links_to(&self, path: &str) -> bool {
+        self.attachments().iter().any(|attached| match &attached.draft {
+            Draft::Link { path: linked, .. } => linked == path,
+            Draft::Text { .. } | Draft::Image { .. } => false,
+        })
     }
 
     /// A search to send now: the shell sends it and says how
@@ -223,14 +236,17 @@ impl ChatModel {
     }
 
     /// The file `path` chosen from the list over the word `range`: a link
-    /// attachment added, as Attach File adds, and the word taken out of
-    /// the text (decision 6). A refusal (a ninth attachment) keeps the
-    /// text, its words for the notice line.
+    /// attachment added, as Attach File adds, and the word written out as
+    /// the file's path (OpenSpec change `agents-mention-keeps-path`). A
+    /// refusal (a ninth attachment) keeps the text, its words for the
+    /// notice line.
     pub(super) fn take_file(&mut self, path: &str, range: std::ops::Range<usize>) -> KeyOutcome {
+        // As the link has it: a file's name may hold a control character.
+        let path = &clean(path);
         if let Err(refusal) = self.attach(Draft::link(path)) {
             return KeyOutcome::Refused(refusal.text(path));
         }
-        let (text, cursor) = mentions::remove(&self.draft.0, range);
+        let (text, cursor) = mentions::complete(&self.draft.0, range, path);
         self.typed(&text, cursor, false);
         KeyOutcome::Text(text, cursor)
     }
@@ -365,11 +381,11 @@ mod tests {
     }
 
     /// Decision 6 and 7's keys: up and down move, enter and tab take a
-    /// file (a link attached, the word gone), escape dismisses until the
-    /// word changes, a press takes a row, and a ninth attachment is refused
-    /// with the text kept.
+    /// file (a link attached, the word written out as its path), escape
+    /// dismisses until the word changes, a press takes a row, and a ninth
+    /// attachment is refused with the text kept.
     #[test]
-    fn a_chosen_file_becomes_a_link_and_leaves_the_text() {
+    fn a_chosen_file_becomes_a_link_and_its_path_stays_in_the_text() {
         let mut zone = with_lists();
         // The draft `text` with the cursor at `cursor`, its search answered
         // when one is asked (else the last answer stands).
@@ -385,9 +401,15 @@ mod tests {
         assert_eq!(zone.model.completion_key(CompletionKey::Down), Some(KeyOutcome::Redraw));
         assert_eq!(zone.model.completion_key(CompletionKey::Down), Some(KeyOutcome::Redraw));
         assert_eq!(zone.model.completion().map(|c| c.highlighted), Some(0), "wrapped");
-        assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Text("fix now".into(), 4)));
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Enter),
+            Some(KeyOutcome::Text("fix @src/main.rs now".into(), 17))
+        );
         assert_eq!(zone.model.drafts(), [Draft::link("src/main.rs")]);
         assert!(zone.model.completion().is_none());
+        // Back on the word: its file is attached, so nothing is listed.
+        typing(&mut zone, "fix @src/main.rs");
+        assert_eq!((zone.model.take_search(), zone.model.completion()), (None, None));
 
         found(&mut zone, "@ma", 3, 2);
         assert_eq!(rows(&zone), ["src/main.rs", "docs/main.md"], "the last answer, for this query");
@@ -400,7 +422,7 @@ mod tests {
         zone.model.searched("ma".into(), Ok(3));
         zone.model.files_found(3, "ma".into(), paths(&["docs/main.md"]), false);
         assert_eq!(rows(&zone), ["docs/main.md"], "another word lists again");
-        assert_eq!(zone.model.suggestion_pressed("docs/main.md"), Some(KeyOutcome::Text("x ".into(), 2)));
+        assert_eq!(zone.model.suggestion_pressed("docs/main.md"), Some(KeyOutcome::Text("x @docs/main.md ".into(), 16)));
         assert_eq!(zone.model.completion_key(CompletionKey::Tab), None, "no list");
 
         for n in 2..MAX_ATTACHMENTS {

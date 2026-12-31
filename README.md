@@ -1566,8 +1566,9 @@ never cut.
 - **`@` and part of a path** in the input lists the files in the agent's
   directory that match it, on the agent's host, the best first (`@ma` finds
   `src/main.rs`; `@` alone lists them all). Up and down move, enter or tab
-  attaches the highlighted file as a link and takes the `@` word out of the
-  text, a click on a row does the same, and escape closes the list. Hidden
+  attaches the highlighted file as a link and writes its path out in the text
+  (`@src/main.rs`), a click on a row does the same, and escape closes the
+  list. Taking the attachment off leaves the text as it is. Hidden
   files show only when what you type starts with `.`, and `.git`,
   `node_modules`, `target` and the like are never listed. What the
   project's ignore files leave out isn't listed either, as `git` and `rg`

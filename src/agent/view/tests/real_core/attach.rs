@@ -125,8 +125,9 @@ impl Real {
 /// `agent-file-mention` and `windows-agent-file-mention` (deleted, as the
 /// Windows job runs this): `read @ma` lists the files
 /// the core finds in the session's directory, best first; down and enter
-/// take the second as a link and leave `read `; the prompt sends `read now`
-/// and a `resource_link` to the file; `@` alone lists every file, the
+/// take the second as a link and write its path out; the prompt sends
+/// `read @docs/main.md now` and a `resource_link` to the file; `@` alone
+/// lists every file, the
 /// shortest first, hidden entries and `.git` left out.
 #[test]
 fn an_at_word_lists_the_sessions_files_and_a_choice_goes_as_a_link() {
@@ -159,17 +160,17 @@ fn an_at_word_lists_the_sessions_files_and_a_choice_goes_as_a_link() {
     assert_eq!(found(&dump), ["src/main.rs", "docs/main.md"], "best first: {dump}");
     real.cx.simulate_keystrokes("down enter");
     real.until(&[r#"--- draft index=0 kind=link path="docs/main.md" name="main.md""#]);
-    assert_eq!(real.draft(), "read ", "the text left");
+    assert_eq!(real.draft(), "read @docs/main.md ", "the word written out");
     real.cx.simulate_input("now");
     real.cx.simulate_keystrokes("enter");
     let dump = real.until(&["agent \"Hello!\"", ENDED]);
-    assert_eq!(entry(&dump, 1), "user attachments=1 \"read now\"", "{dump}");
+    assert_eq!(entry(&dump, 1), "user attachments=1 \"read @docs/main.md now\"", "{dump}");
     let attached = lines_of(&dump, "--- attached entry=1 ");
     assert_eq!(attached, [r#"index=0 kind=link path="docs/main.md" name="main.md""#], "{dump}");
     let prompts = prompt_parts(&real.files.received());
     let [parts] = prompts.as_slice() else { panic!("prompts {prompts:?}") };
     let texts = parts_of(parts, "text");
-    assert!(texts.len() == 1 && texts[0]["text"] == "read now", "the text as left: {parts:?}");
+    assert!(texts.len() == 1 && texts[0]["text"] == "read @docs/main.md now", "the path in the text: {parts:?}");
     let links = parts_of(parts, "resource_link");
     let [link] = links.as_slice() else { panic!("parts {parts:?}") };
     let uri = link["uri"].as_str().unwrap_or_default();

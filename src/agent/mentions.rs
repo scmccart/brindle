@@ -1,7 +1,7 @@
 //! File mentions in an agent zone's prompt (OpenSpec change
 //! `agents-file-mentions`, design decisions 6 and 7): where an `@` word is
-//! in the text ([`word`]), and the text once a chosen file's word is taken
-//! out of it ([`remove`]).
+//! in the text ([`word`]), and the text once a file is chosen for that word
+//! ([`complete`]).
 //!
 //! Pure: values in, values out. Which files the list shows comes from the
 //! terminal server's search of the session's directory (`model/mention.rs`
@@ -55,21 +55,15 @@ pub fn word(text: &str, cursor: usize) -> Option<Mention> {
     Some(Mention { range: start..end, query: rest.replace('\\', "/") })
 }
 
-/// `text` with the bytes `range` (a mention word) taken out, and the
-/// cursor where it was. When that leaves two whitespace characters
-/// together, the one after the word goes too.
-pub fn remove(text: &str, range: Range<usize>) -> (String, usize) {
-    let range = range.start.min(text.len())..range.end.min(text.len());
-    let before = text[..range.start].chars().next_back();
-    let after = text[range.end..].chars().next();
-    let end = match (before, after) {
-        (Some(b), Some(a)) if b.is_whitespace() && a.is_whitespace() => range.end + a.len_utf8(),
-        _ => range.end,
-    };
-    let mut out = String::with_capacity(text.len());
-    out.push_str(&text[..range.start]);
-    out.push_str(&text[end..]);
-    (out, range.start)
+/// `text` with the bytes `range` (a mention word) written out as `@` and
+/// the chosen `path`, and the cursor past the space after it: the one
+/// already there, else one added.
+pub fn complete(text: &str, range: Range<usize>, path: &str) -> (String, usize) {
+    let (before, after) = (&text[..range.start.min(text.len())], &text[range.end.min(text.len())..]);
+    let after = after.strip_prefix(' ').unwrap_or(after);
+    let written = format!("{before}@{path} ");
+    let cursor = written.len();
+    (written + after, cursor)
 }
 
 #[cfg(test)]
@@ -121,11 +115,13 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_word_keeps_one_space_where_two_would_meet() {
-        assert_eq!(remove("fix @ma now", 4..7), ("fix now".into(), 4));
-        assert_eq!(remove("@ma now", 0..3), (" now".into(), 0));
-        assert_eq!(remove("fix @ma", 4..7), ("fix ".into(), 4));
-        assert_eq!(remove("@ma", 0..3), (String::new(), 0));
-        assert_eq!(remove("a\n@ma\nb", 2..5), ("a\nb".into(), 2));
+    fn a_completed_word_is_the_path_with_one_space_after_it() {
+        let main = "src/main.rs";
+        assert_eq!(complete("fix @ma now", 4..7, main), ("fix @src/main.rs now".into(), 17));
+        assert_eq!(complete("fix @ma", 4..7, main), ("fix @src/main.rs ".into(), 17));
+        assert_eq!(complete("@", 0..1, main), ("@src/main.rs ".into(), 13));
+        assert_eq!(complete("a\n@ma\nb", 2..5, "é.rs"), ("a\n@é.rs \nb".into(), 9), "the line break stays");
+        let chip = format!("@ma{TOKEN_CHAR}");
+        assert_eq!(complete(&chip, 0..3, "a"), (format!("@a {TOKEN_CHAR}"), 3), "the chip stays");
     }
 }
