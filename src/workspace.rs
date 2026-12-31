@@ -57,7 +57,7 @@ use crate::picker::{
 use crate::settings::Zoom;
 use crate::motion::Motion;
 use brindle_ui::{
-    ActiveFont as _, ActiveTheme as _, Alert, AlertAction, AlertVariant, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, DropdownTrigger, EdgeBar, HitTargetExt as _, Icon, ItemKey,
+    ActiveFont as _, ActiveTheme as _, Alert, AlertVariant, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, DropdownTrigger, EdgeBar, HitTargetExt as _, Icon, ItemKey,
     MenuEntry, MenuEvent, MenuItem, LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, Spinner, TabActivate, TabContextMenu, TabList, TabMenuVia,
     TabMove, TabPart, TabTrigger,
     TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
@@ -66,7 +66,7 @@ use crate::server::{Host, LocalServer};
 use crate::server::hosts::{HostState, Hosts};
 use brindle_remote_protocol::client::SessionInfo;
 use crate::session::{self, AgentOptionsStore, RestoredTab, RestoredZoneNode, SessionStore, SnapshotTab, WindowState};
-use crate::secrets::Secrets;
+use crate::secrets::{Secrets, UnlockFailedUnseen};
 use crate::settings::{FontPreview, Settings};
 use crate::start_dir::Requested;
 use crate::settings_dialog::{self, SettingsDialog, SettingsEvent};
@@ -649,11 +649,6 @@ fn menu_tokens(on: MenuFor, requested: Option<Tokens>) -> Option<Tokens> {
 /// What `--attach-file` says in a zone that takes no attachments.
 pub const ATTACH_FILE_NO_AGENT: &str = "--attach-file: the active zone isn't an agent's, so it attaches nothing";
 
-/// What the notice line says when `/clear` started a new conversation with
-/// an agent that lists its conversations (OpenSpec change
-/// `agents-clear-rename`, decision 8).
-pub const CLEARED_LISTED: &str = "Started a new conversation. The earlier one is under Agent Conversations…";
-
 /// How long the sessions palette waits for a remote endpoint's listing
 /// before it counts the endpoint as offline.
 #[cfg(any(target_os = "linux", windows))]
@@ -844,6 +839,9 @@ pub struct Workspace {
     /// Redraws the window when the secrets' lock or warning changes
     /// (OpenSpec change `env-secrets`).
     _secrets_subscription: Option<Subscription>,
+    /// Says an unlock that failed with no zone waiting (OpenSpec change
+    /// `fewer-notices`).
+    _unlock_failure_subscription: Option<Subscription>,
     /// Names an open palette's directories from its host's home once the
     /// host says it (OpenSpec change `agents-remote-home-paths`).
     _homes_subscription: Subscription,
@@ -894,6 +892,8 @@ impl Workspace {
         let notify_subscription =
             Notifier::events(cx).map(|events| cx.subscribe_in(&events, window, Self::on_notify_outcome));
         let secrets_subscription = Secrets::global(cx).map(|secrets| cx.observe(&secrets, |_, _, cx| cx.notify()));
+        let unlock_failure_subscription =
+            Secrets::global(cx).map(|secrets| cx.subscribe_in(&secrets, window, Self::on_unlock_failed_unseen));
         // A closed window can't keep the motion clock running.
         let motion_id = cx.entity_id();
         cx.on_release(move |_, cx| Motion::want(motion_id, false, cx)).detach();
@@ -937,6 +937,7 @@ impl Workspace {
             notice_expiry: Task::ready(()),
             _notify_subscription: notify_subscription,
             _secrets_subscription: secrets_subscription,
+            _unlock_failure_subscription: unlock_failure_subscription,
             _homes_subscription: cx.observe_global::<crate::server::homes::HostHomes>(|this, cx| {
                 this.directory_home_learned(cx);
                 this.conversations_home_learned(cx);
@@ -1844,6 +1845,20 @@ impl Workspace {
         self.show_notice(forgot_options_notice(&profile.name, forgot), cx);
     }
 
+    /// One window says it: the active one, or while none is (the unlock
+    /// prompt's dialog has focus), the first.
+    fn on_unlock_failed_unseen(
+        &mut self,
+        _: &Entity<Secrets>,
+        UnlockFailedUnseen(text): &UnlockFailedUnseen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cx.active_window().or_else(|| cx.windows().into_iter().next()) == Some(window.window_handle()) {
+            self.show_notice(text.clone(), cx);
+        }
+    }
+
     fn show_notice(&mut self, text: String, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         self.notices.push(text, now);
@@ -2541,14 +2556,11 @@ impl Workspace {
             ConversationAsk::RenamePrompt { zone: _, initial } => {
                 self.open_title_prompt(tab, "Rename conversation", initial.clone(), window, cx);
             }
-            ConversationAsk::Cleared { zone, listed } => {
+            ConversationAsk::Cleared { zone } => {
                 let Some(ix) = self.tab_ix(tab) else { return };
                 let active_zone = self.tabs[ix].zones().is_some_and(|zones| zones.read(cx).is_active(*zone));
                 if active_zone && self.tabs[ix].set_manual_title("", cx) {
                     cx.notify();
-                }
-                if *listed {
-                    self.show_notice(CLEARED_LISTED.to_string(), cx);
                 }
             }
             // Rewind and Fork (OpenSpec change
@@ -2823,7 +2835,6 @@ impl Workspace {
             agent_plans,
             agent_rewind: agent_points.rewind,
             agent_fork: agent_points.fork,
-            terminal_profiles: profiles.iter().any(|p| p.kind() == ProfileKind::Terminal),
             agent_profiles: profiles.iter().any(|p| p.kind() == ProfileKind::Agent),
             zone: if agent { PaletteZone::Agent } else { PaletteZone::Terminal },
             prompt_marks: self
@@ -4071,32 +4082,27 @@ pub fn notice_semantics(line: &SharedString) -> Semantics {
     Semantics::new(Role::Status).name(line.clone())
 }
 
-/// What the window shows of the secrets (OpenSpec change `env-secrets`):
-/// the warning's text while one shows, and whether Unlock Secrets is
-/// offered (locked, with no prompt showing). Reads the entity, no store.
-fn secrets_shown(cx: &App) -> (Option<SharedString>, bool) {
-    let Some(secrets) = Secrets::global(cx) else { return (None, false) };
-    let secrets = secrets.read(cx);
-    let warning = secrets.warning().map(|warning| SharedString::from(crate::secrets::notices::warning_text(warning)));
-    (warning, secrets.offers_unlock())
+/// The secrets' window warning's text, while one shows: there is no store,
+/// for good (OpenSpec changes `env-secrets` and `fewer-notices`). Reads the
+/// entity, no store.
+fn secrets_warning(cx: &App) -> Option<SharedString> {
+    let secrets = Secrets::global(cx)?;
+    let warning = secrets.read(cx).warning()?;
+    Some(crate::secrets::notices::warning_text(warning).into())
 }
 
-/// The secrets' warning: an `Alert` with Unlock in its action slot while
-/// `unlock` (decision 7). Its button is the hit target `unlock-secrets`.
-/// It stands [`ZONE_GAP`] off the strip, the window's edges and the content,
-/// in line with the zone cards under it and on their margin's background;
+/// Whether Unlock Secrets is offered (locked, with no prompt showing).
+fn offers_unlock(cx: &App) -> bool {
+    Secrets::global(cx).is_some_and(|secrets| secrets.read(cx).offers_unlock())
+}
+
+/// The secrets' warning: an `Alert` with no action (decision 7). It stands
+/// [`ZONE_GAP`] off the strip, the window's edges and the content, in line
+/// with the zone cards under it and on their margin's background;
 /// `margin_below` says the content brings that margin above itself
 /// ([`TabContent::has_margin`]), which isn't added to.
-fn render_secrets_warning(text: SharedString, unlock: bool, margin_below: bool, cx: &App) -> AnyElement {
-    let alert = Alert::untitled("secrets-warning")
-        .variant(AlertVariant::Destructive)
-        .description(text)
-        .when(unlock, |alert| {
-            alert
-                .action(AlertAction::new(UNLOCK).key(UNLOCK))
-                .hit_targets(|_| pointer_hook::HitName::UnlockSecrets.to_string().into())
-                .on_action(|_, _, cx| Secrets::ask_unlock(cx))
-        });
+fn render_secrets_warning(text: SharedString, margin_below: bool, cx: &App) -> AnyElement {
+    let alert = Alert::untitled("secrets-warning").variant(AlertVariant::Destructive).description(text);
     div()
         .flex_none()
         .px(px(ZONE_GAP))
@@ -4106,9 +4112,6 @@ fn render_secrets_warning(text: SharedString, unlock: bool, margin_below: bool, 
         .child(alert)
         .into_any_element()
 }
-
-/// The secrets' warning's action.
-const UNLOCK: &str = "Unlock";
 
 /// The strip's tab list's name.
 pub const TABS: &str = "Tabs";
@@ -4471,13 +4474,13 @@ fn profile_menu_trigger(focus: FocusHandle) -> impl Fn(&DropdownTrigger, &mut Wi
 /// window's config line follows it when there is one.
 fn describe_fonts(cx: &App) -> String {
     let settings = Settings::get(cx);
-    let (warning, unlock) = secrets_shown(cx);
+    let warning = secrets_warning(cx);
     format!(
         "--- fonts terminal={:?} ui={:?}\n{}{}{}",
         settings.font().family.to_string(),
         settings.ui_font_family().to_string(),
         describe_config(settings.config_line.as_ref().map(|line| line.as_ref())),
-        describe_secrets(warning.as_deref(), unlock),
+        describe_secrets(warning.as_deref()),
         describe_secret_store(stand_in_prompts(cx))
     )
 }
@@ -4497,10 +4500,10 @@ fn describe_secret_store(prompts: Option<usize>) -> String {
 }
 
 /// The secrets' window warning for `--dump-screen-after` (OpenSpec change
-/// `env-secrets`): `--- secrets warning="TEXT" unlock=BOOL`, whether it
-/// offers Unlock, or nothing while no warning shows.
-fn describe_secrets(warning: Option<&str>, unlock: bool) -> String {
-    warning.map_or_else(String::new, |text| format!("--- secrets warning={text:?} unlock={unlock}\n"))
+/// `env-secrets`): `--- secrets warning="TEXT"`, or nothing while no
+/// warning shows.
+fn describe_secrets(warning: Option<&str>) -> String {
+    warning.map_or_else(String::new, |text| format!("--- secrets warning={text:?}\n"))
 }
 
 /// The window's config line for `--dump-screen-after`: `--- config "TEXT"`,
@@ -4651,7 +4654,8 @@ impl Render for Workspace {
         let rounding = px(8.0);
         let config_line = Settings::get(cx).config_line.clone();
         let dismissable = !self.notices.is_empty();
-        let (secrets_warning, offers_unlock) = secrets_shown(cx);
+        let secrets_warning = secrets_warning(cx);
+        let offers_unlock = offers_unlock(cx);
         let has_sidebar = self.active_tab().is_some_and(|tab| tab.content.has_sidebar());
         let has_margin = self.active_tab().is_some_and(|tab| tab.content.has_margin());
 
@@ -4749,8 +4753,8 @@ impl Render for Workspace {
                 )
             })
             // The secrets' warning (OpenSpec change `env-secrets`), where
-            // the window notices are, with Unlock while it offers one.
-            .when_some(secrets_warning, |d, text| d.child(render_secrets_warning(text, offers_unlock, has_margin, cx)))
+            // the window notices are.
+            .when_some(secrets_warning, |d, text| d.child(render_secrets_warning(text, has_margin, cx)))
             .child(div().debug_selector(|| "tab-content".into()).flex_1().min_h_0().child(self.render_content(cx)))
             // Last in the tree, so a modal backdrop paints above the rest
             // (one of the two is open at most; the profile menu is drawn

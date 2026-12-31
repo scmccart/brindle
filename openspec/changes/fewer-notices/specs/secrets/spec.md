@@ -1,0 +1,106 @@
+## ADDED Requirements
+
+### Requirement: A failed unlock is shown
+An unlock that fails SHALL be shown with its cause: by each waiting zone's overlay, or, while no zone of any window waits for secrets, once on one window's notice line. A dismissed unlock, and one a workstation lock cancels, SHALL show nothing.
+
+#### Scenario: A failed unlock with nothing waiting
+- **WHEN** no zone waits for secrets, the user chooses Unlock Secrets in the command palette, and the store fails the unlock
+- **THEN** the active window's notice line says secrets couldn't be unlocked, with the cause, once
+
+#### Scenario: A failed unlock with a zone waiting
+- **WHEN** a zone waits and the store fails the unlock
+- **THEN** its overlay says why, and no notice line does
+
+#### Scenario: A dismissed unlock with nothing waiting
+- **WHEN** no zone waits for secrets and the user dismisses the unlock prompt
+- **THEN** nothing says so
+
+## MODIFIED Requirements
+
+### Requirement: A store its provider locked is locked again
+When a read finds the store locked although Brindle's lock is unlocked (the provider locked it itself), Brindle SHALL treat secrets as locked again. The start that read it SHALL wait behind the overlay, which offers Unlock, and the window SHALL show no warning. No prompt SHALL appear.
+
+#### Scenario: Provider locks the store itself
+- **WHEN** secrets are unlocked, KeePassXC locks its database after a period of inactivity, and the user opens a tab whose profile maps a secret
+- **THEN** no prompt appears, the tab's zone waits behind the overlay, which offers Unlock, and no window warning shows
+
+### Requirement: No store
+When no store can be reached, secrets SHALL be unavailable; declining the Hello dialog is a dismissed unlock, not a missing store. While the reason can pass and a Brindle secret is known to be held, starts that need a secret SHALL wait as while locked; otherwise they SHALL go ahead without, each terminal or zone saying so. The window SHALL warn only of a reason that can't pass (no store on the platform): once, naming it, with no action. Brindle SHALL NOT keep values anywhere else.
+
+#### Scenario: Dismissed Hello dialog
+- **WHEN** Windows Hello is set up, the user chooses Unlock, and the user picks another sign-in option in the Hello dialog
+- **THEN** secrets are locked as after a dismissed prompt, and the waiting overlay offers Unlock
+
+#### Scenario: No provider on Linux
+- **WHEN** no program owns the Secret Service on Linux and the bus can start none for it, the saved flag says a Brindle secret is held, and the user opens a tab whose profile maps `GITHUB_TOKEN`
+- **THEN** the tab's zone waits, its overlay says the secret store isn't available, names the missing Secret Service and offers Check again, and no window warning shows
+
+#### Scenario: Windows Hello not set up
+- **WHEN** the user has no Windows Hello PIN, no Brindle secret is known to be held, and the user opens a tab whose profile maps a secret
+- **THEN** the program starts without it, its terminal says secrets need Windows Hello, and no window warning shows
+
+#### Scenario: A platform with no store
+- **WHEN** the platform has no secret store and the user opens a tab whose profile maps a secret
+- **THEN** the program starts without it, and the window shows one warning naming the reason, with no action
+
+### Requirement: A missing store is checked again
+Checking whether the store is there SHALL show no prompt and create nothing. A reason that can pass (no provider yet, Windows Hello not set up yet, a store failure) SHALL be checked again when next needed: at the next start that needs a secret, when the Secrets section opens, and from the palette's and a waiting overlay's Unlock or Check again, which then prompt only if the store is locked and holds a Brindle secret. Where the platform has no store, nothing SHALL offer Unlock.
+
+#### Scenario: Provider started after Brindle
+- **WHEN** Brindle started before KeePassXC, so secrets are unavailable and a zone waits, then KeePassXC starts with its database locked, and the user chooses the overlay's Check again
+- **THEN** Brindle finds the store without a prompt, the zone keeps waiting, and its overlay offers Unlock
+
+#### Scenario: No prompt at launch
+- **WHEN** Brindle starts, the Secret Service's provider has no default collection, and no start needs a secret
+- **THEN** no prompt appears and no collection is created
+
+### Requirement: Unlock only when the user asks
+Brindle SHALL show an unlock prompt only as the result of the user's own action in a focused Brindle window. The actions are:
+- a waiting zone overlay's Unlock;
+- the command palette's Unlock Secrets;
+- the Secrets section's Unlock;
+- saving a secret in the Secrets section while the store holds no Brindle secret.
+
+No start, restore, reconnect, timer, request from another process, or `brindle secret` command SHALL show one or start a Secret Service provider that isn't running.
+
+#### Scenario: A provider the bus could start
+- **WHEN** no program owns the Secret Service on Linux but the bus could start one (KWallet's `ksecretd`), the saved flag says a Brindle secret is held, and a session restore starts a tab that maps one
+- **THEN** Brindle starts no provider and no prompt appears, the tab's zone waits behind the overlay, and its Unlock starts the provider
+
+#### Scenario: Restore with nobody there
+- **WHEN** Brindle restores a session at login while the store is locked, and three of its tabs' profiles map secrets
+- **THEN** no prompt appears, the other tabs start, the three each wait behind an overlay naming their variables and offering Unlock, and no window warning shows
+
+#### Scenario: Agent restart while the workstation is locked
+- **WHEN** the workstation is locked and an agent zone whose profile maps a secret restarts its agent
+- **THEN** no prompt appears and the agent doesn't start, and the zone shows the waiting overlay
+
+### Requirement: Unlock is offered only with secrets set
+Brindle SHALL check whether the store holds any Brindle secret without a prompt, and SHALL NOT search a locked Linux keyring. It SHALL use a listing where one can't prompt; else a saved flag, the outcome of the last listing of the open store (no names or values); else whether the config maps a secret. While none is held, or it isn't known, Brindle SHALL hold no start for an unlock and offer no Unlock. Mappings to a missing secret SHALL report the secret as missing.
+
+#### Scenario: No secrets set
+- **WHEN** the store holds no Brindle secret, which a listing of it or the saved flag shows, the store is locked, and the user opens a tab whose profile maps `OPENAI_API_KEY` to `openai`
+- **THEN** no prompt appears, no window warning appears, the palette doesn't offer Unlock Secrets, and the terminal says `OPENAI_API_KEY` isn't set because the secret `openai` doesn't exist
+
+#### Scenario: Locked keyring never searched
+- **WHEN** the Linux keyring is locked, its provider would answer a search with an unlock window, the saved flag says a Brindle secret is held, and a session restore starts a tab that maps one
+- **THEN** Brindle reads the collection's locked state without searching it, no prompt appears, and the tab's overlay offers Unlock
+
+#### Scenario: No flag saved yet
+- **WHEN** the Linux keyring is locked and no flag is saved
+- **THEN** Unlock is offered if the config maps a secret, and otherwise nothing offers Unlock
+
+### Requirement: The waiting overlay
+A waiting zone SHALL show an overlay in place of its program, naming the variables it waits for and why (locked, an unlock in progress, or why the store is unavailable), and no value. While locked it SHALL offer only Unlock; while unavailable for a reason that can pass, Check again; during an unlock, nothing. While locked after a failed unlock, the reason SHALL say why it failed; a dismissed one adds nothing.
+
+#### Scenario: Overlay while locked
+- **WHEN** a zone waits for `OPENAI_API_KEY` from `openai` while secrets are locked
+- **THEN** its overlay names `OPENAI_API_KEY`, says secrets are locked, and offers Unlock as its only action
+
+#### Scenario: Overlay while the unlock prompt shows
+- **WHEN** the user chooses Unlock in a waiting zone's overlay and the prompt shows
+- **THEN** every waiting zone's overlay says it is waiting for the unlock and offers no action
+
+#### Scenario: A failed unlock
+- **WHEN** a zone waits and the store fails the unlock
+- **THEN** its overlay says secrets are locked and that the unlock failed, with the cause, and offers Unlock

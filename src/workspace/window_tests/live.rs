@@ -750,9 +750,8 @@ impl Live {
 /// `secrets`' "Restore with the store locked": a restore of five tabs,
 /// three mapping a secret, while the store is locked: the two plain tabs
 /// start at once, and the three mapped ones wait, each saying so in its
-/// zone, with no prompt. The window shows one warning with Unlock; Unlock
-/// Secrets is in the palette. Choosing it prompts once, clears the warning,
-/// and starts the three with the value.
+/// zone, with no prompt. The window shows no warning; Unlock Secrets is in
+/// the palette. Choosing it prompts once and starts the three with the value.
 #[cfg(unix)]
 #[test]
 fn a_locked_restore_holds_mapped_tabs_until_the_one_unlock_starts_them() {
@@ -773,20 +772,18 @@ fn a_locked_restore_holds_mapped_tabs_until_the_one_unlock_starts_them() {
         let waiting = waits(&mut s, terminal);
         assert_eq!(waiting.is_some(), *profile == "Mapped", "{profile}'s tab waits only if it maps a secret");
         if let Some(waiting) = waiting {
-            assert_eq!(waiting.reason, crate::secrets::plan::WaitReason::Locked);
+            assert_eq!(waiting.reason, crate::secrets::plan::WaitReason::Locked { failed: None });
             let session = terminal.read_with(s.w.cx, |t, _| t.server_session());
             assert_eq!(session, None, "a waiting zone's program isn't started");
         }
     }
     assert_eq!(s.prompts(), 0, "a restore never prompts");
-    let warning = s.w.line("secrets").expect("the window warning");
-    assert!(warning.starts_with("warning=\"Secrets are locked") && warning.ends_with("unlock=true"), "{warning}");
+    assert_eq!(s.w.line("secrets"), None, "the zones' covers say it, not the window");
     s.w.action("open_command_palette");
     let (_, rows) = s.w.block("palette").expect("the palette is open");
     assert!(rows.iter().any(|row| row.starts_with("Unlock Secrets")), "the palette's rows: {rows:?}");
     s.w.send("unlock secrets");
     s.w.action("picker_confirm");
-    assert_eq!(s.w.line("secrets"), None, "the warning went");
     assert_eq!(s.prompts(), 1);
     for (profile, terminal) in tabs.iter().zip(&terminals) {
         if *profile == "Mapped" {

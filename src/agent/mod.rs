@@ -631,10 +631,8 @@ pub enum AgentAsk {
     /// prompt, and renames as `/rename TITLE` does ([`Agent::rename`]).
     RenamePrompt { initial: String },
     /// The conversation was cleared now: the tab drops its manual title
-    /// when the zone is its active one, and, when the agent lists its
-    /// conversations (`listed`), the notice line says where the earlier
-    /// one is.
-    Cleared { listed: bool },
+    /// when the zone is its active one.
+    Cleared,
     /// Rewind on user entry `entry` (OpenSpec change
     /// `agents-air-session-management`, decision 10): the window asks
     /// first, and rewinds ([`Agent::rewind`]) once the user confirms.
@@ -2077,8 +2075,8 @@ impl Agent {
         if let Some((id, values)) = conversation_values {
             self.record_conversation(&id, values, cx);
         }
-        if let Some(cleared) = cleared {
-            cx.emit(AgentAsk::Cleared { listed: cleared.listed });
+        if cleared {
+            cx.emit(AgentAsk::Cleared);
         }
         // The shown subagent's record or log went: the zone shows main
         // again, and the watch ends (`agents-air-background-work`).

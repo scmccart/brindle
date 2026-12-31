@@ -10,7 +10,8 @@
 //! - [`plan`]: which variables a start wants from the store, and how the
 //!   answers fill them (pure).
 //! - [`lock`]: the lock state machine the unlock prompt follows (pure).
-//! - [`notices`]: the words of the tab lines and the window warning (pure).
+//! - [`notices`]: the words of the tab lines, the waiting covers and the
+//!   window warning (pure).
 //! - [`store`]: the store seam (Secret Service, Windows Hello and
 //!   Credential Manager, or a test stand-in).
 //! - [`session_lock`]: the workstation-lock seam.
@@ -31,7 +32,7 @@ use std::collections::BTreeMap;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::channel::oneshot;
-use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
 use cli::SecretRequest;
 use lock::{Effect, LockEvent, LockState, Read, ReadFound, ReadPlan, WindowWarning, WriteRoute};
@@ -76,6 +77,13 @@ pub struct Secrets {
     moves: u64,
     _watch: Task<()>,
 }
+
+/// An unlock failed while no zone waited to say so: the notice's text, for
+/// one window to show.
+#[derive(Debug, Clone)]
+pub struct UnlockFailedUnseen(pub String);
+
+impl EventEmitter<UnlockFailedUnseen> for Secrets {}
 
 /// Which start asked for its secrets: what its zone asks
 /// [`Secrets::waiting_for`] about.
@@ -244,7 +252,7 @@ impl Secrets {
         self.waiting.iter().filter(|waiting| !waiting.send.is_canceled()).count()
     }
 
-    /// Asks for the unlock: the warning's Unlock, the palette's Unlock
+    /// Asks for the unlock: a waiting zone's Unlock, the palette's Unlock
     /// Secrets and the Secrets section's Unlock. The only way a prompt
     /// shows, but for the first secret's Save ([`Self::unlocked`]).
     pub fn ask_unlock(cx: &mut App) {
@@ -507,18 +515,12 @@ impl Secrets {
             Gate::Wait(_) if !patient => {}
             Gate::Wait(reason) => {
                 self.waiting.push(start);
-                // A start that needs a store that isn't there says so in the
-                // window's warning, as a read that found none does. A wait
-                // for a store that isn't there, or is locked, is also the
-                // start the spec says checks again: the check shows no
+                // A wait for a store that isn't there, or is locked, is also
+                // the start the spec says checks again: the check shows no
                 // prompt, and finds a provider that came up since, or a
                 // collection the workstation's lock left open.
                 match reason {
-                    WaitReason::Unavailable(why) => {
-                        self.feed(LockEvent::Read(ReadFound::NoStore(why)), cx);
-                        self.feed(LockEvent::RecheckAsked, cx);
-                    }
-                    WaitReason::Locked => self.feed(LockEvent::RecheckAsked, cx),
+                    WaitReason::Unavailable(_) | WaitReason::Locked { .. } => self.feed(LockEvent::RecheckAsked, cx),
                     // The prompt or check under way answers.
                     WaitReason::Unlocking => {}
                 }
@@ -677,7 +679,12 @@ impl Secrets {
                 }
                 Effect::Check => self.check(cx),
                 Effect::Warn(warning) => self.warning = Some(warning),
-                Effect::ClearWarning => self.warning = None,
+                Effect::UnlockFailed(cause) => {
+                    let zone_waits = self.waiting.iter().any(|waiting| !waiting.send.is_canceled());
+                    if let Some(text) = notices::unlock_failure(&cause, zone_waits) {
+                        cx.emit(UnlockFailedUnseen(text));
+                    }
+                }
             }
         }
         self.settle_waiters(&event);
@@ -734,7 +741,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::secrets::lock::{Held, Unavailable, UnlockFailure};
+    use crate::secrets::lock::{Held, Unavailable};
     use crate::secrets::names::SecretValue;
     use crate::secrets::store::stand_in::{Fixture, Missing, Outcome};
 
@@ -811,7 +818,7 @@ mod tests {
         cx.update(|cx| Secrets::resolve(wanted, cx))
     }
 
-    const HELD: LockState = LockState::Locked { held: Held::Secrets };
+    const HELD: LockState = LockState::locked(Held::Secrets);
     const OPEN_HELD: LockState = LockState::Unlocked { held: Held::Secrets };
 
     fn is_open(secrets: &Entity<Secrets>, cx: &mut TestAppContext) -> Result<bool, StoreError> {
@@ -819,7 +826,7 @@ mod tests {
     }
 
     /// `secrets`' "Restore with the store locked": three starts while
-    /// locked never prompt; each waits, and the warning offers Unlock. The
+    /// locked never prompt; each waits, and Unlock is offered. The
     /// person's Unlock prompts once, answers all three with the value, and
     /// the next start gets it too.
     #[gpui::test]
@@ -833,7 +840,7 @@ mod tests {
         assert_eq!(waiting(&secrets, cx), 3);
         assert_eq!(prompts(&secrets, cx), 0, "no start prompts");
         assert_eq!(state(&secrets, cx), HELD);
-        assert_eq!(warning(&secrets, cx), Some(WindowWarning::Locked(None)));
+        assert_eq!(warning(&secrets, cx), None, "the zones' covers say it");
         assert!(offers(&secrets, cx));
         cx.update(Secrets::ask_unlock);
         assert!(!offers(&secrets, cx), "not while the prompt shows");
@@ -864,7 +871,7 @@ mod tests {
             waits(cx),
             Some(WaitingFor {
                 vars: vec![EnvVar::parse("K").unwrap(), EnvVar::parse("L").unwrap()],
-                reason: WaitReason::Locked
+                reason: WaitReason::Locked { failed: None }
             }),
             "held at once, with no read"
         );
@@ -873,8 +880,8 @@ mod tests {
         cx.run_until_parked();
         // A dismissed prompt leaves it waiting, locked.
         assert_eq!(answered(&mut held), None);
-        assert_eq!(waits(cx).map(|w| w.reason), Some(WaitReason::Locked));
-        assert_eq!(warning(&secrets, cx), Some(WindowWarning::Locked(Some(UnlockFailure::Dismissed))));
+        assert_eq!(waits(cx).map(|w| w.reason), Some(WaitReason::Locked { failed: None }));
+        assert_eq!(state(&secrets, cx), HELD, "dismissed: no cause to tell");
         cx.update(Secrets::ask_unlock);
         cx.run_until_parked();
         assert_eq!(
@@ -941,7 +948,7 @@ mod tests {
         assert_eq!(answered(&mut start), Some((Vec::new(), vec![("OPENAI_API_KEY".into(), UnsetReason::NotInStore)])));
         assert_eq!(warning(&secrets, cx), None);
         assert!(!offers(&secrets, cx));
-        assert_eq!(state(&secrets, cx), LockState::Locked { held: Held::Empty });
+        assert_eq!(state(&secrets, cx), LockState::locked(Held::Empty));
         assert_eq!(prompts(&secrets, cx), 0);
         // The palette's action can't prompt either: nothing to unlock for.
         cx.update(Secrets::ask_unlock);
@@ -949,11 +956,11 @@ mod tests {
         assert_eq!(prompts(&secrets, cx), 0);
     }
 
-    /// A dismissed Unlock leaves the lock locked, warns with the failure
-    /// and still offers Unlock; starts keep waiting, with no prompt of their
-    /// own, and the next Unlock answers them.
+    /// A dismissed Unlock leaves the lock locked and still offers Unlock;
+    /// starts keep waiting, with no prompt of their own, and the next Unlock
+    /// answers them.
     #[gpui::test]
-    fn a_dismissed_unlock_warns_and_starts_keep_waiting(cx: &mut TestAppContext) {
+    fn a_dismissed_unlock_leaves_starts_waiting(cx: &mut TestAppContext) {
         let (secrets, _locks) =
             installed(fixture(true, vec![Outcome::Dismiss, Outcome::Accept], &[("openai", "sk-1")]), cx);
         let mut start = resolve(&[("K", "openai")], cx);
@@ -961,7 +968,7 @@ mod tests {
         assert_eq!(answered(&mut start), None);
         cx.update(Secrets::ask_unlock);
         cx.run_until_parked();
-        assert_eq!(warning(&secrets, cx), Some(WindowWarning::Locked(Some(UnlockFailure::Dismissed))));
+        assert_eq!(state(&secrets, cx), HELD, "dismissed: no cause to tell");
         assert!(offers(&secrets, cx));
         let mut later = resolve(&[("K", "openai")], cx);
         cx.run_until_parked();
@@ -984,9 +991,7 @@ mod tests {
         let mut start = resolve(&[("GITHUB_TOKEN", "github")], cx);
         let reason = UnsetReason::Unavailable(Unavailable::Unsupported);
         assert_eq!(answered(&mut start), Some((Vec::new(), vec![("GITHUB_TOKEN".into(), reason)])));
-        let shown = warning(&secrets, cx);
-        assert_eq!(shown, Some(WindowWarning::Unavailable(Unavailable::Unsupported)));
-        assert!(!shown.unwrap().offers_unlock());
+        assert_eq!(warning(&secrets, cx), WindowWarning::lasting(Unavailable::Unsupported));
         assert!(!offers(&secrets, cx));
         assert_eq!(prompts(&secrets, cx), 0);
     }
@@ -1006,7 +1011,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(answered(&mut start), None, "no store yet, a mapped secret held: it waits");
         assert!(offers(&secrets, cx), "a reason that can pass offers Unlock");
-        assert!(secrets.read_with(cx, |s, _| s.warning().is_some_and(WindowWarning::offers_unlock)));
+        assert_eq!(warning(&secrets, cx), None, "a reason that can pass: the zone's cover says it");
         // The provider starts.
         secrets.read_with(cx, |s, _| s.store().as_stand_in().unwrap().appear());
         cx.update(Secrets::ask_recheck);
@@ -1105,7 +1110,7 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(prompts(&secrets, cx), prompted);
             let expected =
-                if prompted == 1 { OPEN_HELD } else { LockState::Locked { held: Held::Empty } };
+                if prompted == 1 { OPEN_HELD } else { LockState::locked(Held::Empty) };
             assert_eq!(state(&secrets, cx), expected);
         }
     }
@@ -1126,7 +1131,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!((answered(&mut start), waiting(&secrets, cx)), (None, 1), "found locked: it waits");
         assert_eq!(state(&secrets, cx), HELD);
-        assert_eq!(warning(&secrets, cx), Some(WindowWarning::Locked(None)));
+        assert_eq!(warning(&secrets, cx), None, "the zones' covers say it");
         assert_eq!(prompts(&secrets, cx), 0);
         // The settings find it locked too: locked, and Unlock works.
         cx.update(|cx| Secrets::written(&Err::<(), _>(StoreError::Locked), cx));
@@ -1191,7 +1196,7 @@ mod tests {
         cx.update(Secrets::ask_unlock);
         cx.update(Secrets::simulate_workstation_lock);
         assert_eq!(state(&secrets, cx), HELD);
-        assert_eq!(warning(&secrets, cx), Some(WindowWarning::Locked(Some(UnlockFailure::Dismissed))));
+        assert_eq!(state(&secrets, cx), HELD, "dismissed: no cause to tell");
         cx.run_until_parked();
         assert_eq!(stand_in(cx), (0, 1), "cancelled before it showed: not a shown prompt");
         assert_eq!(is_open(&secrets, cx), Ok(false));
@@ -1296,8 +1301,8 @@ mod tests {
 
     /// Review S5: a locked store that isn't listed (Linux) is never
     /// searched. A start's read with no saved flag counts its own mapping
-    /// as a secret held: it waits, and the warning offers Unlock. With the flag saying none, the secret is missing and nothing
-    /// warns.
+    /// as a secret held: it waits, and Unlock is offered. With the flag
+    /// saying none, the secret is missing and no Unlock is offered.
     #[gpui::test]
     fn a_locked_store_that_isnt_listed_reads_the_flag_else_the_mapping(cx: &mut TestAppContext) {
         let (secrets, _locks) = installed_over(unlisted(&[("openai", "sk-1")], None), cx);
@@ -1305,7 +1310,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(answered(&mut start), None);
         assert_eq!(state(&secrets, cx), HELD);
-        assert_eq!(warning(&secrets, cx), Some(WindowWarning::Locked(None)));
+        assert_eq!(warning(&secrets, cx), None, "the zones' covers say it");
         assert!(offers(&secrets, cx));
         assert_eq!(saved_flag(&secrets, cx), None, "nothing listed: nothing saved");
 
@@ -1313,7 +1318,7 @@ mod tests {
         let mut start = resolve(&[("OPENAI_API_KEY", "openai")], cx);
         cx.run_until_parked();
         assert_eq!(answered(&mut start), Some((Vec::new(), vec![("OPENAI_API_KEY".into(), UnsetReason::NotInStore)])));
-        assert_eq!(state(&secrets, cx), LockState::Locked { held: Held::Empty });
+        assert_eq!(state(&secrets, cx), LockState::locked(Held::Empty));
         assert_eq!(warning(&secrets, cx), None);
         assert!(!offers(&secrets, cx));
         assert_eq!(prompts(&secrets, cx), 0);

@@ -193,7 +193,7 @@ pub struct Absorbed {
     pub plans_changed: bool,
     /// The conversation was cleared now (OpenSpec change
     /// `agents-clear-rename`): the tab drops its manual title.
-    pub cleared: Option<crate::agent::shared::Cleared>,
+    pub cleared: bool,
     /// The zone went back to the main conversation from a subagent whose
     /// record or log went (OpenSpec change `agents-air-background-work`,
     /// decision 13): the entity ends the watch.
@@ -733,7 +733,7 @@ impl ChatModel {
             first,
             replied: None,
             plans_changed: false,
-            cleared: None,
+            cleared: false,
             unwatch: false,
             remembered,
             conversation_values,

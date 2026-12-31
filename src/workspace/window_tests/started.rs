@@ -783,10 +783,8 @@ fn a_press_on_the_profile_menu_dragged_onto_an_item_and_released_opens_its_profi
     assert_eq!(started, ["Other"], "the starts");
 }
 
-/// A zone menu's items in a config with no agent profile (the spec's "No
-/// agent profile": the agent splits are disabled).
-const ZONE_MENU: &str = "items=Split Terminal Right|Split Terminal Down|[Split Agent Right]|[Split Agent Down]\
-                         |Split Right With Profile…|Split Down With Profile…|-|Close Zone highlighted=none";
+/// A zone menu's items.
+const ZONE_MENU: &str = "items=Split Right With Profile…|Split Down With Profile…|-|Close Zone highlighted=none";
 
 /// `zone-menu-items`: the active zone's menu of a split tab lists the
 /// splits and Close Zone with their default keys, focus in it; escape
@@ -804,11 +802,6 @@ fn a_zones_menu_lists_its_splits_and_close_with_their_keys() {
     assert_eq!(
         rows,
         [
-            "Split Terminal Right  [ctrl-shift-e]",
-            "Split Terminal Down  [ctrl-shift-o]",
-            // GPUI prints the modifiers in its own order.
-            "Split Agent Right  [ctrl-alt-shift-e]",
-            "Split Agent Down  [ctrl-alt-shift-o]",
             "Split Right With Profile…",
             "Split Down With Profile…",
             "Close Zone  [ctrl-shift-x]",
@@ -832,9 +825,9 @@ fn a_zones_menu_lists_its_splits_and_close_with_their_keys() {
     assert_eq!(header, ZONE_MENU);
 }
 
-/// `zone-menu-choose`: with the left zone focused, Split Terminal Down
-/// from its menu splits that zone, zone 3 below zone 1, active, with focus
-/// on its terminal; Close Zone from the left zone's menu closes that zone,
+/// `zone-menu-choose`: with the left zone focused, Split Down With Profile…
+/// from its menu asks, and the profile chosen splits that zone, zone 3
+/// below zone 1, active, with focus on its terminal; Close Zone from the left zone's menu closes that zone,
 /// leaving zone 2's terminal and no zones line.
 #[test]
 fn a_zones_menu_splits_and_closes_the_zone_it_is_for() {
@@ -845,7 +838,8 @@ fn a_zones_menu_splits_and_closes_the_zone_it_is_for() {
     s.action("focus_zone_left");
     s.action("open_zone_menu");
     s.keys("down down enter");
-    assert_eq!(s.w.block("menu"), None, "the menu is open after Split Terminal Down");
+    assert_eq!(s.w.block("menu"), None, "the menu is open after Split Down With Profile…");
+    s.action("picker_confirm");
     assert_eq!(s.zones().as_deref(), Some("count=3 active=3"));
     assert_eq!(
         s.zone_list(),
@@ -877,17 +871,19 @@ fn a_zones_menu_splits_and_closes_the_zone_it_is_for() {
 // menu (e2e `palette-zone-action`, `tabs-actions-keep-focus`,
 // `profile-menu-pick`) ----
 
-/// `palette-zone-action`: Split Terminal Right run from the command
-/// palette closes it and splits the tab as its shortcut does: two zones
-/// side by side, the new right one active, a terminal started for it, and
-/// focus on that terminal.
+/// `palette-zone-action`: Split Right With Profile… run from the command
+/// palette asks, and the profile chosen splits the tab: two zones side by
+/// side, the new right one active, a terminal started for it, and focus on
+/// that terminal.
 #[test]
-fn split_terminal_right_from_the_palette_splits_the_tab_and_focuses_the_new_zone() {
+fn a_split_from_the_palette_splits_the_tab_and_focuses_the_new_zone() {
     let mut s = Started::new(SHELL);
     let left = s.w.terminal();
     s.starts.take_terminals();
     s.action("open_command_palette");
-    s.w.send("split terminal right");
+    s.w.send("split right");
+    s.action("picker_confirm");
+    // The profile to split with.
     s.action("picker_confirm");
     assert_eq!(s.w.block("palette"), None, "the palette is still open");
     assert_eq!(s.zones().as_deref(), Some("count=2 active=2"));

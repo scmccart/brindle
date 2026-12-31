@@ -643,7 +643,7 @@ const AGENT_COMMANDS: [&str; 5] =
     ["Stop Agent Turn", "Copy Last Agent Message", "Copy Last Code Block", "Toggle Agent Steps", "Scroll Agent to Bottom"];
 
 /// `agent-palette-commands`: the command palette in a ready agent zone
-/// lists the agent's commands, Split Agent Right, Split Terminal Right and
+/// lists the agent's commands, Split Right With Profile… and
 /// Close Tab, Copy (which copies the conversation's selection, OpenSpec
 /// change `agents-chat-selection`), and none other that acts on a
 /// terminal; in the terminal tab beside it the palette lists Clear
@@ -657,7 +657,7 @@ fn an_agent_zones_palette_lists_its_commands_and_a_terminals_none_of_them() {
     f.w.action("open_command_palette");
     let labels = f.w.palette_labels();
     let listed = |label: &str| labels.iter().any(|l| l == label);
-    for label in AGENT_COMMANDS.iter().chain(&["Split Agent Right", "Split Terminal Right", "Close Tab", "Copy"]) {
+    for label in AGENT_COMMANDS.iter().chain(&["Split Right With Profile…", "Close Tab", "Copy"]) {
         assert!(listed(label), "{label} isn't listed in the agent zone: {labels:?}");
     }
     for label in ["Clear Scrollback", "Find", "Scroll to Bottom"] {
@@ -3974,7 +3974,6 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
         HitName::TabClose(_) => "tab-close",
         HitName::NewTab => "new-tab",
         HitName::ProfileMenu => "profile-menu",
-        HitName::UnlockSecrets => "unlock-secrets",
         HitName::UnlockWaiting => "unlock-waiting",
         HitName::MenuItem(_) => "menu-item",
         HitName::PaletteRow(_) => "palette-row",
@@ -4579,8 +4578,7 @@ fn clear_asks_first_while_working_and_its_landing_drops_the_manual_title() {
 
     f.feed(0, &[Event::Cleared { through: crate::agent::transcript::EntryId(1), listed: true }, ready()]);
     assert_eq!(f.w.active_title().as_deref(), Some("\"Fake\""), "the manual title went");
-    let config = f.w.line("config").unwrap_or_default();
-    assert!(config.contains("Started a new conversation."), "the notice: {config}");
+    assert_eq!(f.w.line("config"), None, "no notice says a conversation started:\n{}", f.w.dump());
 }
 
 // ---- Rewind, Fork and the conversations palette's index

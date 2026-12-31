@@ -44,6 +44,8 @@ pub fn fixture_path(honours: bool, switch: Option<&str>) -> Option<PathBuf> {
 pub enum Outcome {
     Accept,
     Dismiss,
+    /// The store fails the unlock, as a provider that errs does.
+    Fail,
 }
 
 /// Why the fixture's store isn't there.
@@ -249,6 +251,7 @@ impl StandIn {
                 kept
             }
             Outcome::Dismiss => Err(StoreError::Dismissed),
+            Outcome::Fail => Err(StoreError::Failed("the stand-in failed".into())),
         }
     }
 
