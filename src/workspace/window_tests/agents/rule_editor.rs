@@ -432,7 +432,8 @@ fn a_request_of_a_session_since_replaced_is_not_answered() {
     let starts = f.zones.borrow()[0].take_starts();
     assert!(matches!(starts.as_slice(), [crate::agent::test_support::Start::Spawn(request)] if request.conversation.is_some()), "a new session");
     let [a, b, c] = request(None);
-    f.replay(0, &[ready(), added(1, user("go")), a, b, c]);
+    f.zones.borrow_mut()[0].feed_new(&[ready(), added(1, user("go")), a, b, c]);
+    f.w.settle_agents();
     let shown = editor(&mut f);
     assert!(shown.contains("button=\"Save\""), "{shown}");
     f.calls(0);
@@ -440,6 +441,28 @@ fn a_request_of_a_session_since_replaced_is_not_answered() {
     f.w.settle_agents();
     assert!(config(&f).contains("[[profiles.rules]]"));
     assert!(f.calls(0).iter().all(|call| !matches!(call, Call::Answer(..))), "nothing is answered");
+}
+
+/// The session is replaced between the save and its answer: the request
+/// that waits under that number now is another.
+#[test]
+fn allow_once_for_a_session_since_replaced_answers_nothing() {
+    let mut f = opened();
+    let agent = f.zones.borrow()[0].agent.clone();
+    let opened_from = f.w.cx.update(|_, cx| agent.read(cx).session_number());
+    f.w.cx.update(|_, cx| {
+        agent.update(cx, |agent, cx| agent.continue_listed("c1", Some(PathBuf::from("/home/u/src")), cx));
+    });
+    f.w.settle_agents();
+    let [a, b, c] = request(None);
+    f.zones.borrow_mut()[0].feed_new(&[ready(), added(1, user("go")), a, b, c]);
+    f.w.settle_agents();
+    f.calls(0);
+    f.w.cx.update(|_, cx| agent.update(cx, |agent, cx| agent.allow_once(opened_from, None, EntryId(3), cx)));
+    assert_eq!(f.calls(0), []);
+    // It does wait, and its own session's number answers it.
+    f.w.cx.update(|_, cx| agent.update(cx, |agent, cx| agent.allow_once(agent.session_number(), None, EntryId(3), cx)));
+    assert_eq!(f.calls(0), [Call::Answer(3, Some("allow-once".into()))]);
 }
 
 #[test]
