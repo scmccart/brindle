@@ -687,6 +687,10 @@ pub struct AttachNotice(pub String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionRefused(pub String);
 
+/// The notice line's words when a rule was saved and its request still waits,
+/// with no way to answer it now.
+const ALLOWED_NOTHING: &str = "The rule is saved, but the request couldn't be answered: the session can't be reached.";
+
 /// A list the palette asked for was answered: the page, or why not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentListed(pub Result<conversations::Page, String>);
@@ -803,6 +807,9 @@ pub struct Agent {
     quota_ask: model::QuotaAsk,
     /// The rule editor's try that is on its way (`AGENT_RULE_TRY`).
     rule_try: Option<RequestId>,
+    /// How many times the zone's session was replaced by a new one, whose
+    /// entries are numbered from the start again ([`Agent::session_number`]).
+    renewed: u64,
     /// What is on its way for the files the agent sent, and their pictures'
     /// pixels (OpenSpec change `agents-sent-files`).
     sent: sent::SentTasks,
@@ -1201,6 +1208,7 @@ impl Agent {
             hold: Hold::of(requests),
             quota_ask: model::QuotaAsk::for_program(&command),
             rule_try: None,
+            renewed: 0,
             shown: false,
             command,
             host,
@@ -1542,6 +1550,8 @@ impl Agent {
         if let (Hold::Open(requests), true) = (&self.hold, close_old) {
             requests.close();
         }
+        self.renewed += 1;
+        self.rule_try = None;
         let (sink, feed) = Sink::new();
         feed.shared.lock().start_over();
         let keeping = spawn::Keeping::of(&self.host, &Settings::get(cx).config);
@@ -3030,17 +3040,32 @@ impl Agent {
         Ok(())
     }
 
+    /// Which of the zone's sessions this is, one after another: an entry's
+    /// number names a request only within one.
+    pub fn session_number(&self) -> u64 {
+        self.renewed
+    }
+
     /// Chooses the one `allow_once` option of pending request `entry`, of
-    /// subagent `thread` or of the main conversation, as the person's own
-    /// choice: the rule editor's Save and Allow Once. Nothing once it no
-    /// longer waits.
-    pub fn allow_once(&mut self, thread: Option<ThreadId>, entry: EntryId, cx: &mut Context<Self>) {
+    /// subagent `thread` or of the main conversation, of session `session`
+    /// ([`Agent::session_number`]), as the person's own choice: the rule
+    /// editor's Save and Allow Once. It answers that request whatever
+    /// conversation is shown, and nothing once it no longer waits. One that
+    /// waits and can't be answered now is said on the notice line.
+    pub fn allow_once(&mut self, session: u64, thread: Option<ThreadId>, entry: EntryId, cx: &mut Context<Self>) {
+        if session != self.renewed {
+            return;
+        }
         let Some(option) = self.model.allow_once_of(thread, entry) else { return };
         match thread {
-            Some(thread) => self.answer_ask(thread, entry, &option, cx),
-            None => self.answer(entry, &option, cx),
+            Some(thread) if self.model.answer_ask(thread, entry, &option) => {
+                self.send(Sent::AnswerIn, |requests| requests.answer_in(thread.0, entry.0, Some(option)), cx);
+            }
+            None if self.model.answer(entry, &option) => {
+                self.send(Sent::Answer(entry), |requests| requests.answer(entry.0, Some(option)), cx);
+            }
+            Some(_) | None => cx.emit(OptionRefused(ALLOWED_NOTHING.to_owned())),
         }
-        cx.notify();
     }
 
     /// Asks the agent to stop background task `id` (`AGENT_STOP_TASK`,

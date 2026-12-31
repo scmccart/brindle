@@ -106,6 +106,8 @@ pub struct ConfirmLink {
 #[derive(Clone)]
 pub struct RuleEditorAsk {
     pub agent: Entity<Agent>,
+    /// The session the request is of ([`Agent::session_number`]).
+    pub session: u64,
     pub thread: Option<ThreadId>,
     pub entry: EntryId,
 }
@@ -3577,7 +3579,8 @@ impl AgentView {
             Shown::Child(thread) => Some(thread),
             Shown::Main => None,
         });
-        cx.emit(RuleEditorAsk { agent: self.agent.clone(), thread, entry });
+        let session = self.agent.read(cx).session_number();
+        cx.emit(RuleEditorAsk { agent: self.agent.clone(), session, thread, entry });
     }
 
     fn toggle_thoughts(&mut self, _: &ToggleAgentThoughts, _: &mut Window, cx: &mut Context<Self>) {

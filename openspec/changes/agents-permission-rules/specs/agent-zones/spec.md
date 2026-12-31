@@ -162,8 +162,26 @@ The rule editor SHALL show a link by the filter to the document of the rule lang
 Saving SHALL be disabled until the filter holds one that can be read, whether the user chose a suggestion or typed it. Choosing a suggestion SHALL put its text in the filter, in place of what is there. A suggestion SHALL be marked as chosen only while the filter is its text.
 
 #### Scenario: Nothing chosen
-- **WHEN** the editor opens and the user presses the key that saves
+- **WHEN** the editor opens and the user presses Enter in the name
 - **THEN** nothing is written or answered, and the editor stays open
+
+### Requirement: Enter in the filter never saves
+Enter in the filter SHALL add a line, as in any text area, and SHALL NOT save or answer. Saving SHALL take the button, or Enter in the name.
+
+#### Scenario: Going on to a second line
+- **WHEN** the user has typed `.kind == "execute"` in the filter and presses Enter
+- **THEN** the filter has a new line, no rule is written, the request still waits, and the editor stays open
+
+### Requirement: The rule's name starts as what the request is about
+The editor SHALL open with the name filled in as the request's command, else the path of the file it names, written as the request's row writes it, on one line, and cut to 80 characters. It SHALL NOT take the request's title. With neither, the name SHALL be empty. Choosing a suggestion SHALL NOT change the name.
+
+#### Scenario: A command
+- **WHEN** the editor opens on a request to run `cargo test`
+- **THEN** its name is `cargo test`, which the user can change or empty
+
+#### Scenario: Neither a command nor a file
+- **WHEN** the editor opens on a request that names no command and no file
+- **THEN** its name is empty
 
 ### Requirement: Saving a rule from a request
 Saving SHALL write the rule at the end of the chosen list in the config file, and then answer the request it was opened from with its `allow_once` option, as the user's own choice. The button SHALL say both. When the request no longer waits, saving SHALL only write the rule, and the button SHALL say that. When the rule can't be written, the editor SHALL stay open and say why, and nothing SHALL be answered.
@@ -179,3 +197,15 @@ Saving SHALL write the rule at the end of the chosen list in the config file, an
 #### Scenario: Answered meanwhile
 - **WHEN** the turn is stopped while the editor is open
 - **THEN** its button reads `Save`, and saving answers nothing
+
+#### Scenario: Another conversation shown by then
+- **WHEN** the user saves from a request of the main conversation, and a subagent's conversation with a request of the same number is shown before the answer goes
+- **THEN** the main conversation's request is answered, and the subagent's still waits
+
+#### Scenario: The config can't be read as the editor opens
+- **WHEN** the config file has a syntax error as the editor opens, and is put right before the rule is saved
+- **THEN** the rule is in the profile's list, which the editor showed chosen
+
+#### Scenario: The link is down
+- **WHEN** the link to the session's server is down as the user saves
+- **THEN** the rule is written, the request isn't answered, and the notice line says so

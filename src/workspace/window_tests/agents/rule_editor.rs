@@ -7,8 +7,10 @@ use super::*;
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{RuleAllows, RuleSuggestion, RuleTried};
 
-use crate::agent::transcript::{Asked, ByHand, EntryId};
+use crate::agent::model::Shown;
+use crate::agent::transcript::{AskedCommand, AskedRun, Asked, ByHand, EntryId, ThreadId};
 use crate::rule_editor::{DOCS_URL, model};
+use crate::server::agent::ReplyError;
 
 /// Subagent `thread`'s request entry 3, as the main conversation draws it.
 fn asked_by(thread: u32) -> Event {
@@ -29,12 +31,17 @@ fn press_always(f: &mut FakeAgents) {
 }
 
 fn request(by_hand: Option<ByHand>) -> [Event; 3] {
+    request_asking(Asked { run: None, input: None, by_hand })
+}
+
+/// [`request`], asking what `asks` says.
+fn request_asking(asks: Asked) -> [Event; 3] {
     let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind, cut: false };
     let permission = Entry::Permission {
         call: Some("call_1".into()),
         title: ASKED.into(),
         description: None,
-        asks: Some(Asked { run: None, input: None, by_hand }),
+        asks: Some(asks),
         options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce), option("reject-once", "Reject", PermissionKind::RejectOnce)],
         outcome: None,
     };
@@ -172,7 +179,7 @@ fn an_invalid_rule_says_where_and_cant_be_saved() {
     let shown = editor(&mut f);
     assert!(shown.contains("save=off") && shown.contains("error=\"`test` isn't something a rule can use (at 12).\""), "{shown}");
     assert!(f.calls(0).is_empty(), "not sent");
-    f.w.keys("enter");
+    f.w.keys("tab enter");
     assert_eq!(config(&f), FAKE_PROFILE);
     assert!(!editor(&mut f).is_empty());
 }
@@ -203,7 +210,7 @@ fn a_write_that_fails_keeps_the_dialog_and_answers_nothing() {
     let mut f = opened();
     write(&mut f, "true");
     std::fs::write(f.w.config_path(), "[[profiles]\n").unwrap();
-    f.w.keys("enter");
+    f.w.keys("tab enter");
     let shown = editor(&mut f);
     assert!(shown.contains("--- rule editor failed \"the config file is not valid TOML"), "{shown}");
     assert!(f.calls(0).is_empty());
@@ -218,7 +225,7 @@ fn a_request_answered_while_the_editor_is_open_is_saved_and_not_answered() {
     let shown = editor(&mut f);
     assert!(shown.contains("button=\"Save\"") && shown.contains(model::NOT_WAITING), "{shown}");
     f.calls(0);
-    f.w.keys("enter");
+    f.w.keys("tab enter");
     f.w.settle_agents();
     assert!(config(&f).contains("[[profiles.rules]]"));
     assert!(f.calls(0).iter().all(|call| !matches!(call, Call::Answer(..))), "nothing is answered");
@@ -264,7 +271,7 @@ fn a_subagents_request_in_the_main_conversation_has_the_option() {
     answer(&mut f, request, None);
     f.w.send("true");
     f.calls(0);
-    f.w.keys("enter");
+    f.w.keys("tab enter");
     f.w.settle_agents();
     let calls = f.calls(0);
     assert!(matches!(calls.last(), Some(Call::AnswerIn(1, 3, Some(option))) if option == "allow-once"), "{calls:?}");
@@ -320,12 +327,272 @@ fn saving_a_rule_allows_the_request_and_decides_the_next_one() {
     f.until("the suggestions", |w| w.dump().contains("--- rule editor offer 0 \"This exact command"));
     f.w.keys("shift-tab shift-tab space");
     f.until("the server's answer", |w| w.dump().contains(model::MATCHES));
-    f.w.keys("tab tab enter");
+    // Past the rule to its name, which the request's command filled.
+    f.w.keys("tab tab tab enter");
     f.until("both allowed", |w| {
         let dump = w.dump();
         dump.contains("outcome=selected:allow-once") && dump.contains("outcome=rule:allow")
     });
     let written = std::fs::read_to_string(f.w.config_path()).unwrap();
-    assert!(written.contains("[[profiles.rules]]") && written.contains("cargo test"), "{written}");
+    assert!(written.contains("[[profiles.rules]]") && written.contains("name = \"cargo test\""), "{written}");
     f.stop();
+}
+
+/// Past the half second in which a press on a request that just came does
+/// nothing.
+fn past_the_guard(f: &mut FakeAgents) {
+    f.w.cx.executor().advance_clock(std::time::Duration::from_millis(700));
+}
+
+/// Whether the window's last frame drew `part` of brindle-ui's. The texts of
+/// a field's description and error, and an alert's, are in no node of the
+/// accessibility tree, so what says they are drawn is their part.
+fn drawn(f: &mut FakeAgents, part: &'static str) -> bool {
+    f.w.settle_agents();
+    f.w.cx.debug_bounds(part).is_some()
+}
+
+/// Shows subagent 1, whose page the server sends, with its own request entry
+/// 3.
+fn show_subagent(f: &mut FakeAgents) {
+    let agent = f.zones.borrow()[0].agent.clone();
+    f.w.cx.update(|_, cx| agent.update(cx, |agent, cx| agent.show(Shown::Child(ThreadId(1)), cx)));
+    f.w.settle_agents();
+    let [a, _, c] = request(None);
+    let page = [added(1, user("child")), a, c].iter().map(|event| event.to_value()).collect();
+    let watch = f.zones.borrow()[0].last_request();
+    f.zones.borrow_mut()[0].sink.thread_page(watch, ThreadId(1), page, Some(false)).unwrap();
+    f.zones.borrow_mut()[0].sink.reply(watch, Ok(()));
+    f.w.settle_agents();
+    f.calls(0);
+}
+
+/// A zone with subagent 1's request, which the main conversation also has.
+fn pending_of_a_subagent() -> FakeAgents {
+    let mut f = FakeAgents::linked(FAKE_PROFILE, PathBuf::from("/home/u/src"));
+    f.w.launch_profile("Fake");
+    f.zones.borrow()[0].rules.takes.set(Some(true));
+    f.feed(0, &[ready(), added(1, user("go")), super::subagent(1), asked_by(1)]);
+    f.calls(0);
+    f
+}
+
+/// A text area's Enter adds a line, so that a rule half written is never
+/// saved, and allows nothing.
+#[test]
+fn enter_in_the_filter_adds_a_line_and_saves_nothing() {
+    let mut f = opened();
+    write(&mut f, ".kind == \"execute\"");
+    f.w.keys("enter ctrl-enter");
+    f.w.settle_agents();
+    assert_eq!(config(&f), FAKE_PROFILE);
+    let shown = editor(&mut f);
+    assert!(shown.contains(r#"filter=".kind == \"execute\"\n""#), "{shown}");
+    assert!(f.calls(0).iter().all(|call| matches!(call, Call::TryRule(..))), "nothing but a try");
+}
+
+#[test]
+fn a_config_that_cant_be_read_as_the_editor_opens_keeps_the_profiles_list() {
+    let mut f = pending(true, None);
+    let good = config(&f);
+    std::fs::write(f.w.config_path(), "[[profiles]\n").unwrap();
+    press_always(&mut f);
+    let (request, _) = tried_with(&mut f);
+    answer(&mut f, request, None);
+    std::fs::write(f.w.config_path(), &good).unwrap();
+    write(&mut f, "true");
+    f.w.keys("tab enter");
+    f.w.settle_agents();
+    let written = config(&f);
+    assert!(written.contains("[[profiles.rules]]") && !written.contains("agent.rules"), "{written}");
+}
+
+#[test]
+fn allow_once_answers_the_editors_request_whatever_conversation_is_shown() {
+    let mut f = pending(true, None);
+    f.feed(0, &[super::subagent(1)]);
+    f.calls(0);
+    show_subagent(&mut f);
+    let agent = f.zones.borrow()[0].agent.clone();
+    f.w.cx.update(|_, cx| agent.update(cx, |agent, cx| agent.allow_once(agent.session_number(), None, EntryId(3), cx)));
+    assert_eq!(f.calls(0), [Call::Answer(3, Some("allow-once".into()))]);
+}
+
+/// Entry numbers start over in a new session: its request 3 isn't the one
+/// the editor was opened from.
+#[test]
+fn a_request_of_a_session_since_replaced_is_not_answered() {
+    let mut f = opened();
+    write(&mut f, "true");
+    let agent = f.zones.borrow()[0].agent.clone();
+    f.w.cx.update(|_, cx| {
+        agent.update(cx, |agent, cx| agent.continue_listed("c1", Some(PathBuf::from("/home/u/src")), cx));
+    });
+    f.w.settle_agents();
+    let starts = f.zones.borrow()[0].take_starts();
+    assert!(matches!(starts.as_slice(), [crate::agent::test_support::Start::Spawn(request)] if request.conversation.is_some()), "a new session");
+    let [a, b, c] = request(None);
+    f.replay(0, &[ready(), added(1, user("go")), a, b, c]);
+    let shown = editor(&mut f);
+    assert!(shown.contains("button=\"Save\""), "{shown}");
+    f.calls(0);
+    f.w.keys("tab enter");
+    f.w.settle_agents();
+    assert!(config(&f).contains("[[profiles.rules]]"));
+    assert!(f.calls(0).iter().all(|call| !matches!(call, Call::Answer(..))), "nothing is answered");
+}
+
+#[test]
+fn a_link_down_as_the_rule_is_saved_says_that_the_request_wasnt_answered() {
+    let mut f = opened();
+    write(&mut f, "true");
+    f.zones.borrow_mut()[0].sink.link_down();
+    f.w.settle_agents();
+    f.calls(0);
+    f.w.keys("tab enter");
+    f.w.settle_agents();
+    assert!(config(&f).contains("[[profiles.rules]]"));
+    assert!(f.calls(0).iter().all(|call| !matches!(call, Call::Answer(..))));
+    let dump = f.w.dump();
+    assert!(dump.contains("the request couldn't be answered"), "{dump}");
+}
+
+#[test]
+fn every_agent_chosen_under_save_in_is_the_list_written() {
+    let mut f = opened();
+    write(&mut f, "true");
+    f.w.keys("tab tab");
+    assert_eq!(f.w.focus(), "rule-editor stop=save-in");
+    f.w.keys("enter down enter");
+    assert_eq!(f.w.focus(), "rule-editor stop=save-in");
+    f.w.keys("tab tab enter");
+    f.w.settle_agents();
+    let written = config(&f);
+    assert!(written.contains("[[agent.rules]]") && !written.contains("profiles.rules"), "{written}");
+}
+
+#[test]
+fn a_request_in_a_subagents_own_conversation_is_tried_and_answered_there() {
+    let mut f = pending_of_a_subagent();
+    show_subagent(&mut f);
+    past_the_guard(&mut f);
+    f.w.press("permission:3:brindle:always-allow");
+    let request = f.zones.borrow()[0].last_request();
+    assert_eq!(f.calls(0), [Call::TryRule(Some(1), 3, None)]);
+    answer(&mut f, request, None);
+    f.w.send("true");
+    f.calls(0);
+    f.w.keys("tab enter");
+    f.w.settle_agents();
+    let calls = f.calls(0);
+    assert!(matches!(calls.last(), Some(Call::AnswerIn(1, 3, Some(option))) if option == "allow-once"), "{calls:?}");
+}
+
+#[test]
+fn a_closed_editors_late_answer_isnt_the_next_ones() {
+    let mut f = pending(true, None);
+    press_always(&mut f);
+    let (old, _) = tried_with(&mut f);
+    f.w.keys("escape enter");
+    let (new, _) = tried_with(&mut f);
+    assert_ne!(old, new);
+    answer(&mut f, old, None);
+    let shown = editor(&mut f);
+    assert!(shown.contains("offers none \"Reading the request"), "{shown}");
+    answer(&mut f, new, None);
+    assert!(editor(&mut f).contains("offer 0 "));
+}
+
+#[test]
+fn a_try_that_is_refused_says_why_and_the_next_filter_is_tried() {
+    let mut f = opened();
+    f.w.send("true");
+    let request = f.zones.borrow()[0].last_request();
+    f.calls(0);
+    f.zones.borrow_mut()[0].sink.reply(request, Err(ReplyError::Failed("boom".into())));
+    f.w.settle_agents();
+    let shown = editor(&mut f);
+    assert!(shown.contains("status=\"Couldn't check against this request: boom.\""), "{shown}");
+    f.w.send(" ");
+    assert!(matches!(f.calls(0).as_slice(), [Call::TryRule(..)]));
+}
+
+/// Off, the option is there, disabled, with the reason said, and a press
+/// does nothing.
+#[test]
+fn the_option_that_no_rule_could_allow_is_drawn_disabled_with_its_reason() {
+    use brindle_ui::a11y::Role;
+    let mut f = pending(true, Some(ByHand::Unread));
+    past_the_guard(&mut f);
+    let tree = f.w.tree();
+    let option = tree.find(Role::Button, "Yes, and always allow in Brindle");
+    assert!(!option.offers("Click"), "{option:?}");
+    assert!(drawn(&mut f, "field-description"), "the reason");
+    let dump = f.w.dump();
+    assert!(dump.contains("by_hand=unread"), "{dump}");
+    f.w.press("permission:3:brindle:always-allow");
+    assert_eq!((editor(&mut f), f.calls(0)), (String::new(), Vec::new()));
+
+    let mut f = pending(true, None);
+    assert!(!drawn(&mut f, "field-description"), "no reason while it is on");
+}
+
+#[test]
+fn the_warning_the_invalid_reason_and_the_failed_save_are_drawn() {
+    use brindle_ui::a11y::Role;
+    let mut f = opened();
+    assert!(f.w.tree().try_find(Role::Alert, "Check this rule").is_none());
+    write(&mut f, ".command | startswith(\"cargo test\")");
+    f.w.tree().find(Role::Alert, "Check this rule");
+
+    let mut f = opened();
+    assert!(!drawn(&mut f, "field-error"));
+    f.w.send(".command | test(\"a\")");
+    assert!(drawn(&mut f, "field-error"), "the reason it is invalid");
+
+    let mut f = opened();
+    write(&mut f, "true");
+    std::fs::write(f.w.config_path(), "[[profiles]\n").unwrap();
+    assert!(!drawn(&mut f, "field-error"));
+    f.w.keys("tab enter");
+    assert!(editor(&mut f).contains("--- rule editor failed "));
+    assert!(drawn(&mut f, "field-error"), "why it wasn't saved");
+}
+
+/// Name opens with the request's command, or its file, as the row shows it,
+/// and a suggestion chosen doesn't change it.
+#[test]
+fn the_name_opens_as_the_requests_command_or_file() {
+    let command = |text: &str| Asked {
+        run: Some(AskedRun::Command(AskedCommand { text: text.into(), cwd: None, cut: false })),
+        input: None,
+        by_hand: None,
+    };
+    let file = Asked { run: None, input: Some(r#"{"file_path":"/home/u/src/a.rs"}"#.into()), by_hand: None };
+    let long = "x".repeat(200);
+    let cut = format!("{}\u{2026}", "x".repeat(79));
+    for (asks, name) in [
+        (command("cargo test"), "cargo test"),
+        (command("echo a\techo\n\u{202e}b"), "echo a echo \u{21b5} \u{27e8}U+202E\u{27e9}b"),
+        (command(&long), &cut),
+        (file, "/home/u/src/a.rs"),
+        (Asked { run: None, input: None, by_hand: None }, ""),
+    ] {
+        let mut f = FakeAgents::linked(FAKE_PROFILE, PathBuf::from("/home/u/src"));
+        f.w.launch_profile("Fake");
+        f.zones.borrow()[0].rules.takes.set(Some(true));
+        f.feed(0, &[ready(), added(1, user("go"))]);
+        f.feed(0, &request_asking(asks));
+        f.calls(0);
+        past_the_guard(&mut f);
+        f.w.press("permission:3:brindle:always-allow");
+        let (request, _) = tried_with(&mut f);
+        answer(&mut f, request, None);
+        let shown = editor(&mut f);
+        assert!(shown.contains(&format!(" name={name:?} ")), "{name:?}: {shown}");
+        if name == "cargo test" {
+            f.w.keys("shift-tab shift-tab space");
+            assert!(editor(&mut f).contains(" name=\"cargo test\" chosen=0"), "{}", editor(&mut f));
+        }
+    }
 }

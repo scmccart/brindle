@@ -26,6 +26,11 @@ shown to you, as without rules.** So is every doubt:
 - a request that doesn't offer exactly one option to allow once (to deny,
   exactly one to reject once).
 
+A call that a rule decided says so on its line: `Allowed by rule "tests"`, or,
+for a rule with no name, its number and list, as `Denied by rule 3 (global)`.
+A rule that can't be used is named on the config line, with its line in the
+file.
+
 A rule that allows chooses the agent's option to allow once, and one that
 denies its option to reject once, never one that lasts. After a `deny`, Claude
 goes on working. Codex, Copilot, and Antigravity end their turn, as when you

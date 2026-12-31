@@ -7,6 +7,8 @@
 
 pub mod model;
 
+use std::path::Path;
+
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
@@ -16,7 +18,7 @@ use gpui::{
 use brindle_ui::{
     Alert, Button, ButtonSize, ButtonVariant, Dialog, Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet,
     FocusStops, Icon, Input, RadioGroup, RadioItem, ScrollArea, ScrollAreaState, Select, SelectEvent, TextArea,
-    TextAreaEvent, TextInput, TextInputEvent, Textarea,
+    TextAreaEvent, TextInput, TextInputEvent, Textarea, actions::TextAreaNewline,
 };
 
 use crate::agent::transcript::{EntryId, ThreadId};
@@ -41,6 +43,19 @@ const FILTER_LINES: usize = 8;
 /// the window's margins, the dialog's padding, its title, and its footer.
 const AROUND_FIELDS: f32 = 11.;
 
+/// The profile whose list `Save in` offers: `name`, unless the config at
+/// `path` was read and has no such agent profile. One that can't be read just
+/// now is offered still, since the other list is wider; the save says why it
+/// can't write there.
+fn offered(name: String, path: &Path) -> Option<String> {
+    let absent = match config_edit::read_text(path) {
+        Ok(Some(text)) => config_edit::parse(&text).is_ok_and(|doc| config_edit::agent_profile_ref(&doc, &name).is_err()),
+        Ok(None) => true,
+        Err(_) => false,
+    };
+    (!absent).then_some(name)
+}
+
 /// The rule was saved. The workspace reads the config again, and answers the
 /// request after that if `answer`.
 pub struct RuleSaved {
@@ -50,6 +65,8 @@ pub struct RuleSaved {
 /// The dialog's view, held in the workspace's modal overlay slot.
 pub struct RuleEditor {
     agent: Entity<Agent>,
+    /// The session the request is of ([`Agent::session_number`]).
+    session: u64,
     /// The subagent whose request it is; the main conversation's if none.
     thread: Option<ThreadId>,
     entry: EntryId,
@@ -91,18 +108,16 @@ impl FocusStops for RuleEditor {
 
 impl RuleEditor {
     pub fn new(ask: &RuleEditorAsk, cx: &mut Context<Self>) -> Self {
-        let (agent, thread, entry) = (ask.agent.clone(), ask.thread, ask.entry);
+        let (agent, session, thread, entry) = (ask.agent.clone(), ask.session, ask.thread, ask.entry);
         let profile = agent.read(cx).session_profile_name();
-        let profile = Some(profile).filter(|name| {
-            let Ok(Some(text)) = config_edit::read_text(Settings::get(cx).config_path()) else { return false };
-            config_edit::parse(&text).is_ok_and(|doc| config_edit::agent_profile_ref(&doc, name).is_ok())
-        });
-        let mut model = Model::new();
+        let profile = offered(profile, Settings::get(cx).config_path());
+        let subject = agent.read(cx).model().request_subject(thread, entry);
+        let mut model = Model::new(subject.as_deref().map(String::as_str));
         if profile.is_none() {
             model.set_save_in(SaveIn::EveryAgent);
         }
         let filter = cx.new(|cx| TextArea::new("", cx).with_name("Rule").with_max_lines(FILTER_LINES).tab_stop());
-        let name = cx.new(|cx| TextInput::new("", cx).with_name("Name").tab_stop());
+        let name = cx.new(|cx| TextInput::new(model.name(), cx).with_name("Name").tab_stop());
         let options = profile.iter().cloned().chain([EVERY_AGENT.to_owned()]).collect::<Vec<_>>();
         let save_in = cx.new(|cx| Select::new(options, Some(0), cx).with_name("Save in"));
         let subscriptions = vec![
@@ -136,6 +151,7 @@ impl RuleEditor {
         ];
         let mut this = Self {
             agent,
+            session,
             thread,
             entry,
             model,
@@ -158,7 +174,9 @@ impl RuleEditor {
 
     /// Tells the model once the request no longer waits.
     fn check_waiting(&mut self, cx: &mut Context<Self>) {
-        if self.model.answers() && self.agent.read(cx).model().allow_once_of(self.thread, self.entry).is_none() {
+        let agent = self.agent.read(cx);
+        let gone = agent.session_number() != self.session || agent.model().allow_once_of(self.thread, self.entry).is_none();
+        if self.model.answers() && gone {
             self.model.request_answered();
             cx.notify();
         }
@@ -223,11 +241,17 @@ impl RuleEditor {
         .detach();
     }
 
-    /// Enter in the filter or the name saves, as Save does; a button takes
-    /// its own.
+    /// Enter in the name saves, as Save does. In the filter it adds a line,
+    /// as in any text area, so that a rule half written is never saved. A
+    /// button takes its own.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let typing = self.filter.focus_handle(cx).is_focused(window) || self.name.focus_handle(cx).is_focused(window);
-        if typing && event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+        if event.keystroke.key != "enter" || event.keystroke.modifiers.modified() {
+            return;
+        }
+        if self.filter.focus_handle(cx).is_focused(window) {
+            cx.stop_propagation();
+            window.dispatch_action(Box::new(TextAreaNewline), cx);
+        } else if self.name.focus_handle(cx).is_focused(window) {
             cx.stop_propagation();
             self.submit(cx);
         }

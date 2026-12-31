@@ -191,7 +191,8 @@ pub fn always_allow<'a>(takes: Option<bool>, by_hand: Option<&ByHand>, ids: impl
     Some(AlwaysAllow { key, off: by_hand.map(off_words) })
 }
 
-/// Why [`ALWAYS_ALLOW`] is off, as the row says it beside the option.
+/// Why [`ALWAYS_ALLOW`] is off, as the row says it on a line above the
+/// buttons.
 fn off_words(why: &ByHand) -> String {
     let why = match why {
         ByHand::Unread => "Brindle can't read all of this request".to_owned(),
@@ -235,7 +236,7 @@ impl ChatModel {
     /// it waits.
     pub fn always_allow_of(&self, body: &BlockBody) -> Option<AlwaysAllow> {
         let BlockBody::Permission { outcome: None, options, by_hand, .. } = body else { return None };
-        always_allow(self.takes_rules(), by_hand.as_ref(), options.iter().map(|option| option.id.as_ref()))
+        always_allow(self.takes_rules(), by_hand.as_deref(), options.iter().map(|option| option.id.as_ref()))
     }
 
     /// The buttons that are focus stops of the request that `body` draws and
@@ -269,13 +270,22 @@ impl ChatModel {
     /// The `allow_once` option of pending request `entry`, of subagent
     /// `thread` or of the main conversation; `None` once it no longer waits.
     pub fn allow_once_of(&self, thread: Option<ThreadId>, entry: EntryId) -> Option<String> {
-        let body = match thread {
-            None => &self.blocks_of(Which::Main).get(self.list.permission_block(entry)?)?.body,
-            Some(thread) => &self.ask_rows().iter().find(|row| (row.thread, row.entry) == (thread, entry))?.block.body,
-        };
-        let BlockBody::Permission { outcome: None, options, .. } = body else { return None };
+        let BlockBody::Permission { outcome: None, options, .. } = self.request_body(thread, entry)? else { return None };
         let once = options.iter().find(|option| option.kind == PermissionKind::AllowOnce)?;
         Some(once.id.to_string())
+    }
+
+    /// The command of that request, or its file's path, while it waits.
+    pub fn request_subject(&self, thread: Option<ThreadId>, entry: EntryId) -> Option<std::sync::Arc<String>> {
+        let BlockBody::Permission { outcome: None, subject, .. } = self.request_body(thread, entry)? else { return None };
+        subject.clone()
+    }
+
+    fn request_body(&self, thread: Option<ThreadId>, entry: EntryId) -> Option<&BlockBody> {
+        Some(match thread {
+            None => &self.blocks_of(Which::Main).get(self.list.permission_block(entry)?)?.body,
+            Some(thread) => &self.ask_rows().iter().find(|row| (row.thread, row.entry) == (thread, entry))?.block.body,
+        })
     }
 
     /// The `Rules` button and its menu, while it shows.

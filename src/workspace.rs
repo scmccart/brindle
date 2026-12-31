@@ -2401,11 +2401,11 @@ impl Workspace {
             if !saved.answer {
                 return;
             }
-            let (agent, thread, entry) = (ask.agent.clone(), ask.thread, ask.entry);
+            let (agent, session, thread, entry) = (ask.agent.clone(), ask.session, ask.thread, ask.entry);
             cx.spawn(async move |_, cx| {
                 // With no reload worker there is nothing to wait for.
                 applied.await.ok();
-                agent.update(cx, |agent, cx| agent.allow_once(thread, entry, cx));
+                agent.update(cx, |agent, cx| agent.allow_once(session, thread, entry, cx));
             })
             .detach();
         });

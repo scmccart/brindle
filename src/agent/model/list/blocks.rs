@@ -118,7 +118,12 @@ pub enum BlockBody {
         call: Option<(ToolKind, bool)>,
         /// While pending, why no rule could allow it, as the server says
         /// (`agents-permission-rules`, decision 11).
-        by_hand: Option<ByHand>,
+        by_hand: Option<Box<ByHand>>,
+        /// While pending, its command or its file's path, as the agent wrote
+        /// it ([`asked::Request::subject`]): what a rule made from it is
+        /// named after. One pointer wide, so this variant stays near the
+        /// others' size.
+        subject: Option<Arc<String>>,
     },
     Notice { level: NoticeLevel, text: SharedString },
     /// A question (OpenSpec change `agents-form-elicitation`, decision 10):
@@ -306,6 +311,7 @@ pub(in crate::agent::model) struct ToolDraw {
     directory: Option<SharedString>,
     parameters: bool,
     spoken: Option<SharedString>,
+    subject: Option<Arc<String>>,
     shows: Option<EntryId>,
     /// A user message's attachments' rows, in order.
     rows: Vec<AttachedState>,
@@ -747,7 +753,7 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             })
         }
         Entry::Permission { title, options, outcome, description, asks, .. } => one(BlockBody::Permission {
-            by_hand: asks.as_ref().filter(|_| outcome.is_none()).and_then(|asked| asked.by_hand.clone()),
+            by_hand: asks.as_ref().filter(|_| outcome.is_none()).and_then(|asked| asked.by_hand.clone()).map(Box::new),
             title: asked::written_out(title).into(),
             says: draw.says,
             directory: draw.directory,
@@ -767,6 +773,7 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             detail: if outcome.is_none() { draw.detail.into() } else { Arc::from([]) },
             shows: if outcome.is_none() { draw.shows } else { None },
             call: if outcome.is_none() { draw.call } else { None },
+            subject: if outcome.is_none() { draw.subject } else { None },
         }),
         Entry::Notice { level, text, .. } => one(BlockBody::Notice { level: *level, text: text.clone().into() }),
         // A question's card while it waits, its summary row once answered
@@ -935,6 +942,7 @@ impl ChatList {
                     directory: request.directory,
                     parameters: request.parameters,
                     spoken: request.spoken,
+                    subject: request.subject,
                     place,
                     ..ToolDraw::default()
                 };

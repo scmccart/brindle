@@ -100,7 +100,9 @@ pub use brindle_transcript::OptionDefault;
 pub use brindle_transcript::Hunk;
 /// What the zone's tests build tool content with.
 #[cfg(test)]
-pub use brindle_transcript::{AskedDir, ITEM_LIMIT, Location};
+pub use brindle_transcript::{AskedDir, ITEM_LIMIT};
+/// A file a call works on: a request's names its rule.
+pub use brindle_transcript::Location;
 /// Which characters a permission request writes out.
 pub use brindle_transcript::draws_blank;
 /// The most locations the log keeps of a call.

@@ -11,7 +11,7 @@
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
 use brindle_remote_protocol::client::{RULE_TRY_REPLACED, RuleAllows, RuleSuggestion, RuleTried};
-use brindle_rules::{Decision, Filter, lint};
+use brindle_rules::{Decision, Filter, NAME, is_name, lint};
 
 use crate::agent::asked;
 
@@ -93,10 +93,12 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new() -> Self {
+    /// Opened on a request about `subject`, its command or its file, which
+    /// the name starts as.
+    pub fn new(subject: Option<&str>) -> Self {
         Self {
             filter: String::new(),
-            name: String::new(),
+            name: subject.map(opening_name).unwrap_or_default(),
             save_in: SaveIn::Profile,
             suggestions: Vec::new(),
             suggested: false,
@@ -111,6 +113,10 @@ impl Model {
     #[cfg(test)]
     pub fn filter(&self) -> &str {
         &self.filter
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn save_in(&self) -> SaveIn {
@@ -293,10 +299,22 @@ impl Model {
         };
         let failed = self.failed.as_ref().map(|why| format!("--- rule editor failed {why:?}\n")).unwrap_or_default();
         format!(
-            "{offers}--- rule editor filter={:?} chosen={chosen} save={save} button={:?} {status}\n{failed}",
+            "{offers}--- rule editor filter={:?} name={:?} chosen={chosen} save={save} button={:?} {status}\n{failed}",
             self.filter,
+            self.name,
             self.save_label()
         )
+    }
+}
+
+/// The name a rule starts with: `subject` as a request's row writes it, on
+/// one line, cut to what a name may have; none when that still isn't a name.
+fn opening_name(subject: &str) -> String {
+    let name = asked::on_one_line(subject, NAME).replace('\t', " ");
+    let name = name.trim();
+    match is_name(name) {
+        true => name.to_owned(),
+        false => String::new(),
     }
 }
 
@@ -362,7 +380,7 @@ mod tests {
 
     /// Opened, and with the server's suggestions.
     fn opened() -> Model {
-        let mut model = Model::new();
+        let mut model = Model::new(None);
         assert_eq!(model.next_try(), Some(None), "the suggestions");
         model.tried(waits(None));
         model
@@ -384,7 +402,7 @@ mod tests {
 
     #[test]
     fn it_opens_with_nothing_chosen_and_saving_off() {
-        let mut model = Model::new();
+        let mut model = Model::new(None);
         assert_eq!((model.offers(), line(&model).as_str(), model.can_save()), (Offers::None("Reading the request\u{2026}"), CHOOSE, false));
         model = opened();
         let labels = ["This exact command, in this directory", "ls, with any arguments, in the session's directory"];
@@ -461,7 +479,7 @@ mod tests {
             (RuleTried::Gone, "The request no longer waits, so there are no suggestions.", NOT_WAITING, "Save"),
             (RuleTried::Lost, "The request can't be read again, so there are no suggestions.", NOT_KEPT, "Save and Allow Once"),
         ] {
-            let mut model = Model::new();
+            let mut model = Model::new(None);
             model.next_try();
             model.tried(tried);
             assert_eq!((model.offers(), model.next_try()), (Offers::None(offers), None));
@@ -495,7 +513,7 @@ mod tests {
         model.set_filter("def f: f; f");
         assert!(error(&model).starts_with("`def` isn't something a rule can use"), "{}", error(&model));
         // Invalid from the start, it still asks for the suggestions.
-        let mut model = Model::new();
+        let mut model = Model::new(None);
         model.set_filter("(");
         assert_eq!(model.next_try(), Some(None));
     }
@@ -523,6 +541,22 @@ mod tests {
         assert_eq!(model.failure(), Some("the disk is full"));
         model.set_save_in(SaveIn::EveryAgent);
         assert_eq!((model.failure(), model.save_in()), (None, SaveIn::EveryAgent));
+    }
+
+    #[test]
+    fn the_name_starts_as_the_subject_cleaned_on_one_line_and_cut() {
+        assert_eq!(Model::new(None).name(), "");
+        for (subject, name) in [
+            ("cargo test", "cargo test"),
+            ("  a\tb\r\nc  ", "a b \u{21b5} c"),
+            ("a\u{7}\u{202e}\u{200b}\u{2066}b", "a\u{27e8}U+0007\u{27e9}\u{27e8}U+202E\u{27e9}\u{27e8}U+200B\u{27e9}\u{27e8}U+2066\u{27e9}b"),
+            ("   ", ""),
+        ] {
+            assert_eq!(Model::new(Some(subject)).name(), name, "{subject:?}");
+            assert!(name.is_empty() || is_name(name), "{name:?}");
+        }
+        let long = Model::new(Some(&"\u{e9}".repeat(200)));
+        assert_eq!((long.name().chars().count(), is_name(long.name())), (NAME, true));
     }
 
     #[test]
