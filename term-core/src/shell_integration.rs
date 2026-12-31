@@ -944,9 +944,14 @@ impl Marks {
     }
 
     /// Line ranges (inclusive, grid lines) to mark as failed, for commands
-    /// overlapping lines `top..=bottom`.
-    pub fn failed_spans(&self, top: i64, bottom: i64) -> Vec<(i64, i64)> {
+    /// overlapping lines `top..=bottom` of the screen `mode` has up: none on
+    /// the alternate screen, whose rows are a full-screen program's and not
+    /// the commands'.
+    pub fn failed_spans(&self, mode: TermMode, top: i64, bottom: i64) -> Vec<(i64, i64)> {
         let mut spans = Vec::new();
+        if mode.contains(TermMode::ALT_SCREEN) {
+            return spans;
+        }
         for c in self.commands.iter().rev() {
             let first = self.line(c.prompt);
             let last = c.input.map(|p| self.line(p)).unwrap_or(first).max(first);
@@ -1679,9 +1684,24 @@ mod tests {
         assert_eq!(marks.jump_target(lines[2], false), None);
         let (start, end) = marks.last_output(&h.term).unwrap();
         assert_eq!(h.term.bounds_to_string(start, end), "a\nb");
-        let spans = marks.failed_spans(lines[0], lines[0] + 4);
+        let spans = marks.failed_spans(*h.term.mode(), lines[0], lines[0] + 4);
         assert_eq!(spans, [(lines[0], lines[0])]);
-        assert!(marks.failed_spans(lines[1], lines[2]).is_empty());
+        assert!(marks.failed_spans(*h.term.mode(), lines[1], lines[2]).is_empty());
+    }
+
+    /// A full-screen program's rows aren't the failed command's: no bar
+    /// beside them, and it is back with the normal screen.
+    #[test]
+    fn failed_commands_are_unmarked_on_the_alternate_screen() {
+        let mut h = Harness::new(PathStyle::Posix, 20, 5, 100);
+        let spans = |h: &Harness| h.marks.lock().failed_spans(*h.term.mode(), 0, 4);
+        h.command("false", 0, 1).feed(b"\x1b]133;A\x07$ vim");
+        let failed = spans(&h);
+        assert_eq!(failed.len(), 1);
+        h.feed(b"\x1b[?1049h~");
+        assert!(spans(&h).is_empty(), "vim's screen");
+        h.feed(b"\x1b[?1049l");
+        assert_eq!(spans(&h), failed);
     }
 
     #[test]
