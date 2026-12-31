@@ -36,7 +36,7 @@ use crate::acp::limits::ANCHORS_LIMIT;
 use crate::acp::reduce::{Anchors, REWOUND, UsageFacts, anchor_bound, anchor_weight};
 use crate::acp::reduce::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Starts, Told, ToolStart, Tools};
 use crate::acp::reduce::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
-use crate::acp::reduce::{HeardCall, HeardCalls, Lost, MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, SessionRules};
+use crate::acp::reduce::{HeardCall, HeardCalls, KeptRequests, Lost, MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, SessionRules};
 use crate::acp::reduce::{Instructions, SentStore};
 use crate::acp::remote_control::{Change, Heard};
 use brindle_transcript::RemoteControl;
@@ -1733,6 +1733,7 @@ pub(super) fn restore(
         // The core keeps them in the session's meta
         // (`agents-permission-rules`, decision 8).
         rules: SessionRules::default(),
+        kept_requests: KeptRequests::default(),
         heard_calls: restore_heard_calls(state, dialect),
         tool_supply: None,
         instructions,

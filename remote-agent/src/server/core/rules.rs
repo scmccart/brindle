@@ -1,6 +1,7 @@
 //! The core's shell for permission rules (OpenSpec change
 //! `agents-permission-rules`, design decision 8): `AGENT_RULES` and
-//! `AGENT_RULES_PAUSE`, and what a session's meta keeps of both.
+//! `AGENT_RULES_PAUSE`, what a session's meta keeps of both, and
+//! `AGENT_RULE_TRY`, at the pace of [`policy::rule_tries`] (decision 11).
 //!
 //! - **The meta is what lasts.** The core steps a session's rules into its
 //!   reducer from there: as its agent starts, and once it is adopted, before
@@ -18,17 +19,20 @@
 //!   that doesn't.
 
 use std::collections::VecDeque;
+use std::panic::{self, AssertUnwindSafe};
+use std::time::Instant;
 
-use brindle_remote_protocol::client::{self, AgentRules, AgentRulesPause, ToClient};
-use brindle_remote_protocol::rules::{KeptRules, RuleListForm, RulesForm};
+use brindle_remote_protocol::client::{self, AgentRuleTried, AgentRuleTry, AgentRules, AgentRulesPause, ToClient};
+use brindle_remote_protocol::rules::{KeptRules, RuleListForm, RuleTried, RulesForm};
 use brindle_remote_protocol::{SessionId, serde_json};
+use brindle_transcript::{EntryId, Thread, ThreadId};
 
 use super::clients::error;
 use super::policy::{self, SessionKind};
 use super::{Core, log};
 use crate::acp::reduce::{GivenRules, Input, Paused, RulesInput};
-use crate::server::dir;
 use crate::server::event_loop::{EventLoop, Token};
+use crate::server::{dir, fault};
 
 /// The most conversations remembered as forked from a session whose rules were
 /// paused, the oldest going first.
@@ -56,9 +60,21 @@ impl PausedForks {
 }
 
 /// What a session keeps of `rules`: nothing for none, unless they are paused,
-/// which then outlasts their going and coming back.
+/// which then outlasts their going and coming back, or say where the session
+/// is and which files are Brindle's. The user's first rule is made from such a
+/// session, so a filter tried there has to see the same host, and a request
+/// that names those files is still a person's.
 fn kept(rules: RulesForm, paused: bool) -> Option<KeptRules> {
-    (paused || !rules.is_none()).then_some(KeptRules::Whole { paused, rules })
+    let says_where = !rules.host.is_empty() || !rules.own.is_empty();
+    (paused || !rules.is_none() || says_where).then_some(KeptRules::Whole { paused, rules })
+}
+
+/// Whether `kept` has something that a pause stops, or a pause to end.
+fn can_pause(kept: &KeptRules) -> bool {
+    match kept {
+        KeptRules::Whole { paused, rules } => *paused || !rules.is_none(),
+        KeptRules::Lost { .. } => true,
+    }
 }
 
 fn is_paused(kept: Option<&KeptRules>) -> bool {
@@ -225,8 +241,10 @@ impl<L: EventLoop> Core<L> {
         };
         match (session.kind(), &mut session.meta.rules) {
             (SessionKind::Terminal, _) => return Err("it isn't an agent session"),
-            (SessionKind::Agent, None) => return Err("the session has no permission rules"),
-            (SessionKind::Agent, Some(KeptRules::Whole { paused, .. } | KeptRules::Lost { paused })) => *paused = wanted,
+            (SessionKind::Agent, Some(kept)) if can_pause(kept) => match kept {
+                KeptRules::Whole { paused, .. } | KeptRules::Lost { paused } => *paused = wanted,
+            },
+            (SessionKind::Agent, Some(_) | None) => return Err("the session has no permission rules"),
         }
         self.store_meta(id);
         self.agent_step(id, Input::Rules(RulesInput::Paused(Paused::from(wanted))));
@@ -247,11 +265,60 @@ impl<L: EventLoop> Core<L> {
         let wanted = meta.rules.as_ref().map_or(0, length);
         session.rules_stored = wanted;
         if !policy::keeps_rules(wanted, others) {
-            log!("session {id}: its holder has no room for its {wanted} bytes of permission rules; a new core will find them lost");
-            meta.rules = Some(KeptRules::Lost { paused: is_paused(meta.rules.as_ref()) });
+            // Where the session is, with no rule, is nothing to lose.
+            meta.rules = meta.rules.filter(can_pause).map(|kept| KeptRules::Lost { paused: kept.paused() });
+            if meta.rules.is_some() {
+                log!("session {id}: its holder has no room for its {wanted} bytes of permission rules; a new core will find them lost");
+            }
             session.rules_stored = 0;
         }
         Some(meta.to_value())
+    }
+
+    /// `AGENT_RULE_TRY`: held until its turn comes ([`Core::tend_rule_tries`]),
+    /// in place of an older one of the client's. One for a session that the
+    /// client doesn't have is refused at once, and takes no place.
+    pub(super) fn client_agent_rule_try(&mut self, client: Token, ask: AgentRuleTry) {
+        if self.attached_session(client, ask.session, Some(ask.req)).is_none() {
+            return;
+        }
+        if let Some(older) = self.rule_tries.ask(client, ask) {
+            self.send_client(client, error(Some(older.req), Some(older.session), client::RULE_TRY_REPLACED));
+        }
+    }
+
+    /// Answers the tries that may begin at `now`.
+    pub(super) fn tend_rule_tries(&mut self, now: Instant) {
+        for (client, ask) in self.rule_tries.due(now) {
+            self.try_rule(client, ask);
+        }
+    }
+
+    fn try_rule(&mut self, client: Token, ask: AgentRuleTry) {
+        let AgentRuleTry { req, session: id, entry, thread, when } = ask;
+        // It may have left the client while the try was held.
+        let Some(session) = self.attached_session(client, id, Some(req)) else {
+            return;
+        };
+        let refused = |message: String| error(Some(req), Some(id), format!("session {id}{message}"));
+        let answer = match (session.kind(), session.agent_ref().and_then(|agent| agent.acp())) {
+            (SessionKind::Terminal, _) => refused(" isn't an agent session".to_owned()),
+            // Still being adopted: what it asked before isn't kept.
+            (SessionKind::Agent, None) => ToClient::AgentRuleTried(AgentRuleTried { req, session: id, tried: RuleTried::Lost }),
+            (SessionKind::Agent, Some(acp)) => {
+                let thread = thread.map_or(Thread::Main, |thread| Thread::Child(ThreadId(thread)));
+                // It changes nothing, so a panic in it costs this answer alone.
+                match panic::catch_unwind(AssertUnwindSafe(|| acp.try_rule(thread, EntryId(entry), when.as_deref()))) {
+                    Ok(tried) => ToClient::AgentRuleTried(AgentRuleTried { req, session: id, tried }),
+                    Err(payload) => {
+                        let reason = fault::describe(&*payload);
+                        log!("session {id}: trying a permission rule panicked ({reason})");
+                        refused(format!(": the rule couldn't be tried ({reason})"))
+                    }
+                }
+            }
+        };
+        self.send_client(client, answer);
     }
 }
 
@@ -362,13 +429,34 @@ mod tests {
 
     #[test]
     fn a_pause_outlasts_rules_that_went() {
-        assert_eq!(kept(form(Vec::new()), false), None);
+        assert_eq!(kept(no_rules(), false), None);
         let paused = kept(form(Vec::new()), true);
         assert!(is_paused(paused.as_ref()));
         let whole = kept(form(vec![rule()]), false);
         assert!(whole.is_some() && !is_paused(whole.as_ref()));
         assert!(is_paused(Some(&KeptRules::Lost { paused: true })));
         assert!(!is_paused(Some(&KeptRules::Lost { paused: false })) && !is_paused(None));
+    }
+
+    /// A session without a rule knows its host and Brindle's own files, for the
+    /// first rule that is made from it, and nothing takes that for rules.
+    #[test]
+    fn a_session_without_rules_keeps_where_it_is() {
+        let temp = TempDir::new("rules-none");
+        let mut core = adopting(&temp, form(vec![rule()]));
+        core.agent_adopted(SESSION, false, b"");
+        core.pause_rules(SESSION, false).expect("it has some");
+        let none = RulesForm { own: vec!["/home/u/.config/brindle".into()], ..form(Vec::new()) };
+        core.replace_rules(SESSION, &none);
+        let kept = core.sessions[&SESSION].meta.rules.clone();
+        assert_eq!(kept, Some(KeptRules::Whole { paused: false, rules: none.clone() }));
+        assert_eq!(acp(&core).transcript().rules(), None);
+        assert_eq!(core.pause_rules(SESSION, true), Err("the session has no permission rules"));
+        // With no room for it, a new core isn't told that rules were lost.
+        let long = RulesForm { own: vec!["a".repeat(1024 * 1024)], ..none };
+        core.replace_rules(SESSION, &long);
+        let stored = core.meta_to_store(SESSION, 7).expect("a meta");
+        assert_eq!(stored.get("rules"), None, "{stored}");
     }
 
     #[test]

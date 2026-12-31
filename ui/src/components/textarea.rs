@@ -14,13 +14,14 @@
 //! text is the area's own.
 //!
 //! Brindle addition (G37): `TextArea::insert_token`, inline tokens in the text, each one unit for the cursor and Backspace, drawn as an inline Attachment (`agents-prompt-paste-attachment`).
+//! Brindle addition (G49): `Textarea::code_font`, the text in the code font, shadcn's `font-mono` class, for code that is edited (`agents-permission-rules`).
 //!
 //! The frame adds no accessibility node: the [`TextArea`] is the multi-line
 //! text input node, named by its owner ([`TextArea::with_name`]).
 
 use gpui::{
     App, CursorStyle, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable,
-    RenderOnce, StyleRefinement, Styled, Window, div, rems,
+    RenderOnce, SharedString, StyleRefinement, Styled, Window, div, rems,
 };
 
 use crate::components::FocusRing;
@@ -35,12 +36,20 @@ use crate::theme::ActiveTheme;
 pub struct Textarea {
     area: Entity<TextArea>,
     invalid: bool,
+    code_font: Option<SharedString>,
     style: StyleRefinement,
 }
 
 impl Textarea {
     pub fn new(area: &Entity<TextArea>) -> Self {
-        Self { area: area.clone(), invalid: false, style: StyleRefinement::default() }
+        Self { area: area.clone(), invalid: false, code_font: None, style: StyleRefinement::default() }
+    }
+
+    /// Draws the text in `family`, the owner's monospace one, for code that
+    /// is edited.
+    pub fn code_font(mut self, family: impl Into<SharedString>) -> Self {
+        self.code_font = Some(family.into());
+        self
     }
 
     /// Draws the border (and the ring, while focused) in the destructive
@@ -87,6 +96,9 @@ impl RenderOnce for Textarea {
                 area.update(cx, |area, cx| area.move_to_end(cx));
             })
             .child(self.area);
+        if let Some(family) = self.code_font {
+            frame = frame.font_family(family);
+        }
         frame.style().refine(&self.style);
         match style.ring {
             Some(ring) => frame.focus_ring(true, ring, window),

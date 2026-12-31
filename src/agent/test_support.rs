@@ -99,6 +99,8 @@ pub enum Call {
     /// change `agents-permission-rules`).
     Rules(String, Box<brindle_remote_protocol::client::RulesForm>),
     PauseRules(bool),
+    /// `AGENT_RULE_TRY`, with the thread, the entry, and the filter.
+    TryRule(Option<u32>, u64, Option<String>),
     Answer(u64, Option<String>),
     /// `AGENT_REPLY` to a question (OpenSpec change
     /// `agents-form-elicitation`).
@@ -299,6 +301,10 @@ impl Requests for FakeRequests {
 
     fn pause_rules(&self, paused: bool) -> Result<RequestId, NotSent> {
         self.record(Call::PauseRules(paused))
+    }
+
+    fn try_rule(&self, thread: Option<u32>, entry: u64, when: Option<&str>) -> Result<RequestId, NotSent> {
+        self.record(Call::TryRule(thread, entry, when.map(str::to_owned)))
     }
 
     fn takes_rules(&self) -> Option<bool> {

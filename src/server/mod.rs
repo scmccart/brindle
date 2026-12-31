@@ -197,6 +197,13 @@ impl AgentLink {
         self.0.pause_rules(paused)
     }
 
+    /// Tries a filter on a permission request that waits (`AGENT_RULE_TRY`),
+    /// as [`AgentLink::give_rules`]: its answer comes as
+    /// `AgentEvent::RuleTried` in place of a reply.
+    pub fn try_rule(&self, thread: Option<u32>, entry: u64, when: Option<&str>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.try_rule(thread, entry, when)
+    }
+
     /// Whether the session's core takes permission rules; `None` until it
     /// runs.
     pub fn takes_rules(&self) -> Option<bool> {
@@ -488,6 +495,10 @@ impl AgentLink {
     }
 
     pub fn pause_rules(&self, _paused: bool) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn try_rule(&self, _thread: Option<u32>, _entry: u64, _when: Option<&str>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 

@@ -2855,6 +2855,29 @@ impl Connection {
                 let found = FoundFiles { query: found.query, paths: found.paths, partial: found.partial };
                 self.deliver(session, &sink, |sink| sink.files(req, found));
             }
+            ToClient::AgentRuleTried(client::AgentRuleTried { req, session, tried }) => {
+                let waiting = {
+                    let mut state = self.state.lock();
+                    match state.requests.get(&req).map(|pending| &pending.waiting) {
+                        Some(Waiting::Agent { session: asked, .. }) if *asked == session => {
+                            state.requests.remove(&req).map(|pending| pending.waiting)
+                        }
+                        Some(
+                            Waiting::Agent { .. }
+                            | Waiting::Spawn { .. }
+                            | Waiting::Attach { .. }
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
+                            | Waiting::Done(_),
+                        )
+                        | None => None,
+                    }
+                };
+                let Some(Waiting::Agent { sink, .. }) = waiting else {
+                    log::debug!("terminal server: a tried rule for session {session} answering no try, dropped");
+                    return;
+                };
+                self.deliver(session, &sink, |sink| sink.rule_tried(req, tried.known()));
+            }
             // A page naming a subagent thread answers an `AGENT_WATCH`
             // (`agents-air-background-work`), its frames as a fetch's.
             ToClient::AgentPage(client::AgentPage { req, session, thread, events, last }) => {
@@ -3334,6 +3357,7 @@ impl Connection {
             | ToCore::AgentRemote(client::AgentRemote { req, .. })
             | ToCore::AgentRules(client::AgentRules { req, session: Some(_), .. })
             | ToCore::AgentRulesPause(client::AgentRulesPause { req, .. })
+            | ToCore::AgentRuleTry(client::AgentRuleTry { req, .. })
             | ToCore::AgentRestart(AgentRestart { req, .. })
             | ToCore::AgentLogin(client::AgentLogin { req, .. })
             | ToCore::AgentFetch(client::AgentFetch { req, .. })
@@ -3787,6 +3811,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentRemote(_)
         | ToCore::AgentRules(_)
         | ToCore::AgentRulesPause(_)
+        | ToCore::AgentRuleTry(_)
         | ToCore::AgentRestart(_)
         | ToCore::AgentLogin(_)
         | ToCore::AgentFetch(_)
@@ -4290,6 +4315,23 @@ impl Running {
         let req = self.conn.req();
         state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
         self.conn.send(ToCore::AgentRulesPause(client::AgentRulesPause { req, session, paused }));
+        Ok(req)
+    }
+
+    /// Asks what a rule could say to allow the permission request in entry
+    /// `entry`, of subagent `thread`'s conversation when it is one's, and
+    /// whether the filter `when` would allow it (`AGENT_RULE_TRY`, OpenSpec
+    /// change `agents-permission-rules`, decision 11): the answer reaches the
+    /// sink ([`SessionSink::rule_tried`]) in place of a reply, an `ERROR` as
+    /// one. Never held for the next link, whose core may not have the request.
+    pub fn try_rule(&self, thread: Option<u32>, entry: u64, when: Option<&str>) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        state.link.takes_rules()?;
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
+        self.conn.send(ToCore::AgentRuleTry(client::AgentRuleTry { req, session, entry, thread, when: when.map(str::to_owned) }));
         Ok(req)
     }
 
@@ -5107,6 +5149,9 @@ pub(super) mod fake {
         fn files(&mut self, request: RequestId, found: FoundFiles) {
             self.0.send(format!("files {request} {:?} {:?} {}", found.query, found.paths, found.partial)).ok();
         }
+        fn rule_tried(&mut self, request: RequestId, tried: client::RuleTried) {
+            self.0.send(format!("tried {request} {tried:?}")).ok();
+        }
         fn forked(&mut self, request: RequestId, forked: crate::server::agent::ForkedConversation) {
             self.0.send(format!("forked {request} {:?} {:?}", forked.id, forked.cwd)).ok();
         }
@@ -5735,6 +5780,51 @@ mod tests {
 
         connection.state.lock().link = LinkPhase::Down(Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
+    }
+
+    /// `agents-permission-rules` 7.7: a try goes only on a link whose
+    /// `WELCOME` offered `rules`, its answer reaches the session's sink in
+    /// place of a reply, without the suggestions of a kind that this build
+    /// has no words for, a refusal comes as the reply, and none waits for a
+    /// next link.
+    #[test]
+    fn a_rule_is_tried_only_where_offered_and_its_answer_reaches_the_sink() {
+        let known = || client::RuleSuggestion { allows: client::RuleAllows::ThisCommand, filter: "a".into() };
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], move |message, out| match message {
+            ToCore::AgentRuleTry(ask) if ask.when.is_none() => out.send(ToClient::Error(client::ErrorMessage {
+                req: Some(ask.req),
+                session: Some(ask.session),
+                message: "a newer AGENT_RULE_TRY took its place".into(),
+                picture: None,
+            })),
+            ToCore::AgentRuleTry(ask) => {
+                let unknown = client::RuleSuggestion { allows: client::RuleAllows::Unknown { kind: "later".into() }, filter: "b".into() };
+                let tried = client::RuleTried::Waits { suggestions: vec![unknown, known()], would_allow: Some(true) };
+                out.send(ToClient::AgentRuleTried(client::AgentRuleTried { req: ask.req, session: ask.session, tried }));
+            }
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        assert_eq!(running.try_rule(None, 3, Some("true")), Err(NotSent::NotOffered));
+        assert!(connection.state.lock().requests.is_empty(), "nothing waits");
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { rules: true, ..Negotiated::on(4) });
+        let req = running.try_rule(Some(2), 3, Some("true")).expect("offered");
+        let ToCore::AgentRuleTry(sent) = far.next() else { panic!("not AGENT_RULE_TRY") };
+        assert_eq!(sent, client::AgentRuleTry { req, session: running.id(), entry: 3, thread: Some(2), when: Some("true".into()) });
+        let tried = client::RuleTried::Waits { suggestions: vec![known()], would_allow: Some(true) };
+        assert_eq!(seen(&tab), format!("tried {req} {tried:?}"));
+        assert!(connection.state.lock().requests.is_empty(), "answered");
+        let refused = running.try_rule(None, 3, None).expect("offered");
+        far.next();
+        assert_eq!(seen(&tab), format!("reply {refused} Err(Failed(\"a newer AGENT_RULE_TRY took its place\"))"));
+
+        connection.state.lock().link = LinkPhase::Down(Negotiated { rules: true, ..Negotiated::on(4) });
+        assert_eq!(running.try_rule(None, 3, None), Err(NotSent::LinkDown));
     }
 
     const PAGE: usize = 4096;

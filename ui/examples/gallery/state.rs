@@ -66,6 +66,8 @@ pub struct Gallery {
     /// said were removed, in order.
     pub(crate) area_tokens: Entity<TextArea>,
     pub(crate) removed_tokens: Vec<u64>,
+    /// The Textarea page's area in the code font (G49).
+    pub(crate) area_code: Entity<TextArea>,
     pub(crate) group_area: Entity<TextArea>,
     /// The Hover Card page's card, which its timer moves on, and the task
     /// that is waiting for the next change.

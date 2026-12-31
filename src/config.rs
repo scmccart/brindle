@@ -2874,7 +2874,17 @@ mod tests {
         assert_eq!(decisions(&form.global), [RuleDecision::Deny, RuleDecision::Ask]);
         assert_eq!(decisions(&form.profile), [RuleDecision::Allow; 2]);
 
-        let filters: Vec<&str> = block("jq").lines().collect();
+        // The reference has rules that hold back, and more filters.
+        let reference = include_str!("../docs/permission-rules.md");
+        let example = |language: &str| {
+            let from = reference.find(&format!("```{language}\n")).expect("the example") + "```\n".len() + language.len();
+            &reference[from..from + reference[from..].find("```").expect("its end")]
+        };
+        let held = Config::parse(example("toml")).expect("it loads");
+        assert!(held.findings.is_empty() && held.rule_warnings.is_empty(), "{:?} {:?}", held.findings, held.rule_warnings);
+        assert_eq!(decisions(&held.config.rules_form(true, "Claude", None, Vec::new()).global), [RuleDecision::Deny, RuleDecision::Ask]);
+
+        let filters: Vec<&str> = example("jq").lines().collect();
         assert!(filters.len() >= 5, "{filters:?}");
         for filter in filters {
             let filter_read = brindle_rules::Filter::read(filter).unwrap_or_else(|why| panic!("{filter}: {why}"));
@@ -2980,7 +2990,9 @@ mod tests {
             (vec![fetch("https://docs.rs/serde")], vec![fetch("https://docs.rs.example.com/"), fetch("http://docs.rs/")]),
             (vec![runs("make"), runs("make all")], vec![Facts { host: "box".into(), ..runs("make") }, runs("make; ls")]),
         ];
-        let filters: Vec<&str> = block("jq").lines().collect();
+        let reference = include_str!("../docs/permission-rules.md");
+        let from = reference.find("```jq\n").expect("the filters") + "```jq\n".len();
+        let filters: Vec<&str> = reference[from..from + reference[from..].find("```").expect("its end")].lines().collect();
         assert_eq!(filters.len(), cases.len());
         for (filter, (allowed, asked)) in filters.into_iter().zip(cases) {
             let rule = RuleForm { number: 1, name: None, decision: Decision::Allow, when: filter.into() };

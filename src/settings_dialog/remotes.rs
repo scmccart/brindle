@@ -963,7 +963,8 @@ impl RemotesState {
             | ConfigEdit::MoveProfile { .. }
             | ConfigEdit::SetFonts(_)
             | ConfigEdit::SetClipboard(_)
-            | ConfigEdit::SetGlobalSecret { .. } => {}
+            | ConfigEdit::SetGlobalSecret { .. }
+            | ConfigEdit::AddRule { .. } => {}
         }
     }
 

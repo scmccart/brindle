@@ -1,5 +1,6 @@
-//! The rules that "Always allow in Brindle…" offers for a request (OpenSpec
-//! change `agents-permission-rules`, decision 11), the narrowest first.
+//! The rules that "Yes, and always allow in Brindle" offers for a request
+//! (OpenSpec change `agents-permission-rules`, decision 11), the narrowest
+//! first.
 //!
 //! What an agent picks and a suggestion leaves open is in its label: a filter
 //! never allows more than [`Allows`] says.
@@ -103,7 +104,9 @@ fn quoted(text: &str) -> Option<String> {
         match c {
             '"' | '\\' => quoted.extend(['\\', c]),
             ' '..='~' => quoted.push(c),
-            c if !c.is_whitespace() && c.escape_debug().len() == 1 => quoted.push(c),
+            // The empty braille pattern draws as a space, and the object
+            // replacement character stands for something that isn't there.
+            c if !c.is_whitespace() && c.escape_debug().len() == 1 && !matches!(c, '\u{2800}' | '\u{fffc}') => quoted.push(c),
             c => quoted.push_str(&format!("\\u{:04x}", u16::try_from(u32::from(c)).ok()?)),
         }
     }
@@ -291,6 +294,9 @@ mod tests {
             ("a\nb\t\u{1b}\u{7f}", r#""a\u000ab\u0009\u001b\u007f""#),
             ("a\u{a0}b\u{feff}\u{2028}", r#""a\u00a0b\ufeff\u2028""#),
             ("é 😀 \"\\", r#""é 😀 \"\\""#),
+            // A character that draws as a space, and one that stands for
+            // something that isn't there.
+            ("a\u{2800}b\u{fffc}", r#""a\u2800b\ufffc""#),
         ] {
             assert_eq!(quoted(text).as_deref(), Some(wanted));
             offers(command(text), &[(Allows::ThisCommandHere, exactly(text).as_str())]);

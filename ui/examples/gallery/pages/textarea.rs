@@ -18,6 +18,7 @@ impl Gallery {
             .child(row("Invalid", div().child(Textarea::new(&self.area_invalid).invalid(true))))
             .child(row("Read only", div().child(Textarea::new(&self.area_read_only))))
             .child(row("Tokens (G37)", div().child(Textarea::new(&self.area_tokens))))
+            .child(row("Code font (G49)", div().child(Textarea::new(&self.area_code).code_font(self.code_font.clone()))))
     }
 }
 

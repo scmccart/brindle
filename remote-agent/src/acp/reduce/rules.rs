@@ -17,7 +17,9 @@
 //!   another conversation of the session knows, and, once a line couldn't be
 //!   read, every one ([`HeardCalls::lost`]).
 //! - **Only the first moment counts.** A request is decided as it comes, or
-//!   it waits for a person, and no rule looks at it again.
+//!   it waits for a person, and no rule looks at it again. What the rule
+//!   editor tries on a request that waits ([`AgentSession::try_rule`]) answers
+//!   nothing: it is told whether a rule would allow it, and that is all.
 //! - **Rules are never fewer than they were by mistake.** Ones that the core
 //!   couldn't keep, or that a list lost, leave lists broken, and then nothing
 //!   is allowed.
@@ -30,11 +32,11 @@
 
 use std::collections::VecDeque;
 
-use brindle_remote_protocol::rules::{RuleDecision as Wire, RuleForm as WireRule, RuleListForm, RulesForm};
+use brindle_remote_protocol::rules::{RuleAllows, RuleDecision as Wire, RuleForm as WireRule, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
 use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_rules::{
-    Act, Asked, Decision, Facts,Fault, List, ListForm, McpTool, Offered, OptionKind, Reading, Request, Rule, RuleForm, RuleSet, TerminalCommand,
-    ToolKind, Unclear, Verdict, decide, is_diff_of, suggest,
+    Act, Allows, Asked, Decision, Facts,Fault, List, ListForm, McpTool, Offered, OptionKind, Reading, Request, Rule, RuleForm, RuleSet, Suggestion,
+    TerminalCommand, ToolKind, Unclear, Verdict, decide, is_diff_of, suggest,
 };
 use brindle_transcript::{
     AgentTurn, ByHand, Entry, EntryId, Event, FileOp, MAX_LOCATIONS, MAX_PATH, NoticeLevel, NoticeWeight, PermissionKind, PermissionOutcome,
@@ -43,6 +45,7 @@ use brindle_transcript::{
 
 use crate::acp::forms::{self, InputCommand, McpWays, OutputForm, OwnTool, Patch, PermissionRequest, RequestedCall, Said, ToolDetail, ToolItemForm};
 use crate::acp::limits::MAX_PERMISSION_OPTIONS;
+use crate::acp::rpc::Ask;
 
 use super::lifecycle::Phase;
 use super::own_calls::Pinned;
@@ -61,6 +64,10 @@ pub const MAX_HEARD_MCP: usize = 256;
 /// The longest line of the agent's that is looked at for a key given twice. A
 /// request with more text than a rule may allow is a person's anyway.
 pub(super) const MAX_LOOKED_AT: usize = 256 * 1024;
+
+/// The most requests of a session that are kept to try rules on. One may take
+/// half a megabyte.
+const MAX_KEPT_REQUESTS: usize = 8;
 
 /// The most new rules a notice names.
 const NAMED: usize = 5;
@@ -250,6 +257,38 @@ fn fault_words(fault: &Fault) -> String {
         Some(number) => format!("This server can't use permission rule {number} ({list}): {}.", fault.why),
         None => format!("This server can't use the {list} list of permission rules: {}.", fault.why),
     }
+}
+
+/// The set with one rule, which allows what `when` matches, or why this server
+/// can't use that filter.
+fn allow_alone(when: &str) -> Result<RuleSet, String> {
+    let rule = RuleForm { number: 1, name: None, decision: Decision::Allow, when: when.to_owned() };
+    let (set, faults) = RuleSet::compile(ListForm::Ready(vec![rule]), ListForm::Ready(Vec::new()));
+    match faults.into_iter().next() {
+        None => Ok(set),
+        Some(fault) => Err(fault.why.to_string()),
+    }
+}
+
+/// `suggestion` for `request` as the client is told of it. What it allows says
+/// what its label needs that the filter alone would have to be read for.
+fn offered(suggestion: Suggestion, request: &Request) -> Option<RuleSuggestion> {
+    let reads = request.json().get("kind").and_then(Value::as_str) == Some("read");
+    let allows = match suggestion.allows {
+        Allows::ThisCommandHere => RuleAllows::ThisCommand,
+        Allows::AnyArguments(words) => RuleAllows::AnyArguments { words },
+        Allows::ShortArguments(words) => RuleAllows::ShortArguments { words },
+        Allows::TheseFiles if reads => RuleAllows::ReadFiles,
+        Allows::TheseFiles => RuleAllows::ChangeFiles,
+        Allows::TheDirectory if reads => RuleAllows::ReadDirectory,
+        Allows::TheDirectory => RuleAllows::ChangeDirectory,
+        Allows::ThisTool => match request.act() {
+            Ok(Act::Mcp(McpTool { server, tool })) => RuleAllows::ThisTool { server: server.clone(), tool: tool.clone() },
+            Ok(Act::Command { .. } | Act::Files | Act::Search | Act::Fetch) | Err(_) => return None,
+        },
+        Allows::ThisUrl => RuleAllows::ThisUrl,
+    };
+    Some(RuleSuggestion { allows, filter: suggestion.filter })
 }
 
 /// Why no rule may allow a request, in the log's words (decision 7). A new
@@ -491,11 +530,65 @@ pub(super) struct Ruled {
     pub(super) answer: Option<(String, PermissionOutcome)>,
     /// Why no rule may allow it.
     pub(super) by_hand: Option<ByHand>,
+    /// The request, when a rule could allow it, to try one on while it waits.
+    pub(super) request: Option<Request>,
     /// The rules that failed on it, with why, to be named.
     failed: Vec<(List, u32, String)>,
 }
 
+/// The requests that wait and that a rule could allow, whole and as they came,
+/// the oldest first (decision 11). Never in the checkpoint.
+#[derive(Debug, Clone, Default)]
+pub(in crate::acp) struct KeptRequests(VecDeque<KeptRequest>);
+
+#[derive(Debug, Clone)]
+struct KeptRequest {
+    /// The entry that shows it, and the conversation whose log has it.
+    thread: Thread,
+    entry: EntryId,
+    request: Request,
+}
+
+/// Two sessions are the same whatever they kept to try rules on: nothing that
+/// a session does goes by it, and one read from its checkpoint has none.
+impl PartialEq for KeptRequests {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 impl AgentSession {
+    /// What a rule could say to allow the permission request in entry `entry`
+    /// of `thread`'s log, and whether one that allows what `when` matches
+    /// would, by itself (`AGENT_RULE_TRY`, decision 11). It changes nothing,
+    /// and answers no request.
+    pub fn try_rule(&self, thread: Thread, entry: EntryId, when: Option<&str>) -> RuleTried {
+        // First, since it is true of any request: a filter that this server
+        // can't use would break the list that it is saved in.
+        let rule = match when.map(allow_alone).transpose() {
+            Ok(rule) => rule,
+            Err(why) => return RuleTried::Refused { why },
+        };
+        if !self.asks_permission(thread, entry) {
+            return RuleTried::Gone;
+        }
+        let Some(kept) = self.kept_requests.0.iter().find(|kept| (kept.thread, kept.entry) == (thread, entry)) else {
+            return RuleTried::Lost;
+        };
+        RuleTried::Waits {
+            suggestions: suggest(&kept.request).into_iter().filter_map(|suggestion| offered(suggestion, &kept.request)).collect(),
+            would_allow: rule.map(|rule| matches!(decide(&rule, &kept.request).verdict, Verdict::Allow { .. })),
+        }
+    }
+
+    /// Whether the permission request in entry `entry` of `thread`'s log waits.
+    fn asks_permission(&self, thread: Thread, entry: EntryId) -> bool {
+        match thread {
+            Thread::Main => self.rpc.waiting().get(&entry).is_some_and(|waiting| waiting.ask == Ask::Permission),
+            Thread::Child(child) => self.rpc.child_waits(child, entry),
+        }
+    }
+
     /// Whether every call of the conversation is in doubt ([`Lost::Any`]).
     pub fn calls_in_doubt(&self) -> bool {
         self.heard_calls.lost == Lost::Any
@@ -971,27 +1064,43 @@ impl Step<'_> {
         };
         let rules = &self.s.rules;
         if rules.paused == Paused::Yes || (rules.set.rules().is_empty() && rules.set.broken().is_empty()) {
-            return Ruled { by_hand, ..Ruled::default() };
+            return Ruled { request: by_hand.is_none().then_some(request), by_hand, ..Ruled::default() };
         }
         let decided = decide(&rules.set, &request);
         let answer = |rule: &Rule, option: &str, decision| {
             let rule = RuleRef { list: list_name(rule.list), number: rule.number, name: rule.name.clone(), decision };
             Some((option.to_owned(), PermissionOutcome::Ruled { option: option.to_owned(), rule }))
         };
-        Ruled {
-            answer: match decided.verdict {
-                Verdict::Allow { rule, option } => answer(rule, option, RuleDecision::Allow),
-                Verdict::Deny { rule, option } => answer(rule, option, RuleDecision::Deny),
-                Verdict::Person(_) => None,
-            },
-            by_hand,
-            failed: decided
-                .failed
-                .iter()
-                .filter(|(rule, _)| !rules.named.contains(&(rule.list, rule.number)))
-                .map(|(rule, failure)| (rule.list, rule.number, format!("Permission {} failed on a request: {failure}.", called(rule))))
-                .collect(),
+        let failed = decided
+            .failed
+            .iter()
+            .filter(|(rule, _)| !rules.named.contains(&(rule.list, rule.number)))
+            .map(|(rule, failure)| (rule.list, rule.number, format!("Permission {} failed on a request: {failure}.", called(rule))))
+            .collect();
+        let answer = match decided.verdict {
+            Verdict::Allow { rule, option } => answer(rule, option, RuleDecision::Allow),
+            Verdict::Deny { rule, option } => answer(rule, option, RuleDecision::Deny),
+            Verdict::Person(_) => None,
+        };
+        Ruled { request: (answer.is_none() && by_hand.is_none()).then_some(request), answer, by_hand, failed }
+    }
+
+    /// Keeps `request`, which waits in entry `entry` of `thread`'s log, to try
+    /// rules on. The oldest goes for one past [`MAX_KEPT_REQUESTS`].
+    pub(super) fn keep_request(&mut self, thread: Thread, entry: EntryId, request: Request) {
+        self.settle_kept_requests();
+        let kept = &mut self.s.kept_requests.0;
+        kept.push_back(KeptRequest { thread, entry, request });
+        while kept.len() > MAX_KEPT_REQUESTS {
+            kept.pop_front();
         }
+    }
+
+    /// Drops the requests that wait no more.
+    pub(super) fn settle_kept_requests(&mut self) {
+        let mut kept = std::mem::take(&mut self.s.kept_requests);
+        kept.0.retain(|kept| self.s.asks_permission(kept.thread, kept.entry));
+        self.s.kept_requests = kept;
     }
 
     /// Names each rule that failed on a request, once for each set of rules.
@@ -2456,5 +2565,144 @@ mod tests {
         let mut new = named(CODEX, "s1", "/w");
         new.step(Input::Rules(RulesInput::Adopted(None)));
         assert_eq!((state(&new), new.notices().len()), (None, 0));
+    }
+
+    // --- what a rule is tried on (decision 11) ---------------------------
+
+    /// The entry of the conversation's last request.
+    fn last_asked(agent: &Agent) -> EntryId {
+        let mut entries = agent.s.transcript.entries().rev();
+        entries.find(|(_, entry)| matches!(entry, Entry::Permission { .. })).expect("a request").0
+    }
+
+    fn tried(agent: &Agent, when: Option<&str>) -> RuleTried {
+        agent.s.try_rule(Thread::Main, last_asked(agent), when)
+    }
+
+    fn would_allow(agent: &Agent, when: &str) -> Option<bool> {
+        match tried(agent, Some(when)) {
+            RuleTried::Waits { would_allow, .. } => would_allow,
+            other @ (RuleTried::Gone | RuleTried::Lost | RuleTried::Refused { .. }) => panic!("{when}: {other:?}"),
+        }
+    }
+
+    fn offers(tried: RuleTried) -> Vec<RuleAllows> {
+        match tried {
+            RuleTried::Waits { suggestions, would_allow: None } => suggestions.into_iter().map(|suggestion| suggestion.allows).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_waiting_request_has_suggestions_that_would_allow_it() {
+        let mut agent = with_rules(&given(&[]));
+        agent.feed(&run(7, "cargo test -q").to_string());
+        let RuleTried::Waits { suggestions, would_allow: None } = tried(&agent, None) else { panic!("{:?}", tried(&agent, None)) };
+        let allows: Vec<&RuleAllows> = suggestions.iter().map(|suggestion| &suggestion.allows).collect();
+        assert_eq!(allows, [&RuleAllows::ThisCommand, &RuleAllows::ShortArguments { words: "cargo test".into() }]);
+        for suggestion in &suggestions {
+            assert_eq!(would_allow(&agent, &suggestion.filter), Some(true), "{}", suggestion.filter);
+        }
+        assert_eq!((answered(&agent, 7), outcome(&agent)), (None, None), "a try answers nothing");
+        for (kind, expected) in [
+            ("edit", [RuleAllows::ChangeFiles, RuleAllows::ChangeDirectory]),
+            ("read", [RuleAllows::ReadFiles, RuleAllows::ReadDirectory]),
+        ] {
+            let mut agent = named(CLAUDE, "s1", "/w");
+            agent.step(Input::Rules(RulesInput::Started(&given(&[]), Paused::No)));
+            let tool = if kind == "edit" { "Write" } else { "Read" };
+            let input = if kind == "edit" { json!({"file_path": "/w/a.rs", "content": "x"}) } else { json!({"file_path": "/w/a.rs"}) };
+            let call = json!({"toolCallId": "c1", "title": "a.rs", "kind": kind, "rawInput": input, "locations": [{"path": "/w/a.rs"}],
+                "_meta": {"claudeCode": {"toolName": tool}}});
+            agent.feed(&asking(7, call).to_string());
+            assert_eq!(by_hand_of(&agent), None, "{kind}");
+            assert_eq!(offers(tried(&agent, None)), expected, "{kind}");
+        }
+        let mut agent = named(CLAUDE, "s1", "/w");
+        agent.step(Input::Rules(RulesInput::Started(&given(&[]), Paused::No)));
+        agent.feed(&asking(7, json!({"toolCallId": "c1", "title": "t", "name": "mcp__docs__find", "rawInput": {"q": "a"},
+            "_meta": {"claudeCode": {"toolName": "mcp__docs__find"}, "is_mcp_tool_call": true}})).to_string());
+        assert_eq!(offers(tried(&agent, None)), [RuleAllows::ThisTool { server: "docs".into(), tool: "find".into() }]);
+    }
+
+    /// The filter is tried alone, whatever the session's own rules are.
+    #[test]
+    fn a_filter_is_tried_alone_on_the_whole_request() {
+        let mut agent = with_rules(&given(&[(Wire::Ask, "true")]));
+        let long = format!("cargo test {} last-word", "x".repeat(20_000));
+        agent.feed(&run(7, &long).to_string());
+        assert_eq!(by_hand_of(&agent), None);
+        for (when, expected) in [
+            (r#"runs("cargo test")"#, true),
+            (r#"runs("make")"#, false),
+            (r#".command | endswith("last-word")"#, true),
+            (r#".host == "local""#, true),
+            (r#".host == "elsewhere""#, false),
+            // Fails on this request.
+            (r#".directory | contains("a")"#, false),
+        ] {
+            assert_eq!(would_allow(&agent, when), Some(expected), "{when}");
+        }
+        for when in ["[range(1e12)]", "", "runs(", &format!("\"{}\"", "a".repeat(8 * 1024))] {
+            let RuleTried::Refused { why } = tried(&agent, Some(when)) else { panic!("{when}: {:?}", tried(&agent, Some(when))) };
+            assert!(!why.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_answered_request_is_gone_and_is_kept_no_more() {
+        let mut agent = with_rules(&given(&[(Wire::Allow, r#"runs("ls")"#)]));
+        for (id, answer) in [(7, Some("yes")), (8, None)] {
+            agent.feed(&run(id, "make").to_string());
+            assert_eq!(agent.s.kept_requests.0.len(), 1);
+            agent.cmd(Command::Answer { entry: last_asked(&agent), option: answer.map(str::to_owned) });
+            assert_eq!((tried(&agent, None), agent.s.kept_requests.0.len()), (RuleTried::Gone, 0));
+        }
+        // One that a rule answered never waited, and the prompt is no request.
+        agent.feed(&run(9, "ls").to_string());
+        assert_eq!((tried(&agent, Some("true")), agent.s.kept_requests.0.len()), (RuleTried::Gone, 0));
+        for entry in [EntryId(1), EntryId(900)] {
+            assert_eq!(agent.s.try_rule(Thread::Main, entry, None), RuleTried::Gone);
+        }
+        // Cancelled with its turn.
+        agent.feed(&run(10, "make").to_string());
+        agent.cmd(Command::Cancel);
+        assert_eq!((tried(&agent, None), agent.s.kept_requests.0.len()), (RuleTried::Gone, 0));
+    }
+
+    /// One that waits and that isn't kept is lost, never gone: it was read
+    /// before a restart, or eight newer ones wait, or no rule may allow it.
+    #[test]
+    fn a_request_that_isnt_kept_is_lost() {
+        let mut agent = with_rules(&given(&[]));
+        agent.feed(&run(7, "make").to_string());
+        let first = last_asked(&agent);
+        let restored = agent.round_trip();
+        assert_eq!(restored.try_rule(Thread::Main, first, Some("true")), RuleTried::Lost);
+        for id in 8..=15 {
+            assert!(matches!(agent.s.try_rule(Thread::Main, first, None), RuleTried::Waits { .. }), "{id}");
+            agent.feed(&run(id, "make").to_string());
+        }
+        assert_eq!((agent.s.kept_requests.0.len(), agent.s.try_rule(Thread::Main, first, None)), (MAX_KEPT_REQUESTS, RuleTried::Lost));
+        assert!(matches!(tried(&agent, None), RuleTried::Waits { .. }));
+        // The filter is still read.
+        assert!(matches!(agent.s.try_rule(Thread::Main, first, Some("runs(")), RuleTried::Refused { .. }));
+        let mut agent = with_rules(&given(&[]));
+        agent.feed(&asking(7, json!({"toolCallId": "c7", "title": "t", "kind": "execute", "rawInput": {"command": ["make"]}})).to_string());
+        assert!(by_hand_of(&agent).is_some());
+        assert_eq!((tried(&agent, None), agent.s.kept_requests.0.len()), (RuleTried::Lost, 0));
+    }
+
+    /// A subagent's request is named with its conversation, whose entries have
+    /// numbers of their own.
+    #[test]
+    fn a_subagents_request_is_tried_in_its_own_conversation() {
+        let (mut agent, kid) = with_a_subagent();
+        agent.feed(&on("kid", 7, run(7, "cargo build")["params"]["toolCall"].clone()).to_string());
+        let entry = agent.s.rpc.children_waiting().first().expect("a request").entry;
+        assert!(matches!(agent.s.try_rule(kid, entry, Some("true")), RuleTried::Waits { would_allow: Some(true), .. }));
+        assert_eq!(agent.s.try_rule(Thread::Main, entry, None), RuleTried::Gone);
+        agent.feed(&update(json!({"sessionUpdate": "subagent_state_update", "subagentSessionId": "kid", "state": "completed"})));
+        assert_eq!((agent.s.try_rule(kid, entry, None), agent.s.kept_requests.0.len()), (RuleTried::Gone, 0));
     }
 }

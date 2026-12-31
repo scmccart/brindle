@@ -102,7 +102,7 @@ use crate::config::{Config, Profile, Suggestions};
 use crate::notify::osc::{Notice, Source};
 use crate::agent_options::RememberedValue;
 use brindle_remote_protocol::client::{
-    KeptOption, OptionValue, PictureEdge, PromptAttachment, QuotaReader, Reply, RulesForm, StartingOption, UploadKind,
+    KeptOption, OptionValue, PictureEdge, PromptAttachment, QuotaReader, Reply, RuleTried, RulesForm, StartingOption, UploadKind,
 };
 use brindle_remote_protocol::{RequestId, SessionId};
 use crate::server::agent::ReadPurpose;
@@ -186,6 +186,13 @@ pub trait Requests {
     /// `AGENT_RULES_PAUSE`: the session's rules stop deciding, or decide
     /// again, and their state comes as a transcript event.
     fn pause_rules(&self, paused: bool) -> Result<RequestId, NotSent>;
+    /// `AGENT_RULE_TRY`: what a rule could say to allow the permission request
+    /// in entry `entry`, of subagent `thread`'s conversation when it is one's,
+    /// and whether the filter `when` would allow it. The answer comes as
+    /// [`AgentEvent::RuleTried`] in place of a reply. The server answers an
+    /// older try with an error when a newer one took its place. Never held for
+    /// the next link ([`NotSent::LinkDown`]).
+    fn try_rule(&self, thread: Option<u32>, entry: u64, when: Option<&str>) -> Result<RequestId, NotSent>;
     /// Whether the session's core takes permission rules (its `WELCOME`'s
     /// `rules`); `None` until the session runs.
     fn takes_rules(&self) -> Option<bool>;
@@ -410,6 +417,10 @@ impl Requests for crate::server::AgentLink {
 
     fn pause_rules(&self, paused: bool) -> Result<RequestId, NotSent> {
         crate::server::AgentLink::pause_rules(self, paused)
+    }
+
+    fn try_rule(&self, thread: Option<u32>, entry: u64, when: Option<&str>) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::try_rule(self, thread, entry, when)
     }
 
     fn takes_rules(&self) -> Option<bool> {
@@ -676,6 +687,10 @@ pub struct AttachNotice(pub String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionRefused(pub String);
 
+/// The notice line's words when a rule was saved and its request still waits,
+/// with no way to answer it now.
+const ALLOWED_NOTHING: &str = "The rule is saved, but the request couldn't be answered: the session can't be reached.";
+
 /// A list the palette asked for was answered: the page, or why not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentListed(pub Result<conversations::Page, String>);
@@ -790,6 +805,11 @@ pub struct Agent {
     /// When the zone asks its host to read Antigravity's limits (OpenSpec
     /// change `agents-usage-antigravity`, decision 4).
     quota_ask: model::QuotaAsk,
+    /// The rule editor's try that is on its way (`AGENT_RULE_TRY`).
+    rule_try: Option<RequestId>,
+    /// How many times the zone's session was replaced by a new one, whose
+    /// entries are numbered from the start again ([`Agent::session_number`]).
+    renewed: u64,
     /// What is on its way for the files the agent sent, and their pictures'
     /// pixels (OpenSpec change `agents-sent-files`).
     sent: sent::SentTasks,
@@ -828,6 +848,12 @@ pub struct Agent {
     _homes: Subscription,
 }
 
+/// What the rule editor's try came to (`agents-permission-rules`, decision
+/// 11): the server's answer, or why none came.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleTryAnswer(pub Result<RuleTried, ReplyError>);
+
+impl EventEmitter<RuleTryAnswer> for Agent {}
 impl EventEmitter<ZoneEvent> for Agent {}
 impl EventEmitter<AgentUpdate> for Agent {}
 impl EventEmitter<LoginZone> for Agent {}
@@ -1181,6 +1207,8 @@ impl Agent {
             shared,
             hold: Hold::of(requests),
             quota_ask: model::QuotaAsk::for_program(&command),
+            rule_try: None,
+            renewed: 0,
             shown: false,
             command,
             host,
@@ -1209,8 +1237,8 @@ impl Agent {
     }
 
     /// The name of the profile a continue runs: the one the session was
-    /// started with.
-    fn session_profile_name(&self) -> String {
+    /// started with, whose rules it has.
+    pub fn session_profile_name(&self) -> String {
         self.session_profile.clone().unwrap_or_else(|| self.model.profile_name().to_string())
     }
 
@@ -1522,6 +1550,8 @@ impl Agent {
         if let (Hold::Open(requests), true) = (&self.hold, close_old) {
             requests.close();
         }
+        self.renewed += 1;
+        self.rule_try = None;
         let (sink, feed) = Sink::new();
         feed.shared.lock().start_over();
         let keeping = spawn::Keeping::of(&self.host, &Settings::get(cx).config);
@@ -1807,6 +1837,15 @@ impl Agent {
             AgentEvent::Failed(failure) => self.model.not_started(failure),
             AgentEvent::Broken(reason) => self.model.broken(reason),
             AgentEvent::Reply { request, outcome } => {
+                // A try's answer is a `RuleTried`: a reply under its request
+                // says why there is none.
+                if self.rule_try == Some(request) {
+                    if let Err(why) = outcome {
+                        self.rule_try = None;
+                        cx.emit(RuleTryAnswer(Err(why)));
+                    }
+                    return;
+                }
                 // The read of a sent file's copy: refused, or lost with the
                 // link. Its bytes come as `ATTACHMENT`; an `OK` answers none.
                 if self.model.reads_sent(request) {
@@ -1882,6 +1921,14 @@ impl Agent {
                     cx.notify();
                 }
                 self.search_due();
+                return;
+            }
+            // The rule editor's (`agents-permission-rules`, decision 11).
+            AgentEvent::RuleTried { request, tried } => {
+                if self.rule_try == Some(request) {
+                    self.rule_try = None;
+                    cx.emit(RuleTryAnswer(Ok(tried)));
+                }
                 return;
             }
             // The directory's git state, asked or pushed (`agents-git-status`).
@@ -2981,6 +3028,43 @@ impl Agent {
         if self.model.answer_ask(thread, entry, option) {
             let option = option.to_string();
             self.send(Sent::AnswerIn, |requests| requests.answer_in(thread.0, entry.0, Some(option)), cx);
+        }
+    }
+
+    /// Tries the filter `when` on pending request `entry` of subagent
+    /// `thread`, or of the main conversation, and asks what rules would allow
+    /// it (`AGENT_RULE_TRY`): the answer comes as a [`RuleTryAnswer`].
+    pub fn try_rule(&mut self, thread: Option<ThreadId>, entry: EntryId, when: Option<&str>) -> Result<(), NotSent> {
+        let thread = thread.map(|thread| thread.0);
+        self.rule_try = Some(self.through(|requests| requests.try_rule(thread, entry.0, when))?);
+        Ok(())
+    }
+
+    /// Which of the zone's sessions this is, one after another: an entry's
+    /// number names a request only within one.
+    pub fn session_number(&self) -> u64 {
+        self.renewed
+    }
+
+    /// Chooses the one `allow_once` option of pending request `entry`, of
+    /// subagent `thread` or of the main conversation, of session `session`
+    /// ([`Agent::session_number`]), as the person's own choice: the rule
+    /// editor's Save and Allow Once. It answers that request whatever
+    /// conversation is shown, and nothing once it no longer waits. One that
+    /// waits and can't be answered now is said on the notice line.
+    pub fn allow_once(&mut self, session: u64, thread: Option<ThreadId>, entry: EntryId, cx: &mut Context<Self>) {
+        if session != self.renewed {
+            return;
+        }
+        let Some(option) = self.model.allow_once_of(thread, entry) else { return };
+        match thread {
+            Some(thread) if self.model.answer_ask(thread, entry, &option) => {
+                self.send(Sent::AnswerIn, |requests| requests.answer_in(thread.0, entry.0, Some(option)), cx);
+            }
+            None if self.model.answer(entry, &option) => {
+                self.send(Sent::Answer(entry), |requests| requests.answer(entry.0, Some(option)), cx);
+            }
+            Some(_) | None => cx.emit(OptionRefused(ALLOWED_NOTHING.to_owned())),
         }
     }
 

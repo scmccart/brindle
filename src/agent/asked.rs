@@ -21,11 +21,13 @@
 //!
 //! Pure: values in, values out (`fcis R1`).
 
+use std::sync::Arc;
+
 use brindle_ui::Code;
 use gpui::SharedString;
 
 use crate::agent::tool::{self, DETAIL_LINES, DetailPart, DiffHead, DiffRow, INPUT_LINES, InputOf, OutputHead, Raw};
-use crate::agent::transcript::{Asked, AskedCommand, AskedRun, DiffLine, Entry, FileChange, ToolItem, draws_blank};
+use crate::agent::transcript::{Asked, AskedCommand, AskedRun, DiffLine, Entry, FileChange, Location, ToolItem, draws_blank};
 
 /// How a pending permission request says what it approves.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -63,6 +65,9 @@ pub struct Request {
     /// What the parts read to a screen reader, with every field of its
     /// input ([`spoken`]).
     pub spoken: Option<SharedString>,
+    /// Its command, else the path of the file it names, as the agent wrote
+    /// it: never its title, which the model may word.
+    pub subject: Option<Arc<String>>,
 }
 
 pub const NO_COMMAND: &str = "The agent didn't give the command";
@@ -201,9 +206,9 @@ pub fn option_label(name: &str) -> String {
 pub fn request(pending: Pending) -> Request {
     let Pending { title, asks, .. } = pending;
     let call = pending.call.held();
-    let (content, now): (&[ToolItem], Option<&str>) = match call {
-        Some(Entry::Tool { content, input, .. }) => (content, input.as_deref()),
-        Some(_) | None => (&[], None),
+    let (content, locations, now): (&[ToolItem], &[Location], Option<&str>) = match call {
+        Some(Entry::Tool { content, locations, input, .. }) => (content, locations, input.as_deref()),
+        Some(_) | None => (&[], &[], None),
     };
     // Why no rule may allow it (`agents-permission-rules`) says nothing of what
     // it asks.
@@ -219,6 +224,8 @@ pub fn request(pending: Pending) -> Request {
         Some(AskedRun::Command(command)) => Some(command),
         Some(AskedRun::Unread | AskedRun::Missing | AskedRun::Garbled) | None => None,
     };
+
+    let subject = command.map(|command| command.text.clone()).or_else(|| file_of(content, locations, input));
 
     let fields = |content| {
         let mut fields = input.map(|input| input_parts(InputOf::Asked, input, &Drawn { command, content })).unwrap_or_default();
@@ -318,7 +325,18 @@ pub fn request(pending: Pending) -> Request {
         parameters,
         spoken: (!lines.is_empty()).then(|| lines.join("\n").into()),
         parts,
+        subject: subject.map(Arc::new),
     }
+}
+
+/// The first file that a request's call changes, else the first it works on,
+/// else the one its `input` names.
+fn file_of(content: &[ToolItem], locations: &[Location], input: Option<&str>) -> Option<String> {
+    let changed = content.iter().find_map(|item| if let ToolItem::Diff(change) = item { Some(change.path.clone()) } else { None });
+    changed.or_else(|| locations.first().map(|location| location.path.clone())).or_else(|| {
+        let input: serde_json::Value = serde_json::from_str(input?).ok()?;
+        ["file_path", "path"].iter().find_map(|key| input.get(key)?.as_str().map(str::to_owned))
+    })
 }
 
 fn mark(text: &str) -> DetailPart {

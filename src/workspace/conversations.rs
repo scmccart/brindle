@@ -363,7 +363,8 @@ impl Workspace {
             | Overlay::ProfileMenu
             | Overlay::ContextMenu { .. }
             | Overlay::CloseConfirm { .. }
-            | Overlay::LinkConfirm { .. } => None,
+            | Overlay::LinkConfirm { .. }
+            | Overlay::RuleEditor => None,
         }
     }
 
@@ -436,7 +437,8 @@ impl Workspace {
             | Overlay::ProfileMenu
             | Overlay::ContextMenu { .. }
             | Overlay::CloseConfirm { .. }
-            | Overlay::LinkConfirm { .. } => None,
+            | Overlay::LinkConfirm { .. }
+            | Overlay::RuleEditor => None,
         }
     }
 
@@ -561,7 +563,8 @@ impl Workspace {
             | Overlay::ProfileMenu
             | Overlay::ContextMenu { .. }
             | Overlay::CloseConfirm { .. }
-            | Overlay::LinkConfirm { .. } => None,
+            | Overlay::LinkConfirm { .. }
+            | Overlay::RuleEditor => None,
         }
     }
 

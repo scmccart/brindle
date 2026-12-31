@@ -9,7 +9,9 @@ use std::path::Path;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::config::{Config, DEFAULT_CONFIG, OptionSetting, Profile, ProfileKind, Remote, RemoteRef, RemoteTarget, RightClick, write_replacing};
+use crate::permission_rules::RuleList;
 use crate::theme::{BUILTIN_THEMES, Theme};
+use brindle_remote_protocol::client::{RuleDecision, RuleForm};
 
 pub fn parse(text: &str) -> Result<DocumentMut, String> {
     text.parse::<DocumentMut>().map_err(|e| format!("the config file is not valid TOML; fix it first.\n{e}"))
@@ -105,6 +107,38 @@ pub enum ConfigEdit {
     /// kept. A remote's and a profile's `secrets` are written with the rest
     /// of their own tables ([`ConfigEdit::SaveRemote`], [`ConfigEdit::SaveProfile`]).
     SetGlobalSecret { name: String, on: bool },
+    /// One permission rule, last in a list (OpenSpec change
+    /// `agents-permission-rules`): [`add_rule`].
+    AddRule { list: RulesOf, rule: NewRule },
+}
+
+/// The list that a new permission rule goes in.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RulesOf {
+    /// `[[agent.rules]]`.
+    EveryAgent,
+    /// An agent profile's `[[profiles.rules]]`.
+    Profile(ProfileRef),
+}
+
+/// The agent profile named `name` as [`ConfigEdit::AddRule`] takes it: the
+/// first in the file, whatever the case of its letters. A name that several
+/// agent profiles have is [`add_rule`]'s to refuse.
+pub fn agent_profile_ref(doc: &DocumentMut, name: &str) -> Result<ProfileRef, String> {
+    let read = profiles(doc).map_err(|shape| shape.describe(Path::new("the config file")))?;
+    let found = read.iter().enumerate().find(|(_, (own, read))| {
+        own.as_deref().is_some_and(|own| own.eq_ignore_ascii_case(name)) && read.as_ref().is_ok_and(|profile| profile.kind() == ProfileKind::Agent)
+    });
+    let Some((index, (name, _))) = found else { return Err(format!("The config has no agent profile named {name:?}.")) };
+    Ok(ProfileRef { index, name: name.clone() })
+}
+
+/// A permission rule that isn't in the file yet, so it has no number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewRule {
+    pub name: Option<String>,
+    pub decision: RuleDecision,
+    pub when: String,
 }
 
 /// What saving a profile does to `default_profile`.
@@ -193,6 +227,7 @@ impl ConfigEdit {
                 }
             }
             ConfigEdit::SetGlobalSecret { name, on } => set_global_secret(doc, name, *on),
+            ConfigEdit::AddRule { list, rule } => add_rule(doc, list, rule)?,
         }
         Ok(Applied::Done)
     }
@@ -608,8 +643,15 @@ pub fn upsert_profile(
 /// `[profiles.env]`, whichever comes last in the file. What is below a new
 /// profile's header would be the new profile's.
 fn new_table(doc: &mut DocumentMut, kind: &str) -> Table {
+    let last = doc.get(kind).and_then(last_position);
+    table_after(doc, last)
+}
+
+/// A new table, which is written below the one at `place`, or at the end of the
+/// file when there is none.
+fn table_after(doc: &mut DocumentMut, place: Option<usize>) -> Table {
     let mut table = Table::new();
-    let Some(last) = doc.get(kind).and_then(last_position).or_else(|| last_position(doc.as_item())) else { return table };
+    let Some(last) = place.or_else(|| last_position(doc.as_item())) else { return table };
     table.set_position(last);
     // A comment at the end of the file is of what is above it, such as a rule
     // that was commented out.
@@ -624,14 +666,193 @@ fn new_table(doc: &mut DocumentMut, kind: &str) -> Table {
 
 /// The highest place in the file of a table in `item`, itself included.
 fn last_position(item: &Item) -> Option<usize> {
-    fn of(table: &Table) -> Option<usize> {
-        table.iter().filter_map(|(_, item)| last_position(item)).chain(table.position()).max()
-    }
     match item {
-        Item::Table(table) => of(table),
-        Item::ArrayOfTables(array) => array.iter().filter_map(of).max(),
+        Item::Table(table) => last_position_in(table),
+        Item::ArrayOfTables(array) => array.iter().filter_map(last_position_in).max(),
         Item::None | Item::Value(_) => None,
     }
+}
+
+/// As [`last_position`], of `table` and what is in it.
+fn last_position_in(table: &Table) -> Option<usize> {
+    table.iter().filter_map(|(_, item)| last_position(item)).chain(table.position()).max()
+}
+
+// ---- permission rules --------------------------------------------------------
+
+/// Why a rule isn't added to a profile: it isn't an agent's, whose rules the
+/// config ignores.
+pub const NOT_AN_AGENT: &str = "Only an agent profile has permission rules.";
+
+/// Appends `rule` to `list` (OpenSpec change `agents-permission-rules`, design
+/// decision 11), as a `[[…rules]]` table, or as an inline one where the file has
+/// the list or what it is in inline. The rest of the file stays as it is.
+///
+/// Refused, with `doc` unchanged: a list that is broken now, naming the rule at
+/// fault, since nothing would be allowed by the new one either; a rule that
+/// can't be used, or that makes its list too long; and a profile that isn't an
+/// agent's, or that shares its name with another agent's
+/// (`ConfigFinding::SharedRules`). What was written is read again, and refused
+/// unless the list is what it was with the new rule last.
+pub fn add_rule(doc: &mut DocumentMut, list: &RulesOf, rule: &NewRule) -> Result<(), String> {
+    let mut new = doc.clone();
+    if let RulesOf::Profile(at) = list {
+        materialize_implicit(&mut new);
+        if profile_at(&mut new, at)?.get("type").and_then(Item::as_str) != Some("agent") {
+            return Err(NOT_AN_AGENT.into());
+        }
+    }
+    let before = rules_in(&new, list)?;
+    if let Some(fault) = before.faults().first() {
+        let which = match &fault.rule {
+            Some((number, Some(name))) => format!("rule {number} {name:?}"),
+            Some((number, None)) => format!("rule {number}"),
+            None => "the list".to_owned(),
+        };
+        return Err(format!("The list already has an error, so no rule in it allows anything. Fix {which} first: {}", fault.why));
+    }
+    push_rule(&mut new, list, rule)?;
+
+    let mut wanted = before.form().rules().to_vec();
+    let number = u32::try_from(wanted.len() + 1).unwrap_or(u32::MAX);
+    wanted.push(RuleForm { decision: rule.decision, name: rule.name.clone(), number, when: rule.when.clone() });
+    let after = rules_in(&new, list)?;
+    if let Some(fault) = after.faults().first() {
+        return Err(format!("The rule can't be added: {}", fault.why));
+    }
+    if after.form().rules() != wanted {
+        return Err("The rule can't be added to the list as the config file has it; add it there by hand.".into());
+    }
+    *doc = new;
+    Ok(())
+}
+
+/// `list` as a load of `doc` would read it, whatever else is wrong in the file.
+/// An error too when a session couldn't tell whose the list is.
+fn rules_in(doc: &DocumentMut, list: &RulesOf) -> Result<RuleList, String> {
+    #[derive(serde::Deserialize)]
+    struct Rules {
+        #[serde(default)]
+        rules: RuleList,
+    }
+    let root = root_table(doc).map_err(|shape| shape.describe(Path::new("the config file")))?;
+    let holder = match list {
+        RulesOf::EveryAgent => root.get("agent"),
+        RulesOf::Profile(at) => {
+            let profiles = root.get("profiles").and_then(toml::Value::as_array).ok_or(PROFILES_CHANGED)?;
+            let text = |profile: &toml::Value, key: &str| profile.get(key).and_then(toml::Value::as_str).map(str::to_owned);
+            if let Some(name) = &at.name {
+                let is_alike = |profile: &&toml::Value| {
+                    text(profile, "type").as_deref() == Some("agent") && text(profile, "name").is_some_and(|other| other.eq_ignore_ascii_case(name))
+                };
+                let count = profiles.iter().filter(is_alike).count();
+                if count > 1 {
+                    return Err(format!("{count} agent profiles are named {name:?}, so nobody can say whose rules a session has. Give each its own name first."));
+                }
+            }
+            profiles.get(at.index)
+        }
+    };
+    let mut only = toml::Table::new();
+    if let Some(rules) = holder.and_then(|holder| holder.get("rules")) {
+        only.insert("rules".to_owned(), rules.clone());
+    }
+    // Through its text, as `read_profile`.
+    let text = toml::to_string(&only).map_err(|e| e.to_string())?;
+    toml::from_str::<Rules>(&text).map(|read| read.rules).map_err(|e| e.message().to_string())
+}
+
+/// What a list is in: a table with a header, or an inline one, which can only
+/// have inline ones in it.
+enum Holder<'a> {
+    Table(&'a mut Table),
+    Inline(&'a mut InlineTable),
+}
+
+fn holder<'a>(doc: &'a mut DocumentMut, list: &RulesOf) -> Option<Holder<'a>> {
+    match list {
+        RulesOf::EveryAgent => match doc.get_mut("agent")? {
+            Item::Table(table) => Some(Holder::Table(table)),
+            Item::Value(value) => value.as_inline_table_mut().map(Holder::Inline),
+            Item::None | Item::ArrayOfTables(_) => None,
+        },
+        RulesOf::Profile(at) => match profiles_mut(doc)? {
+            Profiles::Tables(profiles) => profiles.get_mut(at.index).map(Holder::Table),
+            Profiles::Inline(profiles) => profiles.get_mut(at.index)?.as_inline_table_mut().map(Holder::Inline),
+        },
+    }
+}
+
+fn push_rule(doc: &mut DocumentMut, list: &RulesOf, rule: &NewRule) -> Result<(), String> {
+    if *list == RulesOf::EveryAgent && doc.get("agent").is_none() {
+        let mut agent = Table::new();
+        agent.set_implicit(true);
+        doc.insert("agent", Item::Table(agent));
+    }
+    let lost = || "The config file has no table for the rule to go in.".to_owned();
+    // Below the list's last rule, else below all of what the list is in: a
+    // table that is lower would be another profile's.
+    let place = match holder(doc, list).ok_or_else(lost)? {
+        Holder::Inline(table) => return push_inline(table.entry("rules").or_insert(Value::Array(Array::new())), rule),
+        Holder::Table(table) => match table.get_mut("rules") {
+            Some(Item::Value(value)) => return push_inline(value, rule),
+            Some(rules @ Item::ArrayOfTables(_)) => last_position(rules),
+            Some(Item::None | Item::Table(_)) | None => last_position_in(table),
+        },
+    };
+    let mut new = table_after(doc, place);
+    write_rule(&mut new, rule);
+    let Some(Holder::Table(table)) = holder(doc, list) else { return Err(lost()) };
+    let rules = table.entry("rules").or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    rules.as_array_of_tables_mut().ok_or_else(lost)?.push(new);
+    Ok(())
+}
+
+/// Appends `rule` to the inline list `rules`, on a line of its own when the
+/// others are on theirs.
+fn push_inline(rules: &mut Value, rule: &NewRule) -> Result<(), String> {
+    let Some(rules) = rules.as_array_mut() else { return Err("`rules` isn't a list".into()) };
+    let mut table = InlineTable::new();
+    write_rule(&mut table, rule);
+    table.fmt();
+    let mut entry = Value::InlineTable(table);
+    let above = rules.iter().last().and_then(|last| last.decor().prefix()?.as_str());
+    let indent = above.and_then(|text| text.rsplit_once('\n')).map(|(_, indent)| indent.to_owned());
+    // A comment after the last rule's comma stays with it, as in
+    // `set_global_secret`.
+    let end = rules.trailing().as_str().unwrap_or_default().to_owned();
+    if end.contains('#') {
+        entry.decor_mut().set_prefix(format!("{end}{}", indent.unwrap_or_default()));
+        rules.set_trailing("\n");
+    } else if let Some(indent) = indent {
+        entry.decor_mut().set_prefix(format!("\n{indent}"));
+    } else if !rules.is_empty() {
+        entry.decor_mut().set_prefix(" ");
+    }
+    rules.push_formatted(entry);
+    Ok(())
+}
+
+fn write_rule(table: &mut dyn TableLike, rule: &NewRule) {
+    if let Some(name) = &rule.name {
+        set_value(table, "name", basic_string(name));
+    }
+    let decision = match rule.decision {
+        RuleDecision::Allow => "allow",
+        RuleDecision::Ask => "ask",
+        RuleDecision::Deny => "deny",
+    };
+    set_value(table, "decision", Value::from(decision));
+    set_value(table, "when", filter_string(&rule.when));
+}
+
+/// `text` as a filter is written by hand, in single quotes, which leave its own
+/// double ones as they are; as a [`basic_string`] when it has what those can't.
+fn filter_string(text: &str) -> Value {
+    if text.contains(|c: char| c == '\'' || c.is_control()) {
+        return basic_string(text);
+    }
+    format!("'{text}'").parse::<Value>().unwrap_or_else(|_| basic_string(text))
 }
 
 /// `text` as a TOML basic string (`"…"` with escapes), whatever quotes it
@@ -2624,6 +2845,7 @@ when = 'mentions(\"rm\")' # never
             ConfigEdit::SetFonts(_) => "SetFonts",
             ConfigEdit::SetClipboard(_) => "SetClipboard",
             ConfigEdit::SetGlobalSecret { .. } => "SetGlobalSecret",
+            ConfigEdit::AddRule { .. } => "AddRule",
         }
     }
 
@@ -2677,6 +2899,8 @@ when = 'mentions(\"rm\")' # never
                 ClipboardChange::RightClick(RightClick::Paste),
             ]),
             ConfigEdit::SetGlobalSecret { name: "GITHUB_TOKEN".into(), on: true },
+            ConfigEdit::AddRule { list: RulesOf::EveryAgent, rule: allow("true") },
+            ConfigEdit::AddRule { list: RulesOf::Profile(agent_ref()), rule: allow("true") },
         ];
         let mut seen = std::collections::BTreeSet::new();
         for edit in &edits {
@@ -2708,11 +2932,12 @@ when = 'mentions(\"rm\")' # never
                 | ConfigEdit::SaveProfile { .. }
                 | ConfigEdit::SetFonts(_)
                 | ConfigEdit::SetClipboard(_)
-                | ConfigEdit::SetGlobalSecret { .. } => 1,
+                | ConfigEdit::SetGlobalSecret { .. }
+                | ConfigEdit::AddRule { .. } => 1,
             };
             assert_eq!(names.iter().position(|n| *n == "Agent"), Some(want_at), "{edit:?}: {names:?}");
         }
-        let all = ["DeleteProfile", "DeleteRemote", "DeleteTheme", "MoveProfile", "SaveProfile", "SaveRemote", "SaveTheme", "SetClipboard", "SetFonts", "SetGlobalSecret", "SetGlobalTheme"];
+        let all = ["AddRule", "DeleteProfile", "DeleteRemote", "DeleteTheme", "MoveProfile", "SaveProfile", "SaveRemote", "SaveTheme", "SetClipboard", "SetFonts", "SetGlobalSecret", "SetGlobalTheme"];
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), all);
     }
 
@@ -2851,7 +3076,7 @@ when = 'mentions(\"rm\")' # never
                 let fresh = Profile { name: new.clone(), env: env.clone(), ..Profile::default() };
                 let r0 = named_remotes(&doc).unwrap().into_iter().next();
                 // What the edit is of, by its name before and after.
-                let (edit, edited, now): (ConfigEdit, Option<String>, Option<String>) = match rng.below(14) {
+                let (edit, edited, now): (ConfigEdit, Option<String>, Option<String>) = match rng.below(17) {
                     0 => (ConfigEdit::SaveProfile { at: None, opened: None, profile: fresh, default: DefaultChange::Keep }, None, Some(new)),
                     1 => {
                         let default = DefaultChange::Set(new.clone());
@@ -2883,6 +3108,8 @@ when = 'mentions(\"rm\")' # never
                         let (original, name) = if rng.below(2) == 0 { (None, new.clone()) } else { (Some(old.clone()), new.clone()) };
                         (ConfigEdit::SaveRemote { original: original.clone(), name, remote }, original, Some(new))
                     }
+                    13 => (ConfigEdit::AddRule { list: RulesOf::EveryAgent, rule: allow("true") }, None, None),
+                    14 | 15 => (ConfigEdit::AddRule { list: RulesOf::Profile(at), rule: allow("true") }, None, None),
                     _ => {
                         let Some((old, _)) = r0 else { continue };
                         (ConfigEdit::DeleteRemote { name: old.clone() }, Some(old), None)
@@ -2916,6 +3143,11 @@ when = 'mentions(\"rm\")' # never
                         // Its header's part changed with it.
                         gone.push(name.clone());
                     }
+                    if let ConfigEdit::AddRule { list: RulesOf::Profile(at), rule } = &edit
+                        && at.name.as_ref() == Some(name)
+                    {
+                        with_rule(&mut value, rule);
+                    }
                     assert_eq!(found.get(name), Some(&value), "{name}: {}", said());
                 }
                 // And the rest of the file, but for the keys that the edit is of.
@@ -2926,6 +3158,8 @@ when = 'mentions(\"rm\")' # never
                     ConfigEdit::SetClipboard(_) => key.starts_with("clipboard") || key == "copy_on_select",
                     ConfigEdit::SetGlobalSecret { .. } => key == "global_secrets",
                     ConfigEdit::SaveProfile { .. } | ConfigEdit::DeleteProfile { .. } => key == "default_profile",
+                    // The list itself was read again by the edit.
+                    ConfigEdit::AddRule { list: RulesOf::EveryAgent, .. } => key == "agent.rules",
                     _ => false,
                 };
                 let (was, is) = (others(&text), others(&after));
@@ -2952,6 +3186,216 @@ when = 'mentions(\"rm\")' # never
                 text = after;
             }
         }
+    }
+
+    /// An `allow` rule with no name.
+    fn allow(when: &str) -> NewRule {
+        NewRule { name: None, decision: RuleDecision::Allow, when: when.into() }
+    }
+
+    /// Adds `rule` to the profile `value`, as it is read.
+    fn with_rule(value: &mut toml::Value, rule: &NewRule) {
+        let table = value.as_table_mut().expect("a profile");
+        let rules = table.entry("rules").or_insert(toml::Value::Array(Vec::new())).as_array_mut().expect("a list");
+        rules.push(toml::Value::Table(toml::toml! { decision = "allow" }));
+        let new = rules.last_mut().and_then(toml::Value::as_table_mut).expect("the new one");
+        new.insert("when".into(), rule.when.as_str().into());
+    }
+
+    /// `text` with the rule added.
+    fn added(text: &str, list: RulesOf, rule: NewRule) -> Result<String, String> {
+        edited(Some(text), |doc| ConfigEdit::AddRule { list, rule }.apply(doc)).map(|(text, _)| text)
+    }
+
+    fn of_profile(index: usize, name: &str) -> RulesOf {
+        RulesOf::Profile(ProfileRef { index, name: Some(name.into()) })
+    }
+
+    /// Each filter of the list of `profile`, or of every agent's, as a load
+    /// reads them; the list must have no error.
+    fn filters(text: &str, profile: Option<&str>) -> Vec<String> {
+        let config = crate::config::Config::parse(text).unwrap_or_else(|e| panic!("{e:?}\n{text}")).config;
+        let list = profile.map_or(&config.agent.rules, |name| &config.profile(name).expect("the profile").rules);
+        assert!(list.faults().is_empty(), "{text}");
+        list.form().rules().iter().map(|rule| rule.when.clone()).collect()
+    }
+
+    /// `agents-permission-rules` 7.2: a first rule and a later one in each
+    /// list, below the profile that they are of, with every other byte kept.
+    #[test]
+    fn a_rule_is_added_last_in_its_list() {
+        const TEXT: &str = "\
+# mine
+[agent] # agents
+plan_details = \"open\"
+
+[[profiles]]
+name = \"One\" # the first
+type = \"agent\"
+command = \"a\"
+
+[profiles.env]
+A = \"1\"
+
+# the second
+[[profiles]]
+name = \"Two\"
+type = \"agent\"
+command = \"b\"
+
+[font]
+size = 14
+# the end
+";
+        const HEAD: &str = "[[profiles]]\nname = \"Two\"";
+        let one = added(TEXT, of_profile(0, "One"), NewRule { name: Some("tests".into()), ..allow("runs(\"cargo test\")") }).unwrap();
+        let table = "\n[[profiles.rules]]\nname = \"tests\"\ndecision = \"allow\"\nwhen = 'runs(\"cargo test\")'\n";
+        assert_eq!(one, TEXT.replace("A = \"1\"\n", &format!("A = \"1\"\n{table}")));
+        let two = added(&one, of_profile(0, "One"), NewRule { decision: RuleDecision::Deny, ..allow("false") }).unwrap();
+        let second = "\n[[profiles.rules]]\ndecision = \"deny\"\nwhen = 'false'\n";
+        assert_eq!(two, one.replace(table, &format!("{table}{second}")));
+        assert_eq!(filters(&two, Some("One")), ["runs(\"cargo test\")", "false"]);
+        assert!(filters(&two, Some("Two")).is_empty() && two.contains(HEAD), "{two}");
+        let other = added(&two, of_profile(1, "Two"), allow("true")).unwrap();
+        assert_eq!((filters(&other, Some("One")).len(), filters(&other, Some("Two"))), (2, vec!["true".to_owned()]));
+
+        let first = added(TEXT, RulesOf::EveryAgent, allow("true")).unwrap();
+        let table = "\n[[agent.rules]]\ndecision = \"allow\"\nwhen = 'true'\n";
+        assert_eq!(first, TEXT.replace("\"open\"\n", &format!("\"open\"\n{table}")));
+        let later = added(&first, RulesOf::EveryAgent, NewRule { decision: RuleDecision::Ask, ..allow("false") }).unwrap();
+        assert_eq!(later, first.replace(table, &format!("{table}{}", table.replace("allow", "ask").replace("true", "false"))));
+        assert_eq!(filters(&later, None), ["true", "false"]);
+    }
+
+    /// The first rule of a file that has no `[agent]`, of no file, and of one
+    /// whose last comment is below the list.
+    #[test]
+    fn a_first_rule_goes_where_there_is_no_agent_table() {
+        assert_eq!(added("", RulesOf::EveryAgent, allow("true")).unwrap().trim_start(), "[[agent.rules]]\ndecision = \"allow\"\nwhen = 'true'\n");
+        let dotted = added("agent.plan_details = \"open\"\n\n[font]\nsize = 14\n", RulesOf::EveryAgent, allow("true"));
+        // Whether TOML has it or not, nothing that a load can't read is written.
+        assert!(dotted.as_ref().map_or(true, |text| filters(text, None) == ["true"]), "{dotted:?}");
+        let (text, _) = edited(None, |doc| ConfigEdit::AddRule { list: RulesOf::EveryAgent, rule: allow("true") }.apply(doc)).unwrap();
+        assert_eq!(filters(&text, None), ["true"]);
+        assert_eq!(text.replacen("\n[[agent.rules]]\ndecision = \"allow\"\nwhen = 'true'\n", "", 1), DEFAULT_CONFIG);
+        let end = "[agent]\n\n[[agent.rules]]\ndecision = \"deny\"\nwhen = 'false'\n\n# [[agent.rules]]\n# when = 'off'\n";
+        let text = added(end, RulesOf::EveryAgent, allow("true")).unwrap();
+        assert!(text.starts_with(end), "{text}");
+        assert_eq!(filters(&text, None), ["false", "true"]);
+    }
+
+    /// The profile that a config with none has is a terminal's: a rule for
+    /// every agent leaves it unwritten, and it takes none, as no terminal's
+    /// profile does.
+    #[test]
+    fn a_terminals_profile_and_the_implicit_one_take_no_rule() {
+        let text = added("[font]\nsize = 14\n", RulesOf::EveryAgent, allow("true")).unwrap();
+        assert!(!text.contains("profiles"), "{text}");
+        assert_eq!(crate::config::Config::parse(&text).unwrap().config.profiles[0].name, IMPLICIT_PROFILE);
+        for text in ["[font]\nsize = 14\n", "[[profiles]]\nname = \"Shell\"\n", "[[profiles]]\nname = \"Shell\"\ntype = \"terminal\"\n"] {
+            let mut doc = parse(text).unwrap();
+            assert_eq!(add_rule(&mut doc, &of_profile(0, IMPLICIT_PROFILE), &allow("true")), Err(NOT_AN_AGENT.into()));
+            assert_eq!(doc.to_string(), text);
+        }
+        let agent = "[[profiles]]\nname = \"One\"\ntype = \"agent\"\ncommand = \"a\"\n";
+        assert_eq!(added(agent, of_profile(0, "Two"), allow("true")), Err(PROFILES_CHANGED.into()));
+        assert_eq!(added(agent, of_profile(1, "One"), allow("true")), Err(PROFILES_CHANGED.into()));
+        // Nobody could say whose the rule is, so it would break both.
+        let why = added(&format!("{agent}\n{}", agent.replace("One", "one")), of_profile(0, "One"), allow("true")).unwrap_err();
+        assert!(why.starts_with("2 agent profiles are named \"One\""), "{why}");
+    }
+
+    /// Lists and tables that are written inline stay so, with their comments.
+    #[test]
+    fn a_rule_is_added_to_an_inline_list() {
+        let profiles = "profiles = [\n  { name = \"One\", type = \"agent\", command = \"a\" }, # one\n  { name = \"Two\", type = \"agent\", command = \"b\" },\n]\n";
+        let text = added(profiles, of_profile(0, "One"), allow("runs(\"ls\")")).unwrap();
+        let rule = |when: &str| format!("{{ decision = \"allow\", when = '{when}' }}");
+        // The space that was before the brace stays where it was.
+        assert_eq!(text, profiles.replace("command = \"a\" }", &format!("command = \"a\" , rules = [{}] }}", rule("runs(\"ls\")"))));
+        let text = added(&text, of_profile(0, "One"), allow("false")).unwrap();
+        assert_eq!((filters(&text, Some("One")), filters(&text, Some("Two")).len()), (vec!["runs(\"ls\")".to_owned(), "false".to_owned()], 0));
+        assert!(text.contains("# one"), "{text}");
+
+        let inline = "agent = { plan_details = \"open\" } # agents\n";
+        let text = added(inline, RulesOf::EveryAgent, allow("true")).unwrap();
+        assert!(filters(&text, None) == ["true"] && text.contains("# agents"), "{text}");
+
+        let lines = "[agent]\nrules = [\n    # no rm\n    { decision = \"deny\", when = 'mentions(\"rm\")' }, # never\n]\n";
+        let text = added(lines, RulesOf::EveryAgent, allow("true")).unwrap();
+        assert_eq!(text, lines.replace("# never\n", &format!("# never\n    {},\n", rule("true"))));
+        let empty = added("[agent]\nrules = [] # none yet\n", RulesOf::EveryAgent, allow("true")).unwrap();
+        assert_eq!(empty, format!("[agent]\nrules = [{}] # none yet\n", rule("true")));
+    }
+
+    /// A filter is read back as it was typed, whatever quotes it has, and is
+    /// written in single ones where they can hold it.
+    #[test]
+    fn a_filter_keeps_its_quotes() {
+        for (when, written) in [
+            (r#"runs("cargo test")"#, r#"when = 'runs("cargo test")'"#),
+            (r#"mentions("it's")"#, r#"when = "mentions(\"it's\")""#),
+            (r#"mentions("a\\b")"#, r#"when = 'mentions("a\\b")'"#),
+            (r#"mentions("'''\\\"\"")"#, r#"when = "mentions(\"'''\\\\\\\"\\\"\")""#),
+            ("true and\n\ttrue", r#"when = "true and\n\ttrue""#),
+        ] {
+            for before in ["", "agent = { rules = [] }\n"] {
+                let text = added(before, RulesOf::EveryAgent, allow(when)).unwrap_or_else(|e| panic!("{when}: {e}"));
+                assert_eq!(filters(&text, None), [when]);
+                assert!(text.contains(written), "{written}: {text}");
+            }
+        }
+        let named = added("", RulesOf::EveryAgent, NewRule { name: Some("it's \"mine\"".into()), ..allow("true") }).unwrap();
+        assert!(named.contains(r#"name = "it's \"mine\"""#), "{named}");
+    }
+
+    /// A list that is full, or that would be too long, and a rule that can't be
+    /// used: refused with the reason, and the document stays as it was.
+    #[test]
+    fn a_full_list_and_a_rule_that_cannot_be_used_are_refused() {
+        let rules = |count: usize, when: &str| format!("[[agent.rules]]\ndecision = \"deny\"\nwhen = '{when}'\n\n").repeat(count);
+        let refused = |text: &str, rule: NewRule, why: &str| {
+            let mut doc = parse(text).unwrap();
+            let said = add_rule(&mut doc, &RulesOf::EveryAgent, &rule).unwrap_err();
+            assert!(said.starts_with("The rule can't be added: ") && said.contains(why), "{said}");
+            assert_eq!(doc.to_string(), text);
+        };
+        assert_eq!(filters(&added(&rules(255, "false"), RulesOf::EveryAgent, allow("true")).unwrap(), None).len(), 256);
+        refused(&rules(256, "false"), allow("true"), "at most 256 rules");
+        let long = format!("mentions(\"{}\")", "a".repeat(4000));
+        refused(&rules(16, &long), allow(&long), "at most 64 KiB");
+        refused("", allow("range(1e12)"), "range");
+        refused("", allow(""), "");
+        refused("", NewRule { name: Some("a\nb".into()), ..allow("true") }, "a name has");
+    }
+
+    /// Nothing is added to a list with an error, which is named, whichever way
+    /// it is broken; an error in another list, or elsewhere in the file, is no
+    /// matter.
+    #[test]
+    fn a_broken_list_takes_no_rule() {
+        let good = "[[agent.rules]]\ndecision = \"deny\"\nwhen = 'false'\n\n";
+        for (text, which) in [
+            (format!("{good}[[agent.rules]]\nname = \"bad\"\ndecision = \"allow\"\nwhen = 'nope('\n"), "Fix rule 2 \"bad\" first: "),
+            (format!("{good}[[agent.rules]]\nwhen = 'true'\n"), "Fix rule 2 first: it has no `decision`"),
+            ("[agent]\nrules = \"all\"\n".to_owned(), "Fix the list first: `rules` is a list"),
+            ("[agent.rules]\ndecision = \"deny\"\n".to_owned(), "Fix the list first: `rules` is a list"),
+        ] {
+            let why = added(&text, RulesOf::EveryAgent, allow("true")).unwrap_err();
+            assert!(why.contains(which), "{which}: {why}");
+        }
+        let elsewhere = format!("theme = 7\n\n{good}[[profiles]]\nname = \"One\"\ntype = \"agent\"\ncommand = \"a\"\n\n[[profiles.rules]]\nwhen = 'true'\n");
+        assert!(added(&elsewhere, RulesOf::EveryAgent, allow("true")).is_ok());
+        assert!(added(&elsewhere, of_profile(0, "One"), allow("true")).is_err());
+        // `agent` that is no table at all.
+        assert!(added("agent = 7\n", RulesOf::EveryAgent, allow("true")).is_err());
+    }
+
+    /// A file that isn't TOML is refused as for every other edit.
+    #[test]
+    fn no_rule_is_added_to_a_file_that_is_not_toml() {
+        let why = added("[agent\n", RulesOf::EveryAgent, allow("true")).unwrap_err();
+        assert!(why.starts_with("the config file is not valid TOML; fix it first."), "{why}");
     }
 
     #[test]

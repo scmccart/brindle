@@ -152,6 +152,9 @@ impl SessionSink for Tap {
     fn files(&mut self, request: RequestId, found: FoundFiles) {
         self.sink.files(request, found);
     }
+    fn rule_tried(&mut self, request: RequestId, tried: brindle_remote_protocol::client::RuleTried) {
+        self.sink.rule_tried(request, tried);
+    }
     fn git(&mut self, request: Option<RequestId>, dir: &str, state: brindle_remote_protocol::client::GitState) {
         self.sink.git(request, dir, state);
     }

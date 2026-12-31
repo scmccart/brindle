@@ -1,7 +1,7 @@
 //! Permission rules on the wire and in a session's meta (OpenSpec change
 //! `agents-permission-rules`, design decision 8): `SPAWN_AGENT`'s and
-//! `AGENT_RULES`' `rules`, and what the core keeps of them with the session.
-//! This crate carries a filter as its text; `brindle-rules` reads it.
+//! `AGENT_RULES`' `rules`, what the core keeps of them with the session, and
+//! what a try of a filter came to (`AGENT_RULE_TRIED`). This crate carries a filter as its text; `brindle-rules` reads it.
 //!
 //! **What can't be read is never less than it was.** A rule that this build
 //! can't read, a list that is missing or said twice, and a list or a state
@@ -209,6 +209,79 @@ impl<'de> Deserialize<'de> for KeptRules {
     }
 }
 
+/// What the `ERROR` that answers an `AGENT_RULE_TRY` says when a newer one of
+/// the client's took its place before it began, so that the sender asks again.
+pub const RULE_TRY_REPLACED: &str = "a newer AGENT_RULE_TRY took its place";
+
+/// What an `AGENT_RULE_TRY` came to (decision 11), tagged `state`; an unknown
+/// one is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RuleTried {
+    /// The request waits. `suggestions` are the filters that would allow it,
+    /// the narrowest first, and `would_allow` says whether the filter of the
+    /// try would, by itself; left out when it had none.
+    Waits {
+        #[serde(default)]
+        suggestions: Vec<RuleSuggestion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        would_allow: Option<bool>,
+    },
+    /// The request waits for no answer any more.
+    Gone,
+    /// The core doesn't have the request to read again: it was read before a
+    /// restart, or newer ones took its place.
+    Lost,
+    /// This core can't use the filter, and why.
+    Refused { why: String },
+}
+
+impl RuleTried {
+    /// The same without the suggestions that nobody can put in words.
+    pub fn known(mut self) -> Self {
+        if let Self::Waits { suggestions, .. } = &mut self {
+            suggestions.retain(|suggestion| !matches!(suggestion.allows, RuleAllows::Unknown { .. }));
+        }
+        self
+    }
+}
+
+/// A filter to offer for a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSuggestion {
+    pub allows: RuleAllows,
+    /// The filter's text, as a rule's `when`.
+    pub filter: String,
+}
+
+/// What a suggestion allows, tagged `kind`: a name that Brindle has words
+/// for, never a sentence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RuleAllows {
+    /// This exact command, in this directory.
+    ThisCommand,
+    /// These first words with any arguments, in the session's directory.
+    AnyArguments { words: String },
+    /// The same, but for long options and paths.
+    ShortArguments { words: String },
+    /// Any change to these files exactly.
+    ChangeFiles,
+    ReadFiles,
+    /// Any change in the session's directory.
+    ChangeDirectory,
+    ReadDirectory,
+    /// This tool of this MCP server, with any arguments. The names are the
+    /// agent's text.
+    ThisTool { server: String, tool: String },
+    /// This URL exactly.
+    ThisUrl,
+    /// One that this build doesn't know, or that lacks what it goes by. It
+    /// isn't offered, since nothing can say what it would allow.
+    #[serde(untagged)]
+    Unknown { kind: String },
+}
+
 #[cfg(test)]
 pub(crate) mod samples {
     use super::*;
@@ -311,6 +384,44 @@ mod tests {
         }
         for value in [json!({}), json!({"host": 7}), json!({"host": "a", "lists": 7}), json!({"host": "a", "own": [7]}), json!([])] {
             assert!(serde_json::from_value::<RulesForm>(value.clone()).is_err(), "{value}");
+        }
+    }
+
+    /// A suggestion that this build has no words for is read, and known as one.
+    #[test]
+    fn what_a_suggestion_allows_is_known_or_unknown() {
+        let words = || "cargo test".to_owned();
+        for (value, allows) in [
+            (json!({"kind": "this_command"}), RuleAllows::ThisCommand),
+            (json!({"kind": "any_arguments", "words": "cargo test"}), RuleAllows::AnyArguments { words: words() }),
+            (json!({"kind": "short_arguments", "words": "cargo test"}), RuleAllows::ShortArguments { words: words() }),
+            (json!({"kind": "change_files"}), RuleAllows::ChangeFiles),
+            (json!({"kind": "read_files"}), RuleAllows::ReadFiles),
+            (json!({"kind": "change_directory"}), RuleAllows::ChangeDirectory),
+            (json!({"kind": "read_directory"}), RuleAllows::ReadDirectory),
+            (json!({"kind": "this_tool", "server": "a", "tool": "b"}), RuleAllows::ThisTool { server: "a".into(), tool: "b".into() }),
+            (json!({"kind": "this_url"}), RuleAllows::ThisUrl),
+            (json!({"kind": "any_domain"}), RuleAllows::Unknown { kind: "any_domain".into() }),
+        ] {
+            assert_eq!(serde_json::from_value::<RuleAllows>(value.clone()).expect("a kind"), allows, "{value}");
+            assert_eq!(serde_json::to_value(&allows).expect("a value"), value);
+        }
+        for value in [
+            json!({"kind": "any_arguments"}),
+            json!({"kind": "short_arguments", "words": 7}),
+            json!({"kind": "this_tool", "server": "a"}),
+            json!({"kind": "any_domain", "domain": "a.example"}),
+        ] {
+            let read = serde_json::from_value::<RuleAllows>(value.clone()).expect("a kind");
+            assert!(matches!(read, RuleAllows::Unknown { .. }), "{value}: {read:?}");
+        }
+        let suggestion = |allows| RuleSuggestion { allows, filter: "true".into() };
+        let suggestions = vec![suggestion(RuleAllows::Unknown { kind: "any_domain".into() }), suggestion(RuleAllows::ThisUrl)];
+        let known = RuleTried::Waits { suggestions, would_allow: Some(true) }.known();
+        assert_eq!(known, RuleTried::Waits { suggestions: vec![suggestion(RuleAllows::ThisUrl)], would_allow: Some(true) });
+        assert_eq!(RuleTried::Lost.known(), RuleTried::Lost);
+        for value in [json!({}), json!({"kind": 7}), json!("this_url"), json!(null)] {
+            assert!(serde_json::from_value::<RuleAllows>(value.clone()).is_err(), "{value}");
         }
     }
 
