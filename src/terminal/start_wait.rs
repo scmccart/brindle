@@ -101,11 +101,12 @@ mod tests {
         assert_eq!(base.action(), (Some("Check again"), Press::RecheckBase));
         assert!(base.text().description.contains("no profile"));
         assert_eq!(base.describe(), "--- waiting-env reason=\"no profile\"\n");
-        assert_eq!(secrets(WaitReason::Locked).action(), (Some("Unlock"), Press::Unlock));
+        let locked = || secrets(WaitReason::Locked { failed: None });
+        assert_eq!(locked().action(), (Some("Unlock"), Press::Unlock));
         assert_eq!(secrets(WaitReason::Unlocking).action(), (None, Press::Nothing));
         let gone = secrets(WaitReason::Unavailable(crate::secrets::lock::Unavailable::NoSecretService));
         assert_eq!(gone.action(), (Some("Check again"), Press::RecheckSecrets));
-        assert!(secrets(WaitReason::Locked).describe().starts_with("--- waiting-secrets vars=OPENAI_API_KEY"));
-        assert!(base.secrets().is_none() && secrets(WaitReason::Locked).secrets().is_some());
+        assert!(locked().describe().starts_with("--- waiting-secrets vars=OPENAI_API_KEY"));
+        assert!(base.secrets().is_none() && locked().secrets().is_some());
     }
 }

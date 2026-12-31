@@ -227,10 +227,11 @@ fn a_live_clear_tells_the_window() {
     settle(&cx);
     zone.feed(&[Event::Cleared { through: crate::agent::transcript::EntryId(1), listed: true }, ready()]);
     settle(&cx);
-    assert_eq!(drained(&mut asks), [AgentAsk::Cleared { listed: true }]);
+    assert_eq!(drained(&mut asks), [AgentAsk::Cleared]);
+    // An agent that lists no conversations clears the same way.
     zone.feed(&[Event::Cleared { through: crate::agent::transcript::EntryId(1), listed: false }]);
     settle(&cx);
-    assert_eq!(drained(&mut asks), [AgentAsk::Cleared { listed: false }]);
+    assert_eq!(drained(&mut asks), [AgentAsk::Cleared]);
 }
 
 /// `agents-clear-rename` 5.2: `/rename TITLE` through the conversation's
@@ -1935,7 +1936,7 @@ fn continue_conversation_resolves_the_secrets_again() {
     assert_eq!(sent(&mut zone, &mut cx), None, "locked: the restart waits");
     let waiting = zone.agent.read_with(&cx, |agent, cx| agent.waiting(cx));
     let reason = waiting.as_ref().and_then(|waiting| waiting.secrets()).map(|secrets| secrets.reason.clone());
-    assert_eq!(reason, Some(crate::secrets::plan::WaitReason::Locked), "the zone shows the overlay");
+    assert_eq!(reason, Some(crate::secrets::plan::WaitReason::Locked { failed: None }), "the zone shows the overlay");
     assert_eq!(prompts(&mut cx), 0, "a restart never prompts");
     cx.update(Secrets::ask_unlock);
     settle(&cx);

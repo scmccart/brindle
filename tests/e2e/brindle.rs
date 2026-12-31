@@ -1226,7 +1226,7 @@ pub struct Dump {
     /// target=zone:ID|tab:N busy=…`, or `--- confirm clear target=zone:ID
     /// busy=…` for `/clear`), without the `--- confirm `.
     pub confirm: Option<String>,
-    /// The window's secrets warning (`--- secrets warning="TEXT" unlock=BOOL`),
+    /// The window's secrets warning (`--- secrets warning="TEXT"`),
     /// without the prefix, while one shows (OpenSpec change `env-secrets`).
     pub secrets: Option<String>,
     /// The active zone's waiting overlay (`--- waiting-secrets vars=A,B
@@ -1887,10 +1887,10 @@ pub fn self_test_dump() -> Result {
     // The secrets lines follow the fonts line, and are not screen text.
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\n--- fonts terminal=\"A\" ui=\"B\"\n\
-         --- secrets warning=\"Secrets are locked\" unlock=true\n--- secret-store prompts=0\nhi\n",
+         --- secrets warning=\"Secrets aren't available\"\n--- secret-store prompts=0\nhi\n",
     );
     ensure!(dump.secret_store_prompts == Some(0), "secret-store {:?}", dump.secret_store_prompts);
-    ensure!(dump.secrets.as_deref() == Some("warning=\"Secrets are locked\" unlock=true"), "secrets {:?}", dump.secrets);
+    ensure!(dump.secrets.as_deref() == Some("warning=\"Secrets aren't available\""), "secrets {:?}", dump.secrets);
     ensure!(dump.screen == ["hi"], "screen after the secrets lines {:?}", dump.screen);
     ensure!(dump.selection.is_none(), "selection {:?}", dump.selection);
     ensure!(dump.config.is_none(), "config {:?}", dump.config);
@@ -2167,11 +2167,11 @@ pub fn self_test_dump() -> Result {
     let dump = Dump::parse("--- tab 1 \"Settings\" (active)\n--- scale 1.25\n--- settings section=Theme mode=list\n");
     ensure!(dump.scale().ok() == Some(1.25) && dump.size.is_none(), "scale {:?} size {:?}", dump.scale, dump.size);
     let dump = Dump::parse(
-        "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- palette list query=\"splt\"\nSplit Terminal Right  [ctrl-shift-e]\n\
+        "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- palette list query=\"splt\"\nClose Zone  [ctrl-shift-x]\n\
          --- input text=\"split\" cursor=4 selection=1..4\n",
     );
     ensure!(dump.screen == ["hi"], "screen before the palette {:?}", dump.screen);
-    ensure!(dump.palette == ["list query=\"splt\"", "Split Terminal Right  [ctrl-shift-e]"], "palette {:?}", dump.palette);
+    ensure!(dump.palette == ["list query=\"splt\"", "Close Zone  [ctrl-shift-x]"], "palette {:?}", dump.palette);
     let input = Input { text: "split".into(), cursor: 4, selection: (1, 4) };
     ensure!(dump.input == Some(input), "input {:?}", dump.input);
     ensure!(dump.palette_highlighted().is_err(), "a header with no highlighted= has none to read");

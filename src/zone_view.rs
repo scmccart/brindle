@@ -177,31 +177,22 @@ pub fn split_profile_choices(config: &Config) -> Vec<ProfileKey> {
 
 /// What a zone header's menu enables its split items by: whether the zone
 /// can be split along each axis (it isn't a terminal login's zone, and
-/// [`can_split_zone`] for its current size), and whether the config has a
-/// profile of each kind.
+/// [`can_split_zone`] for its current size). The config always has a
+/// profile to ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuSplits {
     pub right: bool,
     pub down: bool,
-    pub terminal: bool,
-    pub agent: bool,
 }
 
-/// A zone header's menu: the terminal, agent and choose-a-profile splits,
-/// each right then down, a separator and Close Zone. A split item is
-/// enabled only when the zone can be split along its axis and, for a
-/// kind's items, when the config has a profile of that kind (the two that
-/// ask take any); Close Zone always is.
+/// A zone header's menu: the splits that ask which profile, right then
+/// down, a separator and Close Zone. A split item is enabled only when the
+/// zone can be split along its axis; Close Zone always is.
 pub fn zone_menu_rows(splits: MenuSplits) -> Vec<ActionRow> {
-    let MenuSplits { right, down, terminal, agent } = splits;
-    let any = terminal || agent;
+    let MenuSplits { right, down } = splits;
     vec![
-        ActionRow::item(SplitTerminalRight, right && terminal),
-        ActionRow::item(SplitTerminalDown, down && terminal),
-        ActionRow::item(SplitAgentRight, right && agent),
-        ActionRow::item(SplitAgentDown, down && agent),
-        ActionRow::item(SplitRightWithProfile, right && any),
-        ActionRow::item(SplitDownWithProfile, down && any),
+        ActionRow::item(SplitRightWithProfile, right),
+        ActionRow::item(SplitDownWithProfile, down),
         ActionRow::Separator,
         ActionRow::item(CloseZone, true),
     ]
@@ -256,9 +247,8 @@ pub enum ConversationAsk {
     /// prompt.
     RenamePrompt { zone: ZoneId, initial: String },
     /// The conversation was cleared: the tab drops its manual title when
-    /// `zone` is its active zone, and the notice line says where the
-    /// earlier conversation is when the agent lists them (`listed`).
-    Cleared { zone: ZoneId, listed: bool },
+    /// `zone` is its active zone.
+    Cleared { zone: ZoneId },
     /// Rewind on user entry `entry` (OpenSpec change
     /// `agents-air-session-management`, decision 10): the window asks
     /// first, and rewinds ([`ZoneTreeView::rewind_zone`]) once the user
@@ -975,7 +965,7 @@ impl ZoneTreeView {
                     AgentAsk::RenamePrompt { initial } => {
                         cx.emit(ConversationAsk::RenamePrompt { zone: id, initial: initial.clone() })
                     }
-                    AgentAsk::Cleared { listed } => cx.emit(ConversationAsk::Cleared { zone: id, listed: *listed }),
+                    AgentAsk::Cleared => cx.emit(ConversationAsk::Cleared { zone: id }),
                     // Rewind and Fork (OpenSpec change
                     // `agents-air-session-management`).
                     AgentAsk::ConfirmRewind { entry } => cx.emit(ConversationAsk::ConfirmRewind { zone: id, entry: *entry }),
@@ -1505,8 +1495,6 @@ impl ZoneTreeView {
         let rows = zone_menu_rows(MenuSplits {
             right: splittable && self.fits(id, SplitAxis::Horizontal, window, cx),
             down: splittable && self.fits(id, SplitAxis::Vertical, window, cx),
-            terminal: self.can_split_with(id, ProfileKind::Terminal, cx),
-            agent: self.can_split_with(id, ProfileKind::Agent, cx),
         });
         cx.emit(ZoneMenuRequest { rows, at, press, tokens: self.scope_of(id) });
     }
@@ -2339,11 +2327,10 @@ mod tests {
 
     /// The header menu's items, labelled from the actions table, with the
     /// split items disabled where the zone is too small for them (the
-    /// spec's "Too small to split": all disabled, Close Zone enabled) and
-    /// a kind's where the config has no profile of it ("No agent profile").
+    /// spec's "Too small to split": both disabled, Close Zone enabled).
     #[test]
     fn zone_menu_items() {
-        let all = MenuSplits { right: true, down: true, terminal: true, agent: true };
+        let all = MenuSplits { right: true, down: true };
         let menu_of = |rows: Vec<ActionRow>| {
             let shortcuts: Vec<Option<gpui::SharedString>> = rows
                 .iter()
@@ -2363,43 +2350,24 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("|")
         };
-        assert_eq!(
-            describe(all),
-            "Split Terminal Right|Split Terminal Down|Split Agent Right|Split Agent Down\
-             |Split Right With Profile…|Split Down With Profile…|-|Close Zone"
-        );
+        assert_eq!(describe(all), "Split Right With Profile…|Split Down With Profile…|-|Close Zone");
         assert_eq!(
             describe(MenuSplits { right: false, ..all }),
-            "[Split Terminal Right]|Split Terminal Down|[Split Agent Right]|Split Agent Down\
-             |[Split Right With Profile…]|Split Down With Profile…|-|Close Zone"
+            "[Split Right With Profile…]|Split Down With Profile…|-|Close Zone"
         );
         assert_eq!(
             describe(MenuSplits { down: false, ..all }),
-            "Split Terminal Right|[Split Terminal Down]|Split Agent Right|[Split Agent Down]\
-             |Split Right With Profile…|[Split Down With Profile…]|-|Close Zone"
+            "Split Right With Profile…|[Split Down With Profile…]|-|Close Zone"
         );
         assert_eq!(
-            describe(MenuSplits { right: false, down: false, ..all }),
-            "[Split Terminal Right]|[Split Terminal Down]|[Split Agent Right]|[Split Agent Down]\
-             |[Split Right With Profile…]|[Split Down With Profile…]|-|Close Zone"
-        );
-        assert_eq!(
-            describe(MenuSplits { agent: false, ..all }),
-            "Split Terminal Right|Split Terminal Down|[Split Agent Right]|[Split Agent Down]\
-             |Split Right With Profile…|Split Down With Profile…|-|Close Zone"
-        );
-        assert_eq!(
-            describe(MenuSplits { terminal: false, ..all }),
-            "[Split Terminal Right]|[Split Terminal Down]|Split Agent Right|Split Agent Down\
-             |Split Right With Profile…|Split Down With Profile…|-|Close Zone"
+            describe(MenuSplits { right: false, down: false }),
+            "[Split Right With Profile…]|[Split Down With Profile…]|-|Close Zone"
         );
         let menu = menu_of(zone_menu_rows(MenuSplits { down: false, ..all }));
-        assert!(menu.action(0).is_some_and(|a| a.partial_eq(&SplitTerminalRight)));
+        assert!(menu.action(0).is_some_and(|a| a.partial_eq(&SplitRightWithProfile)));
         assert!(menu.action(1).is_none(), "a disabled split runs nothing");
-        assert!(menu.action(2).is_some_and(|a| a.partial_eq(&SplitAgentRight)));
-        assert!(menu.action(4).is_some_and(|a| a.partial_eq(&SplitRightWithProfile)));
-        assert!(menu.action(7).is_some_and(|a| a.partial_eq(&CloseZone)));
-        assert_eq!(menu.entries[7].item().and_then(|i| i.shortcut.clone()), Some("ctrl-shift-x".into()));
+        assert!(menu.action(3).is_some_and(|a| a.partial_eq(&CloseZone)));
+        assert_eq!(menu.entries[3].item().and_then(|i| i.shortcut.clone()), Some("ctrl-shift-x".into()));
     }
 
     /// A zone's header buttons split it as its own kind.
@@ -2658,7 +2626,7 @@ mod tests {
             (scope, colors, menu)
         }
 
-        /// Which of the active zone's menu's six split items are enabled.
+        /// Which of the active zone's menu's two split items are enabled.
         fn splits(&mut self) -> Vec<bool> {
             let view = self.view.clone();
             view.update_in(self.cx, |view, window, cx| view.open_menu(view.active, Point::default(), None, window, cx));
@@ -2678,11 +2646,11 @@ mod tests {
 
     /// A zone splits by the config's profiles, not by its own: an agent
     /// zone whose profile is gone, in a config with the agent profile
-    /// `Other`, has every split enabled (the spec's "Agent tab without its
-    /// agent profile"); with no agent profile in the config its agent
-    /// items and its own button are disabled, and Split Agent Right says
-    /// why on the window's notice line and starts nothing ("No agent
-    /// profile"). Its size isn't known yet, so it fits either way.
+    /// `Other`, has both buttons enabled (the spec's "Agent tab without its
+    /// agent profile"); with no agent profile in the config its own button
+    /// is disabled, and Split Agent Right says why on the window's notice
+    /// line and starts nothing ("No agent profile"), while the menu's two
+    /// still ask. Its size isn't known yet, so it fits either way.
     #[test]
     fn a_zone_splits_by_the_configs_profiles_not_its_own() {
         use crate::agent::test_support::{Zone, app};
@@ -2695,14 +2663,14 @@ mod tests {
         let zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
         let mut tab = Tab::new(&mut app, gone.clone(), |_| ZoneStart::Agent(agent));
-        assert_eq!(tab.splits(), vec![true; 6]);
+        assert_eq!(tab.splits(), vec![true; 2]);
         assert!(tab.button(ProfileKind::Agent) && tab.button(ProfileKind::Terminal));
 
         use_config(&mut app, "[[profiles]]\nname = \"Shell\"\n");
         let zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
         let mut tab = Tab::new(&mut app, gone, |_| ZoneStart::Agent(agent));
-        assert_eq!(tab.splits(), vec![true, true, false, false, true, true]);
+        assert_eq!(tab.splits(), vec![true; 2]);
         assert!(!tab.button(ProfileKind::Agent), "an agent zone's own button");
         let refused = Rc::<RefCell<Vec<SplitRefusal>>>::default();
         let _refused = tab.cx.update(|_, cx| {
@@ -2797,7 +2765,7 @@ mod tests {
             assert!(focused(&mut tab, login), "{what} took focus from the login zone");
         }
         assert_eq!(tab.zones(), 2);
-        assert_eq!(tab.splits(), vec![false; 6], "its menu offers no split");
+        assert_eq!(tab.splits(), vec![false; 2], "its menu offers no split");
         assert!(!tab.button(ProfileKind::Terminal) && !tab.button(ProfileKind::Agent), "nor its buttons");
         let can_split = |tab: &mut Tab, id: ZoneId| {
             tab.view.update_in(tab.cx, |view, window, cx| {
@@ -3635,14 +3603,13 @@ mod tests {
     /// The spec's "Too small to split" (e2e `zone-menu-too-small`, task 2.2
     /// of `e2e-move-down`): a tab of terminal zones split down five times and
     /// then right seven times, as the case split it, laid out in a test
-    /// window. The smallest zone's menu has all six splits disabled and
-    /// Close Zone enabled, while the top zone, half the window, can split
-    /// either way. The config has an agent profile, so the agent splits are
-    /// disabled by the size alone.
+    /// window. The smallest zone's menu has both splits disabled and Close
+    /// Zone enabled, while the top zone, half the window, can split either
+    /// way.
     #[test]
     fn the_smallest_zone_of_a_deep_split_can_only_be_closed() {
         let mut app = crate::agent::test_support::app();
-        use_config(&mut app, "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake\"\n");
+        use_config(&mut app, "[[profiles]]\nname = \"Shell\"\n");
         let ids: Vec<ZoneId> = (1..=13).map(ZoneId).collect();
         let mut tree = ZoneTree::new(ids[0]);
         for (ix, id) in ids.iter().enumerate().skip(1) {
@@ -3681,10 +3648,10 @@ mod tests {
             })
         };
         let rows = menu(smallest);
-        assert_eq!(split_items(&rows), vec![false; 6], "the smallest zone's splits");
+        assert_eq!(split_items(&rows), vec![false; 2], "the smallest zone's splits");
         assert_eq!(close_zone(&rows), Some(true), "the smallest zone's Close Zone");
         let rows = menu(top);
-        assert_eq!(split_items(&rows), vec![true; 6], "the top zone's splits");
+        assert_eq!(split_items(&rows), vec![true; 2], "the top zone's splits");
         assert_eq!(close_zone(&rows), Some(true), "the top zone's Close Zone");
     }
 

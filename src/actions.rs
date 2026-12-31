@@ -62,7 +62,7 @@ actions!(
         /// findings. Available while one shows.
         DismissNotices,
         /// Asks for the secret store's unlock (OpenSpec change
-        /// `env-secrets`): the window warning's Unlock. Available while
+        /// `env-secrets`), as a waiting zone's Unlock does. Available while
         /// secrets are locked and no prompt shows.
         UnlockSecrets,
         /// Relocks secrets as a workstation lock does (OpenSpec change
@@ -323,10 +323,12 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("unlock_secrets", Some("Unlock Secrets"), || Box::new(UnlockSecrets)),
     // A debug hook for `--action`: it acts on the test stand-in alone.
     ("simulate_workstation_lock", None, || Box::new(SimulateWorkstationLock)),
-    ("split_terminal_right", Some("Split Terminal Right"), || Box::new(SplitTerminalRight)),
-    ("split_terminal_down", Some("Split Terminal Down"), || Box::new(SplitTerminalDown)),
-    ("split_agent_right", Some("Split Agent Right"), || Box::new(SplitAgentRight)),
-    ("split_agent_down", Some("Split Agent Down"), || Box::new(SplitAgentDown)),
+    // A kind's splits are the header buttons' and the keys': the palette and
+    // the zone's menu offer the two that ask which profile.
+    ("split_terminal_right", None, || Box::new(SplitTerminalRight)),
+    ("split_terminal_down", None, || Box::new(SplitTerminalDown)),
+    ("split_agent_right", None, || Box::new(SplitAgentRight)),
+    ("split_agent_down", None, || Box::new(SplitAgentDown)),
     ("split_right_with_profile", Some("Split Right With Profile…"), || Box::new(SplitRightWithProfile)),
     ("split_down_with_profile", Some("Split Down With Profile…"), || Box::new(SplitDownWithProfile)),
     ("close_zone", Some("Close Zone"), || Box::new(CloseZone)),
@@ -510,9 +512,8 @@ pub struct PaletteFacts {
     /// It has sent a prompt mark (OSC 133/633 `A`): a shell with
     /// integration runs in it. Never in an agent zone.
     pub prompt_marks: bool,
-    /// The config has a terminal profile, and an agent profile: a kind's
-    /// split commands are listed only while it has one.
-    pub terminal_profiles: bool,
+    /// The config has an agent profile: the conversations commands are listed
+    /// only while it has one.
     pub agent_profiles: bool,
     /// The active agent zone's session has options, and a mode option
     /// with two or more choices (OpenSpec change `agents-commands`, flag
@@ -572,21 +573,6 @@ pub struct PaletteFacts {
     pub agent_sent_image: bool,
 }
 
-/// The kind of profile a split command asks for, or `None` for any other
-/// action (the two that ask which profile take any).
-fn split_kind(action: &dyn Action) -> Option<crate::config::ProfileKind> {
-    use crate::config::ProfileKind;
-    let terminal: [&dyn Action; 2] = [&SplitTerminalRight, &SplitTerminalDown];
-    let agent: [&dyn Action; 2] = [&SplitAgentRight, &SplitAgentDown];
-    if terminal.iter().any(|t| action.partial_eq(*t)) {
-        Some(ProfileKind::Terminal)
-    } else if agent.iter().any(|a| action.partial_eq(*a)) {
-        Some(ProfileKind::Agent)
-    } else {
-        None
-    }
-}
-
 /// What the active zone holds, for the palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteZone {
@@ -640,44 +626,38 @@ fn needs_prompt_marks(action: &dyn Action) -> bool {
 /// commands are hidden while the config has no profile of that kind. Every
 /// other action is the focused tab's to answer.
 pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
-    let kind_listed = match split_kind(action) {
-        Some(crate::config::ProfileKind::Terminal) => facts.terminal_profiles,
-        Some(crate::config::ProfileKind::Agent) => facts.agent_profiles,
+    let applies = match action {
         // The conversations commands list an agent profile's (OpenSpec
         // change `agents-session-list`).
-        None if action.partial_eq(&AgentContinueConversation) || action.partial_eq(&AgentConversations) => {
-            facts.agent_profiles
-        }
+        a if a.partial_eq(&AgentContinueConversation) || a.partial_eq(&AgentConversations) => facts.agent_profiles,
         // The session's options (OpenSpec change `agents-commands`).
-        None if action.partial_eq(&AgentOptions) => facts.agent_options,
-        None if action.partial_eq(&AgentNextMode) => facts.agent_modes,
-        None if action.partial_eq(&AgentForgetOptions) => facts.agent_forget_options,
-        None if action.partial_eq(&AgentClearAttachments) => facts.agent_attachments,
-        None if action.partial_eq(&ToggleAgentPlan) || action.partial_eq(&AgentDismissPlan) => facts.agent_plans,
-        None if action.partial_eq(&AgentRewind) => facts.agent_rewind,
-        None if action.partial_eq(&AgentFork) => facts.agent_fork,
-        None if action.partial_eq(&AgentContinue) => facts.agent_continue,
+        a if a.partial_eq(&AgentOptions) => facts.agent_options,
+        a if a.partial_eq(&AgentNextMode) => facts.agent_modes,
+        a if a.partial_eq(&AgentForgetOptions) => facts.agent_forget_options,
+        a if a.partial_eq(&AgentClearAttachments) => facts.agent_attachments,
+        a if a.partial_eq(&ToggleAgentPlan) || a.partial_eq(&AgentDismissPlan) => facts.agent_plans,
+        a if a.partial_eq(&AgentRewind) => facts.agent_rewind,
+        a if a.partial_eq(&AgentFork) => facts.agent_fork,
+        a if a.partial_eq(&AgentContinue) => facts.agent_continue,
         // Background work (OpenSpec change `agents-air-background-work`).
-        None if action.partial_eq(&AgentBackToMain) => facts.agent_back,
-        None if action.partial_eq(&AgentNextSubagent) || action.partial_eq(&AgentPreviousSubagent) => {
-            facts.agent_subagents
-        }
-        None if action.partial_eq(&AgentStopTask) => facts.agent_stop_task,
-        None if action.partial_eq(&AgentPauseGoal) => facts.agent_pause_goal,
-        None if action.partial_eq(&AgentResumeGoal) => facts.agent_resume_goal,
-        None if action.partial_eq(&AgentClearGoal) => facts.agent_clear_goal,
+        a if a.partial_eq(&AgentBackToMain) => facts.agent_back,
+        a if a.partial_eq(&AgentNextSubagent) || a.partial_eq(&AgentPreviousSubagent) => facts.agent_subagents,
+        a if a.partial_eq(&AgentStopTask) => facts.agent_stop_task,
+        a if a.partial_eq(&AgentPauseGoal) => facts.agent_pause_goal,
+        a if a.partial_eq(&AgentResumeGoal) => facts.agent_resume_goal,
+        a if a.partial_eq(&AgentClearGoal) => facts.agent_clear_goal,
         // Remote Control (OpenSpec change `agents-remote-control`).
-        None if action.partial_eq(&AgentRemoteControlOn) => facts.agent_remote_on,
-        None if action.partial_eq(&AgentRemoteControlOff) => facts.agent_remote_off,
-        None if action.partial_eq(&CopyRemoteControlLink) => facts.agent_remote_link,
+        a if a.partial_eq(&AgentRemoteControlOn) => facts.agent_remote_on,
+        a if a.partial_eq(&AgentRemoteControlOff) => facts.agent_remote_off,
+        a if a.partial_eq(&CopyRemoteControlLink) => facts.agent_remote_link,
         // Permission rules (OpenSpec change `agents-permission-rules`).
-        None if action.partial_eq(&AgentPauseRules) => facts.agent_pause_rules,
-        None if action.partial_eq(&AgentResumeRules) => facts.agent_resume_rules,
-        None if action.partial_eq(&AgentShowSentFile) => facts.agent_sent_file,
-        None if action.partial_eq(&AgentOpenSentImage) => facts.agent_sent_image,
-        None => true,
+        a if a.partial_eq(&AgentPauseRules) => facts.agent_pause_rules,
+        a if a.partial_eq(&AgentResumeRules) => facts.agent_resume_rules,
+        a if a.partial_eq(&AgentShowSentFile) => facts.agent_sent_file,
+        a if a.partial_eq(&AgentOpenSentImage) => facts.agent_sent_image,
+        _ => true,
     };
-    kind_listed
+    applies
         && match facts.zone {
             PaletteZone::Terminal => facts.prompt_marks || !needs_prompt_marks(action),
             // Copy copies the conversation's selection there too (OpenSpec
@@ -1060,7 +1040,6 @@ mod tests {
         PaletteFacts {
             zone,
             prompt_marks: false,
-            terminal_profiles: true,
             agent_profiles: true,
             agent_options: true,
             agent_modes: true,
@@ -1416,34 +1395,21 @@ mod tests {
         assert!(default_bindings().iter().all(|b| !b.action().partial_eq(&AgentForgetOptions)));
     }
 
-    /// A kind's two split commands are listed only while the config has a
-    /// profile of that kind; the two that ask which profile stay listed.
+    /// The palette's splits are the two that ask which profile: a kind's four
+    /// have their keys and the header's buttons, and no label.
     #[test]
-    fn a_kinds_split_commands_are_listed_only_with_a_profile_of_it() {
-        let listed = |facts| -> Vec<&'static str> {
-            palette_commands().into_iter().filter(|(_, a)| palette_lists(&**a, facts)).map(|(l, _)| l).collect()
-        };
-        let terminal = ["Split Terminal Right", "Split Terminal Down"];
-        let agent = ["Split Agent Right", "Split Agent Down"];
-        let asking = ["Split Right With Profile…", "Split Down With Profile…"];
+    fn the_only_splits_listed_are_the_two_that_ask() {
         for zone in [PaletteZone::Terminal, PaletteZone::Agent] {
-            let both = listed(both_kinds(zone));
-            let no_agent = listed(PaletteFacts { agent_profiles: false, ..both_kinds(zone) });
-            let no_terminal = listed(PaletteFacts { terminal_profiles: false, ..both_kinds(zone) });
-            for label in terminal.iter().chain(&agent).chain(&asking) {
-                assert!(both.contains(label), "{label} with both kinds");
-            }
-            for label in agent {
-                assert!(!no_agent.contains(&label), "{label} without an agent profile");
-                assert!(no_terminal.contains(&label), "{label} without a terminal profile");
-            }
-            for label in terminal {
-                assert!(no_agent.contains(&label), "{label} without an agent profile");
-                assert!(!no_terminal.contains(&label), "{label} without a terminal profile");
-            }
-            for label in asking {
-                assert!(no_agent.contains(&label) && no_terminal.contains(&label), "{label} stays listed");
-            }
+            let splits: Vec<&str> = palette_commands()
+                .into_iter()
+                .filter(|(label, a)| label.starts_with("Split") && palette_lists(&**a, both_kinds(zone)))
+                .map(|(label, _)| label)
+                .collect();
+            assert_eq!(splits, ["Split Right With Profile…", "Split Down With Profile…"]);
+        }
+        for action in [&SplitTerminalRight as &dyn Action, &SplitTerminalDown, &SplitAgentRight, &SplitAgentDown] {
+            assert_eq!(menu_label(action), None, "{}", action.name());
+            assert!(default_bindings().iter().any(|b| b.action().partial_eq(action)), "{} has no key", action.name());
         }
     }
 
@@ -1470,7 +1436,6 @@ mod tests {
             assert!(names.iter().any(|n| n == name), "{name} isn't listed");
             assert!(action_by_name(name).is_some(), "{name}");
         }
-        assert_eq!(menu_label(&SplitAgentRight), Some("Split Agent Right"));
         assert_eq!(menu_label(&SplitRightWithProfile), Some("Split Right With Profile…"));
     }
 
@@ -1637,7 +1602,7 @@ mod tests {
             assert_eq!(menu_label(action), None, "{name}");
         }
         assert_eq!(menu_label(&RenameTab), Some("Rename Tab"));
-        assert_eq!(menu_label(&SplitTerminalDown), Some("Split Terminal Down"));
+        assert_eq!(menu_label(&SplitDownWithProfile), Some("Split Down With Profile…"));
 
         let menu = ActionMenu::new(
             vec![ActionRow::item(RenameTab, true), ActionRow::Separator, ActionRow::item(CloseTab, false)],
@@ -1804,7 +1769,7 @@ mod tests {
         let commands = palette_commands();
         let labelled: Vec<&str> = ACTIONS.iter().filter_map(|(_, label, _)| *label).collect();
         assert_eq!(commands.iter().map(|(l, _)| *l).collect::<Vec<_>>(), labelled);
-        assert!(commands.iter().any(|(l, _)| *l == "Split Terminal Right"));
+        assert!(commands.iter().any(|(l, _)| *l == "Split Right With Profile…"));
         assert!(commands.iter().all(|(l, _)| !l.starts_with("tmux") && !l.starts_with("Split Zone")));
 
         // As if focus were in a local terminal: workspace + terminal handlers,
@@ -1937,8 +1902,6 @@ mod tests {
             "Previous Tool Call",
             "Next Tool Call",
             "Scroll Agent to Bottom",
-            "Split Agent Right",
-            "Split Terminal Right",
             "Split Right With Profile…",
             "Close Zone",
             "New Tab",

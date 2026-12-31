@@ -2,8 +2,8 @@
 //! `secrets-unlock-on-request`, task 5.1, and
 //! `secrets-editors-and-global-switch`, task 3.5): no start shows an unlock
 //! prompt. A restore over a locked store holding a secret the tabs map
-//! keeps their programs waiting, each tab's zone saying so, and the window
-//! warns with Unlock; the zone's Unlock, pressed with `--click
+//! keeps their programs waiting, each tab's zone saying so, with no window
+//! warning; the zone's Unlock, pressed with `--click
 //! @unlock-waiting`, shows the one prompt, and the program then starts with
 //! the variable. A locked store holding no Brindle secret warns of
 //! nothing. `brindle secret set` beside a running Brindle hands the value
@@ -52,7 +52,7 @@ fn holding(ctx: &Ctx, label: &str) -> Result<String> {
 
 /// A restore of two `Keyed` tabs over a locked store holding their secret
 /// starts neither: the active tab's zone waits (`--- waiting-secrets`), no
-/// program ran, no prompt showed, and the window warns with Unlock. In a
+/// program ran, no prompt showed, and the window shows no warning. In a
 /// second run, the zone's Unlock (`--click @unlock-waiting`) shows the one
 /// prompt, which accepts, and the program then starts with `E2E_KEY` set.
 pub fn locked_restore(ctx: &Ctx) -> Result<Outcome> {
@@ -78,8 +78,7 @@ pub fn locked_restore(ctx: &Ctx) -> Result<Outcome> {
     let screen = restored.dump.screen.join("\n");
     ensure!(!screen.contains(VALUE), "the value reached the screen:\n{screen}");
     ensure!(restored.dump.secret_store_prompts == Some(0), "prompts shown: {:?}", restored.dump.secret_store_prompts);
-    let warning = restored.dump.secrets.clone().unwrap_or_default();
-    ensure!(warning.starts_with("warning=\"Secrets are locked") && warning.ends_with("unlock=true"), "the warning: {warning:?}");
+    ensure!(restored.dump.secrets.is_none(), "a window warning beside the cover: {:?}", restored.dump.secrets);
 
     let unlocked = Run::new(ctx, "unlocked")
         .config(KEYED)

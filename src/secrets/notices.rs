@@ -4,7 +4,7 @@
 //!
 //! Pure.
 
-use super::lock::{Unavailable, UnlockFailure, WindowWarning};
+use super::lock::{Unavailable, WindowWarning};
 use super::names::EnvVar;
 use super::plan::{Unset, UnsetReason, WaitReason};
 
@@ -90,7 +90,7 @@ impl WaitAction {
 /// The action a waiting zone's overlay offers while it waits for `reason`.
 pub fn wait_action(reason: &WaitReason) -> WaitAction {
     match reason {
-        WaitReason::Locked => WaitAction::Unlock,
+        WaitReason::Locked { .. } => WaitAction::Unlock,
         WaitReason::Unavailable(_) => WaitAction::CheckAgain,
         WaitReason::Unlocking => WaitAction::None,
     }
@@ -100,7 +100,10 @@ pub fn wait_action(reason: &WaitReason) -> WaitAction {
 pub fn waiting_text(vars: &[EnvVar], reason: &WaitReason) -> WaitingText {
     let names = vars.iter().map(EnvVar::as_str).collect::<Vec<_>>().join(", ");
     let (title, why) = match reason {
-        WaitReason::Locked => ("Waiting for secrets", "secrets are locked".to_string()),
+        WaitReason::Locked { failed: None } => ("Waiting for secrets", "secrets are locked".to_string()),
+        WaitReason::Locked { failed: Some(cause) } => {
+            ("Waiting for secrets", format!("secrets are locked (the unlock failed: {cause})"))
+        }
         WaitReason::Unlocking => ("Waiting for the unlock", "an unlock is in progress".to_string()),
         WaitReason::Unavailable(why) => {
             ("The secret store isn't available", format!("the secret store isn't available ({})", unavailable_reason(why)))
@@ -115,7 +118,7 @@ pub fn waiting_text(vars: &[EnvVar], reason: &WaitReason) -> WaitingText {
 pub fn describe_waiting(vars: &[EnvVar], reason: &WaitReason) -> String {
     let names = vars.iter().map(EnvVar::as_str).collect::<Vec<_>>().join(",");
     let reason = match reason {
-        WaitReason::Locked => "locked",
+        WaitReason::Locked { .. } => "locked",
         WaitReason::Unlocking => "unlocking",
         WaitReason::Unavailable(_) => "unavailable",
     };
@@ -124,21 +127,13 @@ pub fn describe_waiting(vars: &[EnvVar], reason: &WaitReason) -> String {
 
 /// The window warning's text.
 pub fn warning_text(warning: &WindowWarning) -> String {
-    match warning {
-        WindowWarning::Locked(None | Some(UnlockFailure::Dismissed)) => {
-            "Secrets are locked: programs that need them wait until they are unlocked".into()
-        }
-        WindowWarning::Locked(Some(UnlockFailure::Failed(cause))) => {
-            format!("Secrets are locked (the unlock failed: {cause}): programs that need them wait until they are unlocked")
-        }
-        WindowWarning::Unavailable(why) if why.passes() => format!(
-            "Secrets aren't available: {}; programs that need them wait until Unlock finds the store",
-            unavailable_reason(why)
-        ),
-        WindowWarning::Unavailable(why) => {
-            format!("Secrets aren't available: {}; programs start without them", unavailable_reason(why))
-        }
-    }
+    format!("Secrets aren't available: {}; programs start without them", unavailable_reason(warning.reason()))
+}
+
+/// The notice for an unlock that failed with `cause`: none while a zone
+/// waits (`zone_waits`), whose cover says it.
+pub fn unlock_failure(cause: &str, zone_waits: bool) -> Option<String> {
+    (!zone_waits).then(|| format!("Secrets couldn't be unlocked: {cause}"))
 }
 
 #[cfg(test)]
@@ -185,17 +180,18 @@ mod tests {
     #[test]
     fn the_waiting_overlay_names_the_variables_and_offers_the_action_of_its_reason() {
         let vars = [EnvVar::parse("OPENAI_API_KEY").unwrap(), EnvVar::parse("GITHUB_TOKEN").unwrap()];
-        let locked = waiting_text(&vars, &WaitReason::Locked);
+        let held = WaitReason::Locked { failed: None };
+        let locked = waiting_text(&vars, &held);
         assert_eq!(locked.title, "Waiting for secrets");
         assert!(locked.description.starts_with("OPENAI_API_KEY, GITHUB_TOKEN come from a secret"), "{}", locked.description);
         assert!(locked.description.contains("secrets are locked"), "{}", locked.description);
-        assert_eq!(wait_action(&WaitReason::Locked), WaitAction::Unlock);
+        assert_eq!(wait_action(&held), WaitAction::Unlock);
         let one = waiting_text(&vars[..1], &WaitReason::Unlocking);
         assert!(one.description.starts_with("OPENAI_API_KEY comes from"), "{}", one.description);
         assert!(one.description.contains("unlock is in progress"), "{}", one.description);
         assert_eq!(wait_action(&WaitReason::Unlocking), WaitAction::None);
         assert_eq!(WaitAction::None.label(), None);
-        assert_eq!(describe_waiting(&vars, &WaitReason::Locked), "--- waiting-secrets vars=OPENAI_API_KEY,GITHUB_TOKEN reason=locked\n");
+        assert_eq!(describe_waiting(&vars, &held), "--- waiting-secrets vars=OPENAI_API_KEY,GITHUB_TOKEN reason=locked\n");
         let gone = WaitReason::Unavailable(Unavailable::NoSecretService);
         let text = waiting_text(&vars, &gone);
         assert!(text.description.contains("no program provides the Secret Service"), "{}", text.description);
@@ -204,19 +200,30 @@ mod tests {
     }
 
     #[test]
-    fn the_window_warning_says_locked_or_why_there_is_no_store() {
+    fn a_failed_unlock_is_a_notice_only_while_no_zone_waits() {
+        assert_eq!(unlock_failure("bus", false).as_deref(), Some("Secrets couldn't be unlocked: bus"));
+        assert_eq!(unlock_failure("bus", true), None);
+    }
+
+    /// The cover says why the last unlock failed, as part of why secrets
+    /// are locked.
+    #[test]
+    fn the_waiting_overlay_says_why_the_unlock_failed() {
+        let vars = [EnvVar::parse("OPENAI_API_KEY").unwrap()];
+        let text = waiting_text(&vars, &WaitReason::Locked { failed: Some("bus".into()) });
         assert_eq!(
-            warning_text(&WindowWarning::Locked(Some(UnlockFailure::Dismissed))),
-            "Secrets are locked: programs that need them wait until they are unlocked"
+            text.description,
+            "OPENAI_API_KEY comes from a secret, and secrets are locked (the unlock failed: bus). \
+             It starts once the secret can be read."
         );
-        assert_eq!(warning_text(&WindowWarning::Locked(None)), warning_text(&WindowWarning::Locked(Some(UnlockFailure::Dismissed))));
-        let failed = warning_text(&WindowWarning::Locked(Some(UnlockFailure::Failed("bus".into()))));
-        assert!(failed.contains("the unlock failed: bus"), "{failed}");
-        let hello = warning_text(&WindowWarning::Unavailable(Unavailable::NoWindowsHello));
-        assert!(hello.contains("Windows Hello"), "{hello}");
-        let service = warning_text(&WindowWarning::Unavailable(Unavailable::NoSecretService));
-        assert!(service.contains("Secret Service") && service.contains("Unlock finds"), "{service}");
-        let none = warning_text(&WindowWarning::Unavailable(Unavailable::Unsupported));
-        assert!(!none.contains("Unlock"), "{none}");
+    }
+
+    #[test]
+    fn the_window_warning_says_why_there_is_no_store() {
+        let warning = WindowWarning::lasting(Unavailable::Unsupported).expect("it can't pass");
+        assert_eq!(
+            warning_text(&warning),
+            "Secrets aren't available: this platform has no secret store Brindle uses; programs start without them"
+        );
     }
 }

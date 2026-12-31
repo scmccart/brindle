@@ -501,7 +501,7 @@ fn typing_in_the_command_palette_edits_its_filter_and_not_the_terminal() {
     assert_eq!(w.input().as_deref(), Some("text=\"split\" cursor=4 selection=4..4"));
     let (header, rows) = w.block("palette").expect("the palette is open");
     assert!(header.starts_with("list query=\"split\" highlighted="), "palette {header:?}");
-    assert!(rows.iter().any(|row| row.starts_with("Split Terminal Right")), "the filter's rows: {rows:?}");
+    assert!(rows.iter().any(|row| row.starts_with("Split Right With Profile…")), "the filter's rows: {rows:?}");
     assert_eq!(w.focus(), "palette");
     assert_eq!(w.written(), b"", "typed into the terminal");
 }
@@ -557,7 +557,7 @@ fn label(row: &str) -> &str {
 
 /// `palette-lists-for-tab`: a terminal tab's command palette lists the
 /// zone commands with their default keys and the tab's own commands, and
-/// neither tmux commands nor, with no agent profile, the agent splits.
+/// neither tmux commands nor a split of one kind.
 #[test]
 fn a_terminal_tabs_palette_lists_its_commands_with_their_keys() {
     let mut w = Window::new(SHELL);
@@ -566,14 +566,14 @@ fn a_terminal_tabs_palette_lists_its_commands_with_their_keys() {
     assert!(header.starts_with("list query=\"\" highlighted="), "palette {header:?}");
     let has = |row: &str| rows.iter().any(|r| r == row);
     let labelled = |name: &str| rows.iter().any(|r| label(r) == name);
-    assert!(has("Split Terminal Right  [ctrl-shift-e]"), "rows: {rows:?}");
-    assert!(has("Split Terminal Down  [ctrl-shift-o]"), "rows: {rows:?}");
     assert!(has("Split Right With Profile…"), "rows: {rows:?}");
+    assert!(has("Split Down With Profile…"), "rows: {rows:?}");
     assert!(has("Close Zone  [ctrl-shift-x]"), "rows: {rows:?}");
     assert!(labelled("Focus Zone Left") && labelled("Clear Scrollback") && labelled("Rename Tab"), "rows: {rows:?}");
     let tmux: Vec<&str> = rows.iter().map(|r| label(r)).filter(|l| l.starts_with("tmux: ")).collect();
     assert_eq!(tmux, Vec::<&str>::new(), "tmux commands in a terminal tab");
-    assert!(!rows.iter().any(|r| label(r).starts_with("Split Agent")), "agent splits with no agent profile: {rows:?}");
+    let one_kind = |r: &String| label(r).starts_with("Split Terminal") || label(r).starts_with("Split Agent");
+    assert!(!rows.iter().any(one_kind), "a split of one kind is listed: {rows:?}");
 }
 
 /// `palette-tab-stays`: tab and shift-tab in the palette keep focus in its

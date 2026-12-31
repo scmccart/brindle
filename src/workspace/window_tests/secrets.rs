@@ -1,8 +1,9 @@
-//! The secrets' window warning and Unlock Secrets (OpenSpec changes
-//! `env-secrets`, task 5.3, and `secrets-unlock-on-request`, task 4.2),
-//! over the test stand-in: the warning each lock state shows, its Unlock
-//! button, and the palette offering Unlock Secrets only while secrets are
-//! locked with one held, or the store is missing for a reason that can
+//! The secrets' window warning, the waiting zones' covers, and Unlock
+//! Secrets (OpenSpec changes `env-secrets`, task 5.3,
+//! `secrets-unlock-on-request`, task 4.2, and `fewer-notices`), over the
+//! test stand-in: the warning only a store that can't come shows, what the
+//! cover says, and the palette offering Unlock Secrets only while secrets
+//! are locked with one held, or the store is missing for a reason that can
 //! pass. No start prompts. A start's resolution is asked of the app's
 //! `Secrets` directly, as a tab's start asks it; what a real session's tab
 //! shows is `live.rs`'s.
@@ -56,78 +57,131 @@ impl Window {
     }
 }
 
-/// `secrets`' "Restore with the store locked", in the window: before any
-/// start wants a secret, nothing shows. A start that wants one goes
-/// without, with no prompt; the warning then says secrets are locked and
-/// offers Unlock, and so does the palette. The warning's Unlock prompts
-/// once, and passing it clears the warning and the palette's command.
+/// Before any start wants a secret, nothing is offered. A start that wants
+/// one waits with no prompt and no window warning, and the palette offers
+/// Unlock Secrets, with no waiting zone to see in this window's tab. It
+/// prompts once, and passing it takes the command away.
 #[test]
-fn a_locked_start_warns_with_unlock_and_only_the_button_prompts() {
+fn a_locked_start_has_no_window_warning_and_the_palette_unlocks() {
     let mut w = window(fixture(vec![Outcome::Accept]));
-    assert_eq!(w.line("secrets"), None);
     assert!(!w.palette_offers_unlock(), "nothing asked for yet");
     w.start_wanting_a_secret();
     assert_eq!(w.prompts(), 0, "a start never prompts");
-    let warning = w.line("secrets").expect("the warning");
-    assert!(warning.starts_with("warning=\"Secrets are locked"), "{warning}");
-    assert!(warning.ends_with("unlock=true"), "{warning}");
+    assert_eq!(w.line("secrets"), None, "locked: no window warning");
+    assert!(w.cx.debug_bounds("alert").is_none(), "no alert");
     assert!(w.palette_offers_unlock(), "locked with a secret held: Unlock Secrets is offered");
-    w.press("unlock-secrets");
+    w.action("unlock_secrets");
     assert_eq!(w.prompts(), 1);
-    assert_eq!(w.line("secrets"), None, "unlocked: the warning went");
     assert!(!w.palette_offers_unlock(), "unlocked: no Unlock Secrets");
 }
 
 /// The warning's alert stands the zone cards' margin off the window's
-/// edges, the tab strip above it and the content below it, with Unlock and
-/// without, in a wide window and a narrow one, where its text wraps and its
-/// button stays inside it. Over zones the margin below is the cards' own;
-/// the settings have none, so it is the warning's.
+/// edges, the tab strip above it and the content below it, in a wide window
+/// and a narrow one, where its text wraps. Over zones the margin below is
+/// the cards' own; the settings have none, so it is the warning's. It has no
+/// action.
 #[test]
 fn the_warning_stands_off_the_strip_the_edges_and_the_content() {
     let gap = px(ZONE_GAP);
     let mut unsupported = fixture(Vec::new());
     unsupported.unavailable = Some(Missing::Unsupported);
-    for (what, fixture, unlock) in [("locked", fixture(vec![Outcome::Accept]), true), ("no store", unsupported, false)] {
-        let mut w = window(fixture);
-        w.start_wanting_a_secret();
-        for (tab, below) in [("zones", px(0.)), ("settings", gap)] {
-            if tab == "settings" {
-                w.action("open_settings");
-            }
-            for width in [1000., 360.] {
-                w.cx.simulate_resize(gpui::size(px(width), px(600.)));
-                w.settle();
-                let at = format!("{what}, over {tab}, {width}px wide");
-                let mut bounds = |name| w.cx.debug_bounds(name);
-                let alert = bounds("alert").unwrap_or_else(|| panic!("no alert, {at}"));
-                let content = bounds("tab-content").unwrap_or_else(|| panic!("no content, {at}"));
-                assert_eq!((alert.left(), px(width) - alert.right()), (gap, gap), "the window's edges, {at}");
-                assert_eq!(alert.top() - px(tab_bar_height()), gap, "the strip, {at}");
-                assert_eq!(content.top() - alert.bottom(), below, "the content, {at}");
-                assert_eq!(content.bottom(), px(600.), "the content keeps the rest of the window, {at}");
-                let button = bounds("alert-action-0");
-                assert_eq!(button.is_some(), unlock, "Unlock, {at}");
-                assert!(button.is_none_or(|button| button.right() < alert.right() && button.bottom() < alert.bottom()), "{at}");
-            }
+    let mut w = window(unsupported);
+    w.start_wanting_a_secret();
+    for (tab, below) in [("zones", px(0.)), ("settings", gap)] {
+        if tab == "settings" {
+            w.action("open_settings");
+        }
+        for width in [1000., 360.] {
+            w.cx.simulate_resize(gpui::size(px(width), px(600.)));
+            w.settle();
+            let at = format!("over {tab}, {width}px wide");
+            let mut bounds = |name| w.cx.debug_bounds(name);
+            let alert = bounds("alert").unwrap_or_else(|| panic!("no alert, {at}"));
+            let content = bounds("tab-content").unwrap_or_else(|| panic!("no content, {at}"));
+            assert_eq!((alert.left(), px(width) - alert.right()), (gap, gap), "the window's edges, {at}");
+            assert_eq!(alert.top() - px(tab_bar_height()), gap, "the strip, {at}");
+            assert_eq!(content.top() - alert.bottom(), below, "the content, {at}");
+            assert_eq!(content.bottom(), px(600.), "the content keeps the rest of the window, {at}");
+            assert!(bounds("alert-action-0").is_none(), "no action, {at}");
         }
     }
 }
 
-/// A dismissed Unlock leaves the warning and the palette's command; the
+/// A dismissed Unlock leaves the palette's command, with nothing said; the
 /// next Unlock prompts again.
 #[test]
-fn a_dismissed_unlock_keeps_the_warning_and_the_palettes_command() {
+fn a_dismissed_unlock_keeps_the_palettes_command() {
     let mut w = window(fixture(vec![Outcome::Dismiss, Outcome::Accept]));
     w.start_wanting_a_secret();
-    w.press("unlock-secrets");
+    w.action("unlock_secrets");
     assert_eq!(w.prompts(), 1);
-    let warning = w.line("secrets").expect("the warning");
-    assert!(warning.starts_with("warning=\"Secrets are locked") && warning.ends_with("unlock=true"), "{warning}");
-    assert!(w.palette_offers_unlock());
-    w.press("unlock-secrets");
-    assert_eq!(w.prompts(), 2);
     assert_eq!(w.line("secrets"), None);
+    assert!(w.palette_offers_unlock());
+    w.action("unlock_secrets");
+    assert_eq!(w.prompts(), 2);
+    assert!(!w.palette_offers_unlock());
+}
+
+/// `secrets`' "A failed unlock": the waiting cover says why as part of why
+/// secrets are locked, and a dismissed one adds nothing.
+#[test]
+fn a_failed_unlocks_cause_is_in_the_cover() {
+    let mut w = mapped_window(fixture(vec![Outcome::Fail, Outcome::Dismiss, Outcome::Accept]));
+    w.action("new_tab");
+    w.settle();
+    let cover = |w: &mut Window| {
+        let terminal = w.terminal();
+        w.cx.update(|_, cx| terminal.read(cx).waiting(cx).expect("the zone waits").text().description)
+    };
+    assert!(cover(&mut w).contains("secrets are locked."), "{}", cover(&mut w));
+    w.press("unlock-waiting");
+    let failed = cover(&mut w);
+    assert!(failed.contains("secrets are locked (the unlock failed: ") && failed.contains("the stand-in failed"), "{failed}");
+    assert_eq!(w.line("secrets"), None, "no window warning");
+    assert_eq!(w.line("config"), None, "the cover says it: no notice");
+    w.press("unlock-waiting");
+    assert_eq!(w.prompts(), 2);
+    assert!(cover(&mut w).contains("secrets are locked."), "dismissed: {}", cover(&mut w));
+    w.press("unlock-waiting");
+    assert_eq!(w.waiting_line(), None);
+}
+
+/// `secrets`' "A failed unlock with nothing waiting": the palette's Unlock
+/// fails with no zone waiting in either of two windows, and one notice says
+/// why, kept by the window that asked alone (every window draws the one
+/// config line).
+#[test]
+fn a_failed_unlock_with_no_waiting_zone_is_said_once_on_the_notice_line() {
+    let mut w = window(fixture(vec![Outcome::Fail]));
+    w.start_wanting_a_secret();
+    let launch = Launch::Attach { session: 2, target: Box::new(Err("second".into())) };
+    let mut app = w.cx.cx.clone();
+    let (second, second_cx) = app.add_window_view(|window, cx| Workspace::new(launch, "second".into(), Starts::Server, window, cx));
+    w.activate();
+    w.action("unlock_secrets");
+    w.settle();
+    second_cx.run_until_parked();
+    assert_eq!(w.prompts(), 1);
+    let said = w.line("config").expect("the notice");
+    assert!(said.contains("Secrets couldn't be unlocked: ") && said.contains("the stand-in failed"), "{said}");
+    let held = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let ws = ws.clone();
+        cx.update(|_, cx| ws.read(cx).notices.texts().count())
+    };
+    let first = w.ws.clone();
+    assert_eq!((held(&first, w.cx), held(&second, second_cx)), (1, 0), "said twice");
+}
+
+/// A dismissed Unlock with no zone waiting says nothing.
+#[test]
+fn a_dismissed_unlock_with_no_waiting_zone_says_nothing() {
+    let mut w = window(fixture(vec![Outcome::Dismiss]));
+    w.start_wanting_a_secret();
+    w.activate();
+    w.action("unlock_secrets");
+    w.settle();
+    assert_eq!(w.prompts(), 1);
+    assert_eq!((w.line("config"), w.line("secrets")), (None, None));
 }
 
 /// `secrets`' "No secrets set": a locked store that holds no Brindle
@@ -144,8 +198,8 @@ fn a_locked_store_with_no_secrets_shows_no_warning_and_no_unlock() {
     assert_eq!(w.prompts(), 0);
 }
 
-/// No store on a platform that has none: the warning names why, without
-/// Unlock, and the palette doesn't offer Unlock Secrets.
+/// No store on a platform that has none: the warning names why, and the
+/// palette doesn't offer Unlock Secrets.
 #[test]
 fn no_store_warns_without_unlock() {
     let mut missing = fixture(Vec::new());
@@ -153,28 +207,25 @@ fn no_store_warns_without_unlock() {
     let mut w = window(missing);
     w.start_wanting_a_secret();
     let warning = w.line("secrets").expect("the warning");
-    assert!(warning.ends_with("unlock=false"), "{warning}");
-    assert!(warning.contains("no secret store"), "{warning}");
+    assert!(warning.starts_with("warning=\"Secrets aren't available") && warning.contains("no secret store"), "{warning}");
     assert!(!w.palette_offers_unlock(), "unavailable: no Unlock Secrets");
     assert_eq!(w.prompts(), 0);
 }
 
-/// No Secret Service (a provider not started yet): the warning offers
-/// Unlock, which checks again, and so does the palette (S1). Once the
-/// provider is there and holds a secret, Unlock prompts.
+/// No Secret Service (a provider not started yet): no window warning, and
+/// the palette offers Unlock Secrets, which checks again (S1). Once the
+/// provider is there and holds a secret, it prompts.
 #[test]
-fn no_secret_service_warns_with_unlock_that_checks_again() {
+fn no_secret_service_has_no_warning_and_the_palette_checks_again() {
     let mut missing = fixture(vec![Outcome::Accept]);
     missing.unavailable = Some(Missing::NoSecretService);
     let mut w = window(missing);
     w.start_wanting_a_secret();
-    let warning = w.line("secrets").expect("the warning");
-    assert!(warning.contains("Secret Service") && warning.ends_with("unlock=true"), "{warning}");
+    assert_eq!(w.line("secrets"), None, "a reason that can pass: no window warning");
     assert!(w.palette_offers_unlock(), "a reason that can pass: Unlock Secrets is offered");
     w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).store().as_stand_in().unwrap().appear());
-    w.press("unlock-secrets");
+    w.action("unlock_secrets");
     assert_eq!(w.prompts(), 1, "the store is there now, holding a secret: its prompt shows");
-    assert_eq!(w.line("secrets"), None, "unlocked: the warning went");
 }
 
 /// While the prompt shows (asked, and the stand-in's prompt hasn't
@@ -221,12 +272,11 @@ fn a_tab_opened_while_locked_waits_and_the_overlays_unlock_starts_it() {
     w.settle();
     assert_eq!(w.waiting_line().as_deref(), Some("--- waiting-secrets vars=openai reason=locked\n".trim_end()));
     assert_eq!(w.prompts(), 0, "a start never prompts");
-    let warning = w.line("secrets").expect("the warning");
-    assert!(warning.ends_with("unlock=true"), "{warning}");
+    assert_eq!(w.line("secrets"), None, "the cover, and no window warning");
+    assert!(w.cx.debug_bounds("alert").is_none(), "no alert");
     w.press("unlock-waiting");
     assert_eq!(w.prompts(), 1);
     assert_eq!(w.waiting_line(), None, "unlocked: the start went on");
-    assert_eq!(w.line("secrets"), None);
 }
 
 /// A dismissed unlock leaves the tab waiting, with Unlock still offered; the

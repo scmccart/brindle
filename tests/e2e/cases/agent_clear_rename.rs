@@ -73,8 +73,8 @@ fn fresh() -> String {
 
 /// `agent-clear-idle`: `/clear` at an idle agent that lists its
 /// conversations starts `s2` on the same process and closes `s1`; the zone
-/// shows no earlier entries, the notice line says where the earlier
-/// conversation is, and the next prompt goes to `s2`.
+/// shows no earlier entries, no notice line comes up, and the next prompt
+/// goes to `s2`.
 pub fn idle(ctx: &Ctx) -> Result<Outcome> {
     let record = ctx.dir.join("received.jsonl");
     std::fs::remove_file(&record).ok();
@@ -95,8 +95,7 @@ pub fn idle(ctx: &Ctx) -> Result<Outcome> {
     waited(&out)?;
     let entries = format!("user \"again\"|{}", fresh());
     ensure!(out.dump.agent_entries().join("|") == entries, "only the new conversation: {:?}", out.dump.agent);
-    let config = out.dump.config.clone().unwrap_or_default();
-    ensure!(config.contains("The earlier one is under Agent Conversations"), "the notice line: {config:?}");
+    ensure!(out.dump.config.is_none(), "a notice after a clear: {:?}", out.dump.config);
     let seen = received(&record)?;
     let names: Vec<&str> = seen.iter().map(|(method, _)| method.as_str()).collect();
     ensure!(

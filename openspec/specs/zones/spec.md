@@ -212,10 +212,10 @@ When the user closes a local or remote terminal (its zone or its tab), on Linux 
 - **THEN** the tab closes, and on `A8` the `sleep` process is gone within a few seconds and no session is listed for it
 
 ### Requirement: Zone header menu
-Right-clicking a zone's header bar SHALL focus that zone and open a menu beside the pointer listing Split Terminal Right, Split Terminal Down, Split Agent Right, Split Agent Down, Split Right With Profile…, Split Down With Profile… and Close Zone, each running the action of the same name on that zone and showing its shortcut when it has one. Split items SHALL be disabled where the zone is too small to split, and a kind's items where the config has no profile of that kind.
+Right-clicking a zone's header bar SHALL focus that zone and open a menu beside the pointer listing Split Right With Profile…, Split Down With Profile… and Close Zone, each running the action of the same name on that zone and showing its shortcut when it has one. Split items SHALL be disabled where the zone is too small to split.
 
 #### Scenario: Split from the menu
-- **WHEN** the user right-clicks the unfocused zone's header and selects Split Terminal Down
+- **WHEN** the user right-clicks the unfocused zone's header, selects Split Down With Profile…, and chooses a terminal profile
 - **THEN** that zone gains focus and is split with a new terminal zone below it
 
 #### Scenario: Too small to split
@@ -227,12 +227,12 @@ Right-clicking a zone's header bar SHALL focus that zone and open a menu beside 
 - **THEN** the key opens the active zone's header menu beside the header
 
 #### Scenario: Agent tab without its agent profile
-- **WHEN** an agent zone's profile has been deleted from the config, which still has the agent profile `Other`, and the user opens that zone's header menu
-- **THEN** every split item is enabled, and Split Agent Right opens an agent zone of `Other`
+- **WHEN** an agent zone's profile has been deleted from the config, which still has the agent profile `Other`, and the user presses the zone's header button that splits right
+- **THEN** an agent zone of `Other` opens beside it
 
 #### Scenario: No agent profile
 - **WHEN** the config has no agent profile and the user opens a zone header's menu
-- **THEN** the two agent split items are disabled, and the terminal split items and Close Zone are enabled
+- **THEN** both split items and Close Zone are enabled, and no item splits with an agent only
 
 ### Requirement: Zone header button tooltips
 The split-right, split-down and close buttons on a zone header SHALL show a tooltip with their name and shortcut, when they have one: "Split right", "Split down" and "Close zone".

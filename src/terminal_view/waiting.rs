@@ -16,8 +16,7 @@ use crate::secrets::Secrets;
 use crate::terminal::start_base::BaseWaits;
 use crate::terminal::start_wait::{Press, Waiting};
 
-/// The overlay's button: the pointer steps name it `@unlock-waiting`, apart
-/// from the window warning's `@unlock-secrets`, which shows beside it. A
+/// The overlay's button: the pointer steps name it `@unlock-waiting`. A
 /// zone shows one wait at a time, so the name is the same whatever it waits
 /// for.
 const ACTION: &str = "secrets-waiting-action";

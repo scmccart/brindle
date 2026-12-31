@@ -190,8 +190,8 @@ pub fn without(wanted: &[(EnvVar, SecretName)], reason: &UnsetReason) -> Resolve
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WaitReason {
     /// Secrets are locked, and the store holds a Brindle secret an unlock
-    /// would give.
-    Locked,
+    /// would give. `failed` is why the last unlock failed, if it did.
+    Locked { failed: Option<String> },
     /// An unlock (or a check an Unlock started) is in progress.
     Unlocking,
     /// There is no store, for a reason that can pass, while a Brindle
@@ -234,9 +234,9 @@ pub fn gate(state: &LockState, wants_secrets: bool, flag: Option<bool>) -> Gate 
     }
     let held_when_gone = held_of(Seen::Locked { flag }, true) == Held::Secrets;
     match state {
-        LockState::Locked { held: Held::Secrets } => Gate::Wait(WaitReason::Locked),
+        LockState::Locked { held: Held::Secrets, failed } => Gate::Wait(WaitReason::Locked { failed: failed.clone() }),
         LockState::Unlocking { held: Held::Secrets } => Gate::Wait(WaitReason::Unlocking),
-        LockState::Locked { held: Held::Empty | Held::Unknown }
+        LockState::Locked { held: Held::Empty | Held::Unknown, .. }
         | LockState::Unlocking { held: Held::Empty | Held::Unknown }
         | LockState::Unlocked { .. }
         | LockState::CheckingFirst => Gate::Read,
@@ -257,7 +257,7 @@ pub fn gate(state: &LockState, wants_secrets: bool, flag: Option<bool>) -> Gate 
 pub fn held_back(resolved: &Resolved, flag: Option<bool>) -> Option<WaitReason> {
     let held_when_gone = held_of(Seen::Locked { flag }, true) == Held::Secrets;
     resolved.unset.iter().find_map(|unset| match &unset.reason {
-        UnsetReason::Locked => Some(WaitReason::Locked),
+        UnsetReason::Locked => Some(WaitReason::Locked { failed: None }),
         UnsetReason::Unavailable(why) if why.passes() && held_when_gone => Some(WaitReason::Unavailable(why.clone())),
         UnsetReason::Unavailable(_) | UnsetReason::NotInStore | UnsetReason::Unreadable(_) => None,
     })
@@ -294,12 +294,12 @@ mod tests {
     /// A limit reader skips where a start would wait, and reads otherwise.
     #[test]
     fn a_limit_reader_skips_only_where_a_start_waits() {
-        assert!(gate(&LockState::Locked { held: Held::Secrets }, true, None).waits());
+        assert!(gate(&LockState::locked(Held::Secrets), true, None).waits());
         assert!(gate(&LockState::Unlocking { held: Held::Secrets }, true, None).waits());
         assert!(!gate(&LockState::Unlocked { held: Held::Secrets }, true, None).waits());
-        assert!(!gate(&LockState::Locked { held: Held::Empty }, true, None).waits());
+        assert!(!gate(&LockState::locked(Held::Empty), true, None).waits());
         assert!(!gate(&LockState::Unavailable(Unavailable::Unsupported), true, None).waits());
-        assert!(!gate(&LockState::Locked { held: Held::Secrets }, false, None).waits(), "nothing wanted");
+        assert!(!gate(&LockState::locked(Held::Secrets), false, None).waits(), "nothing wanted");
     }
 
     /// `configuration`'s "Global mapping".
@@ -414,8 +414,8 @@ mod tests {
         for held in EVERY_HELD {
             let waits = held == Held::Secrets;
             assert_eq!(
-                gate(&LockState::Locked { held }, true, None),
-                if waits { Gate::Wait(WaitReason::Locked) } else { Gate::Read },
+                gate(&LockState::locked(held), true, None),
+                if waits { Gate::Wait(WaitReason::Locked { failed: None }) } else { Gate::Read },
                 "locked, {held:?}"
             );
             assert_eq!(
@@ -457,7 +457,7 @@ mod tests {
         }
     }
 
-    const HELD_STATE: LockState = LockState::Locked { held: Held::Secrets };
+    const HELD_STATE: LockState = LockState::locked(Held::Secrets);
 
     /// A read that found the store locked leaves the start waiting, and so
     /// does one that found no store for a reason that passes while a secret
@@ -467,7 +467,7 @@ mod tests {
     fn a_read_that_found_the_store_locked_or_gone_leaves_the_start_waiting() {
         let wanted = vec![(EnvVar::parse("A").unwrap(), name("a"))];
         let locked = resolve(&wanted, &BTreeMap::from([(name("a"), Lookup::Locked)]));
-        assert_eq!(held_back(&locked, Some(false)), Some(WaitReason::Locked));
+        assert_eq!(held_back(&locked, Some(false)), Some(WaitReason::Locked { failed: None }));
         let gone = without(&wanted, &UnsetReason::Unavailable(Unavailable::NoWindowsHello));
         assert_eq!(held_back(&gone, Some(true)), Some(WaitReason::Unavailable(Unavailable::NoWindowsHello)));
         assert_eq!(held_back(&gone, None), Some(WaitReason::Unavailable(Unavailable::NoWindowsHello)));

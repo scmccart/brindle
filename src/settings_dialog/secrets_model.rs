@@ -194,7 +194,7 @@ pub fn store_sync(state: &LockState, shown: &StoreView, listing: Option<ListFor>
     match state {
         // Not listed while locked: as the lock learns whether it holds a
         // secret, so does the view.
-        LockState::Locked { held } if listing.is_none() && matches!(shown, StoreView::Unlisted(was) if was != held) => {
+        LockState::Locked { held, .. } if listing.is_none() && matches!(shown, StoreView::Unlisted(was) if was != held) => {
             StoreSync::Show(StoreView::Unlisted(*held))
         }
         LockState::Locked { .. } => {
@@ -662,7 +662,7 @@ mod tests {
         let listed = StoreView::Listed(vec![name("a")]);
         let locked = StoreView::Locked(vec![name("a")]);
         for held in [Held::Unknown, Held::Empty, Held::Secrets] {
-            let state = LockState::Locked { held };
+            let state = LockState::locked(held);
             assert_eq!(store_sync(&state, &listed, None), StoreSync::List(ListFor::Locked));
             assert_eq!(store_sync(&state, &locked, None), StoreSync::Keep);
             assert_eq!(store_sync(&state, &StoreView::Reading, Some(ListFor::Locked)), StoreSync::Keep, "listing already");
@@ -727,7 +727,7 @@ mod tests {
             assert!(s.enabled(Btn::New) && !s.enabled(Btn::Delete), "{held:?}: the first secret's Save");
         }
         let shown = StoreView::Unlisted(Held::Unknown);
-        let locked = |held| LockState::Locked { held };
+        let locked = LockState::locked;
         assert_eq!(store_sync(&locked(Held::Unknown), &shown, None), StoreSync::Keep);
         assert_eq!(store_sync(&locked(Held::Secrets), &shown, None), StoreSync::Show(StoreView::Unlisted(Held::Secrets)));
         assert_eq!(store_sync(&locked(Held::Secrets), &shown, Some(ListFor::Locked)), StoreSync::Keep, "listing already");

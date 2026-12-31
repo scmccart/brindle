@@ -919,11 +919,10 @@ The ctrl-shift-space list is the one to use to filter by name.
 Right-clicking a tab makes it the active tab and opens its menu at the pointer:
 Rename Tab, Move Tab Left, Move Tab Right (each disabled at its end of the
 strip) and Close Tab. Right-clicking a zone header focuses that zone and
-opens its menu: Split Terminal Right and Down, Split Agent Right and Down,
-Split Right With Profile… and Split Down With Profile… (each disabled where the
-zone is too small to split, and a kind's where the config has no profile of
-it), then Close Zone. Each item shows its key and does what the key does; the
-menus take the profile menu's keys.
+opens its menu: Split Right With Profile… and Split Down With Profile… (each
+disabled where the zone is too small to split), then Close Zone. Each item does
+what its action does, and shows its key when it has one; the menus take the
+profile menu's keys.
 
 Four actions have no default key, for working without a mouse: bind
 `open_profile_menu` to open the profile menu below `⌄`, `open_tab_menu` to open
@@ -1031,15 +1030,14 @@ on remote hosts, side by side. Each zone keeps the profile it started with,
 and draws in that profile's theme and font size; the tab's face on the strip
 takes the active zone's colours, and its title is the active zone's.
 
-- **Split Terminal** (ctrl-shift-e right, ctrl-shift-o down) and **Split
-  Agent** (ctrl-shift-alt-e, ctrl-shift-alt-o) add a zone of that kind beside
-  the active one, running the first of: the active zone's own profile when it
+- ctrl-shift-e (right) and ctrl-shift-o (down) add a terminal zone, and
+  ctrl-shift-alt-e and ctrl-shift-alt-o an agent zone, beside the active one, running the first of: the active zone's own profile when it
   is of that kind, the default profile when it is, the only profile of that
   kind. With several and none of these, a palette asks which (escape splits
   nothing); with none, the config line says so.
 - **Split Right With Profile…** and **Split Down With Profile…** (no default
-  keys) list every profile, the default first, so you can add, say, an SSH
-  shell beside a local one.
+  keys; in the command palette and the zone header's menu) list every profile,
+  the default first, so you can add, say, an SSH shell beside a local one.
 - The new zone starts in the active zone's directory when both run on the
   same host (an agent zone's is the one its session started in), even when
   its profile sets `cwd`; on another host it starts in the profile's `cwd`,
@@ -1512,8 +1510,8 @@ Toggle Agent Plan and Dismiss Agent Plan (`toggle_agent_plan`,
 `agent_dismiss_plan`, no default keys) do the same from the palette, which
 lists them only while the zone has a plan.
 
-Split Agent Right or Down (ctrl-shift-alt-e, ctrl-shift-alt-o) in an agent
-zone opens another agent zone, with a session of its own, on the same
+Splitting an agent zone with another agent (ctrl-shift-alt-e,
+ctrl-shift-alt-o, or its header's split buttons) opens another agent zone, with a session of its own, on the same
 profile, and from a terminal zone opens one beside it in the terminal's
 directory; ctrl-shift-e and ctrl-shift-o open a terminal beside the agent
 (see [Splitting zones](#splitting-zones)). Closing a zone or tab whose agent is working or waiting
@@ -1776,10 +1774,10 @@ whose agent is starting or has exited is closed with Close Zone or its ×.
 
 `/clear` starts a new conversation with the same agent, keeping its options
 (mode, model and the rest), and leaves the old one to the agent: an agent
-that lists its conversations keeps it under Agent Conversations…, and the
-notice line says so. The agent's process goes on; an agent that can't hold
-a second conversation is started again for it, and if that fails the old
-conversation stays, to be continued. While the agent is working or waiting
+that lists its conversations keeps it under Agent Conversations…. The
+agent's process goes on; an agent that can't hold a second conversation is
+started again for it, and if that fails the old conversation stays, to be
+continued. While the agent is working or waiting
 for a permission, or a prompt is still on its way, `/clear` asks first, with
 Cancel focused; confirming stops the turn, or the prompt's uploads, then clears. A cleared zone drops its tab's manual title when it
 is the tab's active zone. `/clear` is listed only when the terminal server
@@ -1958,7 +1956,7 @@ log or debug dump holds a value.
 |---|---|---|
 | Store | the freedesktop Secret Service: gnome-keyring, KWallet, KeePassXC or whichever provider owns it | Credential Manager, each value encrypted with a key that only a Windows Hello verification (PIN or biometric) yields |
 | Unlock | the provider's own prompt when you choose Unlock, or none when the keyring is already open (a login at the desktop opens it) | Windows Hello when you choose Unlock, once a run and again after each workstation lock (the first ever may ask twice: once to make Brindle's key, once to use it) |
-| Without it | a notice on the tab and a window warning with Unlock, which checks again (a provider started after Brindle is found then, or at the next start); no fallback file keyring | the same, when Hello isn't set up |
+| Without it | a waiting zone's overlay with Check again, or, when no secret is known to be held, a notice on the tab; Check again or Unlock Secrets looks again (a provider started after Brindle is found then, or at the next start); no fallback file keyring | the same, when Hello isn't set up |
 
 Secret names are 1 to 64 letters, digits, `.`, `_` and `-`, compared exactly.
 A secret that every program Brindle starts should get is listed in the
@@ -2029,18 +2027,19 @@ own unlock window), so `list` hands over the same way.
 
 Brindle never asks for an unlock on its own: the prompt (the provider's, or
 Windows Hello) shows only when the store holds a Brindle secret and you
-choose Unlock, in the window's warning, the command palette's Unlock
-Secrets, the Secrets section's alert, or the Unlock button of a waiting
-zone. Starts, session restores, reconnects, agents and limit reads read what
+choose Unlock, in the command palette's Unlock Secrets, the Secrets
+section's alert, or the Unlock button of a waiting zone. Starts, session restores, reconnects, agents and limit reads read what
 they can without one. While secrets are locked and the store holds a
 Brindle secret, a program that maps one doesn't start: its zone shows an
 overlay naming the variables it waits for, with Unlock (Check again while
-the store is missing), and the window shows a warning with Unlock. One
-unlock starts every waiting zone, in every window; a dismissed or failed
-prompt leaves them waiting, and a zone you close starts nothing. A waiting
+the store is missing). One unlock starts every waiting zone, in every
+window; a dismissed or failed prompt leaves them waiting, the overlay saying
+why one failed, and a zone you close starts nothing. The window itself shows
+a warning only when the platform has no store at all, and programs then
+start without their secrets. A waiting
 zone is restored as one waiting again. A limit reader isn't waited for: it
 reads again at its next trigger once you unlocked. A store holding no
-Brindle secret warns of nothing, since an unlock would give nothing, and
+Brindle secret holds no program back, since an unlock would give nothing, and
 a mapped secret it lacks is simply unset. On Linux Brindle can't look into a locked keyring without
 risking a prompt, so it goes by what it last saw there open (saved, as
 `secrets` or `none` and nothing more, in its state directory's
@@ -2053,7 +2052,7 @@ workstation locks (where Brindle can tell: logind on Linux, the session lock
 on Windows), and a lock while the prompt shows closes it. After a lock,
 Windows needs Hello again at the next Unlock; on Linux the provider decides
 whether its store stays open. If the provider locks its store on its own
-(KeePassXC's idle lock, Seahorse), the next start waits and the warning
+(KeePassXC's idle lock, Seahorse), the next start waits, and its overlay
 offers Unlock again.
 
 **What this protects.** Values aren't found at rest, and Brindle offers no way

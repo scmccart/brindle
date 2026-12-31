@@ -144,7 +144,7 @@ impl ChatModel {
         if changes.reset {
             self.sent.renumbered();
         }
-        if changes.cleared.is_some() {
+        if changes.cleared {
             self.sent.start_over();
         }
         let absorbing = self.list.absorb(&changes, entries);
@@ -167,7 +167,7 @@ impl ChatModel {
         }
         // The cut ends a clear; so does a replay, which says where the
         // session is now. `/rename`'s route follows the conversation.
-        if changes.cleared.is_some() || (changes.reset && self.clear == super::options::ClearProgress::Accepted) {
+        if changes.cleared || (changes.reset && self.clear == super::options::ClearProgress::Accepted) {
             self.clear = super::options::ClearProgress::None;
         }
         if self.zone_offers() != offers {
