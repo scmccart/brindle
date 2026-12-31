@@ -9,7 +9,7 @@ use brindle_remote_protocol::client::{RuleAllows, RuleSuggestion, RuleTried};
 
 use crate::agent::model::Shown;
 use crate::agent::transcript::{AskedCommand, AskedRun, Asked, ByHand, EntryId, ThreadId};
-use crate::rule_editor::{DOCS_URL, model};
+use crate::rule_editor::model;
 use crate::server::agent::ReplyError;
 
 /// Subagent `thread`'s request entry 3, as the main conversation draws it.
@@ -234,6 +234,7 @@ fn a_request_answered_while_the_editor_is_open_is_saved_and_not_answered() {
 #[cfg(unix)]
 #[test]
 fn the_link_asks_for_the_rule_docs_and_keeps_what_was_typed() {
+    use crate::rule_editor::DOCS_URL;
     let mut f = opened();
     let dir = crate::test_support::TempDir::new("rule-docs-link");
     let (opener, log) = super::super::recording_opener(&dir);
