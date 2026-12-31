@@ -616,6 +616,16 @@ fn the_name_opens_as_the_requests_command_or_file() {
         if name == "cargo test" {
             f.w.keys("shift-tab shift-tab space");
             assert!(editor(&mut f).contains(" name=\"cargo test\" chosen=0"), "{}", editor(&mut f));
+            // Changed by hand, the filter isn't about this request any more.
+            f.w.keys("tab tab");
+            f.w.send(" or true");
+            assert!(editor(&mut f).contains(" name=\"\" chosen=none"), "{}", editor(&mut f));
+            // Typed, a name stays.
+            f.w.keys("tab");
+            f.w.send("mine");
+            f.w.keys("shift-tab");
+            f.w.send(" or false");
+            assert!(editor(&mut f).contains(" name=\"mine\" chosen=none"), "{}", editor(&mut f));
         }
     }
 }

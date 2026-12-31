@@ -125,6 +125,7 @@ impl RuleEditor {
                 TextAreaEvent::Changed => {
                     let text = filter.read(cx).text().to_owned();
                     this.model.set_filter(&text);
+                    this.show_name(cx);
                     this.try_next(cx);
                 }
                 TextAreaEvent::TokensRemoved(_) => {}
@@ -199,7 +200,14 @@ impl RuleEditor {
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(filter) = self.model.choose(index) else { return };
         self.filter.update(cx, |area, cx| area.set_text(&filter, cx));
+        self.show_name(cx);
         self.try_next(cx);
+    }
+
+    /// Shows the model's name, which the filter can change.
+    fn show_name(&mut self, cx: &mut Context<Self>) {
+        let name = self.model.name().to_owned();
+        self.name.update(cx, |input, cx| input.set_text(&name, cx));
     }
 
     /// Writes the rule into the config. A failed write stays in the dialog

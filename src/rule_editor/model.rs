@@ -76,7 +76,10 @@ enum Request {
 
 pub struct Model {
     filter: String,
-    name: String,
+    /// The name of a rule that is about the request: its subject.
+    opening: String,
+    /// The name as the person left it, once they changed it.
+    typed: Option<String>,
     save_in: SaveIn,
     suggestions: Vec<RuleSuggestion>,
     /// Whether the server has said which suggestions there are.
@@ -98,7 +101,8 @@ impl Model {
     pub fn new(subject: Option<&str>) -> Self {
         Self {
             filter: String::new(),
-            name: subject.map(opening_name).unwrap_or_default(),
+            opening: subject.map(opening_name).unwrap_or_default(),
+            typed: None,
             save_in: SaveIn::Profile,
             suggestions: Vec::new(),
             suggested: false,
@@ -115,8 +119,16 @@ impl Model {
         &self.filter
     }
 
+    /// The rule's name: the one that was typed, else the request's subject
+    /// while the filter is empty or a chosen suggestion. A filter written by
+    /// hand may allow far more than this request, so its subject would
+    /// mislead, and such a rule goes by its number.
     pub fn name(&self) -> &str {
-        &self.name
+        match &self.typed {
+            Some(typed) => typed,
+            None if self.chosen.is_some() || self.filter.trim().is_empty() => &self.opening,
+            None => "",
+        }
     }
 
     pub fn save_in(&self) -> SaveIn {
@@ -137,8 +149,12 @@ impl Model {
         self.failed = None;
     }
 
+    /// The person typed `name`, which stays from then on, empty too.
     pub fn set_name(&mut self, name: &str) {
-        self.name = name.to_owned();
+        if self.name() == name {
+            return;
+        }
+        self.typed = Some(name.to_owned());
         self.failed = None;
     }
 
@@ -270,7 +286,7 @@ impl Model {
 
     /// The rule to save: its name, none when nothing is typed, and its filter.
     pub fn rule(&self) -> Option<(Option<String>, String)> {
-        let name = Some(self.name.trim()).filter(|name| !name.is_empty()).map(str::to_owned);
+        let name = Some(self.name().trim()).filter(|name| !name.is_empty()).map(str::to_owned);
         self.can_save().then(|| (name, self.filter.clone()))
     }
 
@@ -301,7 +317,7 @@ impl Model {
         format!(
             "{offers}--- rule editor filter={:?} name={:?} chosen={chosen} save={save} button={:?} {status}\n{failed}",
             self.filter,
-            self.name,
+            self.name(),
             self.save_label()
         )
     }
@@ -541,6 +557,36 @@ mod tests {
         assert_eq!(model.failure(), Some("the disk is full"));
         model.set_save_in(SaveIn::EveryAgent);
         assert_eq!((model.failure(), model.save_in()), (None, SaveIn::EveryAgent));
+    }
+
+    #[test]
+    fn a_filter_written_by_hand_loses_the_requests_name_and_keeps_a_typed_one() {
+        let offered = || {
+            let mut model = Model::new(Some("cargo test"));
+            assert_eq!(model.next_try(), Some(None));
+            let allows = RuleAllows::ThisCommand;
+            model.tried(RuleTried::Waits { suggestions: vec![RuleSuggestion { allows, filter: "true".into() }], would_allow: None });
+            model
+        };
+        let mut model = offered();
+        model.choose(0);
+        assert_eq!(model.rule(), Some((Some("cargo test".into()), "true".into())), "a suggestion is about the request");
+        model.set_filter(".kind == \"execute\"");
+        assert_eq!(model.rule(), Some((None, ".kind == \"execute\"".into())));
+        model.set_filter(" ");
+        assert_eq!(model.name(), "cargo test", "nothing is written");
+        model.set_filter("false");
+        model.choose(0);
+        assert_eq!(model.name(), "cargo test");
+
+        for typed in ["mine", ""] {
+            let mut model = offered();
+            model.set_name(typed);
+            model.set_filter("false");
+            assert_eq!(model.name(), typed);
+            model.choose(0);
+            assert_eq!(model.name(), typed, "what was typed stays");
+        }
     }
 
     #[test]
