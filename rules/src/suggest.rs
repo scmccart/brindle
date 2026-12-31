@@ -1,5 +1,6 @@
-//! The rules that "Always allow in Brindle…" offers for a request (OpenSpec
-//! change `agents-permission-rules`, decision 11), the narrowest first.
+//! The rules that "Yes, and always allow in Brindle" offers for a request
+//! (OpenSpec change `agents-permission-rules`, decision 11), the narrowest
+//! first.
 //!
 //! What an agent picks and a suggestion leaves open is in its label: a filter
 //! never allows more than [`Allows`] says.

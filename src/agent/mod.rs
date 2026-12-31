@@ -186,6 +186,14 @@ pub trait Requests {
     /// `AGENT_RULES_PAUSE`: the session's rules stop deciding, or decide
     /// again, and their state comes as a transcript event.
     fn pause_rules(&self, paused: bool) -> Result<RequestId, NotSent>;
+    /// `AGENT_RULE_TRY`: what a rule could say to allow the permission request
+    /// in entry `entry`, of subagent `thread`'s conversation when it is one's,
+    /// and whether the filter `when` would allow it. The answer comes as
+    /// [`AgentEvent::RuleTried`] in place of a reply. The server answers an
+    /// older try with an error when a newer one took its place. Never held for
+    /// the next link ([`NotSent::LinkDown`]).
+    #[allow(dead_code, reason = "the rule editor sends it (`agents-permission-rules` 7.3)")]
+    fn try_rule(&self, thread: Option<u32>, entry: u64, when: Option<&str>) -> Result<RequestId, NotSent>;
     /// Whether the session's core takes permission rules (its `WELCOME`'s
     /// `rules`); `None` until the session runs.
     fn takes_rules(&self) -> Option<bool>;
@@ -410,6 +418,10 @@ impl Requests for crate::server::AgentLink {
 
     fn pause_rules(&self, paused: bool) -> Result<RequestId, NotSent> {
         crate::server::AgentLink::pause_rules(self, paused)
+    }
+
+    fn try_rule(&self, thread: Option<u32>, entry: u64, when: Option<&str>) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::try_rule(self, thread, entry, when)
     }
 
     fn takes_rules(&self) -> Option<bool> {
@@ -1882,6 +1894,12 @@ impl Agent {
                     cx.notify();
                 }
                 self.search_due();
+                return;
+            }
+            // The rule editor's, once there is one (`agents-permission-rules`
+            // 7.3): nothing else asks.
+            AgentEvent::RuleTried { request, tried } => {
+                log::debug!("agent zone: try {request} of a permission rule came to {tried:?}, with no editor");
                 return;
             }
             // The directory's git state, asked or pushed (`agents-git-status`).

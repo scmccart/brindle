@@ -871,6 +871,8 @@ impl Model {
                 self.profiles.reload(&self.config_path, text, None);
                 Outcome::Written
             }
+            // No section shows the permission rules, nor adds one.
+            ConfigEdit::AddRule { .. } => Outcome::Written,
         }
     }
 

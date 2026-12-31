@@ -1238,6 +1238,8 @@ const WIRE_ENVELOPES: &[&str] = &[
     "brindle_remote_protocol::client::ServerStatus",
     "brindle_remote_protocol::client::AgentConversations",
     "brindle_remote_protocol::client::AgentFiles",
+    "brindle_remote_protocol::client::AgentRuleTry",
+    "brindle_remote_protocol::client::AgentRuleTried",
     "brindle_remote_protocol::client::AttachmentPiece",
     "brindle_remote_protocol::client::AgentPrompt",
     "brindle_remote_protocol::client::AgentPage",

@@ -388,6 +388,20 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         cases.push((client::MSG_AGENT_RULES, format!(r#"{{"req":1,"profile":"a","rules":{{"host":{value},"lists":{value},"own":{value}}}}}"#)));
         cases.push((client::MSG_AGENT_RULES_PAUSE, format!(r#"{{"req":{value},"session":{value},"paused":{value}}}"#)));
         cases.push((client::MSG_AGENT_RULES_PAUSE, format!(r#"{{"req":1,"session":1,"paused":{value}}}"#)));
+        cases.push((client::MSG_AGENT_RULE_TRY, format!(r#"{{"req":{value},"session":{value},"entry":{value},"thread":{value},"when":{value}}}"#)));
+        cases.push((client::MSG_AGENT_RULE_TRY, format!(r#"{{"req":1,"session":1,"entry":1,"thread":{value},"when":{value}}}"#)));
+        for tried in [
+            format!(r#""state":{value}"#),
+            format!(r#""state":"waits","suggestions":{value},"would_allow":{value}"#),
+            format!(r#""state":"waits","suggestions":[{value}]"#),
+            format!(r#""state":"waits","suggestions":[{{"allows":{value},"filter":{value}}}]"#),
+            format!(r#""state":"waits","suggestions":[{{"allows":{{"kind":{value},"words":{value}}},"filter":"a"}}]"#),
+            format!(r#""state":"waits","suggestions":[{{"allows":{{"kind":"any_arguments","words":{value}}},"filter":"a"}}]"#),
+            format!(r#""state":"refused","why":{value}"#),
+        ] {
+            cases.push((client::MSG_AGENT_RULE_TRIED, format!(r#"{{"req":1,"session":1,{tried}}}"#)));
+        }
+        cases.push((client::MSG_AGENT_RULE_TRIED, format!(r#"{{"req":{value},"session":{value},"state":"gone"}}"#)));
         cases.push((client::MSG_SPAWN_AGENT, format!(r#"{{"req":1,"command":"a","rules":{value}}}"#)));
         for list in [
             format!(r#"{{"list":{value},"state":{value},"rules":{value},"why":{value}}}"#),

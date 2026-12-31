@@ -1345,6 +1345,7 @@ impl TestClient {
                 ToClient::Quota(quota) => quota.req == req,
                 ToClient::Git(git) => git.req == Some(req),
                 ToClient::AgentForked(forked) => forked.req == req,
+                ToClient::AgentRuleTried(tried) => tried.req == req,
                 _ => false,
             };
             if matches {
@@ -1834,6 +1835,26 @@ impl TestClient {
             }
             ToClient::Error(error) => Err(error),
             other => panic!("expected AGENT_FILES or ERROR, got {other:?}"),
+        }
+    }
+
+    /// Sends an `AGENT_RULE_TRY` without waiting: its answer is read later
+    /// with [`TestClient::tried_reply`].
+    pub fn start_rule_try(&mut self, session: SessionId, entry: u64, when: Option<&str>) -> RequestId {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentRuleTry(client::AgentRuleTry { req, session, entry, thread: None, when: when.map(str::to_owned) }));
+        req
+    }
+
+    /// The answer to the `AGENT_RULE_TRY` numbered `req`.
+    pub fn tried_reply(&mut self, session: SessionId, req: RequestId) -> Result<client::RuleTried, client::ErrorMessage> {
+        match self.reply(req) {
+            ToClient::AgentRuleTried(answer) => {
+                assert_eq!(answer.session, session);
+                Ok(answer.tried)
+            }
+            ToClient::Error(error) => Err(error),
+            other => panic!("expected AGENT_RULE_TRIED or ERROR, got {other:?}"),
         }
     }
 

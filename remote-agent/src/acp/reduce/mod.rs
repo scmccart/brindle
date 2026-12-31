@@ -145,7 +145,7 @@ pub(in crate::acp) use rewind::REWIND_LOST;
 pub(in crate::acp) use instructions::Instructions;
 pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
 pub use rules::{GivenRules, Paused, RulesInput};
-pub(in crate::acp) use rules::{HeardCall, HeardCalls, Lost, MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, SessionRules};
+pub(in crate::acp) use rules::{HeardCall, HeardCalls, KeptRequests, Lost, MAX_HEARD_CALLS, MAX_HEARD_ID, MAX_HEARD_MCP, SessionRules};
 pub use restore::{KeptValue, brought_refusal, kept_from_value, kept_to_value};
 pub use list::{ListAnswer, ListCursor};
 pub use options::{MAX_OPTION_ID, MAX_OPTION_NAME};
@@ -550,6 +550,10 @@ pub struct AgentSession {
     /// checkpointed: the core keeps them in the session's meta, and steps
     /// them in before it reads anything of the agent's.
     pub(super) rules: SessionRules,
+    /// The requests that the rule editor may try a filter on (its decision
+    /// 11). Never checkpointed: one that waits over a restart can't be tried
+    /// on again.
+    pub(super) kept_requests: KeptRequests,
     /// What was heard of the calls that run, beside what the log keeps
     /// (its decision 5). Checkpointed.
     pub(super) heard_calls: HeardCalls,
@@ -655,6 +659,7 @@ impl AgentSession {
             tools: Tools::default(),
             own_calls: OwnCalls::default(),
             rules: SessionRules::default(),
+            kept_requests: KeptRequests::default(),
             heard_calls: HeardCalls::default(),
             tool_supply: None,
             instructions: Instructions::default(),
@@ -1972,6 +1977,7 @@ impl Step<'_> {
         self.trim_children();
         self.settle_own_calls();
         self.settle_heard_calls();
+        self.settle_kept_requests();
         self.out.calls_in_doubt = self.s.calls_in_doubt();
         self.settle_asks(asks);
         self.out.wake = self.s.process.bad.map(|bad| bad.last + BAD_RUN_QUIET);

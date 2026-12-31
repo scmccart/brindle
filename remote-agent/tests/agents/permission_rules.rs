@@ -359,6 +359,65 @@ fn rules_past_what_a_holder_keeps_are_lost_with_the_core() {
     assert_eq!(client.transcript(short).rules(), Some(&RulesState { allow: 1, ask: 0, deny: 1, paused: false, broken: Vec::new() }));
 }
 
+/// Decision 11: a session without a rule, whose request waits, says what a
+/// first one could be and whether a filter would allow the request, which it
+/// reads whole. Only its own client may ask, a burst is answered to its end,
+/// and nothing of it answers the request.
+#[test]
+fn a_filter_is_tried_on_a_request_that_waits() {
+    let token = "token-rules-try";
+    let (mut dir, mut client) = agent_core("rules-try", &[]);
+    let (mut script, record) = started(&dir.path, "try");
+    // Far more than the log keeps of it.
+    let long = format!("cargo test {} rm", "x".repeat(20_000));
+    script.step("expect session/prompt").step(asks("p1", &long)).step(r#"expect-response "p1""#).step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, with_rules(&script.write(), rules(&[])));
+    client.prompt(id, "go").unwrap();
+    let log = client.transcript_until(id, "waits on the request", blocked);
+    let entry = permissions(&log)[0].0;
+    let tried = |client: &mut TestClient, when: Option<&str>| {
+        let req = client.start_rule_try(id, entry, when);
+        client.tried_reply(id, req)
+    };
+    let waits = |would_allow| {
+        let filter = r#"runs("cargo test") and (.command | contains("--") or contains("/") or contains(".toml") | not)"#;
+        let allows = client::RuleAllows::ShortArguments { words: "cargo test".into() };
+        Ok(client::RuleTried::Waits { suggestions: vec![client::RuleSuggestion { allows, filter: filter.into() }], would_allow })
+    };
+    assert_eq!(tried(&mut client, None), waits(None));
+    assert_eq!(tried(&mut client, Some(r#"mentions("rm") and .host == "local""#)), waits(Some(true)));
+    assert_eq!(tried(&mut client, Some(r#"runs("make")"#)), waits(Some(false)));
+    let refused = tried(&mut client, Some("range(1e12)"));
+    assert!(matches!(&refused, Ok(client::RuleTried::Refused { why }) if why.contains("range")), "{refused:?}");
+
+    let mut other = TestClient::hello(&dir.path, "token-rules-try-other");
+    assert_eq!(tried(&mut other, Some("true")).unwrap_err().message, format!("session {id} isn't attached to this client"));
+
+    // Each is answered: with a try, or that a newer one took its place.
+    let burst: Vec<RequestId> = (0..200).map(|n| client.start_rule_try(id, entry, Some(if n == 199 { "true" } else { "false" }))).collect();
+    let answers: Vec<_> = burst.into_iter().map(|req| client.tried_reply(id, req)).collect();
+    assert_eq!(answers.last(), Some(&waits(Some(true))));
+    for answer in &answers[..199] {
+        match answer {
+            Ok(tried) => assert_eq!(Ok(tried.clone()), waits(Some(false))),
+            Err(error) => assert_eq!(error.message, "a newer AGENT_RULE_TRY took its place"),
+        }
+    }
+
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    client.reconnect_replay();
+    client.transcript_until(id, "still waits", blocked);
+    assert_eq!(tried(&mut client, Some("true")), Ok(client::RuleTried::Lost));
+    client.answer(id, entry,Some("reject-once")).unwrap();
+    assert_eq!(outcome_sent(&answered(&record, 1)[0], "p1"), denied());
+    assert_eq!(tried(&mut client, Some("true")), Ok(client::RuleTried::Gone));
+
+    let (terminal, pid) = client.spawn(programs::echoer());
+    dir.track(parent(pid).unwrap());
+    let req = client.start_rule_try(terminal, 1, None);
+    assert_eq!(client.tried_reply(terminal, req).unwrap_err().message, format!("session {terminal} isn't an agent session"));
+}
+
 /// Spec "A fork while paused": a fork's session has the rules it is started
 /// with, and its source's pause.
 #[test]

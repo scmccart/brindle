@@ -62,6 +62,7 @@
 //! |   83 | `AGENT_REMOTE`  | client → core | `req, session, on` (protocol 4)                                |
 //! |   84 | `AGENT_RULES`   | client → core | `req, session?, profile, rules: {host, lists: [{list, state, rules: [{number, name?, decision, when}], why?}], own?}` (protocol 4) |
 //! |   85 | `AGENT_RULES_PAUSE` | client → core | `req, session, paused` (protocol 4)                        |
+//! |   86 | `AGENT_RULE_TRY` | client → core | `req, session, entry, thread?, when?` (protocol 4)           |
 //! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?, home?, send_now?, paced?, small_pictures?, remote?, rules?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message, picture?`                            |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
@@ -82,6 +83,7 @@
 //! |   50 | `GIT`           | core → client | `req?, dir, state: {kind, …}` (protocol 4)                     |
 //! |   51 | `QUOTA`         | core → client | `req, limits` (protocol 4)                                     |
 //! |   52 | `AGENT_UPLOAD_GOT` | core → client | session, upload, got (binary; protocol 4)                   |
+//! |   53 | `AGENT_RULE_TRIED` | core → client | `req, session, state, suggestions?: [{allows: {kind, …}, filter}], would_allow?, why?` (protocol 4) |
 //!
 //! The two directions share one number space: clients' messages are below
 //! 32 and from 64, the core's from 32 to 63.
@@ -456,7 +458,7 @@
 //!   decision 8, amending the released protocol 4 in place by the same
 //!   rule): a core that takes them says so with `WELCOME`'s `rules`, set only
 //!   on a connection that negotiated 4, and a client sends `SPAWN_AGENT`'s
-//!   `rules` and the two messages below only to such a core. The `rules` of
+//!   `rules` and the three messages below only to such a core. The `rules` of
 //!   a session are both of the user's lists, each `ready` with its rules or
 //!   `broken` with why and those that could be read ([`RulesForm`]); what
 //!   can't be read breaks its list. `AGENT_RULES` → `OK` or `ERROR` replaces
@@ -464,7 +466,16 @@
 //!   may do, or, with no `session`, those of every detached agent session
 //!   that the profile `profile` started. `AGENT_RULES_PAUSE` → `OK` or
 //!   `ERROR` pauses or resumes the rules of a session, from that client
-//!   too. The transcript gains the `rules` event, the outcome `ruled`, and
+//!   too. `AGENT_RULE_TRY` → `AGENT_RULE_TRIED` or `ERROR`, from that client
+//!   too, is for writing a rule: it answers no request and changes nothing.
+//!   It names a permission request that waits, by its entry as
+//!   `AGENT_PERMISSION` does, and `state` ([`RuleTried`]) is `waits` with the
+//!   filters that would allow the request and, when the try has a filter
+//!   (`when`), whether that one would; `gone` when the request waits no more;
+//!   `lost` when the core doesn't have it to read again; or `refused` with
+//!   `why`, when this core can't use the filter. The core holds one try of a
+//!   client and begins at most 10 a second: a newer one takes the place of
+//!   one that waits, which gets an `ERROR`. The transcript gains the `rules` event, the outcome `ruled`, and
 //!   what a request asked its `by_hand`, which this crate carries without
 //!   reading. A core from before it ignores `SPAWN_AGENT`'s `rules`, and
 //!   asks about everything.
@@ -566,7 +577,7 @@ use serde::{Deserialize, Serialize};
 use crate::Frame;
 use crate::wire::{self, RequestId, SessionId};
 
-pub use crate::rules::{RuleDecision, RuleForm, RuleListForm, RulesForm};
+pub use crate::rules::{RuleAllows, RuleDecision, RuleForm, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
 pub use crate::version::{NegotiationError, VersionRange, negotiate};
 
 /// The client protocol versions this build speaks.
@@ -658,9 +669,10 @@ pub const MSG_AGENT_SEND_NOW: u8 = 82;
 /// `WELCOME` has `remote`.
 pub const MSG_AGENT_REMOTE: u8 = 83;
 /// Protocol 4 (`agents-permission-rules`), sent only to a core whose
-/// `WELCOME` has `rules`, as is the next one.
+/// `WELCOME` has `rules`, as are the next two.
 pub const MSG_AGENT_RULES: u8 = 84;
 pub const MSG_AGENT_RULES_PAUSE: u8 = 85;
+pub const MSG_AGENT_RULE_TRY: u8 = 86;
 /// Protocol 4 (`agents-air-session-management`), sent only to a core whose
 /// `WELCOME` has `manage`, as are the next three.
 pub const MSG_AGENT_REWIND: u8 = 70;
@@ -708,6 +720,9 @@ pub const MSG_QUOTA: u8 = 51;
 /// Protocol 4 (`remotes-pace-transfers`), sent only for an upload whose
 /// begin has `acks`.
 pub const MSG_AGENT_UPLOAD_GOT: u8 = 52;
+/// Protocol 4 (`agents-permission-rules`), sent only for an
+/// `AGENT_RULE_TRY`.
+pub const MSG_AGENT_RULE_TRIED: u8 = 53;
 
 /// Bytes for one session: input from the client, output from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2645,6 +2660,32 @@ pub struct AgentRulesPause {
     pub paused: bool,
 }
 
+/// `AGENT_RULE_TRY` (protocol 4, `agents-permission-rules`, decision 8): what
+/// a rule could say to allow the permission request in entry `entry`, and
+/// whether the filter `when` would.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRuleTry {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub entry: u64,
+    /// The subagent thread whose log holds the request, or the main
+    /// conversation when `None`, as [`AgentPermission::thread`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+}
+
+/// `AGENT_RULE_TRIED` (protocol 4, `agents-permission-rules`, decision 8): the
+/// answer to `AGENT_RULE_TRY` `req`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRuleTried {
+    pub req: RequestId,
+    pub session: SessionId,
+    #[serde(flatten)]
+    pub tried: RuleTried,
+}
+
 /// `TRANSCRIPT` (protocol 4): a session's transcript events, each a JSON
 /// object `brindle-transcript` gives meaning to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3016,6 +3057,9 @@ pub enum ToCore {
     AgentRules(AgentRules),
     /// Protocol 4, to a core that offers it: pause or resume them.
     AgentRulesPause(AgentRulesPause),
+    /// Protocol 4, to a core that offers it: try a filter on a permission
+    /// request that waits.
+    AgentRuleTry(AgentRuleTry),
     /// Protocol 4: run an ended agent again to continue its conversation.
     AgentRestart(AgentRestart),
     /// Protocol 4: log in an agent that needs a login.
@@ -3104,6 +3148,7 @@ impl ToCore {
             Self::AgentRemote(m) => wire::json(MSG_AGENT_REMOTE, m),
             Self::AgentRules(m) => wire::json(MSG_AGENT_RULES, m),
             Self::AgentRulesPause(m) => wire::json(MSG_AGENT_RULES_PAUSE, m),
+            Self::AgentRuleTry(m) => wire::json(MSG_AGENT_RULE_TRY, m),
             Self::AgentRestart(m) => wire::json(MSG_AGENT_RESTART, m),
             Self::AgentLogin(m) => wire::json(MSG_AGENT_LOGIN, m),
             Self::AgentFetch(m) => wire::json(MSG_AGENT_FETCH, m),
@@ -3162,6 +3207,7 @@ impl ToCore {
             MSG_AGENT_REMOTE => Self::AgentRemote(wire::from_json("AGENT_REMOTE", frame)?),
             MSG_AGENT_RULES => Self::AgentRules(wire::from_json("AGENT_RULES", frame)?),
             MSG_AGENT_RULES_PAUSE => Self::AgentRulesPause(wire::from_json("AGENT_RULES_PAUSE", frame)?),
+            MSG_AGENT_RULE_TRY => Self::AgentRuleTry(wire::from_json("AGENT_RULE_TRY", frame)?),
             MSG_AGENT_RESTART => Self::AgentRestart(wire::from_json("AGENT_RESTART", frame)?),
             MSG_AGENT_LOGIN => Self::AgentLogin(wire::from_json("AGENT_LOGIN", frame)?),
             MSG_AGENT_FETCH => Self::AgentFetch(wire::from_json("AGENT_FETCH", frame)?),
@@ -3241,6 +3287,8 @@ pub enum ToClient {
     Git(Git),
     /// Protocol 4: how much of an upload that asked has reached the core.
     AgentUploadGot(AgentUploadGot),
+    /// Protocol 4: the answer to an `AGENT_RULE_TRY`.
+    AgentRuleTried(AgentRuleTried),
 }
 
 impl ToClient {
@@ -3276,6 +3324,7 @@ impl ToClient {
             Self::Quota(m) => wire::json(MSG_QUOTA, m),
             Self::Git(m) => wire::json(MSG_GIT, m),
             Self::AgentUploadGot(m) => m.encode(),
+            Self::AgentRuleTried(m) => wire::json(MSG_AGENT_RULE_TRIED, m),
         }
     }
 
@@ -3313,6 +3362,7 @@ impl ToClient {
             MSG_QUOTA => Self::Quota(wire::from_json("QUOTA", frame)?),
             MSG_GIT => Self::Git(wire::from_json("GIT", frame)?),
             MSG_AGENT_UPLOAD_GOT => Self::AgentUploadGot(AgentUploadGot::decode(frame)?),
+            MSG_AGENT_RULE_TRIED => Self::AgentRuleTried(wire::from_json("AGENT_RULE_TRIED", frame)?),
             other => return Err(wire::unknown_type("core-to-client", other)),
         })
     }
@@ -3616,6 +3666,8 @@ pub(crate) mod samples {
             }),
             ToCore::AgentRulesPause(AgentRulesPause { req: 54, session: 9, paused: true }),
             ToCore::AgentRulesPause(AgentRulesPause { req: 55, session: 9, paused: false }),
+            ToCore::AgentRuleTry(AgentRuleTry { req: 56, session: 9, entry: 4, thread: None, when: None }),
+            ToCore::AgentRuleTry(AgentRuleTry { req: 57, session: 9, entry: 1, thread: Some(2), when: Some("runs(\"make\")".into()) }),
             ToCore::AgentRestart(AgentRestart {
                 req: 16,
                 session: 9,
@@ -3933,6 +3985,26 @@ pub(crate) mod samples {
                 rules: true,
             }),
             ToClient::AgentUploadGot(AgentUploadGot { session: 7, upload: 12, got: 65_536 }),
+            ToClient::AgentRuleTried(AgentRuleTried {
+                req: 57,
+                session: 9,
+                tried: RuleTried::Waits {
+                    suggestions: vec![
+                        RuleSuggestion { allows: RuleAllows::ThisCommand, filter: ".command == \"ls\"".into() },
+                        RuleSuggestion { allows: RuleAllows::AnyArguments { words: "ls".into() }, filter: "runs(\"ls\")".into() },
+                        RuleSuggestion { allows: RuleAllows::Unknown { kind: "later".into() }, filter: "true".into() },
+                    ],
+                    would_allow: Some(false),
+                },
+            }),
+            ToClient::AgentRuleTried(AgentRuleTried {
+                req: 56,
+                session: 9,
+                tried: RuleTried::Waits { suggestions: Vec::new(), would_allow: None },
+            }),
+            ToClient::AgentRuleTried(AgentRuleTried { req: 58, session: 9, tried: RuleTried::Gone }),
+            ToClient::AgentRuleTried(AgentRuleTried { req: 59, session: 9, tried: RuleTried::Lost }),
+            ToClient::AgentRuleTried(AgentRuleTried { req: 60, session: 9, tried: RuleTried::Refused { why: "it is empty".into() } }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
                 session: Some(3),
@@ -4261,7 +4333,8 @@ mod tests {
             .chain([MSG_AGENT_RETRY, MSG_AGENT_CLEAR, MSG_AGENT_REPLY, MSG_USAGE])
             .chain(MSG_AGENT_REWIND..=MSG_AGENT_RENAME)
             .chain(MSG_AGENT_WATCH..=MSG_AGENT_GOAL)
-            .chain([MSG_GIT_STATUS, MSG_QUOTA_READ, MSG_AGENT_SEND_NOW, MSG_AGENT_REMOTE, MSG_AGENT_RULES, MSG_AGENT_RULES_PAUSE])
+            .chain([MSG_GIT_STATUS, MSG_QUOTA_READ, MSG_AGENT_SEND_NOW, MSG_AGENT_REMOTE])
+            .chain(MSG_AGENT_RULES..=MSG_AGENT_RULE_TRY)
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -4276,7 +4349,7 @@ mod tests {
             assert_eq!(&ToClient::decode(&frame).unwrap(), message);
         }
         assert!(types.contains(&MSG_DATA));
-        for expected in MSG_WELCOME..=MSG_AGENT_UPLOAD_GOT {
+        for expected in MSG_WELCOME..=MSG_AGENT_RULE_TRIED {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -4691,7 +4764,7 @@ mod tests {
 
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, MSG_GIT, MSG_AGENT_UPLOAD_GOT, 63, 66, 80, 86, 255] {
+        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, MSG_GIT, MSG_AGENT_UPLOAD_GOT, MSG_AGENT_RULE_TRIED, 63, 66, 80, 87, 255] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             let error = ToCore::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -4721,6 +4794,7 @@ mod tests {
             MSG_AGENT_REMOTE,
             MSG_AGENT_RULES,
             MSG_AGENT_RULES_PAUSE,
+            MSG_AGENT_RULE_TRY,
             MSG_AGENT_REWIND,
             MSG_AGENT_RENAME,
             MSG_AGENT_WATCH,
@@ -5474,6 +5548,38 @@ mod tests {
             (MSG_AGENT_RULES_PAUSE, r#"{"req":4,"session":5,"paused":1}"#),
         ] {
             assert!(ToCore::decode(&Frame::new(kind, payload.as_bytes().to_vec()).unwrap()).is_err(), "{payload}");
+        }
+        // A try and its answer, whose state is beside its ids.
+        let ask = |thread, when: Option<&str>| {
+            let when = when.map(str::to_owned);
+            ToCore::AgentRuleTry(AgentRuleTry { req: 4, session: 5, entry: 6, thread, when }).encode().unwrap()
+        };
+        assert_eq!((ask(None, None).msg_type, &ask(None, None).payload[..]), (86, &br#"{"req":4,"session":5,"entry":6}"#[..]));
+        assert_eq!(ask(Some(1), Some("true")).payload, br#"{"req":4,"session":5,"entry":6,"thread":1,"when":"true"}"#);
+        for payload in [r#"{"req":4,"session":5}"#, r#"{"req":4,"entry":6}"#, r#"{"req":4,"session":5,"entry":6,"when":["true"]}"#] {
+            assert!(ToCore::decode(&Frame::new(MSG_AGENT_RULE_TRY, payload.as_bytes().to_vec()).unwrap()).is_err(), "{payload}");
+        }
+        let suggestion = RuleSuggestion { allows: RuleAllows::ThisUrl, filter: "true".into() };
+        for (tried, said) in [
+            (RuleTried::Waits { suggestions: Vec::new(), would_allow: None }, r#""state":"waits","suggestions":[]"#),
+            (
+                RuleTried::Waits { suggestions: vec![suggestion], would_allow: Some(true) },
+                r#""state":"waits","suggestions":[{"allows":{"kind":"this_url"},"filter":"true"}],"would_allow":true"#,
+            ),
+            (RuleTried::Gone, r#""state":"gone""#),
+            (RuleTried::Lost, r#""state":"lost""#),
+            (RuleTried::Refused { why: "no".into() }, r#""state":"refused","why":"no""#),
+        ] {
+            let frame = ToClient::AgentRuleTried(AgentRuleTried { req: 4, session: 5, tried }).encode().unwrap();
+            assert_eq!((frame.msg_type, String::from_utf8(frame.payload).unwrap()), (53, format!(r#"{{"req":4,"session":5,{said}}}"#)));
+        }
+        for payload in [
+            r#"{"req":4,"session":5}"#,
+            r#"{"req":4,"session":5,"state":"later"}"#,
+            r#"{"req":4,"session":5,"state":"refused"}"#,
+            r#"{"req":4,"session":5,"state":"waits","suggestions":[{"filter":"true"}]}"#,
+        ] {
+            assert!(ToClient::decode(&Frame::new(MSG_AGENT_RULE_TRIED, payload.as_bytes().to_vec()).unwrap()).is_err(), "{payload}");
         }
         // A start without rules is written as before.
         let spawn = |rules| ToCore::SpawnAgent(SpawnAgent { req: 1, rules, ..Default::default() }).encode().unwrap().payload;

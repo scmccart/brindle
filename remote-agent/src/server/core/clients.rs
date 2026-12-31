@@ -302,6 +302,7 @@ impl<L: EventLoop> Core<L> {
             }
             self.drop_source(old);
             self.client_replaced(old, Instant::now());
+            self.rule_tries.forget(old);
             self.drop_uploads(old, None);
             self.drop_small(old, None);
         }
@@ -412,6 +413,7 @@ impl<L: EventLoop> Core<L> {
             // decision 8).
             ToCore::AgentRules(rules) => self.client_agent_rules(client, rules),
             ToCore::AgentRulesPause(pause) => self.client_agent_rules_pause(client, pause),
+            ToCore::AgentRuleTry(ask) => self.client_agent_rule_try(client, ask),
             ToCore::AgentRestart(restart) => self.client_agent_restart(client, restart),
             ToCore::AgentLogin(login) => {
                 self.client_agent_command(client, AgentCommand::login(login))
@@ -590,6 +592,7 @@ impl<L: EventLoop> Core<L> {
         self.client_gone(client, entry.linger, Instant::now());
         self.drop_uploads(client, None);
         self.quota_reads.forget(client);
+        self.rule_tries.forget(client);
         self.git.forget(client);
         self.drop_small(client, None);
     }
@@ -660,6 +663,7 @@ pub(super) fn unsendable(message: &ToClient, failure: &io::Error) -> ToClient {
         ToClient::Quota(m) => (Some(m.req), None),
         ToClient::Git(m) => (m.req, None),
         ToClient::AgentUploadGot(m) => (None, Some(m.session)),
+        ToClient::AgentRuleTried(m) => (Some(m.req), Some(m.session)),
     };
     error(req, session, unsendable_text(message, failure))
 }
@@ -688,6 +692,7 @@ fn unsendable_text(message: &ToClient, failure: &io::Error) -> String {
         ToClient::Quota(_) => "agents' limits",
         ToClient::Git(_) => "git state",
         ToClient::AgentUploadGot(_) => "upload's progress",
+        ToClient::AgentRuleTried(_) => "answer about a permission rule",
     };
     format!("the terminal server couldn't send its {what}: {failure}")
 }

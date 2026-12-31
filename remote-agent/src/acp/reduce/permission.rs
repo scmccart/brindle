@@ -236,6 +236,7 @@ impl Step<'_> {
             self.permission_tool(thread, change);
             self.what_asked(thread, call.as_deref()?, own, directory, held)
         });
+        let tried_on = ruled.request.take();
         // Why a rule can't allow it, for a person's row alone.
         let by_hand = ruled.by_hand.take().filter(|_| answer.is_none());
         let asks = match (asks, by_hand) {
@@ -339,6 +340,9 @@ impl Step<'_> {
                 ),
             );
         } else {
+            if let Some(request) = tried_on {
+                self.keep_request(thread, entry, request);
+            }
             match thread {
                 Thread::Main => {
                     if *self.s.transcript.turn() != TurnState::Blocked {

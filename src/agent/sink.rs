@@ -30,7 +30,7 @@ use crate::server::agent::{AttachmentChunk, ConversationPage, ForkedConversation
 use crate::agent::shared::AgentShared;
 use crate::agent::transcript::ThreadId;
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::client::GitState;
+use brindle_remote_protocol::client::{GitState, RuleTried};
 use crate::zone_feed::events::{Admit, EventGate, Kind, Merge, Recovered};
 
 /// What an agent session's sink tells its zone, in order.
@@ -83,6 +83,11 @@ pub enum AgentEvent {
     /// `agents-file-mentions`), in place of its reply; `partial` when a
     /// bound stopped the search.
     Files { request: RequestId, query: String, paths: Vec<String>, partial: bool },
+    /// What the try `request` of a permission rule came to
+    /// (`AGENT_RULE_TRIED`, OpenSpec change `agents-permission-rules`), in
+    /// place of its reply. A suggestion of a kind that this build doesn't know
+    /// was left out.
+    RuleTried { request: RequestId, tried: RuleTried },
     /// Directory `dir`'s git state (`GIT`, OpenSpec change
     /// `agents-git-status`), answering the zone's ask `request`, or pushed
     /// by the core with none after an agent's tool call or turn ended. At
@@ -114,6 +119,7 @@ pub fn kind_of(event: &AgentEvent) -> Kind {
         | AgentEvent::Attachment { .. }
         | AgentEvent::UploadProgress { .. }
         | AgentEvent::Files { .. }
+        | AgentEvent::RuleTried { .. }
         | AgentEvent::Git { .. }
         | AgentEvent::Note(_)
         | AgentEvent::EndpointNote(_) => Kind::Life,
@@ -363,6 +369,12 @@ impl Sink {
         self.send(AgentEvent::Files { request, query, paths, partial });
     }
 
+    /// `AGENT_RULE_TRIED` answering the try `request`: it goes to the zone in
+    /// place of the request's reply.
+    pub fn rule_tried(&mut self, request: RequestId, tried: RuleTried) {
+        self.send(AgentEvent::RuleTried { request, tried });
+    }
+
     /// `GIT` for the directory the zone watches: to the zone, asked or
     /// pushed.
     pub fn git(&mut self, request: Option<RequestId>, dir: &str, state: GitState) {
@@ -485,6 +497,10 @@ impl crate::server::SessionSink for Sink {
 
     fn files(&mut self, request: RequestId, found: FoundFiles) {
         Sink::files(self, request, found);
+    }
+
+    fn rule_tried(&mut self, request: RequestId, tried: RuleTried) {
+        Sink::rule_tried(self, request, tried);
     }
 
     fn git(&mut self, request: Option<RequestId>, dir: &str, state: GitState) {
@@ -682,6 +698,15 @@ mod tests {
             taken(&mut feed),
             [AgentEvent::Files { request: 6, query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true }]
         );
+    }
+
+    /// `agents-permission-rules` 7.7: what a try came to reaches the zone under
+    /// its request.
+    #[test]
+    fn what_a_try_came_to_reaches_the_zone() {
+        let (mut sink, mut feed) = Sink::with_fault(None);
+        sink.rule_tried(6, RuleTried::Refused { why: "it is empty".into() });
+        assert_eq!(taken(&mut feed), [AgentEvent::RuleTried { request: 6, tried: RuleTried::Refused { why: "it is empty".into() } }]);
     }
 
     /// An event that doesn't decode is refused with why; the ones before it

@@ -377,6 +377,9 @@ pub(super) struct Core<L: EventLoop> {
     /// The clients' `QUOTA_READ`s waiting for the agents they asked
     /// (OpenSpec change `agents-quota-status`); memory only.
     quota_reads: policy::quota_reads::QuotaReads,
+    /// The clients' `AGENT_RULE_TRY`s that haven't begun (OpenSpec change
+    /// `agents-permission-rules`); memory only.
+    rule_tries: policy::rule_tries::RuleTries,
     /// The places of the workers that start a program, apart from the
     /// finder's (`agents-git-status` decision 2, `process R8`).
     children: finder::ChildPlaces,
@@ -462,6 +465,7 @@ impl<L: EventLoop> Core<L> {
             reader: agent_files::Reader::default(),
             usage,
             quota_reads: policy::quota_reads::QuotaReads::default(),
+            rule_tries: policy::rule_tries::RuleTries::default(),
             children: finder::ChildPlaces::default(),
             readers: usage::Readers::default(),
             git: git_reads::GitReads::default(),
@@ -498,10 +502,13 @@ impl<L: EventLoop> Core<L> {
     fn turn(&mut self, events: &mut Vec<Event>, timeout: Duration) -> io::Result<()> {
         self.flush_all();
         self.update_interests();
+        // A held try of a permission rule begins on time.
+        let timeout = self.rule_tries.wait(Instant::now()).map_or(timeout, |wait| wait.min(timeout));
         self.ev.wait(events, Some(timeout))?;
         for event in events.iter() {
             self.dispatch(*event);
         }
+        self.tend_rule_tries(Instant::now());
         self.answer_searches();
         self.tend_looks(Instant::now());
         self.take_reads();

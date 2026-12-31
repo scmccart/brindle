@@ -145,6 +145,13 @@ pub trait SessionSink: Send {
     fn files(&mut self, _request: RequestId, found: FoundFiles) {
         log::debug!("terminal server: {} files found for terminal dropped", found.paths.len());
     }
+    /// `AGENT_RULE_TRIED` answering the agent request `request` (an
+    /// `AGENT_RULE_TRY`, OpenSpec change `agents-permission-rules`), with only
+    /// the suggestions whose kind this build knows. A terminal's sink never
+    /// gets one.
+    fn rule_tried(&mut self, _request: RequestId, _tried: brindle_remote_protocol::client::RuleTried) {
+        log::debug!("terminal server: a tried rule for terminal dropped");
+    }
     /// The link to the core went down; the session stays shown, and a
     /// reconnect's replay of it (or its loss) follows.
     fn link_down(&mut self) {}

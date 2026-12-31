@@ -1056,6 +1056,8 @@ pub(super) enum AgentRequest {
     Rules,
     /// `AGENT_RULES_PAUSE` (`agents-permission-rules`).
     RulesPause,
+    /// `AGENT_RULE_TRY` (`agents-permission-rules`).
+    RuleTry,
     Restart,
     Login,
     Fetch,
@@ -1120,6 +1122,7 @@ impl AgentRequest {
             Self::RemoteControl => "AGENT_REMOTE",
             Self::Rules => "AGENT_RULES",
             Self::RulesPause => "AGENT_RULES_PAUSE",
+            Self::RuleTry => "AGENT_RULE_TRY",
             Self::Restart => "AGENT_RESTART",
             Self::Login => "AGENT_LOGIN",
             Self::Fetch => "AGENT_FETCH",
@@ -1230,6 +1233,7 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         ToCore::AgentRulesPause(pause) => {
             gated(AgentRequest::RulesPause, Some(pause.req), Some(pause.session))
         }
+        ToCore::AgentRuleTry(ask) => gated(AgentRequest::RuleTry, Some(ask.req), Some(ask.session)),
         ToCore::AgentRestart(restart) => {
             gated(AgentRequest::Restart, Some(restart.req), Some(restart.session))
         }
@@ -1362,7 +1366,7 @@ pub(super) fn offers_remote_control(protocol: u32) -> bool {
 }
 
 /// Whether a connection that negotiated `protocol` is told the core takes
-/// `AGENT_RULES`, `AGENT_RULES_PAUSE`, and a start's rules (`WELCOME`'s
+/// `AGENT_RULES`, `AGENT_RULES_PAUSE`, `AGENT_RULE_TRY`, and a start's rules (`WELCOME`'s
 /// `rules`, OpenSpec change `agents-permission-rules`, decision 8): only on
 /// [`AGENT_PROTOCOL`] and later.
 pub(super) fn offers_rules(protocol: u32) -> bool {
@@ -2551,6 +2555,144 @@ pub(super) mod processes {
     }
 }
 
+pub(super) mod rule_tries {
+    //! When a client's `AGENT_RULE_TRY` begins (OpenSpec change
+    //! `agents-permission-rules`, decision 11). A try may take 10 ms of the
+    //! core's one thread, which every session needs, so a client has at most a
+    //! tenth of it: one try is held for each, a newer one takes the place of
+    //! one that hasn't begun, and two of them begin [`APART`] or more. The
+    //! newest is always answered.
+
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    use brindle_remote_protocol::client::AgentRuleTry;
+
+    use crate::server::event_loop::Token;
+
+    /// The least time between the beginnings of a client's tries: 10 a second.
+    pub(in super::super) const APART: Duration = Duration::from_millis(100);
+
+    #[derive(Debug, Default)]
+    struct Tries {
+        held: Option<AgentRuleTry>,
+        begun: Option<Instant>,
+    }
+
+    impl Tries {
+        /// How long after `now` the held one may begin.
+        fn wait(&self, now: Instant) -> Option<Duration> {
+            self.held.as_ref()?;
+            Some(self.begun.map_or(Duration::ZERO, |begun| (begun + APART).saturating_duration_since(now)))
+        }
+    }
+
+    #[derive(Debug, Default)]
+    pub(in super::super) struct RuleTries {
+        clients: BTreeMap<Token, Tries>,
+    }
+
+    impl RuleTries {
+        /// Holds `ask` of `client`, and gives the older one whose place it
+        /// takes.
+        pub(in super::super) fn ask(&mut self, client: Token, ask: AgentRuleTry) -> Option<AgentRuleTry> {
+            self.clients.entry(client).or_default().held.replace(ask)
+        }
+
+        /// The tries that begin at `now`.
+        pub(in super::super) fn due(&mut self, now: Instant) -> Vec<(Token, AgentRuleTry)> {
+            let mut due = Vec::new();
+            for (&client, tries) in &mut self.clients {
+                if tries.wait(now) == Some(Duration::ZERO)
+                    && let Some(ask) = tries.held.take()
+                {
+                    tries.begun = Some(now);
+                    due.push((client, ask));
+                }
+            }
+            due
+        }
+
+        /// How long after `now` the next one begins, if one is held.
+        pub(in super::super) fn wait(&self, now: Instant) -> Option<Duration> {
+            self.clients.values().filter_map(|tries| tries.wait(now)).min()
+        }
+
+        /// `client` is gone, and nothing answers it.
+        pub(in super::super) fn forget(&mut self, client: Token) {
+            self.clients.remove(&client);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const ONE: Token = 1;
+        const TWO: Token = 2;
+        const MS: Duration = Duration::from_millis(1);
+
+        fn ask(req: u64) -> AgentRuleTry {
+            AgentRuleTry { req, session: 9, entry: 1, thread: None, when: None }
+        }
+
+        fn requests(due: Vec<(Token, AgentRuleTry)>) -> Vec<(Token, u64)> {
+            due.into_iter().map(|(client, ask)| (client, ask.req)).collect()
+        }
+
+        /// 1,000 tries, one each millisecond: 10 begin, 100 ms apart, each the
+        /// newest of its time, and the last is answered. Every other one is
+        /// given back to be refused.
+        #[test]
+        fn a_burst_begins_ten_a_second_and_ends_with_the_newest() {
+            let start = Instant::now();
+            let mut tries = RuleTries::default();
+            let (mut begun, mut replaced) = (Vec::new(), 0);
+            for n in 0..1_000 {
+                replaced += usize::from(tries.ask(ONE, ask(n)).is_some());
+                let now = start + MS * u32::try_from(n).expect("few");
+                begun.extend(requests(tries.due(now)).into_iter().map(|(_, req)| req));
+            }
+            assert_eq!(begun, (0..10).map(|n| n * 100).collect::<Vec<_>>());
+            let end = start + MS * 999;
+            assert_eq!(tries.wait(end), Some(MS));
+            assert_eq!(requests(tries.due(end + MS)), [(ONE, 999)]);
+            assert_eq!((replaced + begun.len() + 1, tries.wait(end + MS)), (1_000, None));
+        }
+
+        /// All at once, as one read of a connection may bring them.
+        #[test]
+        fn a_burst_in_one_moment_costs_one_try() {
+            let now = Instant::now();
+            let mut tries = RuleTries::default();
+            let replaced: Vec<u64> = (0..1_000).filter_map(|n| tries.ask(ONE, ask(n))).map(|ask| ask.req).collect();
+            assert_eq!(replaced, (0..999).collect::<Vec<_>>());
+            assert_eq!(requests(tries.due(now)), [(ONE, 999)]);
+            assert!(tries.due(now + APART).is_empty());
+        }
+
+        #[test]
+        fn a_lone_try_begins_at_once_and_each_client_has_its_own_pace() {
+            let now = Instant::now();
+            let mut tries = RuleTries::default();
+            assert_eq!(tries.wait(now), None);
+            assert_eq!(tries.ask(ONE, ask(1)), None);
+            assert_eq!(tries.wait(now), Some(Duration::ZERO));
+            assert_eq!(requests(tries.due(now)), [(ONE, 1)]);
+            assert_eq!(tries.ask(ONE, ask(2)), None);
+            assert_eq!(tries.ask(TWO, ask(3)), None);
+            assert_eq!(requests(tries.due(now + MS)), [(TWO, 3)]);
+            assert_eq!(tries.wait(now + MS), Some(APART - MS));
+            tries.forget(ONE);
+            assert_eq!(tries.wait(now + MS), None);
+            assert!(tries.due(now + APART).is_empty());
+            // Long after the last, at once again.
+            assert_eq!(tries.ask(TWO, ask(4)), None);
+            assert_eq!(requests(tries.due(now + APART * 9)), [(TWO, 4)]);
+        }
+    }
+}
+
 pub(super) mod quota_reads {
     //! A client's `QUOTA_READ` waiting for the agent processes it asked
     //! (OpenSpec change `agents-quota-status`, decision 7): answered once
@@ -3532,6 +3674,7 @@ mod tests {
             (AgentRequest::RemoteControl, "AGENT_REMOTE needs client protocol 4"),
             (AgentRequest::Rules, "AGENT_RULES needs client protocol 4"),
             (AgentRequest::RulesPause, "AGENT_RULES_PAUSE needs client protocol 4"),
+            (AgentRequest::RuleTry, "AGENT_RULE_TRY needs client protocol 4"),
             (AgentRequest::Restart, "AGENT_RESTART needs client protocol 4"),
             (AgentRequest::Login, "AGENT_LOGIN needs client protocol 4"),
             (AgentRequest::Fetch, "AGENT_FETCH needs client protocol 4"),
@@ -3803,6 +3946,12 @@ mod tests {
             (
                 ToCore::AgentRulesPause(client::AgentRulesPause { req: 5, session: 9, paused: true }),
                 AgentRequest::RulesPause,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentRuleTry(client::AgentRuleTry { req: 5, session: 9, entry: 1, thread: None, when: None }),
+                AgentRequest::RuleTry,
                 Some(5),
                 Some(9),
             ),

@@ -55,7 +55,7 @@ macro_rules! forms {
 forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Hello, Spawn, Data, Resize, Close, Attach, Detach, List, Kill, Status, Stop, StepDown,
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
-    AgentResend, AgentSendNow, AgentRemote, AgentRules, AgentRulesPause, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
+    AgentResend, AgentSendNow, AgentRemote, AgentRules, AgentRulesPause, AgentRuleTry, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
     AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply, Usage,
     AgentRewind, AgentFork, AgentArchive, AgentRename, AgentWatch, AgentStopTask, AgentGoal, QuotaRead,
@@ -82,7 +82,7 @@ forms!(kept_store_form, KEPT_STORE_FORMS, client::KeptStore, "client::KeptStore:
 forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     Welcome, Error, Spawned, Data, Exit, ReplayStart, ReplayEnd, Sessions, ServerStatus, Ok,
     Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles, Dirs, UsageLedger,
-    AgentForked, Quota, Git, AgentUploadGot);
+    AgentForked, Quota, Git, AgentUploadGot, AgentRuleTried);
 forms!(to_holder_form, TO_HOLDER_FORMS, holder::ToHolder, "holder::ToHolder::":
     Hello, Spawn, Input, Resize, Hangup, CheckpointBegin, CheckpointChunk, CheckpointEnd, Drain,
     Goodbye, Reparent, Pause, Resume, SetMeta, SpawnPipes, CheckpointAppend, SpawnRecord);
@@ -199,6 +199,36 @@ const REMOTE_FORMS: &[&str] = &[
 forms!(rule_decision_form, RULE_DECISION_FORMS, client::RuleDecision, "client::RuleDecision::": Allow, Ask, Deny);
 forms!(rule_list_form, RULE_LIST_FORMS, client::RuleListForm, "client::RuleListForm::": Ready, Broken);
 forms!(kept_rules_form, KEPT_RULES_FORMS, holder::KeptRules, "holder::KeptRules::": Whole, Lost);
+
+forms!(rule_tried_form, RULE_TRIED_FORMS, client::RuleTried, "client::RuleTried::": Waits, Gone, Lost, Refused);
+forms!(rule_allows_form, RULE_ALLOWS_FORMS, client::RuleAllows, "client::RuleAllows::":
+    ThisCommand, AnyArguments, ShortArguments, ChangeFiles, ReadFiles, ChangeDirectory, ReadDirectory, ThisTool, ThisUrl, Unknown);
+
+/// Whether an `AGENT_RULE_TRY` has a filter, and what its answer says of it.
+fn rule_try_form(ask: &client::AgentRuleTry) -> &'static str {
+    match ask.when {
+        Some(_) => "client::AgentRuleTry.when=Some",
+        None => "client::AgentRuleTry.when=None",
+    }
+}
+fn rule_tried_forms(tried: &client::RuleTried) -> Vec<&'static str> {
+    let mut forms = vec![rule_tried_form(tried)];
+    if let client::RuleTried::Waits { suggestions, would_allow } = tried {
+        forms.extend(suggestions.iter().map(|suggestion| rule_allows_form(&suggestion.allows)));
+        forms.push(match would_allow {
+            Some(_) => "client::RuleTried::Waits.would_allow=Some",
+            None => "client::RuleTried::Waits.would_allow=None",
+        });
+    }
+    forms
+}
+const RULE_TRY_FORMS: &[&str] = &[
+    "client::AgentRuleTry.when=Some",
+    "client::AgentRuleTry.when=None",
+    "client::AgentRuleTry.thread=Some",
+    "client::RuleTried::Waits.would_allow=Some",
+    "client::RuleTried::Waits.would_allow=None",
+];
 
 /// The forms `agents-permission-rules` adds: whether a `WELCOME` takes rules,
 /// whose rules an `AGENT_RULES` replaces, and which way a pause asks.
@@ -758,6 +788,9 @@ fn expected_forms() -> Vec<&'static str> {
         RULE_DECISION_FORMS,
         RULE_LIST_FORMS,
         KEPT_RULES_FORMS,
+        RULE_TRY_FORMS,
+        RULE_TRIED_FORMS,
+        RULE_ALLOWS_FORMS,
         PACED_FORMS,
         SMALL_PICTURE_FORMS,
         GIT_COMMAND_FORMS,
@@ -925,6 +958,10 @@ impl Step {
                 if let client::ToCore::AgentRulesPause(pause) = message {
                     forms.push(rules_paused_form(pause));
                 }
+                if let client::ToCore::AgentRuleTry(ask) = message {
+                    forms.push(rule_try_form(ask));
+                    forms.extend(thread_form(ask.thread, "client::AgentRuleTry.thread=Some"));
+                }
                 if let client::ToCore::AgentFetch(fetch) = message {
                     forms.extend(thread_form(fetch.thread, "client::AgentFetch.thread=Some"));
                 }
@@ -959,6 +996,9 @@ impl Step {
                 }
                 if let client::ToClient::Git(git) = message {
                     forms.extend(git_answer_forms(git));
+                }
+                if let client::ToClient::AgentRuleTried(answer) = message {
+                    forms.extend(rule_tried_forms(&answer.tried));
                 }
                 if let client::ToClient::Transcript(transcript) = message {
                     forms.extend(thread_form(transcript.thread, "client::Transcript.thread=Some"));
@@ -4263,6 +4303,13 @@ fn rules_transcripts() -> Vec<Transcript> {
         }))
     };
     let none = || client::Welcome { protocol: 3, core_version: "0.7.0".into(), ..old.clone() };
+    let tries = old.clone();
+    let ask = |req, session, entry, thread, when: Option<&str>| {
+        c(client::ToCore::AgentRuleTry(client::AgentRuleTry { req, session, entry, thread, when: when.map(str::to_owned) }))
+    };
+    let tried = |req, tried| s(client::ToClient::AgentRuleTried(client::AgentRuleTried { req, session: 1, tried }));
+    let waits = |suggestions, would_allow| client::RuleTried::Waits { suggestions, would_allow };
+    let offer = |allows, filter: &str| client::RuleSuggestion { allows, filter: filter.into() };
     vec![
         Transcript {
             name: "client-agent-rules",
@@ -4354,6 +4401,87 @@ fn rules_transcripts() -> Vec<Transcript> {
                 error(Some(2), Some(2), "AGENT_RULES needs client protocol 4"),
                 pause(3, 2, true),
                 error(Some(3), Some(2), "AGENT_RULES_PAUSE needs client protocol 4"),
+            ],
+        },
+        Transcript {
+            name: "client-agent-rule-try",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with permission rules: the client asks what a rule could say to allow a request that waits, and tries filters on it. The core answers what each suggestion allows, whether the filter would allow the request, that this core can't use one, that the request waits no more, and that it can't read it again. A newer try takes the place of one that waits, a request of a subagent is named with its thread, and a suggestion of a kind that the client doesn't know is read as one. It is refused for a session that another client has.",
+            steps: vec![
+                hello_4(TOKEN),
+                s(client::ToClient::Welcome(client::Welcome { small_pictures: true, remote: true, rules: true, ..tries })),
+                ask(2, 1, 3, None, None),
+                tried(
+                    2,
+                    waits(
+                        vec![
+                            offer(client::RuleAllows::ThisCommand, ".command == \"cargo test\" and .directory == null and .cwd == \"/w\""),
+                            offer(client::RuleAllows::ShortArguments { words: "cargo test".into() }, "runs(\"cargo test\") and (.command | contains(\"--\") or contains(\"/\") or contains(\".toml\") | not)"),
+                        ],
+                        None,
+                    ),
+                ),
+                ask(3, 1, 3, None, Some("runs(\"cargo test\")")),
+                tried(3, waits(vec![offer(client::RuleAllows::AnyArguments { words: "ls".into() }, "runs(\"ls\")")], Some(true))),
+                ask(4, 1, 3, None, Some("runs(\"make\")")),
+                ask(5, 1, 3, None, Some("range(1e12)")),
+                error(Some(4), Some(1), "a newer AGENT_RULE_TRY took its place"),
+                tried(5, client::RuleTried::Refused { why: "`range` isn't something a rule can use (at 1)".into() }),
+                ask(6, 1, 1, Some(2), None),
+                tried(
+                    6,
+                    waits(
+                        vec![
+                            offer(client::RuleAllows::ChangeFiles, ".kind == \"edit\" and (.paths | all(. == \"/w/a.rs\"))"),
+                            offer(client::RuleAllows::ChangeDirectory, ".kind == \"edit\" and inside(.cwd)"),
+                            offer(client::RuleAllows::ReadFiles, ".kind == \"read\" and (.paths | all(. == \"/w/a.rs\"))"),
+                            offer(client::RuleAllows::ReadDirectory, ".kind == \"read\" and inside(.cwd)"),
+                            offer(
+                                client::RuleAllows::ThisTool { server: "github".into(), tool: "get_issue".into() },
+                                ".mcp.server == \"github\" and .mcp.tool == \"get_issue\"",
+                            ),
+                            offer(client::RuleAllows::ThisUrl, ".kind == \"fetch\" and .rawInput.url == \"https://a.example/\""),
+                            offer(client::RuleAllows::Unknown { kind: "this_host".into() }, ".kind == \"fetch\""),
+                        ],
+                        None,
+                    ),
+                ),
+                ask(7, 1, 2, None, Some("true")),
+                tried(7, client::RuleTried::Gone),
+                ask(8, 1, 1, None, None),
+                tried(8, client::RuleTried::Lost),
+                ask(9, 2, 1, None, None),
+                error(Some(9), Some(2), "session 2 isn't attached to this client"),
+            ],
+        },
+        Transcript {
+            name: "client-agent-rule-try-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_RULE_TRY is refused.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    find_files: false,
+                    find_dirs: false,
+                    clear: false,
+                    usage: false,
+                    manage: false,
+                    background: false,
+                    quota: false,
+                    git: false,
+                    home: None,
+                    send_now: false,
+                    paced: false,
+                    ..none()
+                })),
+                ask(2, 2, 1, None, None),
+                error(Some(2), Some(2), "AGENT_RULE_TRY needs client protocol 4"),
             ],
         },
         Transcript {

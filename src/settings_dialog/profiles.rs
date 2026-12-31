@@ -1548,7 +1548,8 @@ impl ProfilesState {
             | ConfigEdit::DeleteRemote { .. }
             | ConfigEdit::SetFonts(_)
             | ConfigEdit::SetClipboard(_)
-            | ConfigEdit::SetGlobalSecret { .. } => {}
+            | ConfigEdit::SetGlobalSecret { .. }
+            | ConfigEdit::AddRule { .. } => {}
         }
     }
 
