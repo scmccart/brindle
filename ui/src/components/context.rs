@@ -99,9 +99,17 @@ impl ContextUsage {
     }
 }
 
-/// A row of the card: a label and a value at its end.
+/// A row of the card: a label and a value at its end, or under the label
+/// when the two don't fit the card's fixed width on one line.
 fn row(label: impl Into<SharedString>, value: SharedString, color: Hsla) -> gpui::Div {
-    div().flex().items_center().justify_between().gap_2().child(label.into()).child(div().text_color(color).child(value))
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_x_2()
+        .child(div().debug_selector(|| "context-row-label".into()).max_w_full().child(label.into()))
+        .child(div().debug_selector(|| "context-row-value".into()).max_w_full().text_color(color).child(value))
 }
 
 impl RenderOnce for ContextUsage {
@@ -218,6 +226,32 @@ mod tests {
         assert!(cx.debug_bounds("context-cost").is_some());
         assert!(cx.debug_bounds("context-limit-0").is_some());
         assert!(card.size.width >= px(200.));
+    }
+
+    /// A limit whose name and value don't fit the card's width on one line
+    /// has the value under the name; one that fits keeps them side by side.
+    /// Neither runs past the card's padding, however long the name.
+    #[test]
+    fn a_limit_too_long_for_a_line_has_its_value_under_its_name() {
+        let drawn = |name: &str| {
+            let limit = ContextLimit { name: name.to_string().into(), label: "2% · resets 6d".into(), share: 0.02, warning: false };
+            let cx = host(true, ContextValues { counts: None, cost: None, limits: vec![limit], ..values() });
+            let at = |cx: &mut VisualTestContext, selector| cx.debug_bounds(selector).expect(selector);
+            let card = at(cx, "ui-hover-card");
+            let (label, value) = (at(cx, "context-row-label"), at(cx, "context-row-value"));
+            for text in [label, value] {
+                assert!(text.left() >= card.left() + px(16.) && text.right() <= card.right() - px(16.), "{name}: {text:?} {card:?}");
+            }
+            (label, value)
+        };
+        let (label, value) = drawn("Week");
+        assert_eq!(label.top(), value.top());
+        assert!(value.left() > label.right());
+        for name in ["Gemini Models Week of the account", "Claude and GPT models of the whole organization, Week"] {
+            let (label, value) = drawn(name);
+            assert!(value.top() >= label.bottom(), "{name}: {label:?} {value:?}");
+            assert_eq!(value.left(), label.left());
+        }
     }
 
     /// A window of no size: the counts, no bar.
