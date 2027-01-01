@@ -16,10 +16,10 @@ When a command is two or more simple commands joined by `&&`, `||`, `|`, `;`, or
 - **THEN** the agent receives the `allow_once` option
 
 ### Requirement: A command is divided strictly
-A command SHALL NOT be divided when it has a single `&`, an empty part, a part that isn't simple, a carriage return, more than 16 parts, or more than 8 KiB. Nor SHALL it be divided when a part starts with a word of a shell's own language, or sets a variable. Such a command SHALL be allowed only by a rule that names it whole.
+A command SHALL NOT be divided when it has a single `&`, an empty part, a part that isn't simple, a carriage return, a line that ends in a `,`, more than 16 parts, or more than 8 KiB. Nor SHALL it be divided when a part starts with a word of a shell's own language, or sets a variable. Such a command SHALL be allowed only by a rule that names it whole.
 
 #### Scenario: Not divided
-- **WHEN** a rule allows `.kind == "execute"`, and the agent asks to run `ls & ls`, `ls && && ls`, `ls |`, `ls |& ls`, `ls > a; ls`, `ls && echo $(id)`, `if ls; then ls; fi`, `time ls | ls`, or `PATH=x; ls`
+- **WHEN** a rule allows `.kind == "execute"`, and the agent asks to run `ls & ls`, `ls && && ls`, `ls |`, `ls |& ls`, `ls > a; ls`, `ls && echo $(id)`, `if ls; then ls; fi`, `time ls | ls`, `PATH=x; ls`, or `ls a,`, a line break, and `ls b`
 - **THEN** each request waits for a person
 
 #### Scenario: A sign in quotes
@@ -57,10 +57,14 @@ A command SHALL NOT be divided when a part before the last starts with a command
 - **THEN** each request waits for a person
 
 ### Requirement: What a rule sees of a part
-For a part, a rule SHALL see the request with the part's text as `command`. An `allow` rule SHALL NOT see `title` or `rawInput` there, which tell of the whole command: both SHALL be missing for it. All the parts SHALL share the request's limit on work.
+For a part, a rule SHALL see the request with the part's text as `command`. An `allow` rule that looks at `title` or `rawInput` there, in whatever way, SHALL NOT match, since both tell of the whole command. All the parts SHALL share the request's limit on work.
 
 #### Scenario: A rule about the raw input
 - **WHEN** the rule allow `.rawInput.command | startswith("cargo test")` or allow `.title | startswith("cargo test")` meets `cargo test && rm -r x`
+- **THEN** the request waits for a person
+
+#### Scenario: A rule about what the raw input doesn't say
+- **WHEN** the rule allow `runs("make") and .rawInput.run_in_background == null` meets `make a && make b` in a request whose raw input has that field
 - **THEN** the request waits for a person
 
 #### Scenario: A test turned round
@@ -72,10 +76,10 @@ For a part, a rule SHALL see the request with the part's text as `command`. An `
 - **THEN** the request waits for a person, and the log names that rule
 
 ### Requirement: A part that reads a pipe needs a rule with open arguments
-A rule that compares the whole text of a command SHALL NOT allow a part after a `|`, since what the part reads isn't in its text.
+A rule SHALL allow a part after a `|` only when it would allow the part with another argument too, since what the part reads isn't in its text.
 
 #### Scenario: A program piped to an interpreter
-- **WHEN** the rules are allow `runs("cat")` and allow `.command == "python"`, and the agent asks to run `cat a.py | python`
+- **WHEN** the rules are allow `runs("cat")` and allow `.command == "python"` or `.command == "python" or .command == "node"`, and the agent asks to run `cat a.py | python`
 - **THEN** the request waits for a person
 
 #### Scenario: Open arguments
@@ -101,6 +105,17 @@ A `deny` and an `ask` rule SHALL be tried on the whole text of a command and on 
 - **WHEN** the lists hold deny `runs("git push")` and allow `.command == "ls & git push"`, and the agent asks to run exactly that
 - **THEN** the request waits for a person
 
+### Requirement: Deny and ask rules find a part wherever they look
+A `deny` and an `ask` rule that is tried on a part SHALL see the part as the command in `rawInput` too, and the directory that the part runs in as the one there. A look at the part's `title`, or at a directory that isn't known, SHALL be in doubt.
+
+#### Scenario: A denied part by the raw input
+- **WHEN** the lists hold deny `.rawInput.command | startswith("rm")` and allow `.kind == "execute"`, and the agent asks to run `ls && rm x`
+- **THEN** the agent receives the `reject_once` option
+
+#### Scenario: A rule about the title
+- **WHEN** the lists hold deny `.title | startswith("rm")` and allow `.kind == "execute"`, and the agent asks to run `ls && rm x` with the title `ls && rm x`
+- **THEN** the request waits for a person
+
 ### Requirement: A change to a directory of the project needs no rule
 A command that starts with `cd DIR &&` SHALL need no rule for the `cd` when `DIR` is a whole path that is plainly the session's directory or a worktree of its Git repository, the main checkout included, or below one with no hidden name on the way. Any other change of the directory SHALL need a rule. Links SHALL NOT be followed.
 
@@ -121,7 +136,7 @@ A command that starts with `cd DIR &&` SHALL need no rule for the `cd` when `DIR
 - **THEN** the request waits for a person
 
 ### Requirement: Where the parts after a change of the directory run
-After such a `cd`, the parts SHALL be taken to run in `DIR`, and `runs` SHALL take it as the session's. Where a later part may also run when the `cd` failed, or in a shell that isn't known on Windows, rules SHALL allow it only when they do for both directories. After any other change of the directory, an `allow` rule SHALL find `directory` missing and `runs` in doubt. For a `deny` and an `ask` rule, each part SHALL count as run in the request's own directory too.
+After such a `cd`, the parts SHALL be taken to run in `DIR`, and `runs` SHALL take it as the session's. Where a later part may also run when the `cd` failed, or in a shell that isn't known on Windows, rules SHALL allow it only when they do for both directories. For a `deny` and an `ask` rule, each part SHALL count as run in the request's own directory too.
 
 #### Scenario: A rule about a directory
 - **WHEN** a session in `/w` has the worktree `/v/fix`, and the rule allow `.command == "make" and .directory == "/v/fix"` meets `cd /v/fix && make`, and then `cd /v/fix && ls || make` with `runs("ls")` allowed too
@@ -131,13 +146,20 @@ After such a `cd`, the parts SHALL be taken to run in `DIR`, and `runs` SHALL ta
 - **WHEN** a session in `/w` has the rule allow `.command == "make" and .directory == null and .cwd == "/w"`, and the agent asks to run `cd /w && make`
 - **THEN** the agent receives the `allow_once` option
 
+#### Scenario: A denied command in another directory
+- **WHEN** the lists hold deny `runs("rm")` and allow `.kind == "execute"`, and the agent asks to run `cd /etc && rm x`
+- **THEN** the agent receives the `reject_once` option
+
+### Requirement: Parts after another change of the directory
+After any other change of the directory, an `allow` rule that looks at `directory` in whatever way SHALL NOT match a part. `runs` SHALL be in doubt for a part that it would be `true` for in the session's directory.
+
 #### Scenario: Another directory by a rule
 - **WHEN** the rules are allow `runs("cd")` and allow `runs("make")`, and the agent asks to run `cd /etc && make`
 - **THEN** the request waits for a person
 
-#### Scenario: A denied command in another directory
-- **WHEN** the lists hold deny `runs("rm")` and allow `.kind == "execute"`, and the agent asks to run `cd /etc && rm x`
-- **THEN** the agent receives the `reject_once` option
+#### Scenario: Another directory and a rule for an exact command
+- **WHEN** a session in `/w` has the rules allow `runs("cd")` and allow `.command == "make" and .directory == null and .cwd == "/w"`, and the agent asks to run `cd /etc && make`
+- **THEN** the request waits for a person
 
 ### Requirement: Cutting a command's output needs no rule
 `head`, `tail`, and `wc` after a `|` SHALL need no rule when their arguments are only options that they are known to take, and the numbers of these. With any other argument, or in another place, they SHALL need a rule as any command does.
@@ -207,6 +229,29 @@ An `allow` rule that compares the whole text of a wrapped command as the agent s
 - **WHEN** a rule's filter is `true`, and Codex asks in its wrapper to run `cmd /c del .config/brindle/config.toml` in the home that holds Brindle's config
 - **THEN** the request waits for a person
 
+### Requirement: A backslash in a simple command on Windows
+When PowerShell is known to run a command on Windows, a word after the first MAY have `\` in it, but not beside another `\` or a `/`, nor at the end of its quotes. When bash is known to run it on Windows, a word after the first that is in double quotes MAY have a `\` right before an ASCII letter or digit, and nowhere else. In every other case a command with a `\` SHALL NOT count as simple.
+
+#### Scenario: A backslash in PowerShell
+- **WHEN** Claude's `PowerShell` tool on Windows runs `Get-Content -LiteralPath 'C:\a b\c.txt'`, and a rule allows `runs("Get-Content")`
+- **THEN** the agent receives the `allow_once` option
+
+#### Scenario: A backslash in bash's double quotes
+- **WHEN** Claude's `Bash` tool on Windows runs `ls -la "C:\w\tmp"`, and a rule allows `runs("ls")`
+- **THEN** the agent receives the `allow_once` option
+
+#### Scenario: Another backslash in bash
+- **WHEN** a rule allows `.kind == "execute"`, and the same tool runs `ls 'C:\w'`, `ls "C:\w\"`, `ls "C:\.git"`, `ls "\\server\a"`, or `ls "a\$b"`, or runs `ls "C:\w\tmp"` on Linux
+- **THEN** each request waits for a person
+
+#### Scenario: A program behind a backslash
+- **WHEN** a rule allows `runs("rm") | not`, and Claude on Windows asks to run `env "C:\bin\rm.exe" x` with its `Bash` tool, or `env C:\bin\rm.exe x` with its `PowerShell` tool
+- **THEN** each request waits for a person
+
+#### Scenario: A backslash that isn't taken
+- **WHEN** a rule allows `.kind == "execute"`, and a command is `type C:\a` from a shell that isn't known, `cat C:\a` from Claude's `Bash` tool, or from its `PowerShell` tool `x "C:\a b\" c`, `x \\server\share`, or `.\x a`
+- **THEN** each request waits for a person
+
 ### Requirement: Paths are compared in one form
 On a Windows host, `runs`, `inside`, and a `cd` SHALL take `C:\a\b`, `C:/a/b`, and `c:\a\b` for one place, and `/c/a/b` for the same place only in a command that bash is known to run. Any other path with no drive SHALL be in doubt. On another host `/c/a/b` SHALL be an ordinary directory. What runs, what the log keeps, and what is shown SHALL stay as the agent sent them.
 
@@ -259,7 +304,7 @@ No rule SHALL allow a request to run anything but one simple command, unless the
 - **THEN** the request waits for a person
 
 ### Requirement: Functions that look at a command
-A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple command, or for a part of a joined one, whose first words are exactly those, run in the session's directory or below it, and `mentions("WORD")`, `true` for a command in which that word stands anywhere. `runs` SHALL be refused with a text that no simple command starts with, and `mentions` with anything but one word.
+A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple command, or for a part of a joined one, whose first words are exactly those, run in the session's directory or below it, or in a worktree of its Git repository or below one with no hidden name on the way, and `mentions("WORD")`, `true` for a command in which that word stands anywhere. `runs` SHALL be refused with a text that no simple command starts with, and `mentions` with anything but one word.
 
 #### Scenario: Whole words
 - **WHEN** the filter is `runs("cargo test")`
@@ -268,6 +313,10 @@ A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple
 #### Scenario: Another directory
 - **WHEN** a session in `/w` asks to run `cargo test` in `/tmp/x`
 - **THEN** `runs("cargo test")` isn't `true`
+
+#### Scenario: A worktree named beside the command
+- **WHEN** a session in `/w` has the worktree `/v/fix`, a rule allows `runs("cargo test")`, and Codex asks to run `cargo test` with the directory `/v/fix`, `/v/fix/src`, `/v/fix/.git`, or `/v/fix2`
+- **THEN** the first two are allowed, and the last two wait for a person
 
 #### Scenario: Hidden in a compound command
 - **WHEN** the command is `cd /tmp && rm -rf $x`
@@ -278,7 +327,7 @@ A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple
 - **THEN** `mentions("/etc")` is `true`, and it is `false` for `cat /etcetera`
 
 ### Requirement: What a simple command is
-A command SHALL count as simple only when it is words of ASCII letters, digits, and `_-./:=,@+`, divided by spaces, with at most a final `2>&1`. A word after the first MAY be quoted whole, and then have spaces in it. When PowerShell is known to run the command on Windows, a word after the first MAY also have `\` in it, but not two at its start, nor one at the end of its quotes. A command that some shell could read in another way SHALL NOT count as simple.
+A command SHALL count as simple only when it is words of ASCII letters, digits, and `_-./:=,@+`, divided by spaces, with at most a final `2>&1`. A word after the first MAY be quoted whole, and then have spaces in it. On Windows, a word MAY also have a `\` where PowerShell or bash is known to read it as it is written. A command that some shell could read in another way SHALL NOT count as simple.
 
 #### Scenario: A quoted argument
 - **WHEN** the command is `git commit -m "fix a b"`
@@ -287,14 +336,6 @@ A command SHALL count as simple only when it is words of ASCII letters, digits, 
 #### Scenario: A line break or a character outside ASCII
 - **WHEN** the command is `cargo test` followed by a line break and `ls`, or holds a no-break space
 - **THEN** it isn't simple
-
-#### Scenario: A backslash in PowerShell
-- **WHEN** Claude's `PowerShell` tool on Windows runs `Get-Content -LiteralPath 'C:\a b\c.txt'`, and a rule allows `runs("Get-Content")`
-- **THEN** the agent receives the `allow_once` option
-
-#### Scenario: A backslash that isn't taken
-- **WHEN** a rule allows `.kind == "execute"`, and a command is `type C:\a` from a shell that isn't known, `cat C:\a` from Claude's `Bash` tool, or from its `PowerShell` tool `x "C:\a b\" c`, `x \\server\share`, or `.\x a`
-- **THEN** each request waits for a person
 
 ### Requirement: The log says which rule decided
 A request that rules decided SHALL be added to the log with its answer, which names each rule that took part by its list, its number, and its name when it has one, and which SHALL NOT read as a person's choice. A denial SHALL name one rule. The request SHALL never be shown as waiting, mark the session blocked, or notify, in any conversation.

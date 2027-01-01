@@ -15,14 +15,25 @@ For a joined command the editor SHALL offer a rule for its whole text first. It 
 - **WHEN** the editor opens on a request to run `cd /etc && ls`
 - **THEN** it offers the exact command alone
 
+### Requirement: A rule's words stand below the call's title
+The words that say which rules decided a call SHALL always stand on a line of their own below its title, from the title's left edge, whatever the zone's width and however many the rules. They SHALL wrap over as many lines as they need, and SHALL never be cut. The title SHALL still be cut with an ellipsis, and the icon, the chevron, and a summary such as `exit 0` SHALL stay on its line.
+
+#### Scenario: A wide zone
+- **WHEN** one rule named `tests` allowed a call that ended with `exit 0`, in a zone 1,200 pixels wide
+- **THEN** `exit 0` stands beside the title, and `Allowed by rule "tests"` on the line below, from the title's left edge
+
+#### Scenario: A narrow zone
+- **WHEN** five rules with names of 80 characters allowed the parts of a call, in a zone 300 pixels wide
+- **THEN** all five names can be read whole, over several lines, within the zone
+
 ## MODIFIED Requirements
 
 ### Requirement: A permission a rule decided
-A tool call whose permission rules decided SHALL show no permission row and SHALL NOT mark the zone or its tab as needing attention. The call's line SHALL say, in place of an option's name, that it was allowed or denied, with the name of every rule that took part, or its number and list when it has none, in words that nothing the agent sends can change. These words SHALL wrap where they don't fit, and SHALL never be cut. A denied call SHALL look as one the user rejected.
+A tool call whose permission rules decided SHALL show no permission row and SHALL NOT mark the zone or its tab as needing attention. The call's line SHALL say, in place of an option's name, that it was allowed or denied, with the name of every rule that took part, or its number and list when it has none, in words that nothing the agent sends can change. A denied call SHALL look as one the user rejected.
 
 #### Scenario: Allowed by a named rule
 - **WHEN** the rule named `cargo test` allowed the call `cargo test -p app`
-- **THEN** the call's line reads `cargo test -p app` and `Allowed by rule "cargo test"`
+- **THEN** the call's line reads `cargo test -p app`, and below it `Allowed by rule "cargo test"`
 
 #### Scenario: Denied by a rule with no name
 - **WHEN** the third rule of the profile `Claude`, which has no name, denied a call
@@ -35,10 +46,6 @@ A tool call whose permission rules decided SHALL show no permission row and SHAL
 #### Scenario: Several rules
 - **WHEN** the rules `tests` and `git reads` allowed the parts of a call
 - **THEN** the call's line says `Allowed by rules "tests" and "git reads"`
-
-#### Scenario: A narrow zone
-- **WHEN** five rules with names of 80 characters allowed the parts of a call, in a zone 300 pixels wide
-- **THEN** all five names can be read whole, over several lines, within the zone
 
 ### Requirement: The rule's name starts as what the request is about
 The editor SHALL open with the name filled in as the request's command as rules see it, else the path of the file it names, written as the request's row writes it, on one line, and cut to 80 characters. It SHALL NOT take the request's title. With neither, the name SHALL be empty. The filled-in name SHALL be there only while the filter is empty or a chosen suggestion, and a name that the user typed or emptied SHALL stay.
