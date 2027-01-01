@@ -358,7 +358,8 @@ fn marks_for_three_commands() {
     let prompts: Vec<i64> = marks.prompt_lines().collect();
     assert_eq!(prompts, session.marks.lock().prompt_lines().collect::<Vec<_>>());
     assert_eq!(marks.jump_target(9, true), session.marks.lock().jump_target(9, true));
-    assert_eq!(marks.failed_spans(0, 9), session.marks.lock().failed_spans(0, 9));
+    let failed = marks.failed_spans(*copy.term.mode(), 0, 9);
+    assert_eq!(failed, session.marks.lock().failed_spans(*session.term.mode(), 0, 9));
 }
 
 /// Reported lines (OSC 633 `E`) come back escaped, on commands with and

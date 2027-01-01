@@ -447,7 +447,7 @@ impl Element for TerminalElement {
         let mut marks = Vec::new();
         if mark_failed {
             let top = -(display_offset as i64);
-            let spans = terminal.marks().lock().failed_spans(top, top + rows as i64 - 1);
+            let spans = terminal.marks().lock().failed_spans(content.mode, top, top + rows as i64 - 1);
             if !spans.is_empty() {
                 let width = if f32::from(padding) >= 6.0 { px(3.0) } else { px(2.0) };
                 let x = if padding >= width + px(1.0) { origin.x - width - px(1.0) } else { origin.x };
