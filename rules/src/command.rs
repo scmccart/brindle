@@ -485,6 +485,8 @@ mod tests {
             r"cat a\;b", r#"cat a\"b"#, r#"cat a\"b""#, r"cat a\&b", r"cat a\|b", r"cat a\ > b", r"cat a\$b", r"cat a\`b", r"cat a\(b)",
             // 5.1 hands this to a program as `C:\a b" x`.
             r#"cat "C:\a b\" x"#, r#"cat "C:\a b\""#, r#"cat "C:\a\""#, r"cat 'C:\a\' x", r#"cat "\""#,
+            // Right in 5.1 and not in 7, and right in both.
+            r#"cat "C:\a b\\" x"#, r#"cat "C:\ab\" x"#,
             // A share, by either divider and after another sign.
             r"cat \\server\share", r"cat \\?\C:\a", r"cat \\.\pipe\a", r"cat --to=\\server\a", r"cat \/server/a", r"cat /\server\a",
             r#"cat "\\server\a""#, r"cat a\\b", r"cat a\/b", r"cat a/\b", r"cat a\\",
@@ -545,6 +547,9 @@ mod tests {
             r#"ls "C:\a\""#, r#"ls "a\" b""#, r#"ls "a\" b"#, r#"ls "\\server\a""#, r#"ls "a\\b""#, r#"ls "a\$b""#, r#"ls "a\`b""#, r#"ls "a\!b""#,
             r#"ls "C:\.git""#, r#"ls "a\_b""#, r#"ls "a\-b""#, r#"ls "a\/b""#, r#"ls "a\ b""#, r#"ls "a\é""#, "ls \"a\\\nb\"", r#"ls "\""#,
             r#""C:\bin\rm.exe" x"#, r#"ls "C:\a"b"#, r#"ls b"C:\a""#, r#"ls "C:\a"\ b"#,
+            // Git Bash makes `//HOST/share/x` of these, which is a share. The
+            // letter after the `\` would be fine in double quotes.
+            r"ls '/\HOST/share/x'", r#"ls "/\HOST/share/x""#, r"ls /\HOST/share/x", r#"ls "--to=/\HOST/share/x""#,
         ] {
             for written in OTHERS.into_iter().chain([GIT_BASH]) {
                 assert_eq!(super::simple_words(command, written), None, "{command} for {written:?}");

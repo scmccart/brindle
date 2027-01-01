@@ -34,7 +34,7 @@ Not divided, so a person is asked:
 - a line that ends in `,`, which PowerShell goes on with in the next line;
 - more than 16 parts, or more than 8 KiB of text.
 
-**`;` means something else to `cmd`.** There it divides arguments, so `a; b` runs `a` with `b` as an argument. A command with `;` is therefore allowed only when the rules also allow that reading: `a b` as one command. `runs("pwd")` allows both, and `.command == "pwd"` doesn't. The same goes for a line break, of which Microsoft's documents don't say what `cmd` makes.
+**`;` means something else to `cmd`.** There `a; b` is one command, which runs `a` with the rest as its arguments. A command with `;` is therefore allowed only when the rules also allow that reading: `a b` as one command. `runs("pwd")` allows both, and `.command == "pwd"` doesn't. The same goes for a line break, though `cmd` runs the first line only, as a try on Windows showed.
 
 ## What a rule sees of a part
 
@@ -51,6 +51,8 @@ An `allow` rule that looks at `title` or `rawInput` doesn't match a part: both t
    `DIR` is then the directory of the parts after it, and `runs` takes it as the session's. Any other `cd` needs a rule like any command. As for `inside`, links aren't followed.
 
    A command whose own `.directory` is such a worktree counts for `runs` in the same way (answered 2027-01-01). Codex names the directory beside the command and never writes `cd`.
+
+   This stays so for a folder that the agent made up as a Git repository, where an allowed `git status` runs a program that the agent names (the security review's first finding; answered 2027-01-01: keep it, and document it with Git's own remedy).
 
    The server reads the worktrees from Git's own files on the session's host, since `brindle-rules` reads no disk. A worktree counts only when the repository and the worktree name each other, and a repository that can't be read has none. They are read when the session starts and after each tool call, and no request waits for a read.
 2. **Cutting output** (answered 2027-01-01: as recommended). `head`, `tail`, and `wc` after a `|` need no rule when they have only options and numbers (`tail -20`, `head -n 5`, `wc -l`), so that they read nothing but the pipe. Every other program after a `|` needs a rule.

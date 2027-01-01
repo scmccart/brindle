@@ -139,6 +139,10 @@ A command that starts with `cd DIR &&` SHALL need no rule for the `cd` when `DIR
 - **WHEN** the same rule meets `cd /w && cd /v/fix && make`
 - **THEN** the request waits for a person
 
+#### Scenario: A folder that is a repository itself
+- **WHEN** a session in `/w` has the rule allow `runs("git status")`, and the agent asks to run `cd /w/evil && git status`, where `/w/evil` is laid out as a Git repository
+- **THEN** the agent receives the `allow_once` option, and `docs/permission-rules.md` says what such a repository can run and how Git refuses it
+
 ### Requirement: Where the parts after a change of the directory run
 After such a `cd`, the parts SHALL be taken to run in `DIR`, and `runs` SHALL take it as the session's. Where a later part may also run when the `cd` failed, or in a shell that isn't known on Windows, rules SHALL allow it only when they do for both directories. For a `deny` and an `ask` rule, each part SHALL count as run in the request's own directory too.
 
