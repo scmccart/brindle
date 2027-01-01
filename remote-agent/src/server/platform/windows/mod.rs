@@ -12,7 +12,7 @@ pub mod daemon;
 pub mod dir;
 pub mod event_loop;
 pub mod files;
-pub use files::PATH_STYLE;
+pub use files::{PATH_STYLE, is_own};
 // Its item is the platform's; `platform::follow` is the neutral module that
 // decides where a path goes.
 mod follow;

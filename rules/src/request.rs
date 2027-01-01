@@ -432,6 +432,17 @@ impl Request {
         Seen { request: json, part: None, form: Form::One, written: self.now.written, worktrees: &self.worktrees }
     }
 
+    /// Its command as the agent sent it, with Codex's wrapper.
+    pub fn sent_command(&self) -> Option<&str> {
+        self.sent.as_ref().unwrap_or(&self.now).json["command"].as_str()
+    }
+
+    /// Its command as rules see it, when that isn't the one that was sent: what
+    /// Codex's wrapper holds.
+    pub fn unwrapped_command(&self) -> Option<&str> {
+        self.sent.as_ref().and_then(|_| self.now.json["command"].as_str())
+    }
+
     /// What it asks for, or why no rule may allow it.
     pub fn act(&self) -> Result<&Act, &Unclear> {
         self.act.as_ref()

@@ -78,6 +78,13 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<DirEntry>> {
     Ok(found)
 }
 
+/// Whether the open `file` is this user's (OpenSpec change
+/// `agents-rules-joined-commands`, design decision 7).
+pub fn is_own(file: &fs::File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(file.metadata()?.uid() == super::dir::own_uid())
+}
+
 /// `path` opened for reading when it is a regular file (OpenSpec change
 /// `agents-file-mentions-ignore-files`, design decision 5): a link is
 /// refused, not followed (`O_NOFOLLOW`), and the open never waits, so a

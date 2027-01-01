@@ -550,6 +550,10 @@ pub struct AgentSession {
     /// checkpointed: the core keeps them in the session's meta, and steps
     /// them in before it reads anything of the agent's.
     pub(super) rules: SessionRules,
+    /// The worktrees of the repository that the session's directory is in
+    /// (OpenSpec change `agents-rules-joined-commands`, decision 7), from
+    /// [`Input::Worktrees`]. Never checkpointed: the core reads them again.
+    pub(super) worktrees: Vec<String>,
     /// The requests that the rule editor may try a filter on (its decision
     /// 11). Never checkpointed: one that waits over a restart can't be tried
     /// on again.
@@ -659,6 +663,7 @@ impl AgentSession {
             tools: Tools::default(),
             own_calls: OwnCalls::default(),
             rules: SessionRules::default(),
+            worktrees: Vec::new(),
             kept_requests: KeptRequests::default(),
             heard_calls: HeardCalls::default(),
             tool_supply: None,
@@ -1029,6 +1034,12 @@ impl AgentSession {
     pub fn cwd(&self) -> &str {
         &self.cwd
     }
+
+    /// The worktrees that its permission rules go by, from
+    /// [`Input::Worktrees`].
+    pub fn worktrees(&self) -> &[String] {
+        &self.worktrees
+    }
 }
 
 /// What happened to an agent session.
@@ -1133,6 +1144,11 @@ pub enum Input<'a> {
     /// `agents-permission-rules`, decision 8): stepped before anything else
     /// at a start and an adoption.
     Rules(RulesInput<'a>),
+    /// The worktrees of the session's repository, read again: whole paths,
+    /// each named by both of its sides (OpenSpec change
+    /// `agents-rules-joined-commands`, decision 7). They count from the next
+    /// request on.
+    Worktrees(&'a [String]),
 }
 
 /// A read of the agent's own files the core's shell runs for the reducer
@@ -1925,6 +1941,7 @@ fn run_step(session: &mut AgentSession, input: Input<'_>, now: Instant, event_li
         }
         Input::ToolLooked(looked) => looked.into_iter().for_each(|looked| step.files_looked_at(looked)),
         Input::Rules(rules) => step.rules(rules),
+        Input::Worktrees(worktrees) => step.s.worktrees = worktrees.to_vec(),
     }
     // Once, and not of an agent that is gone: the next one starts anew.
     if step.rules_allow_nothing_more() && !allowed_nothing && !step.ended() {

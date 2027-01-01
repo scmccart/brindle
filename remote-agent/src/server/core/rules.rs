@@ -129,6 +129,7 @@ impl<L: EventLoop> Core<L> {
         let Some(kept) = &session.meta.rules else { return };
         let (given, paused) = self.given(kept, session.meta.profile.as_deref());
         self.agent_step(id, Input::Rules(RulesInput::Started(&given, paused)));
+        self.worktrees_may_change(id);
     }
 
     /// Steps the rules of session `id`, just adopted, in before its process's
@@ -149,6 +150,7 @@ impl<L: EventLoop> Core<L> {
             self.agent_step(id, Input::Rules(RulesInput::Paused(paused)));
         }
         self.keep_a_lost_pause(id);
+        self.worktrees_may_change(id);
     }
 
     /// Session `id`'s meta lost its rules, and its log knows that it had some
@@ -199,7 +201,7 @@ impl<L: EventLoop> Core<L> {
         self.send_client(client, ToClient::Ok(client::Request { req }));
     }
 
-    fn replace_rules(&mut self, id: SessionId, rules: &RulesForm) {
+    pub(super) fn replace_rules(&mut self, id: SessionId, rules: &RulesForm) {
         let Some(session) = self.sessions.get_mut(&id) else { return };
         let new = kept(rules.clone(), is_paused(session.meta.rules.as_ref()));
         if session.meta.rules == new {
@@ -217,6 +219,7 @@ impl<L: EventLoop> Core<L> {
         if is_running {
             let (given, _) = self.given(&KeptRules::Whole { paused: false, rules: rules.clone() }, profile.as_deref());
             self.agent_step(id, Input::Rules(RulesInput::Replaced(&given)));
+            self.worktrees_may_change(id);
         }
     }
 
@@ -323,7 +326,7 @@ impl<L: EventLoop> Core<L> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Instant;
 
     use brindle_remote_protocol::holder::{HeldSession, SessionMeta, SpawnMode};
@@ -341,7 +344,7 @@ mod tests {
     use crate::server::event_loop::Loop;
     use crate::server::platform::{self, listen::Identity};
 
-    fn form(rules: Vec<RuleForm>) -> RulesForm {
+    pub(in crate::server::core) fn form(rules: Vec<RuleForm>) -> RulesForm {
         RulesForm { host: "local".into(), global: RuleListForm::Ready { rules }, profile: RuleListForm::none(), own: Vec::new() }
     }
 
@@ -358,21 +361,32 @@ mod tests {
         let mut before = AgentSession::new("/w".into(), "test".into(), platform::DIRECTORY_STYLE);
         let given = GivenRules { rules: Some(rules.clone()), profile: "Claude".into(), own: Vec::new() };
         let _ = reduce::step(&mut before, Input::Rules(RulesInput::Started(&given, Paused::Yes)), Instant::now());
-        let stored = checkpoint::encode(&before).expect("it fits").bytes;
+        let mut core = bare(temp);
+        adopt(&mut core, SESSION, &before, KeptRules::Whole { paused: true, rules });
+        core
+    }
+
+    /// A core in `temp` with no session.
+    pub(in crate::server::core) fn bare(temp: &TempDir) -> Core<Loop> {
         let paths = Paths::new(&temp.0).expect("the paths");
         let Claim::Core(lock) = claim(&paths).expect("the lock") else {
             panic!("another core holds the lock");
         };
         let usage = Usage::open(&temp.0, None, 0);
-        let mut core = Core::new(Loop::new().expect("the loop"), temp.0.clone(), paths, lock, "test".into(), Identity::own(), usage).expect("the core");
+        Core::new(Loop::new().expect("the loop"), temp.0.clone(), paths, lock, "test".into(), Identity::own(), usage).expect("the core")
+    }
+
+    /// `core` begins to adopt session `id`, which was `before` in the last one.
+    pub(in crate::server::core) fn adopt(core: &mut Core<Loop>, id: SessionId, before: &AgentSession, rules: KeptRules) {
+        let stored = checkpoint::encode(before).expect("it fits").bytes;
         let meta = SessionMeta {
-            cwd: Some("/w".into()),
+            cwd: Some(before.cwd().to_owned()),
             profile: Some("Claude".into()),
-            rules: Some(KeptRules::Whole { paused: true, rules }),
+            rules: Some(rules),
             ..SessionMeta::default()
         };
         let held = HeldSession {
-            session: SESSION,
+            session: id,
             pid: 42,
             cols: 0,
             rows: 0,
@@ -385,8 +399,7 @@ mod tests {
         let agent = session.agent().expect("an agent session");
         *agent = Agent::adopting();
         agent.checkpoint_read(&stored);
-        core.sessions.insert(SESSION, session);
-        core
+        core.sessions.insert(id, session);
     }
 
     fn acp(core: &Core<Loop>) -> &AgentSession {

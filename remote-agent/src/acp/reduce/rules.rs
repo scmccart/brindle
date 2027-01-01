@@ -452,6 +452,22 @@ fn mcp_of(agent: &str, ways: &McpWays) -> (Option<McpTool>, bool) {
     }
 }
 
+/// Which shell runs a command of `agent`'s, whose call named the tool `tool`
+/// (OpenSpec change `agents-rules-joined-commands`, decision 1). The programs
+/// of the two agents that a capture pins say it, and never a text that the
+/// model words.
+fn shell_of(agent: &str, tool: Option<OwnTool>) -> ShellSaid {
+    match Pinned::of(agent) {
+        Some(Pinned::Codex) => ShellSaid::ByCodexsWrapper,
+        Some(Pinned::Claude) => ShellSaid::ByTheTool(match tool.map(|tool| tool.name) {
+            Some("PowerShell") => Shell::PowerShell,
+            Some("Bash") => Shell::Bash,
+            Some(_) | None => Shell::Unknown,
+        }),
+        Some(Pinned::Antigravity) | None => ShellSaid::ByTheTool(Shell::Unknown),
+    }
+}
+
 /// The files that content items change, and whether they say all of what is
 /// changed.
 fn changes_in(items: &[ToolItemForm], cwd: &str) -> (Vec<String>, bool) {
@@ -581,7 +597,7 @@ impl AgentSession {
         RuleTried::Waits {
             suggestions: suggest(&kept.request).into_iter().filter_map(|suggestion| offered(suggestion, &kept.request)).collect(),
             would_allow: rule.map(|rule| matches!(decide(&rule, &kept.request).verdict, Verdict::Allow { .. })),
-            command: None,
+            command: kept.request.unwrapped_command().map(str::to_owned),
         }
     }
 
@@ -943,8 +959,13 @@ impl Step<'_> {
         // A terminal whose agent doesn't say what it runs is there to show the
         // command that the request names, in the place it does say. Beside
         // anything else it is a doubt.
-        match Request::new(facts.clone()).act() {
-            Ok(Act::Command { text, .. }) => facts.terminal = Some(TerminalCommand { text: text.clone(), directory }),
+        let named = Request::new(facts.clone());
+        match named.act() {
+            // As it was sent. What is in Codex's wrapper would be another
+            // command than the request's.
+            Ok(Act::Command { .. }) => {
+                facts.terminal = named.sent_command().map(|text| TerminalCommand { text: text.to_owned(), directory });
+            }
             Ok(Act::Files | Act::Mcp(_) | Act::Fetch | Act::Search) => facts.reading = Reading::LeftOut,
             Err(_) => {}
         }
@@ -974,10 +995,7 @@ impl Step<'_> {
             raw_input: request.raw_input.clone(),
             earlier_input: None,
             terminal: None,
-            // Nothing says yet which shell an agent's tool is (the change
-            // `agents-rules-joined-commands`, group 3), and which worktrees
-            // there are (group 4).
-            shell: ShellSaid::ByTheTool(Shell::Unknown),
+            shell: shell_of(&self.s.usage.agent, None),
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,
@@ -985,7 +1003,7 @@ impl Step<'_> {
             options: request.options.iter().map(option).collect(),
             profile: self.s.rules.profile.clone(),
             cwd: self.s.cwd.clone(),
-            worktrees: Vec::new(),
+            worktrees: self.s.worktrees.clone(),
             host: self.s.rules.host.clone(),
             own: self.s.rules.own.clone(),
         };
@@ -1027,7 +1045,10 @@ impl Step<'_> {
             let does = tool.kinds.iter().any(|kind| tool_kind(*kind) == facts.kind);
             !does || mcp.is_some() || before.mcp.is_some()
         });
-        left_out |= matches!((call.detail.tool, before.tool), (Some(one), Some(other)) if one != other);
+        // Two names of one call say nothing of it, so its shell isn't known.
+        let has_two = matches!((call.detail.tool, before.tool), (Some(one), Some(other)) if one != other);
+        left_out |= has_two;
+        facts.shell = shell_of(&self.s.usage.agent, call.detail.tool.or(before.tool).filter(|_| !has_two));
         facts.reading = match (self.doubled, left_out) {
             (true, _) => Reading::KeyTwice,
             (false, true) => Reading::LeftOut,
@@ -1194,10 +1215,32 @@ mod tests {
         log.lines().filter_map(|line| line.strip_prefix("a>c\t")).filter_map(|line| serde_json::from_str(line).ok())
     }
 
-    /// Every request of a capture, fed to a session as it came, as a line:
-    /// its kind, its command, its files' names, its MCP tool, and whether a
-    /// rule may allow it.
+    /// What the rules would be told of the shell of the request of `line` now.
+    fn shell_now(agent: &mut Agent, line: &Value) -> ShellSaid {
+        let step = step(agent);
+        let request = step.s.rpc.dialect().permission_request(line["params"].clone()).expect("a request");
+        let thread = step.child_of(&request.session_id).map_or(Thread::Main, Thread::Child);
+        step.facts(thread, &request).0.shell
+    }
+
+    /// Every request of a capture as a line: its kind, its command, its files'
+    /// names, its MCP tool, and whether a rule may allow it.
     fn replayed(log: &str) -> Vec<String> {
+        let as_line = |(request, _): (Request, ShellSaid)| {
+            let json = request.json();
+            let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
+            let file = |path: &Value| path.as_str().and_then(|path| path.rsplit(['/', '\\']).next()).unwrap_or("-").to_owned();
+            let paths: Vec<String> = json["paths"].as_array().into_iter().flatten().map(file).collect();
+            let mcp = json["mcp"].as_object().map_or("-".to_owned(), |mcp| format!("{} {}", text(&mcp["server"]), text(&mcp["tool"])));
+            let may = request.act().map_or_else(|why| format!("{why:?}"), |act| format!("{act:?}").split([' ', '(']).next().unwrap_or_default().to_owned());
+            format!("{} | {} | {} | {mcp} | {may}", text(&json["kind"]), text(&json["command"]), paths.join(", "))
+        };
+        asked_in(log).into_iter().map(as_line).collect()
+    }
+
+    /// Every request of a capture, fed to a session as it came, and what is
+    /// said of its shell.
+    fn asked_in(log: &str) -> Vec<(Request, ShellSaid)> {
         let name = lines(log).find_map(|line| Some(line.pointer("/result/agentInfo/name")?.as_str()?.to_owned())).expect("an agent");
         let cwd = log.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("c>a\t")?).ok());
         let cwd = cwd.filter_map(|line| Some(line.pointer("/params/cwd")?.as_str()?.to_owned())).next().expect("a directory");
@@ -1213,15 +1256,8 @@ mod tests {
                 agent.feed(&line.to_string());
                 continue;
             }
-            let request = read_now(&mut agent, &line);
+            read.push((read_now(&mut agent, &line), shell_now(&mut agent, &line)));
             agent.feed(&line.to_string());
-            let json = request.json();
-            let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
-            let file = |path: &Value| path.as_str().and_then(|path| path.rsplit(['/', '\\']).next()).unwrap_or("-").to_owned();
-            let paths: Vec<String> = json["paths"].as_array().into_iter().flatten().map(file).collect();
-            let mcp = json["mcp"].as_object().map_or("-".to_owned(), |mcp| format!("{} {}", text(&mcp["server"]), text(&mcp["tool"])));
-            let may = request.act().map_or_else(|why| format!("{why:?}"), |act| format!("{act:?}").split([' ', '(']).next().unwrap_or_default().to_owned());
-            read.push(format!("{} | {} | {} | {mcp} | {may}", text(&json["kind"]), text(&json["command"]), paths.join(", ")));
         }
         read
     }
@@ -1236,9 +1272,8 @@ mod tests {
     /// field of any is one that its act doesn't know.
     #[test]
     fn a_captured_request_is_read_whole() {
-        const PWSH: &str = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "#;
-        let get = format!("execute | {PWSH}'Get-Content -Raw notes.txt' | notes.txt | - | Command");
-        let set = format!(r#"execute | {PWSH}'Set-Content -Path notes.txt -Value "- apples`n- bananas`n- oranges"' |  | - | Command"#);
+        let get = "execute | Get-Content -Raw notes.txt | notes.txt | - | Command";
+        let set = r#"execute | Set-Content -Path notes.txt -Value "- apples`n- bananas`n- oranges" |  | - | Command"#;
         let plan = "other | - |  | - | Plan";
         let cases: [((&str, &str), &[&str]); 20] = [
             (capture!("claude-agent-acp-0.112.0-edit-run"), &["edit | - | notes.txt | - | Files"]),
@@ -1249,8 +1284,8 @@ mod tests {
             (capture!("codex-acp-2.12.0-reject"), &["execute | printf hi > hello.txt |  | - | Command"]),
             (capture!("codex-acp-2.14.0-shared-permission"), &["edit | - | hello.txt | - | Files"]),
             // The request wraps the command that its call says, and Codex calls
-            // the first a read.
-            (capture!("codex-acp-2.14.0-air-goal-codex"), &[&get, &set, &get, &get]),
+            // the first a read. Rules see what the wrapper holds.
+            (capture!("codex-acp-2.14.0-air-goal-codex"), &[get, set, get, get]),
             (capture!("codex-acp-2.13.0-air-plan-stream"), &[plan]),
             (capture!("copilot-1.0.117-apply-patch"), &["edit | - | cyc-notes.md | - | Files"]),
             (capture!("copilot-1.0.117-attach-link-at-home"), &["read | - | 1 | - | Files"]),
@@ -1274,6 +1309,163 @@ mod tests {
         ];
         for ((name, log), expected) in cases {
             assert_eq!(replayed(log), expected, "{name}");
+        }
+    }
+
+    /// Every command that a captured agent asked to run, with its shell
+    /// (OpenSpec change `agents-rules-joined-commands`, decisions 1 and 2).
+    #[test]
+    fn every_captured_command_has_the_shell_that_its_agent_says() {
+        const POWERSHELL: ShellSaid = ShellSaid::ByTheTool(Shell::PowerShell);
+        const BASH: ShellSaid = ShellSaid::ByTheTool(Shell::Bash);
+        const WRAPPED: ShellSaid = ShellSaid::ByCodexsWrapper;
+        let commands = |log: &str| {
+            let asked = asked_in(log).into_iter();
+            asked.filter_map(|(request, shell)| Some((request.json()["command"].as_str()?.to_owned(), request.unwrapped_command().is_some(), shell))).collect::<Vec<_>>()
+        };
+        let list = r#"rtk ls -la "C:/Users/user/AppData/Local/Temp/brindle-capture-air-9l4_r93s""#;
+        let tail = |capture: &str, dir: &str, last: &str| {
+            format!(r"Get-Content -LiteralPath 'C:\Users\user\AppData\Local\brindle-capture-{capture}\cache\attachments\{dir}\1' {last}")
+        };
+        let read_only = tail("33aa3211", "20261128-18ec3b74e239dba8", "-Tail 5");
+        let no_dirs = tail("00946c53", "20261128-18ec3ce5929b080c", "-Tail 5");
+        let workspace = tail("d78c03de", "20261128-18ec3b8844d63af0", "-Raw");
+        let get = ("Get-Content -Raw notes.txt", true, WRAPPED);
+        let set = (r#"Set-Content -Path notes.txt -Value "- apples`n- bananas`n- oranges""#, true, WRAPPED);
+        /// It, whether it came out of Codex's wrapper, and its shell.
+        type Command<'a> = (&'a str, bool, ShellSaid);
+        let cases: [((&str, &str), &[Command<'_>]); 9] = [
+            (capture!("claude-agent-acp-0.117.1-air-subagent-child"), &[("echo child", false, BASH), ("echo done", false, BASH)]),
+            (capture!("claude-agent-acp-0.117.1-air-subagent"), &[(list, false, BASH), ("echo done", false, BASH)]),
+            (capture!("claude-agent-acp-0.119.2-steering"), &[("ping -n 15 127.0.0.1", false, POWERSHELL)]),
+            (capture!("claude-agent-acp-0.119.2-steering-permission"), &[("ping -n 5 127.0.0.1 > pong.txt", false, POWERSHELL)]),
+            (capture!("codex-2.12.1-attach-link-perm-read-only-at-appdata"), &[(&read_only, true, WRAPPED)]),
+            (capture!("codex-2.12.1-attach-no-dirs-perm-read-only-at-appdata"), &[(&no_dirs, true, WRAPPED)]),
+            (capture!("codex-2.12.1-attach-link-perm-workspace-write-at-appdata"), &[(&workspace, true, WRAPPED)]),
+            (capture!("codex-acp-2.12.0-reject"), &[("printf hi > hello.txt", false, WRAPPED)]),
+            (capture!("codex-acp-2.14.0-air-goal-codex"), &[get, set, get, get]),
+        ];
+        for ((name, log), expected) in cases {
+            let found = commands(log);
+            let found: Vec<_> = found.iter().map(|(command, unwrapped, shell)| (command.as_str(), *unwrapped, *shell)).collect();
+            assert_eq!(found, expected, "{name}");
+        }
+        // Nobody says it of these.
+        for (name, log) in [
+            capture!("antigravity-1.5.16-edit-run"),
+            capture!("antigravity-1.5.16-edit-run-terminal"),
+            capture!("antigravity-1.5.17-client-terminal"),
+            capture!("antigravity-1.5.17-plan-multistep-advertised"),
+            capture!("antigravity-1.5.20-air-bash"),
+            capture!("antigravity-1.5.20-air-old-bash"),
+            capture!("antigravity-1.5.27-air-background-bash"),
+            capture!("antigravity-1.5.27-shared-cancel"),
+            capture!("antigravity-1.5.27-shared-cwd"),
+            capture!("antigravity-1.5.27-shared-overlap"),
+            capture!("copilot-1.0.117-client-terminal"),
+            capture!("copilot-1.0.117-plan-multistep"),
+            capture!("copilot-1.0.117-plan-tasklist-advertised"),
+            capture!("copilot-1.0.117-plan-tasklist"),
+            capture!("copilot-1.0.122-air-bash"),
+            capture!("copilot-1.0.122-air-old-bash"),
+            capture!("copilot-1.0.124-air-background-bash"),
+            capture!("copilot-1.0.127-shared-cancel"),
+            capture!("copilot-1.0.127-shared-cwd"),
+            capture!("copilot-1.0.127-shared-overlap"),
+            capture!("copilot-1.0.129-steering"),
+        ] {
+            let found = commands(log);
+            let is_unknown = |(_, unwrapped, shell): &(String, bool, ShellSaid)| (*unwrapped, *shell) == (false, ShellSaid::ByTheTool(Shell::Unknown));
+            assert!(!found.is_empty() && found.iter().all(is_unknown), "{name}: {found:?}");
+        }
+    }
+
+    /// Claude's request never names its tool: its call does, before it. A path
+    /// that only Git Bash writes tells what a rule makes of the shell.
+    #[test]
+    fn a_requests_shell_is_the_one_that_its_call_named() {
+        let on = |name: &str| {
+            let mut agent = named(name, "s1", r"C:\w");
+            agent.step(Input::Rules(RulesInput::Started(&given(&[(Wire::Allow, r#"runs("make")"#)]), Paused::No)));
+            agent
+        };
+        let says = |tool: &str| json!({"toolCallId": "c1", "title": "t", "kind": "execute", "_meta": {"claudeCode": {"toolName": tool}}});
+        let ask = asking(7, json!({"toolCallId": "c1", "title": "t", "rawInput": {"command": "cd /c/w/src && make"}}));
+        let told = |agent: &mut Agent| {
+            let shell = shell_now(agent, &ask);
+            agent.feed(&ask.to_string());
+            (shell, answered(agent, 7) == Some(&selected("yes")))
+        };
+        let is = ShellSaid::ByTheTool;
+        for (tool, expected) in [("Bash", (is(Shell::Bash), true)), ("PowerShell", (is(Shell::PowerShell), false))] {
+            let mut agent = on(CLAUDE);
+            agent.feed(&call(says(tool)));
+            assert_eq!(told(&mut agent), expected, "{tool}");
+            // By an update of the call.
+            let mut agent = on(CLAUDE);
+            agent.feed(&call(json!({"toolCallId": "c1", "title": "t", "kind": "execute"})));
+            agent.feed(&again(says(tool)));
+            assert_eq!(told(&mut agent).0, expected.0, "{tool}, later");
+            // After a restart of the core.
+            let mut agent = on(CLAUDE);
+            agent.feed(&call(says(tool)));
+            let mut new = named(CLAUDE, "s1", r"C:\w");
+            new.s = agent.round_trip();
+            new.client = new.s.transcript.clone();
+            let rules = given(&[(Wire::Allow, r#"runs("make")"#)]);
+            new.step(Input::Rules(RulesInput::Adopted(Some((&rules, Paused::No)))));
+            assert_eq!(told(&mut new), expected, "{tool}, restarted");
+            // The same fields from another agent.
+            for other in [ANTIGRAVITY, "Copilot", "claude", ""] {
+                let mut agent = on(other);
+                agent.feed(&call(says(tool)));
+                assert_eq!(told(&mut agent), (is(Shell::Unknown), false), "{tool} by {other:?}");
+            }
+            let mut agent = on(CODEX);
+            agent.feed(&call(says(tool)));
+            assert_eq!(told(&mut agent), (ShellSaid::ByCodexsWrapper, false), "{tool} by Codex");
+        }
+        // No call, one that comes after the request, and one with two names.
+        let mut agent = on(CLAUDE);
+        assert_eq!(told(&mut agent), (is(Shell::Unknown), false));
+        agent.feed(&call(says("Bash")));
+        assert_eq!(answered(&agent, 7), None, "a request is decided as it comes");
+        for (one, other) in [("Bash", "PowerShell"), ("PowerShell", "Bash")] {
+            let mut agent = on(CLAUDE);
+            agent.feed(&call(says(one)));
+            agent.feed(&again(says(other)));
+            assert!(!told(&mut agent).1, "{one} and {other}");
+            // The second name by the request itself.
+            let mut agent = on(CLAUDE);
+            agent.feed(&call(says(one)));
+            let mut ask = ask.clone();
+            ask["params"]["toolCall"]["_meta"] = says(other)["_meta"].clone();
+            assert_eq!(shell_now(&mut agent, &ask), is(Shell::Unknown), "{one} and {other}");
+            agent.feed(&ask.to_string());
+            assert_eq!(answered(&agent, 7), None, "{one} and {other}");
+        }
+    }
+
+    /// Codex's wrapper, whose terminal says no command: it shows the one that
+    /// was sent, and not what is in the wrapper, which would be another.
+    #[test]
+    fn a_wrapped_command_is_decided_by_what_the_wrapper_holds() {
+        let wrapped = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'git status; cargo test'"#;
+        let call = |id: &str, command: &str| {
+            json!({"toolCallId": id, "title": "git status; cargo test", "kind": "execute", "rawInput": {"command": command, "cwd": r"C:\w"},
+                "content": [{"type": "terminal", "terminalId": id}], "_meta": {"terminal_info": {"terminal_id": id, "cwd": r"C:\w"}}})
+        };
+        let rules = [(Wire::Allow, r#"runs("git status")"#), (Wire::Allow, r#"runs("cargo test")"#)];
+        for (rules, is_allowed) in [(rules.as_slice(), true), (&rules[..1], false)] {
+            let mut agent = named(CODEX, "s1", r"C:\w");
+            agent.step(Input::Rules(RulesInput::Started(&given(rules), Paused::No)));
+            agent.feed(&super::tests::call(call("c7", wrapped)));
+            agent.feed(&asking(7, json!({"toolCallId": "c7", "title": "t", "kind": "execute", "rawInput": {"command": wrapped, "cwd": r"C:\w"}})).to_string());
+            assert_eq!(answered(&agent, 7).is_some(), is_allowed);
+            if !is_allowed {
+                let RuleTried::Waits { command, .. } = tried(&agent, None) else { panic!("{:?}", tried(&agent, None)) };
+                assert_eq!(command.as_deref(), Some("git status; cargo test"));
+            }
         }
     }
 
@@ -2498,6 +2690,59 @@ mod tests {
     }
 
     /// A rule that the server can't read breaks its list, and is said.
+    /// One part that a rule denies, or asks about, decides for all of it.
+    #[test]
+    fn one_part_decides_against_the_whole() {
+        let rules = given(&[(Wire::Allow, r#"runs("ls")"#), (Wire::Allow, r#"runs("rm")"#), (Wire::Deny, r#"runs("rm")"#), (Wire::Ask, r#"runs("ls -a")"#)]);
+        let mut agent = with_rules(&rules);
+        agent.feed(&run(7, "ls && rm a").to_string());
+        assert_eq!((answered(&agent, 7), outcome(&agent)), (Some(&selected("no")), by_rule("no", 3, RuleDecision::Deny)));
+        agent.feed(&run(8, "ls && ls -a").to_string());
+        assert_eq!((answered(&agent, 8), outcome(&agent)), (None, None));
+    }
+
+    /// The worktrees that a request is decided by are those known as it comes,
+    /// and the editor tries a rule with the same ones (decision 7).
+    #[test]
+    fn a_request_goes_by_the_worktrees_that_were_known_as_it_came() {
+        let rules = given(&[(Wire::Allow, r#"runs("make")"#)]);
+        let (fix, later) = ("cd /v/fix && make", "cd /v/later && make");
+        let mut agent = with_rules(&rules);
+        let told = |agent: &mut Agent, id: u64, command: &str| {
+            agent.feed(&run(id, command).to_string());
+            answered(agent, id) == Some(&selected("yes"))
+        };
+        assert!(!told(&mut agent, 7, fix));
+        let (entries, sent) = (agent.s.transcript.entries().count(), agent.sent.len());
+        let out = agent.step(Input::Worktrees(&["/w".into(), "/v/fix".into()]));
+        assert!(out.events.is_empty() && out.threads.is_empty() && agent.sent.len() == sent, "a list answers nothing");
+        assert_eq!((agent.s.transcript.entries().count(), outcome(&agent)), (entries, None));
+        assert_eq!(would_allow(&agent, r#"runs("make")"#), Some(false), "it was asked before the list came");
+        assert!(told(&mut agent, 8, fix));
+        assert!(!told(&mut agent, 9, later));
+        // Kept with the list that it came with, whatever comes after.
+        assert!(!told(&mut agent, 10, "cd /v/fix && ls"));
+        agent.step(Input::Worktrees(&["/v/later".into()]));
+        assert_eq!(would_allow(&agent, r#"runs("ls")"#), Some(true));
+        // A list takes the place of the last one.
+        assert!(told(&mut agent, 11, later));
+        assert!(!told(&mut agent, 12, fix));
+        // The directory beside the command, which is Codex's way.
+        let beside = |id: u64, cwd: &str| asking(id, json!({"toolCallId": format!("c{id}"), "title": "make", "kind": "execute", "rawInput": {"command": "make", "cwd": cwd}}));
+        for (id, cwd, is_allowed) in [(13, "/v/later/src", true), (14, "/v/fix", false), (15, "/v/later/.git", false)] {
+            agent.feed(&beside(id, cwd).to_string());
+            assert_eq!(answered(&agent, id).is_some(), is_allowed, "{cwd}");
+        }
+        // No checkpoint has them: the next core reads them again.
+        let mut new = named(CODEX, "s1", "/w");
+        new.s = agent.round_trip();
+        new.client = new.s.transcript.clone();
+        new.step(Input::Rules(RulesInput::Adopted(Some((&rules, Paused::No)))));
+        assert!(!told(&mut new, 20, later));
+        new.step(Input::Worktrees(&["/v/later".into()]));
+        assert!(told(&mut new, 21, later));
+    }
+
     #[test]
     fn a_rule_that_this_server_cant_read_allows_nothing() {
         let mut agent = with_rules(&given(&[(Wire::Allow, "true"), (Wire::Deny, "reduce . as $x (0; 1)")]));

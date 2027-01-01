@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The core knows a session's worktrees
-For an agent session with an `allow` rule, the core SHALL read the worktrees of the repository that holds the session's directory from Git's own files, and SHALL NOT run a program for it. It SHALL read them when the session starts or is adopted, when its first such rule arrives, and when a tool call ends. A repository that can't be read SHALL have none.
+For an agent session with an `allow` rule, the core SHALL read the worktrees of the repository that holds the session's directory from Git's own files, and SHALL NOT run a program for it. It SHALL read them when the session starts or is adopted, when its first such rule arrives, and when a tool call ends. A repository that can't be read SHALL have none, and a read that takes too long SHALL leave the last ones.
 
 #### Scenario: A worktree that the agent made
 - **WHEN** an agent in `/w` makes the worktree `/v/fix` with a tool call, and then asks to run `cd /v/fix && make`, which a rule allows
@@ -29,6 +29,21 @@ A directory SHALL count as a worktree only when the repository's entry names the
 #### Scenario: A submodule
 - **WHEN** the session's directory is a submodule
 - **THEN** it has no worktrees, and the repository around it isn't one
+
+### Requirement: Git's files are read where they are named
+To find a session's worktrees, the core SHALL follow no link, and SHALL look at no other computer. It SHALL take a directory for a repository's only when it has a `HEAD` as Git writes one, and SHALL read no file that belongs to another user, other than an administrator's on Windows.
+
+#### Scenario: A link to another repository's entry
+- **WHEN** an agent makes `.git/worktrees/x` in its project a link to an entry of another repository, whose worktree is `/o/wt`
+- **THEN** `/o/wt` isn't a worktree of the session's
+
+#### Scenario: A directory that is only called .git
+- **WHEN** a session runs in `/home/u/a`, and `/home/u/.git` is an empty directory
+- **THEN** `/home/u` isn't a worktree of the session's
+
+#### Scenario: A share that the agent names
+- **WHEN** an agent on Windows writes an entry in its repository that names `//host/share/.git`
+- **THEN** the core doesn't connect to `host`
 
 ### Requirement: No request waits for the worktrees
 A permission request SHALL be decided at once by the worktrees that are known then. A read SHALL be bounded in its time, the files and the directories it looks at, and the size of each, and a session SHALL have one at a time. One that hangs SHALL hold up no request, no other agent's output, and not the core's exit.

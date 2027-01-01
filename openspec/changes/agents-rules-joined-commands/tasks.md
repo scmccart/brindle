@@ -24,14 +24,14 @@ Before starting:
 
 ## 3. The reducer
 
-- [ ] 3.1 Say which shell a request has, from `HeardCall.tool` for Claude and from the wrapper for Codex (decisions 1 and 2), and change `a_captured_request_is_read_whole` for the `.command` that rules now see. Verify with every captured request: its shell and its `.command`; a request with no call, with a late call, with two names, and after a core's restart with the call in its checkpoint; and the same fields from another agent.
-- [ ] 3.2 Take `Input::Worktrees`, put the list into the request's facts, and answer with `RuledBy` (decisions 7 and 9). Verify with reducer tests: a joined command allowed by two rules, denied by one part, a list that arrives after the request, a request kept for the editor with the list it was decided by, and the tried command in the answer to `AGENT_RULE_TRY`.
-- [ ] 3.3 Change `process R19` for several rules, joined commands, and the wrapper. Verify by an architecture review of the diff.
+- [x] 3.1 Say which shell a request has, from `HeardCall.tool` for Claude and from the wrapper for Codex (decisions 1 and 2), and change `a_captured_request_is_read_whole` for the `.command` that rules now see. Verify with every captured request: its shell and its `.command`; a request with no call, with a late call, with two names, and after a core's restart with the call in its checkpoint; and the same fields from another agent.
+- [x] 3.2 Take `Input::Worktrees`, put the list into the request's facts, and answer with `RuledBy` (decisions 7 and 9). Verify with reducer tests: a joined command allowed by two rules, denied by one part, a list that arrives after the request, a request kept for the editor with the list it was decided by, and the tried command in the answer to `AGENT_RULE_TRY`.
+- [x] 3.3 Change `process R19` for several rules, joined commands, and the wrapper. Verify by an architecture review of the diff.
 
 ## 4. The worktrees
 
-- [ ] 4.1 Add the pure `server/core/worktrees.rs`: which directories count, over a reader that is given (decision 7). Verify over a tree in memory: a main checkout, a worktree, a bare repository, a submodule, `--separate-git-dir`, relative names, a session below the top, each way to fake one in the design, a removed worktree, and every bound. Verify once over real repositories that the test makes with `git`, where it is installed.
-- [ ] 4.2 Add the shell `server/core/worktree_reads.rs`: when to read, its two places, one read a session and one due, and only regular files. Write the worker and its bounds into `process R8`. Verify with real-process tests using the fake agent: a worktree made by a tool call counts for the next request with no client attached; a session with no `allow` rule reads nothing; a named pipe as `commondir`; a reader held at a gate, while requests are decided, other sessions' output goes on, and the core exits; and an adoption by a new core.
+- [x] 4.1 Add the pure `server/core/worktrees.rs`: which directories count, over a reader that is given (decision 7). Verify over a tree in memory: a main checkout, a worktree, a bare repository, a submodule, `--separate-git-dir`, relative names, a session below the top, each way to fake one in the design, a removed worktree, and every bound. Verify once over real repositories that the test makes with `git`, where it is installed.
+- [x] 4.2 Add the shell `server/core/worktree_reads.rs`: when to read, its two places, one read a session and one due, and only regular files. Write the worker and its bounds into `process R8`. Verify with real-process tests using the fake agent: a worktree made by a tool call counts for the next request with no client attached; a session with no `allow` rule reads nothing; a named pipe as `commondir`; a reader held at a gate, while requests are decided, other sessions' output goes on, and the core exits; and an adoption by a new core.
 
 ## 5. Security review
 

@@ -11,6 +11,11 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+/// How a unit test skips for what a machine lacks (`testing R18`), which is
+/// the real-process tests' way.
+#[path = "../tests/support/capability.rs"]
+pub mod capability;
+
 /// The variable whose positive number scales every [`limit`] (default 1).
 pub const SLOW_VAR: &str = "BRINDLE_TEST_SLOW";
 

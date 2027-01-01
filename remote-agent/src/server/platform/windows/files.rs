@@ -88,6 +88,11 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<DirEntry>> {
     Ok(found)
 }
 
+/// Whether the open `file` is this user's (`win::is_own_file`).
+pub fn is_own(file: &fs::File) -> io::Result<bool> {
+    brindle_remote_protocol::win::is_own_file(file)
+}
+
 /// `FILE_FLAG_OPEN_REPARSE_POINT`: open a link or junction itself.
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 

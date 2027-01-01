@@ -39,6 +39,8 @@
 //!   name at a time from the handle of the directory before it, each link's
 //!   target given to a check before it is followed, so nothing is opened
 //!   that could wait, run or connect somewhere;
+//! - `is_own`: whether an open file is this user's (OpenSpec change
+//!   `agents-rules-joined-commands`), on Windows or Administrators';
 //! - `PATH_STYLE` ([`PathStyle`]) and `home_directory`: how this host writes
 //!   its paths, and the user's home directory there;
 //! - `run_bounded`: a program the core runs to read something (OpenSpec

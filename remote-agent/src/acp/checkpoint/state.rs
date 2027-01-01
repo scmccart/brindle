@@ -1733,6 +1733,9 @@ pub(super) fn restore(
         // The core keeps them in the session's meta
         // (`agents-permission-rules`, decision 8).
         rules: SessionRules::default(),
+        // The core reads them again (`agents-rules-joined-commands`,
+        // decision 7).
+        worktrees: Vec::new(),
         kept_requests: KeptRequests::default(),
         heard_calls: restore_heard_calls(state, dialect),
         tool_supply: None,

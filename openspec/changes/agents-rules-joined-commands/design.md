@@ -316,14 +316,22 @@ For a `deny` and an `ask`, a `cd` takes nothing away: each part is tried in the 
 
 **The worktrees.** `brindle-rules` takes them as values: `Facts.worktrees: Vec<String>`. The server reads them.
 
-*What is read*, by `std::fs` and never by running `git`, whose `config` can name programs:
+*What is read*, as files and never by running `git`, whose `config` can name programs:
 
-1. From the session's directory upwards, at most 64 levels, the first `.git`.
-2. If it is a **directory**, that is the repository's, and the directory it is in is the main checkout.
+1. From the session's directory upwards, at most 64 levels, the first `.git`. Whatever it is, nothing above it is looked at.
+2. If it is a **directory**, that is the repository's, `C`, and the directory it is in is the main checkout.
 3. If it is a **file** with `gitdir: G`, then `G/commondir` names the repository's directory `C`. `G` has to be `C/worktrees/NAME`, and `G/gitdir` has to name that same `.git` file. Else there are no worktrees. The main checkout is the directory of `C` when `C` is called `.git`.
-4. For each `C/worktrees/NAME/gitdir`, at most 64: it names `W/.git`, and that has to be a file whose `gitdir:` is `C/worktrees/NAME`. Then `W` counts.
+4. `C/HEAD` has to be a file with `ref: refs/…` or a commit's id, as Git asks too. Else `mkdir /home/u/.git` would make `/home/u` a main checkout.
+5. For each `C/worktrees/NAME/gitdir`, at most 64: it names `W/.git`, and that has to be a file whose `gitdir:` is `C/worktrees/NAME`. Then `W` counts.
 
-Checked with Git 2.53: its files have these forms. With `worktree.useRelativePaths` both are relative, each to its own place. So two names are one when the disk resolves them to one place. That happens in the reader, and never in the rules.
+*How it is read.* This is stricter than the first draft, which took two names for one when the disk resolves them to one place:
+
+- **No link is followed**, in any part of a path, the session's own directory included. With links followed, an agent makes `.git/worktrees/x` a link to another repository's real entry. Then that one's two sides name each other, and its worktree counts, with nothing written outside the project. The same goes for a link at `.git`, at `worktrees`, and at `gitdir`.
+- **Names are compared as texts**, after `.` and `..` are taken off them, and on Windows without the case of ASCII letters. Since no name on the way may be a link, that is where the disk goes too. What is compared is what was opened, and what the rules get. Nothing can be put between a check and a read.
+- **Only files of this user** are read, on Windows or of Administrators, as Git itself asks (`safe.directory`). In a directory that all may write (`/tmp`, `C:\`), somebody else could make a repository around the session's.
+- **No other computer is looked at.** A path starts at `/` or at a drive's letter. Looking at a `\\host\share` that the agent wrote would sign in there. `follow_links` refuses a network drive.
+
+Checked with Git 2.53: its files have these forms. It writes real paths with no link in them, also when the worktree is added through a link. With `worktree.useRelativePaths` both are relative, each to its own place.
 
 | Case | What comes of it |
 | --- | --- |
@@ -333,16 +341,35 @@ Checked with Git 2.53: its files have these forms. With `worktree.useRelativePat
 | Removed, locked, or on a disk that is gone | its `.git` can't be read, so it doesn't count |
 | A worktree made in WSL and read from Windows, or the other way | its path isn't one here, so it doesn't count |
 | Session in `/w/app`, repository in `/w` | the main checkout is `/w`, so `cd /w` is free. That is the proposal's decision |
+| A bare repository that is called `.git` | the directory it is in counts as the main checkout. Only its `config` says that it is bare, and that isn't read |
+| The session's directory goes through a link, or a `subst` drive | no worktrees. A person is asked about a `cd` to one |
+| Another user's repository | the same |
 
-**Faking one.** The agent can write in its project, and so `.git/worktrees/x/gitdir` that names `/home/u/other/.git`. That counts only if `/home/u/other/.git` is a file that names it back, so the agent has to be able to write there already. A `.git` *file* in the project that points to a made-up `G` with `commondir` set to another repository fails step 3: `G` isn't in that repository's `worktrees`. What is left is a directory that the agent may write, which gains it nothing over its project: each part there still needs its rule. Links aren't followed by the rules, which is as `inside` is, and documented.
+**Faking one.** The agent can write in its project, and so in the repository's own directory. A directory outside counts only when a file in it, `W/.git`, names the project's entry back. So writes in the project alone make nothing outside it count:
 
-**When.** A read starts when a session with at least one `allow` rule starts, is adopted, or is given its first such rule, and whenever a tool call ends (`git::ends_work`). A session has one read at a time and at most one more due. The result comes to the reducer as `Input::Worktrees`, and replaces the list.
+- *An entry* that names `/home/u/other/.git` has nothing that names it back.
+- *A `.git` file* in the project that points to a made-up `G`, with `commondir` set to another repository, fails step 3: `G` isn't in that repository's `worktrees`. One that points to another repository's real entry fails too, since that entry names another `.git`.
+- *A link or a copy* of another repository's files: a link isn't followed, and the names in a copy, or in a hard link, are the other one's.
+- *A worktree that Git forgot*, whose directory is still there with its `.git` file, counts again when its entry is written again. It was the user's, of this repository.
+
+What an agent can still do needs a write outside the project, and so a rule, a person, or the agent's own settings that allow one:
+
+- *Write `W/.git` itself.* It may write in `W` then.
+- *Have Git write it.* `git worktree add DIR` does, which is what it is for. **`git worktree repair` does too** (run, Git 2.53): it writes a `.git` file into every directory that an entry names, also one that had none. So an agent that writes an entry for `/home/u/notes`, and then runs that harmless-looking command by a rule such as `runs("git worktree")` or with a person's yes, makes `/home/u/notes` a worktree. Nothing in the files tells it from a real one.
+
+Such a directory gains the agent a `cd` and nothing else: each part that runs there still needs its rule, and Brindle's own files stay a person's. A rule for `git worktree`, or for all of `git`, lets the agent choose where its other rules count, and `docs/permission-rules.md` is to say so (decision 12).
+
+Inside the project an agent can make a directory with a hidden name on the way count, such as `/w/.git/hooks`. It writes there anyway.
+
+The rules themselves look at no disk. So a link that is put *below* a worktree, or in the place of one after it was read, is followed by the `cd`, as `inside` has it, and documented.
+
+**When.** A read starts when a session with at least one `allow` rule starts, is adopted, or is given other rules, and whenever a tool call or a turn ends (`git::ends_work`). A session has one read at a time and at most one more due. The result comes to the reducer as `Input::Worktrees`, and replaces the list.
 
 - *A request never waits for a read.* It is decided by the list there is. With none yet, a `cd` to a worktree needs a rule.
 - *A worktree that the agent just made* counts once the read after that tool call is done. That takes milliseconds, and the model's next request takes longer. If it doesn't, a person is asked once.
 - *A stuck disk* holds its worker and nothing else. The list stays as it was. A worktree that was removed since is a directory that isn't there, so the `cd` fails.
 
-The worker follows `process R8`: two places of its own in the core, apart from the searches', at most one a session; 250 ms between steps, 64 levels, 64 worktrees, 4 KiB a file; only regular files, looked at before they are opened; under `catch_unwind`; and never joined. Two sessions on a dead file server stop the reads of the others, whose lists then go stale, so a person is asked more often. R8 gets a sentence with these bounds.
+The worker follows `process R8`: two places of its own in the core, apart from the searches', at most one a session; 250 ms, looked at before each name of a path; 64 levels, 64 worktrees, 4 KiB a file; only regular files, opened by `follow_links` with every link refused; under `catch_unwind`; and never joined. One that is too slow, or fails, keeps the last list, and the log says so once for each session and reason. The log also says when a session's list changed, with how many there are and no path. Two sessions on a dead file server stop the reads of the others, whose lists then go stale, so a person is asked more often. R8 gets a sentence with these bounds.
 
 *Rejected:* reading at the request, which would hold the reducer or the request on a disk. `git worktree list`, which needs a process and trusts the repository's `config`. The git state's reader (`git_reads.rs`), which reads only for a client that watches. Keeping the list in the checkpoint: it is read again in a moment.
 
@@ -408,7 +435,7 @@ A `cd` that isn't free, and any program outside today's two lists, leave the fir
 - `DenyWithRuns` says today that "`cd x && rm …` is asked about and not denied", which isn't true any more. New: "Use `mentions`, or `env rm …` is asked about and not denied". The test of what a warning advises follows.
 - New, for an `allow` that reads `.rawInput` and names a command by it: no warning. It matches nothing of a joined command, which is the safe side, and the document says it.
 - `NotRuns`, `PartOfACommand`, `AnyDirectory`, and `Everything` stay true, and keep their words.
-- `docs/permission-rules.md`: how a joined command is decided, with what isn't divided; `runs` for paths and parts; `mentions` and `\`; `.command`, `.directory`, `.title`, and `.rawInput` for a part; Codex's row in "What each agent sends"; what `==` compares; `head`, `tail`, and `wc`; the worktrees, and that a shell may keep the directory of a `cd` for later calls; and the limits of 16 parts and 8 KiB. An example: `cargo test 2>&1 | tail -20` with `runs("cargo test")`.
+- `docs/permission-rules.md`: how a joined command is decided, with what isn't divided; `runs` for paths and parts; `mentions` and `\`; `.command`, `.directory`, `.title`, and `.rawInput` for a part; Codex's row in "What each agent sends"; what `==` compares; `head`, `tail`, and `wc`; the worktrees, that a rule for `git worktree` or for all of `git` lets the agent make others (decision 7), and that a shell may keep the directory of a `cd` for later calls; and the limits of 16 parts and 8 KiB. An example: `cargo test 2>&1 | tail -20` with `runs("cargo test")`.
 - README, "What isn't protected": two programs that are each allowed may do together what neither does alone (`curl … | sh` with a rule for each), the lists of decision 5 aren't whole, and `head` as above.
 
 ## Layers
