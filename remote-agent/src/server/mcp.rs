@@ -288,7 +288,8 @@ impl<O: Write> Role<O> {
             Ok(send) => send,
             Err(bad) => return Ok(Outcome::Failed(bad.to_string())),
         };
-        let over = Instant::now() + CALL_LIMIT;
+        let began = Instant::now();
+        let over = began + CALL_LIMIT;
         let mut again = false;
         loop {
             let away = (Instant::now() + AWAY_LIMIT).min(over);
@@ -296,10 +297,20 @@ impl<O: Write> Role<O> {
                 Asked::Sent(answers) => return Ok(Outcome::Told(answers)),
                 Asked::Refused(why) => return Ok(Outcome::Failed(why)),
                 Asked::Lost { gone: true } if !again => again = true,
-                Asked::Lost { .. } => return failed(UNSURE),
-                Asked::Away if again => return failed(UNSURE),
+                Asked::Lost { gone } => {
+                    log(&format!("gave up after {:?}: Lost, gone: {gone}, second try: {again}", began.elapsed()));
+                    return failed(UNSURE);
+                }
+                Asked::Away if again => {
+                    log(&format!("gave up after {:?}: Away, second try: true", began.elapsed()));
+                    return failed(UNSURE);
+                }
+                Asked::Away => {
+                    log(&format!("gave up after {:?}: Away, second try: false", began.elapsed()));
+                    return failed(NOT_NOW);
+                }
                 // Nobody reads a cancelled call's outcome.
-                Asked::Away | Asked::Known | Asked::Cancelled => return failed(NOT_NOW),
+                Asked::Known | Asked::Cancelled => return failed(NOT_NOW),
             }
         }
     }

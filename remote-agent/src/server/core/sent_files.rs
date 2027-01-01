@@ -400,6 +400,7 @@ impl<L: EventLoop> Core<L> {
     /// failed.
     fn call_looked_at(&mut self, looked: LookedCall) {
         let LookedCall { session: id, token, call, caption, files } = looked;
+        log!("session {id}: the look at its call is over");
         self.tool_told = None;
         if self.sessions.get(&id).is_some_and(|session| !session.life.is_hung_up()) {
             let sent = SentCall { token: &token, call, caption: caption.as_deref(), files };

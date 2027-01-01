@@ -159,7 +159,9 @@ impl Mcp {
 
     pub fn write_bytes(&mut self, bytes: &[u8]) {
         let stdin = self.stdin.as_mut().expect("its stdin is open");
-        stdin.write_all(bytes).and_then(|()| stdin.flush()).unwrap_or_else(|error| panic!("writing to the MCP server: {error}"));
+        if let Err(error) = stdin.write_all(bytes).and_then(|()| stdin.flush()) {
+            panic!("writing to the MCP server: {error}; {}", self.state());
+        }
     }
 
     /// Sends a request, and gives its id.
@@ -181,7 +183,7 @@ impl Mcp {
     /// The next message it writes.
     #[track_caller]
     pub fn next(&mut self) -> Value {
-        self.next_within(TIMEOUT).unwrap_or_else(|| panic!("the MCP server wrote nothing; its stderr: {}", self.stderr()))
+        self.next_within(TIMEOUT).unwrap_or_else(|| panic!("the MCP server wrote nothing; {}", self.state()))
     }
 
     /// The next message it writes within `wait`, if it writes one. Every line
@@ -222,6 +224,20 @@ impl Mcp {
         self.told(id)
     }
 
+    /// Its pid, how it exited, if it did, and its stderr, for a failure.
+    fn state(&mut self) -> String {
+        let pid = self.child.id();
+        // A process that closed its pipes may not have exited yet.
+        let child = &mut self.child;
+        eventually(Duration::from_secs(1), || !matches!(child.try_wait(), Ok(None)));
+        let exit = match self.child.try_wait() {
+            Ok(Some(status)) => status.to_string(),
+            Ok(None) => "still running".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        format!("pid {pid}, {exit}; its stderr: {}", self.stderr())
+    }
+
     /// Everything it wrote to stderr so far.
     pub fn stderr(&self) -> String {
         self.stderr.lock().unwrap().clone()
@@ -245,6 +261,11 @@ impl Mcp {
 
 impl Drop for Mcp {
     fn drop(&mut self) {
+        // What it said of a call it gave up, for the test that failed.
+        if thread::panicking() {
+            let state = self.state();
+            eprintln!("an MCP server of the failed test: {state}");
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
