@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::ready;
 
-use super::TIMEOUT;
+use super::{Process, TIMEOUT, note};
 
 /// A connection to a server's endpoint.
 pub type Stream = UnixStream;
@@ -57,14 +57,32 @@ pub const SERVE_ARGS: &str = "serve --ready-fd {ready_fd}";
 
 /// Kills `pid`.
 pub fn kill(pid: u32) {
+    note(&format!("kills pid {pid}, started {}", started(pid).unwrap_or_default()));
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
 }
 
-/// Kills the server process `pid`, if it still runs.
-pub fn kill_server(pid: u32) {
-    if alive(pid) {
-        kill(pid);
+/// Kills the server `server`, if it still runs.
+pub fn kill_server(server: Process) {
+    if identify(server.pid) == Some(server) && alive(server.pid) {
+        kill(server.pid);
     }
+}
+
+/// The process that holds `pid` now, if there is one.
+pub fn identify(pid: u32) -> Option<Process> {
+    Some(Process { pid, created: started(pid)? })
+}
+
+/// When `pid` started, in clock ticks since the boot: the 22nd field of its
+/// `stat`, the 20th after the name in parentheses.
+fn started(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?.1.split_ascii_whitespace().nth(19)?.parse().ok()
+}
+
+/// [`server_processes`], each with when it started.
+pub fn servers(dir: &Path, role: &str) -> Vec<Process> {
+    server_processes(dir, role).into_iter().filter_map(identify).collect()
 }
 
 /// The running `brindle-remote <role>` processes (`serve` or `hold`) whose

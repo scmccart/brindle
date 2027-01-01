@@ -230,9 +230,10 @@ impl<L: EventLoop> Core<L> {
             .map(|(&token, _)| token)
             .collect();
         for token in ready {
-            let Some(ToolConn { conn, stage: Stage::Answered { answer, .. }, .. }) = self.tools.remove(&token) else {
+            let Some(ToolConn { conn, session, stage: Stage::Answered { answer, .. }, .. }) = self.tools.remove(&token) else {
                 continue;
             };
+            log!("session {session}: answers a tool's call");
             self.close_told(token, conn, &answer);
         }
     }
@@ -329,7 +330,15 @@ impl<L: EventLoop> Core<L> {
         let closing = self.closing.iter().filter(|(_, closing)| now >= closing.until).map(|(&token, _)| token);
         let expired: Vec<Token> = tools.chain(closing).collect();
         for token in expired {
-            self.tools.remove(&token);
+            if let Some(tool) = self.tools.remove(&token) {
+                // The stage's name alone: an answer names files.
+                let waiting = match tool.stage {
+                    Stage::Greeted => "no call",
+                    Stage::Asked { .. } => "its call's answer",
+                    Stage::Answered { .. } => "its answer's checkpoint",
+                };
+                log!("session {}: a tool's connection expired, waiting for {waiting}", tool.session);
+            }
             self.closing.remove(&token);
             self.drop_source(token);
         }

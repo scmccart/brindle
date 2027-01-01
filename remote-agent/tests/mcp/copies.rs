@@ -468,7 +468,7 @@ fn what_a_dead_core_left_goes_and_a_live_ones_stays() {
 
     // The host goes down with the first one's session, and comes back.
     let core = client.core_pid();
-    let holders: Vec<u32> = client.list().iter().filter_map(|session| parent(session.pid)).collect();
+    let holders: Vec<Process> = client.list().iter().filter_map(|session| identify(parent(session.pid)?)).collect();
     kill(core);
     holders.into_iter().for_each(kill_server);
     assert!(client.closes());
