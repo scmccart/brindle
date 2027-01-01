@@ -500,6 +500,18 @@ fn the_31st_call_in_ten_minutes_is_told_to_try_later() {
     assert_eq!(sent(&log).len(), 30);
 }
 
+/// Prints the core's and the holders' logs if the test that holds it fails:
+/// declared after the directory, so it is dropped before it.
+struct LogsOnPanic(std::path::PathBuf);
+
+impl Drop for LogsOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}", server_logs(&self.0));
+        }
+    }
+}
+
 /// A look that a file server holds for good: its call is answered in time
 /// with what was found, other sessions' calls and the searches go on, and
 /// the core steps down and stops with it.
@@ -511,6 +523,7 @@ fn a_stuck_look_holds_up_nothing_but_its_own_session() {
     fs::create_dir(&held).unwrap();
     let env = [("BRINDLE_TEST_LOOK_GATE", gate.to_str().unwrap())];
     start_core(&dir.path, &env).unwrap();
+    let _logs = LogsOnPanic(dir.path.clone());
     let mut client = TestClient::hello(&dir.path, "a");
     dir.track(client.core_pid());
     if skip_without_switch("BRINDLE_TEST_LOOK_GATE") {

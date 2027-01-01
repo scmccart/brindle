@@ -3090,3 +3090,30 @@ mod on_windows {
         assert!(copy(&build).is_file());
     }
 }
+
+/// A pid is used again, by another test's server among others. A directory's
+/// drop leaves the process that holds one now alone, unless it is the one the
+/// directory saw: by when it was created, not by its pid and name.
+#[test]
+fn a_directorys_drop_leaves_alone_a_server_that_only_holds_a_pid_it_saw() {
+    let mut other = TempDir::new("drop-other");
+    start_core(&other.path, &[]).unwrap();
+    let client = TestClient::hello(&other.path, "a");
+    let pid = client.core_pid();
+    other.track(pid);
+    let running = identify(pid).unwrap();
+
+    // The pid as a process that has since gone wrote it: long before the one
+    // that holds it now began.
+    let seen = TempDir::new("drop-seen");
+    seen.file(brindle_remote_protocol::server_dir::CORE_LOG, format!("1.000 core[{pid}]: listening\n").as_bytes());
+    drop(seen);
+    assert!(alive(pid), "a log's old pid");
+
+    // The same for a pid a test tracked.
+    kill_server(Process { created: running.created - 1, ..running });
+    assert!(alive(pid), "a tracked pid of an earlier process");
+
+    kill_server(running);
+    assert!(eventually(TIMEOUT, || !alive(pid)), "the process it names is killed");
+}

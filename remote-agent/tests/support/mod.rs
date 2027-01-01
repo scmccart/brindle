@@ -108,11 +108,24 @@ pub fn server_logs(dir: &Path) -> String {
     text
 }
 
+/// One process, which a pid alone doesn't name: a pid is used again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    /// When it was created, in the platform's own count.
+    pub created: u64,
+}
+
+/// What a helper did, in the test's output: a failed test shows it.
+pub fn note(what: &str) {
+    eprintln!("{} test helper {what}", report::timestamp());
+}
+
 /// A fresh user-only directory under the system temp dir (short, so socket
 /// paths fit). Dropping it kills the servers it saw and removes it.
 pub struct TempDir {
     pub path: PathBuf,
-    pids: Vec<u32>,
+    tracked: Vec<Process>,
 }
 
 impl TempDir {
@@ -125,13 +138,14 @@ impl TempDir {
         private_dir(&path);
         Self {
             path,
-            pids: Vec::new(),
+            tracked: Vec::new(),
         }
     }
 
-    /// Kills `pid` when the directory is dropped, if it still runs.
+    /// Kills the process that holds `pid` now when the directory is dropped,
+    /// if it still runs.
     pub fn track(&mut self, pid: u32) {
-        self.pids.push(pid);
+        self.tracked.extend(identify(pid));
     }
 
     /// Writes `bytes` to the file `name` in it, and gives its path.
@@ -168,11 +182,11 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let mut pids = self.pids.clone();
-        pids.extend(server_processes(&self.path, "serve"));
-        pids.extend(server_processes(&self.path, "hold"));
-        for pid in pids {
-            kill_server(pid);
+        let mut found = self.tracked.clone();
+        found.extend(servers(&self.path, "serve"));
+        found.extend(servers(&self.path, "hold"));
+        for server in found {
+            kill_server(server);
         }
         let _ = fs::remove_dir_all(&self.path);
     }

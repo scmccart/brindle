@@ -3,6 +3,7 @@
 //! through Toolhelp and process handles, and a window to own a session's
 //! console window.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
@@ -42,7 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use super::TIMEOUT;
+use super::{Process, TIMEOUT, note};
 
 fn raw(handle: &OwnedHandle) -> HANDLE {
     HANDLE(handle.as_raw_handle())
@@ -267,6 +268,11 @@ fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
     (unsafe { WaitForSingleObject(raw(&process), 0) } == WAIT_TIMEOUT).then_some(process)
 }
 
+/// The process that holds `pid` now, if one runs.
+pub fn identify(pid: u32) -> Option<Process> {
+    Some(Process { pid, created: created(pid)? })
+}
+
 /// Whether `pid` is a process that hasn't exited.
 pub fn alive(pid: u32) -> bool {
     open(pid, PROCESS_QUERY_LIMITED_INFORMATION).is_some()
@@ -275,11 +281,28 @@ pub fn alive(pid: u32) -> bool {
 /// Terminates `pid`, with exit code 1, and waits for it to be gone.
 pub fn kill(pid: u32) {
     if let Some(process) = open(pid, PROCESS_TERMINATE) {
-        // SAFETY: the handle is open and may terminate the process.
-        unsafe {
-            let _ = TerminateProcess(raw(&process), 1);
-            WaitForSingleObject(raw(&process), TIMEOUT.as_millis() as u32);
-        }
+        terminate(pid, &process);
+    }
+}
+
+/// [`kill`], only while `process`'s pid is still that process.
+fn kill_verified(process: Process) {
+    let Some(handle) = open(process.pid, PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION) else {
+        return;
+    };
+    // The handle keeps the pid from being used again until it is closed.
+    if created_of(&handle) == Some(process.created) {
+        terminate(process.pid, &handle);
+    }
+}
+
+fn terminate(pid: u32, process: &OwnedHandle) {
+    let created = created(pid).unwrap_or_default();
+    note(&format!("terminates pid {pid}, created {created}"));
+    // SAFETY: the handle is open and may terminate the process.
+    unsafe {
+        let _ = TerminateProcess(raw(process), 1);
+        WaitForSingleObject(raw(process), TIMEOUT.as_millis() as u32);
     }
 }
 
@@ -297,43 +320,51 @@ fn is_server(pid: u32) -> bool {
     image_name(pid).is_some_and(|name| name.to_ascii_lowercase().starts_with("brindle-remote"))
 }
 
-/// Kills the server process `pid`, if it still runs, and what it started
-/// that is still running then: a holder's console hosts and programs. They
-/// end with their holder, except one that was only just starting.
-pub fn kill_server(pid: u32) {
-    if !is_server(pid) {
+/// Kills the server `server`, if it still runs, and what it started that is
+/// still running then: a holder's console hosts and programs. They end with
+/// their holder, except one that was only just starting.
+pub fn kill_server(server: Process) {
+    if !is_server(server.pid) || created(server.pid) != Some(server.created) {
         return;
     }
     let processes = processes();
-    let mut started = vec![pid];
+    let mut started = vec![server];
     let mut next = 0;
     while next < started.len() {
         // A pid is used again: only a process younger than the one its
         // parent pid names was started by it.
         let parent = started[next];
-        let since = created(parent);
-        let children = processes.iter().filter(|(child, of, _)| {
-            *of == parent && since.is_some() && created(*child) >= since
-        });
-        let children = children.map(|(child, ..)| *child);
-        let new: Vec<u32> = children.filter(|child| !started.contains(child)).collect();
+        let children = processes.iter().filter(|(_, of, _)| *of == parent.pid);
+        let children = children.filter_map(|(child, ..)| identify(*child));
+        let new: Vec<Process> = children
+            .filter(|child| child.created >= parent.created && !started.contains(child))
+            .collect();
         started.extend(new);
         next += 1;
     }
     for process in started {
-        kill(process);
+        kill_verified(process);
     }
 }
 
 /// When the running process `pid` was created, as a `FILETIME`'s count.
 fn created(pid: u32) -> Option<u64> {
-    let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    created_of(&open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?)
+}
+
+fn created_of(process: &OwnedHandle) -> Option<u64> {
     let (mut creation, mut exit) = (FILETIME::default(), FILETIME::default());
     let (mut kernel, mut user) = (FILETIME::default(), FILETIME::default());
     // SAFETY: the handle is open and the four times are writable.
-    unsafe { GetProcessTimes(raw(&process), &mut creation, &mut exit, &mut kernel, &mut user) }
+    unsafe { GetProcessTimes(raw(process), &mut creation, &mut exit, &mut kernel, &mut user) }
         .ok()?;
     Some(u64::from(creation.dwHighDateTime) << 32 | u64::from(creation.dwLowDateTime))
+}
+
+/// `created` in milliseconds since the Unix epoch, as a log's timestamps are.
+fn unix_millis(created: u64) -> u64 {
+    // 100 ns units from 1601.
+    (created / 10_000).saturating_sub(11_644_473_600_000)
 }
 
 /// Every running process: its pid, its parent's pid and its image's file
@@ -394,15 +425,22 @@ pub fn children_named(pid: u32, name: &str) -> Vec<u32> {
 }
 
 /// The running `brindle-remote <role>` processes (`serve` or `hold`) of the
-/// server directory `dir`. Another process's environment can't be read
-/// here, so they are the pids the directory's logs name (`core[pid]` in
-/// `core.log`, `holder[pid]` in each holder's) that still run the helper.
+/// server directory `dir`.
 pub fn server_processes(dir: &Path, role: &str) -> Vec<u32> {
+    servers(dir, role).into_iter().map(|server| server.pid).collect()
+}
+
+/// [`server_processes`], each with when it was created. Another process's
+/// environment can't be read here, so they are those the directory's logs
+/// name (`core[pid]` in `core.log`, `holder[pid]` in each holder's). A pid is
+/// used again: the process that holds it now is the one that wrote only if it
+/// was created no later than the last line the pid wrote.
+pub fn servers(dir: &Path, role: &str) -> Vec<Process> {
     let (prefix, tag) = match role {
         "serve" => ("core", " core["),
         _ => ("holder-", " holder["),
     };
-    let mut pids: Vec<u32> = Vec::new();
+    let mut wrote: BTreeMap<u32, u64> = BTreeMap::new();
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !(name.starts_with(prefix) && name.ends_with(".log")) {
@@ -410,19 +448,26 @@ pub fn server_processes(dir: &Path, role: &str) -> Vec<u32> {
         }
         let log = fs::read(entry.path()).unwrap_or_default();
         for line in String::from_utf8_lossy(&log).lines() {
-            let pid = line
-                .split_once(tag)
-                .and_then(|(_, rest)| rest.split_once("]:"));
-            if let Some(pid) = pid.and_then(|(pid, _)| pid.parse().ok())
-                && !pids.contains(&pid)
-            {
-                pids.push(pid);
+            if let Some((pid, at)) = logged(line, tag) {
+                let last = wrote.entry(pid).or_default();
+                *last = at.max(*last);
             }
         }
     }
-    pids.retain(|&pid| is_server(pid));
-    pids.sort_unstable();
-    pids
+    wrote
+        .into_iter()
+        .filter(|&(pid, _)| is_server(pid))
+        .filter_map(|(pid, last)| identify(pid).filter(|now| unix_millis(now.created) <= last))
+        .collect()
+}
+
+/// The pid and the time, in milliseconds since the Unix epoch, of a line
+/// `<seconds>.<millis><tag><pid>]: ...`.
+fn logged(line: &str, tag: &str) -> Option<(u32, u64)> {
+    let (at, rest) = line.split_once(tag)?;
+    let (seconds, millis) = at.split_once('.')?;
+    let at = seconds.parse::<u64>().ok()? * 1000 + millis.parse::<u64>().ok()?;
+    Some((rest.split_once("]:")?.0.parse().ok()?, at))
 }
 
 /// Held while a handle of this process can be inherited: one start at a
