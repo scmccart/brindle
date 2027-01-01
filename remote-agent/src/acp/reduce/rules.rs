@@ -32,15 +32,15 @@
 
 use std::collections::VecDeque;
 
-use brindle_remote_protocol::rules::{RuleAllows, RuleDecision as Wire, RuleForm as WireRule, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
+use brindle_remote_protocol::rules::{AllowedCommand, RuleAllows,RuleDecision as Wire, RuleForm as WireRule, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
 use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_rules::{
-    Act, Allows, Asked, Decision, Facts,Fault, List, ListForm, McpTool, Offered, OptionKind, Reading, Request, Rule, RuleForm, RuleSet, Suggestion,
-    TerminalCommand, ToolKind, Unclear, Verdict, decide, is_diff_of, suggest,
+    Act, Allows, Asked, Decision, Facts, Fault, FirstWords, List, ListForm, McpTool, Offered, OptionKind, Reading, Request, Rule, RuleForm, RuleSet,
+    Shell, ShellSaid, Suggestion, TerminalCommand, ToolKind, Unclear, Verdict, decide, is_diff_of, suggest,
 };
 use brindle_transcript::{
-    AgentTurn, ByHand, Entry, EntryId, Event, FileOp, MAX_LOCATIONS, MAX_PATH, NoticeLevel, NoticeWeight, PermissionKind, PermissionOutcome,
-    RAW_LIMIT, RuleDecision, RuleList, RuleRef, RulesState, TEXT_CHUNK, Thread, ToolItem, ToolStatus, TurnState,
+    AgentTurn, AllowedParts, ByHand, Entry, EntryId, Event, FileOp, MAX_LOCATIONS, MAX_PATH, NoticeLevel, NoticeWeight, PermissionKind, PermissionOutcome,
+    RAW_LIMIT, RuleDecision, RuleList, RuleRef, RuledBy, RulesState, TEXT_CHUNK, Thread, ToolItem, ToolStatus, TurnState,
 };
 
 use crate::acp::forms::{self, InputCommand, McpWays, OutputForm, OwnTool, Patch, PermissionRequest, RequestedCall, Said, ToolDetail, ToolItemForm};
@@ -278,6 +278,9 @@ fn offered(suggestion: Suggestion, request: &Request) -> Option<RuleSuggestion> 
         Allows::ThisCommandHere => RuleAllows::ThisCommand,
         Allows::AnyArguments(words) => RuleAllows::AnyArguments { words },
         Allows::ShortArguments(words) => RuleAllows::ShortArguments { words },
+        Allows::Parts(each) => {
+            RuleAllows::Parts { each: each.into_iter().map(|FirstWords { words, short }| AllowedCommand { words, short }).collect() }
+        }
         Allows::TheseFiles if reads => RuleAllows::ReadFiles,
         Allows::TheseFiles => RuleAllows::ChangeFiles,
         Allows::TheDirectory if reads => RuleAllows::ReadDirectory,
@@ -578,6 +581,7 @@ impl AgentSession {
         RuleTried::Waits {
             suggestions: suggest(&kept.request).into_iter().filter_map(|suggestion| offered(suggestion, &kept.request)).collect(),
             would_allow: rule.map(|rule| matches!(decide(&rule, &kept.request).verdict, Verdict::Allow { .. })),
+            command: None,
         }
     }
 
@@ -970,6 +974,10 @@ impl Step<'_> {
             raw_input: request.raw_input.clone(),
             earlier_input: None,
             terminal: None,
+            // Nothing says yet which shell an agent's tool is (the change
+            // `agents-rules-joined-commands`, group 3), and which worktrees
+            // there are (group 4).
+            shell: ShellSaid::ByTheTool(Shell::Unknown),
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,
@@ -977,6 +985,7 @@ impl Step<'_> {
             options: request.options.iter().map(option).collect(),
             profile: self.s.rules.profile.clone(),
             cwd: self.s.cwd.clone(),
+            worktrees: Vec::new(),
             host: self.s.rules.host.clone(),
             own: self.s.rules.own.clone(),
         };
@@ -1067,10 +1076,8 @@ impl Step<'_> {
             return Ruled { request: by_hand.is_none().then_some(request), by_hand, ..Ruled::default() };
         }
         let decided = decide(&rules.set, &request);
-        let answer = |rule: &Rule, option: &str, decision| {
-            let rule = RuleRef { list: list_name(rule.list), number: rule.number, name: rule.name.clone(), decision };
-            Some((option.to_owned(), PermissionOutcome::Ruled { option: option.to_owned(), rule }))
-        };
+        let named = |rule: &Rule, decision| RuleRef { list: list_name(rule.list), number: rule.number, name: rule.name.clone(), decision };
+        let answer = |by, option: &str| (option.to_owned(), PermissionOutcome::Ruled { option: option.to_owned(), by });
         let failed = decided
             .failed
             .iter()
@@ -1078,8 +1085,18 @@ impl Step<'_> {
             .map(|(rule, failure)| (rule.list, rule.number, format!("Permission {} failed on a request: {failure}.", called(rule))))
             .collect();
         let answer = match decided.verdict {
-            Verdict::Allow { rule, option } => answer(rule, option, RuleDecision::Allow),
-            Verdict::Deny { rule, option } => answer(rule, option, RuleDecision::Deny),
+            Verdict::Allow { rule, also, option } => {
+                let by = if also.is_empty() {
+                    Some(RuledBy::One(named(rule, RuleDecision::Allow)))
+                } else {
+                    // Rules that the log can't name together, as two with one
+                    // number, allow nothing together.
+                    let each = std::iter::once(rule).chain(also).map(|rule| named(rule, RuleDecision::Allow));
+                    AllowedParts::new(each.collect()).map(RuledBy::Parts)
+                };
+                by.map(|by| answer(by, option))
+            }
+            Verdict::Deny { rule, option } => Some(answer(RuledBy::One(named(rule, RuleDecision::Deny)), option)),
             Verdict::Person(_) => None,
         };
         Ruled { request: (answer.is_none() && by_hand.is_none()).then_some(request), answer, by_hand, failed }
@@ -2282,7 +2299,8 @@ mod tests {
     }
 
     fn by_rule(option: &str, number: u32, decision: RuleDecision) -> Option<PermissionOutcome> {
-        Some(PermissionOutcome::Ruled { option: option.into(), rule: RuleRef { list: RuleList::Global, number, name: None, decision } })
+        let rule = RuleRef { list: RuleList::Global, number, name: None, decision };
+        Some(PermissionOutcome::Ruled { option: option.into(), by: RuledBy::One(rule) })
     }
 
     #[test]
@@ -2455,6 +2473,30 @@ mod tests {
         assert!(agent.notices().last().is_some_and(|text| text.starts_with("Permission rules changed: 6 new (") && text.contains("and 1 more). Now 0 allow, 6 ask, 0 deny.")));
     }
 
+    /// Each rule that allowed a part is in the log, and rules that the log
+    /// can't name together allow nothing.
+    #[test]
+    fn the_log_names_each_rule_that_allowed_a_part() {
+        let joined = "git status && cargo test; git status -s";
+        let rules = given(&[(Wire::Allow, r#"runs("cargo test")"#), (Wire::Allow, r#"runs("git status")"#)]);
+        let mut agent = with_rules(&rules);
+        agent.feed(&run(7, joined).to_string());
+        let rule = |number| RuleRef { list: RuleList::Global, number, name: None, decision: RuleDecision::Allow };
+        let by = AllowedParts::new(vec![rule(2), rule(1)]).map(RuledBy::Parts).expect("two rules");
+        assert_eq!(outcome(&agent), Some(PermissionOutcome::Ruled { option: "yes".into(), by }));
+        assert_eq!(answered(&agent, 7), Some(&selected("yes")));
+        agent.feed(&run(8, "cargo test && make").to_string());
+        assert_eq!((answered(&agent, 8), outcome(&agent)), (None, None));
+
+        let mut same = rules;
+        if let Some(RulesForm { global: RuleListForm::Ready { rules }, .. }) = &mut same.rules {
+            rules[1].number = 1;
+        }
+        let mut agent = with_rules(&same);
+        agent.feed(&run(7, joined).to_string());
+        assert_eq!((answered(&agent, 7), outcome(&agent)), (None, None));
+    }
+
     /// A rule that the server can't read breaks its list, and is said.
     #[test]
     fn a_rule_that_this_server_cant_read_allows_nothing() {
@@ -2588,7 +2630,7 @@ mod tests {
 
     fn offers(tried: RuleTried) -> Vec<RuleAllows> {
         match tried {
-            RuleTried::Waits { suggestions, would_allow: None } => suggestions.into_iter().map(|suggestion| suggestion.allows).collect(),
+            RuleTried::Waits { suggestions, would_allow: None, .. } => suggestions.into_iter().map(|suggestion| suggestion.allows).collect(),
             other => panic!("{other:?}"),
         }
     }
@@ -2597,7 +2639,7 @@ mod tests {
     fn a_waiting_request_has_suggestions_that_would_allow_it() {
         let mut agent = with_rules(&given(&[]));
         agent.feed(&run(7, "cargo test -q").to_string());
-        let RuleTried::Waits { suggestions, would_allow: None } = tried(&agent, None) else { panic!("{:?}", tried(&agent, None)) };
+        let RuleTried::Waits { suggestions, would_allow: None, command: None } = tried(&agent, None) else { panic!("{:?}", tried(&agent, None)) };
         let allows: Vec<&RuleAllows> = suggestions.iter().map(|suggestion| &suggestion.allows).collect();
         assert_eq!(allows, [&RuleAllows::ThisCommand, &RuleAllows::ShortArguments { words: "cargo test".into() }]);
         for suggestion in &suggestions {

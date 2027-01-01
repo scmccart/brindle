@@ -2952,12 +2952,16 @@ mod tests {
         let options = |kind| [PermissionOption { id: "a".into(), name: "A".into(), kind, cut: false }];
         for (decision, refused) in [(RuleDecision::Allow, false), (RuleDecision::Deny, true)] {
             let rule = RuleRef { list: RuleList::Global, number: 1, name: None, decision };
-            let outcome = PermissionOutcome::Ruled { option: "a".into(), rule };
+            let outcome = PermissionOutcome::Ruled { option: "a".into(), by: RuledBy::One(rule) };
             assert_eq!(outcome.refused(&[]), refused);
             for kind in [PermissionKind::AllowOnce, PermissionKind::RejectOnce] {
                 assert_eq!(outcome.refused(&options(kind)), refused);
             }
         }
+        // Several rules together only ever allow.
+        let rules = [1, 2].map(|number| RuleRef { list: RuleList::Global, number, name: None, decision: RuleDecision::Allow });
+        let outcome = PermissionOutcome::Ruled { option: "a".into(), by: RuledBy::Parts(AllowedParts::new(rules.to_vec()).unwrap()) };
+        assert!(!outcome.refused(&[]) && !outcome.refused(&options(PermissionKind::RejectOnce)));
     }
 
     /// Task 1.3: a clear cuts the subagents, the tasks and the goal with
@@ -3134,7 +3138,7 @@ mod tests {
             with_outcome(PermissionOutcome::AllowedByBrindle { option: "allow".into() }),
             with_outcome(PermissionOutcome::Ruled {
                 option: "allow".into(),
-                rule: RuleRef { list: RuleList::Global, number: 1, name: None, decision: RuleDecision::Allow },
+                by: RuledBy::One(RuleRef { list: RuleList::Global, number: 1, name: None, decision: RuleDecision::Allow }),
             }),
             with_outcome(PermissionOutcome::Selected { option: "allow".into() }),
         ] {

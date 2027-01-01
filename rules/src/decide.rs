@@ -4,15 +4,15 @@
 //! Whatever fails, is missing, or isn't understood ends with a person: an
 //! `allow` is the last line of [`decide`], after every way to be asked.
 
-use std::borrow::Cow;
 use std::fmt;
 
 use serde_json::Value;
 
 use crate::filter::{Comparison, Filter, Join, Node, Step};
+use crate::parts::{Free, Needs, Part, RunsIn};
 use crate::refusal::Refusal;
 use crate::request::{Act, CommandForm, Request, Unclear};
-use crate::run::{Answer, Failure, Mode, Output, Steps};
+use crate::run::{Answer, Directory, Failure, Mode, Output, Seen, Steps};
 
 /// The most rules in a list, and the most text in all their names and filters
 /// (proposal decision 8, and decision 2).
@@ -183,8 +183,10 @@ fn read(list: List, form: RuleForm) -> Result<Rule, FaultWhy> {
 /// What becomes of a request.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict<'a> {
-    /// The rule allows it, by the option with this id.
-    Allow { rule: &'a Rule, option: &'a str },
+    /// The rule allows it, by the option with this id. `also` is for a command
+    /// of several parts: the other rules that allow one of them, each once, in
+    /// the order of the parts.
+    Allow { rule: &'a Rule, also: Vec<&'a Rule>, option: &'a str },
     /// The rule denies it, by the option with this id.
     Deny { rule: &'a Rule, option: &'a str },
     /// A person is asked.
@@ -232,8 +234,6 @@ pub fn decide<'a>(rules: &'a RuleSet, request: &'a Request) -> Decided<'a> {
 
 struct Matching<'a> {
     request: &'a Request,
-    /// What `allow` rules see, made for the first of them.
-    for_allow: Option<Cow<'a, Value>>,
     steps: Steps,
     failed: Vec<(&'a Rule, Failure)>,
     /// The first `deny` or `ask` rule that can't tell.
@@ -242,7 +242,7 @@ struct Matching<'a> {
 
 impl<'a> Matching<'a> {
     fn new(request: &'a Request, steps: Steps) -> Matching<'a> {
-        Matching { request, for_allow: None, steps, failed: Vec::new(), in_doubt: None }
+        Matching { request, steps, failed: Vec::new(), in_doubt: None }
     }
 
     fn verdict(&mut self, rules: &'a RuleSet) -> Verdict<'a> {
@@ -272,59 +272,107 @@ impl<'a> Matching<'a> {
             (Ok(_), None) => return Verdict::Person(WhyAsked::Unclear(&Unclear::NoAllowOnce)),
             (Err(unclear), _) => return Verdict::Person(WhyAsked::Unclear(unclear)),
         };
-        match rules.of(Decision::Allow).find(|rule| may_allow(rule, act) && self.matches(rule)) {
-            Some(rule) => Verdict::Allow { rule, option },
+        let mut by = self.allowed_by(rules, act).into_iter();
+        match by.next() {
+            Some(rule) => Verdict::Allow { rule, also: by.collect(), option },
             None => Verdict::Person(WhyAsked::NoRule),
         }
     }
 
-    /// Whether `rule` matches. An `allow` needs a value, and all of them to be
-    /// `true`; the others need one that is (decision 2).
-    ///
-    /// A `deny` or an `ask` is tried on each thing that the agent said of the
-    /// request, and one that can't tell is kept as `in_doubt`.
-    fn matches(&mut self, rule: &'a Rule) -> bool {
-        match rule.decision {
-            Decision::Allow => {
-                let request = self.for_allow.get_or_insert_with(|| self.request.json_for_allow());
-                match rule.filter.run(request, Mode::Strict, &mut self.steps) {
-                    Ok(Answer::Values(values)) => !values.is_empty() && values.iter().all(Output::is_true),
-                    Ok(Answer::Unanswered(_)) => false,
-                    Err(failure) => self.fails(rule, failure),
-                }
+    /// The `allow` rules that allow `act` together, each once, or none: one
+    /// that matches all of it, or for a joined command one for each part that
+    /// needs one (the change `agents-rules-joined-commands`, decision 6).
+    fn allowed_by(&mut self, rules: &'a RuleSet, act: &'a Act) -> Vec<&'a Rule> {
+        let request = self.request;
+        let json = request.json_for_allow();
+        let seen = request.seen_by_allow(&json);
+        let Act::Command { text, form } = act else {
+            return rules.of(Decision::Allow).find(|rule| self.allows(rule, seen)).into_iter().collect();
+        };
+        // What the agent sent, when that was Codex's wrapper round the text.
+        let sent = request.sent_for_allow();
+        let sent = sent.as_ref().and_then(|json| Some((json.get("command")?.as_str()?, request.sent_seen_by_allow(json))));
+        let whole = rules.of(Decision::Allow).find(|rule| {
+            (*form == CommandForm::Simple || names_whole(&rule.filter.0, text)) && self.allows(rule, seen)
+                || sent.is_some_and(|(text, seen)| names_whole(&rule.filter.0, text) && self.allows(rule, seen))
+        });
+        if let Some(rule) = whole {
+            return vec![rule];
+        }
+        let CommandForm::Joined(joined) = form else {
+            return Vec::new();
+        };
+        let mut by: Vec<&'a Rule> = Vec::new();
+        for part in joined.each() {
+            let longer = match &part.needs {
+                Needs::Rule => None,
+                Needs::RuleWithOpenArguments(longer) => Some(longer),
+                Needs::Nothing(Free::Cd | Free::CutsOutput) => continue,
+            };
+            let Some(rule) = rules.of(Decision::Allow).find(|rule| self.allows_part(rule, part, longer, seen)) else {
+                return Vec::new();
+            };
+            if !by.iter().any(|known| std::ptr::eq(*known, rule)) {
+                by.push(rule);
             }
-            Decision::Ask | Decision::Deny => {
-                for request in self.request.each_json() {
-                    match rule.filter.run(request, Mode::Lenient, &mut self.steps) {
-                        Ok(Answer::Values(values)) if values.iter().any(Output::is_true) => return true,
-                        Ok(Answer::Values(_)) => {}
-                        Ok(Answer::Unanswered(_)) => {
-                            self.in_doubt.get_or_insert(rule);
-                        }
-                        Err(failure) => return self.fails(rule, failure),
-                    }
-                }
-                false
-            }
+        }
+        by
+    }
+
+    /// Whether `rule` allows `part` of the command in `seen` wherever it may
+    /// run, and with `longer` for its text too.
+    fn allows_part(&mut self, rule: &'a Rule, part: &Part, longer: Option<&Value>, seen: Seen<'_>) -> bool {
+        let places = match &part.runs_in {
+            RunsIn::AsSent => [Some(Directory::AsSent), None],
+            RunsIn::There(directory) => [Some(Directory::There(directory)), None],
+            RunsIn::Either(directory) => [Some(Directory::AsSent), Some(Directory::There(directory))],
+            RunsIn::Unknown => [Some(Directory::Unknown), None],
+        };
+        places.into_iter().flatten().all(|directory| {
+            let mut texts = std::iter::once(&part.text).chain(longer);
+            texts.all(|text| self.allows(rule, seen.of_a_part(text, directory)))
+        })
+    }
+
+    /// Whether the `allow` rule `rule` matches what it sees: it needs a value,
+    /// and all of them to be `true` (decision 2).
+    fn allows(&mut self, rule: &'a Rule, seen: Seen<'_>) -> bool {
+        match rule.filter.run_on(seen, Mode::Strict, &mut self.steps) {
+            Ok(Answer::Values(values)) => !values.is_empty() && values.iter().all(Output::is_true),
+            Ok(Answer::Unanswered(_)) => false,
+            Err(failure) => self.fails(rule, failure),
         }
     }
 
-    /// Keeps why `rule` failed, which is no match.
-    fn fails(&mut self, rule: &'a Rule, failure: Failure) -> bool {
-        let ran_out_before = self.failed.iter().any(|(_, failure)| *failure == Failure::OutOfSteps);
-        if failure != Failure::OutOfSteps || !ran_out_before {
-            self.failed.push((rule, failure));
+    /// Whether the `deny` or `ask` rule `rule` matches, for which one value
+    /// that is `true` is enough.
+    ///
+    /// It is tried on each thing that the agent said of the request, and on
+    /// each part of a command. One that can't tell is kept as `in_doubt`.
+    fn matches(&mut self, rule: &'a Rule) -> bool {
+        for seen in self.request.each_seen() {
+            match rule.filter.run_on(seen, Mode::Lenient, &mut self.steps) {
+                Ok(Answer::Values(values)) if values.iter().any(Output::is_true) => return true,
+                Ok(Answer::Values(_)) => {}
+                Ok(Answer::Unanswered(_)) => {
+                    self.in_doubt.get_or_insert(rule);
+                }
+                Err(failure) => return self.fails(rule, failure),
+            }
         }
         false
     }
-}
 
-/// Whether `rule` may allow `act` if it matches: a compound command only when
-/// the rule names it whole.
-fn may_allow(rule: &Rule, act: &Act) -> bool {
-    match act {
-        Act::Command { text, form: CommandForm::Compound } => names_whole(&rule.filter.0, text),
-        Act::Command { form: CommandForm::Simple, .. } | Act::Files | Act::Mcp(_) | Act::Fetch | Act::Search => true,
+    /// Keeps why `rule` failed, once, which is no match.
+    fn fails(&mut self, rule: &'a Rule, failure: Failure) -> bool {
+        let is_known = |(known, other): &(&Rule, Failure)| match failure {
+            Failure::OutOfSteps => *other == Failure::OutOfSteps,
+            Failure::WrongKind { .. } | Failure::NoOrder(..) => std::ptr::eq(*known, rule),
+        };
+        if !self.failed.iter().any(is_known) {
+            self.failed.push((rule, failure));
+        }
+        false
     }
 }
 
@@ -352,6 +400,9 @@ fn names_whole(filter: &Node, command: &str) -> bool {
 }
 
 #[cfg(test)]
+mod joined_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::request::samples::{command, facts, fetch, files, mcp, offered};
@@ -360,7 +411,7 @@ mod tests {
 
     use Decision::{Allow, Ask, Deny};
 
-    fn forms(rules: &[(Decision, &str)]) -> Vec<RuleForm> {
+    pub(super) fn forms(rules: &[(Decision, &str)]) -> Vec<RuleForm> {
         let form = |(index, (decision, when)): (usize, &(Decision, &str))| RuleForm {
             number: index as u32 + 1,
             name: None,
@@ -370,19 +421,20 @@ mod tests {
         rules.iter().enumerate().map(form).collect()
     }
 
-    fn set(global: &[(Decision, &str)], profile: &[(Decision, &str)]) -> RuleSet {
+    pub(super) fn set(global: &[(Decision, &str)], profile: &[(Decision, &str)]) -> RuleSet {
         let (set, faults) = RuleSet::compile(ListForm::Ready(forms(global)), ListForm::Ready(forms(profile)));
         assert_eq!(faults, []);
         set
     }
 
     /// The verdict in short: `allow global 1`, `ask profile 2`, or why.
-    fn verdict(rules: &RuleSet, facts: Facts) -> String {
+    pub(super) fn verdict(rules: &RuleSet, facts: Facts) -> String {
         let rule = |rule: &Rule| format!("{} {}", if rule.list == List::Global { "global" } else { "profile" }, rule.number);
         match decide(rules, &Request::new(facts)).verdict {
-            Verdict::Allow { rule: by, option } => {
+            Verdict::Allow { rule: by, also, option } => {
                 assert_eq!(option, "yes");
-                format!("allow {}", rule(by))
+                let each: Vec<String> = [by].into_iter().chain(also).map(rule).collect();
+                format!("allow {}", each.join(", "))
             }
             Verdict::Deny { rule: by, option } => {
                 assert_eq!(option, "no");
@@ -698,7 +750,11 @@ mod tests {
                 (command("git push origin --force"), "doubt global 1"),
                 (command("git push -f"), "doubt global 1"),
                 (command("env git push --force"), "doubt global 1"),
-                (command("ls; git push --force"), "doubt global 1"),
+                // One part of several, and one that can't be told apart.
+                (command("ls; git push --force"), matched),
+                (command("ls; git push origin --force"), "doubt global 1"),
+                (command("ls & git push --force"), "doubt global 1"),
+                (command("ls $(git push --force)"), "doubt global 1"),
                 (at("git push --force", "/x"), "doubt global 1"),
                 (command("git status"), "allow global 2"),
                 (command("ls"), "allow global 2"),
@@ -782,14 +838,16 @@ mod tests {
     /// allowed, and what is allowed was allowed by a rule that matches.
     #[test]
     fn nothing_uncertain_is_ever_allowed() {
-        const FILTERS: [&str; 20] = [
+        const FILTERS: [&str; 24] = [
+            r#".title == "A title""#, ".rawInput.none == null", ".directory == null", r#"runs("cd")"#,
             "true", "false", FAILS, r#"mentions("rm")"#, r#"runs("cargo")"#, r#"runs("cargo") | not"#, "inside(.cwd)",
             r#"inside("/w/secret") | not"#, r#".kind == "edit""#, r#".kind == "execute""#, r#".paths | all(startswith("/w/"))"#,
             r#".paths | any(. == "/etc/x") | not"#, r#".command | startswith("rm") | not"#, ".command | ascii_downcase",
             r#".command == "ls | wc""#, r#".mcp.server == "github""#, ".paths[] | . < 1", "def f: f; f", "(", "null",
         ];
         let requests = [
-            command("cargo test"), command("rm x"), command("ls | wc"), command("cargo test && rm x"),
+            command("cargo test"), command("rm x"), command("ls | wc"), command("cargo test && rm x"), command("cd /etc && cargo test"),
+            command("cargo test; ls\nrm x"), command("cargo test > a && ls"),
             files(ToolKind::Edit, &["/w/a"]), files(ToolKind::Edit, &["/w/a", "/etc/x"]), files(ToolKind::Edit, &[]),
             files(ToolKind::Read, &["/w/secret/../a"]), files(ToolKind::Edit, &["/home/u/.config/brindle/config.toml"]),
             mcp("github", "get_issue"), fetch("https://example.com/"), facts(ToolKind::SwitchMode),
@@ -821,10 +879,18 @@ mod tests {
                 };
                 let others = || rules.rules().iter().filter(|rule| rule.decision != Allow);
                 match decided.verdict {
-                    Verdict::Allow { rule, .. } => {
+                    Verdict::Allow { rule, also, .. } => {
                         allowed += 1;
-                        assert_eq!(rule.decision, Allow);
-                        assert_eq!(alone(rule), (true, true));
+                        let by: Vec<&Rule> = [rule].into_iter().chain(also).collect();
+                        assert!(by.iter().all(|rule| rule.decision == Allow));
+                        let is_one = |rule: &&Rule| by.iter().any(|by| std::ptr::eq(*by, *rule));
+                        let only = RuleSet { rules: rules.rules().iter().filter(is_one).cloned().collect(), broken: Vec::new() };
+                        let again = decide(&only, request);
+                        assert!(matches!(again.verdict, Verdict::Allow { also, .. } if also.len() + 1 == by.len()));
+                        assert_eq!(again.failed, []);
+                        // A rule that names a part, or nothing, isn't enough for
+                        // what can't be divided.
+                        assert!(!matches!(request.act(), Ok(Act::Command { form: CommandForm::Compound, .. })) || by.len() == 1);
                         assert!(rules.broken().is_empty() && request.act().is_ok());
                         assert!(others().all(|rule| alone(rule) == (false, true)), "{global:?} {profile:?}");
                     }

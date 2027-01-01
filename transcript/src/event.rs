@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::Output;
 use crate::background::{Ask, BackgroundTask, Child, Goal, ThreadId};
 use crate::remote::RemoteControl;
-use crate::rules::{ByHand, RuleDecision, RuleRef, RulesState};
+use crate::rules::{ByHand, RuleDecision, RuledBy, RulesState};
 use crate::billing::{Login, SpentCost};
 use crate::quota::QuotaSnapshot;
 use crate::sent::{SentFile, SentFiles};
@@ -1543,8 +1543,14 @@ pub enum PermissionOutcome {
     AllowedByBrindle { option: String },
     /// A permission rule of the user's decided it as it came (OpenSpec
     /// change `agents-permission-rules`, decision 7), and the server sent the
-    /// option with this id. No person chose it for this request either.
-    Ruled { option: String, rule: RuleRef },
+    /// option with this id. No person chose it for this request either. Or
+    /// several did, one for each part of a command (`agents-rules-joined-commands`,
+    /// decision 9).
+    Ruled {
+        option: String,
+        #[serde(flatten)]
+        by: RuledBy,
+    },
 }
 
 impl PermissionOutcome {
@@ -1555,7 +1561,7 @@ impl PermissionOutcome {
         match self {
             Self::Cancelled => true,
             Self::AllowedByBrindle { .. } => false,
-            Self::Ruled { rule, .. } => match rule.decision {
+            Self::Ruled { by, .. } => match by.decision() {
                 RuleDecision::Allow => false,
                 RuleDecision::Deny => true,
             },

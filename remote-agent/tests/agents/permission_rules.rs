@@ -73,7 +73,7 @@ fn outcomes(log: &Transcript) -> Vec<Option<PermissionOutcome>> {
 }
 
 fn is_ruled(outcome: &Option<PermissionOutcome>, wanted: u32) -> bool {
-    matches!(outcome, Some(PermissionOutcome::Ruled { rule, .. }) if rule.number == wanted)
+    matches!(outcome, Some(PermissionOutcome::Ruled { by, .. }) if by.rules().iter().map(|rule| rule.number).eq([wanted]))
 }
 
 fn is_paused(wanted: bool) -> impl FnMut(&Transcript) -> bool {
@@ -380,9 +380,9 @@ fn a_filter_is_tried_on_a_request_that_waits() {
         client.tried_reply(id, req)
     };
     let waits = |would_allow| {
-        let filter = r#"runs("cargo test") and (.command | contains("--") or contains("/") or contains(".toml") | not)"#;
+        let filter = r#"runs("cargo test") and (.command | contains("--") or contains("/") or contains("\\") or contains(".toml") | not)"#;
         let allows = client::RuleAllows::ShortArguments { words: "cargo test".into() };
-        Ok(client::RuleTried::Waits { suggestions: vec![client::RuleSuggestion { allows, filter: filter.into() }], would_allow })
+        Ok(client::RuleTried::Waits { suggestions: vec![client::RuleSuggestion { allows, filter: filter.into() }], would_allow, command: None })
     };
     assert_eq!(tried(&mut client, None), waits(None));
     assert_eq!(tried(&mut client, Some(r#"mentions("rm") and .host == "local""#)), waits(Some(true)));

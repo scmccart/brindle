@@ -2,14 +2,19 @@
 //! decision 4): a strict reading to allow with, [`simple_words`], and a loose
 //! one to deny with, [`mentions`].
 //!
-//! A request doesn't say which shell its command is for, so one reading serves
-//! bash, PowerShell, and `cmd`: a command is simple only when all three run
-//! one program from it, with the words that are written. Whatever is in doubt
-//! isn't simple, and a person is asked.
+//! A request mostly doesn't say which shell its command is for, so one reading
+//! serves bash, PowerShell, and `cmd`: a command is simple only when all three
+//! run one program from it, with the words that are written. A shell that is
+//! known adds one thing, on Windows only: a `\` that it leaves alone
+//! ([`takes_backslashes`]). Whatever is in doubt isn't simple, and a person is
+//! asked.
+
+use crate::path::{self, Style};
+use crate::shell::{Shell, Written};
 
 /// The one thing that isn't a word and that a simple command may end with:
 /// errors go where the output goes.
-const ERRORS_TOO: &str = "2>&1";
+pub(crate) const ERRORS_TOO: &str = "2>&1";
 
 /// The words of `command`, without their quotes, when it is one simple
 /// command.
@@ -20,7 +25,7 @@ const ERRORS_TOO: &str = "2>&1";
 /// the path of `ls`, which is the same program). The
 /// first word takes no quotes: PowerShell reads a quoted one as a text, and
 /// `cmd` takes `'` as a part of the name.
-pub(crate) fn simple_words(command: &str) -> Option<Vec<&str>> {
+pub(crate) fn simple_words(command: &str, written: Written) -> Option<Vec<&str>> {
     let spoken = command.trim_end_matches(' ');
     let spoken = match spoken.strip_suffix(ERRORS_TOO) {
         Some(before) => before.strip_suffix(' ')?,
@@ -31,14 +36,16 @@ pub(crate) fn simple_words(command: &str) -> Option<Vec<&str>> {
     while let Some(first) = rest.chars().next() {
         let (word, after) = if matches!(first, '"' | '\'') {
             let (word, after) = rest[1..].split_once(first)?;
-            let quoted = word.chars().all(|c| c == ' ' || is_plain(c)) && word.chars().any(is_plain);
-            if words.is_empty() || !quoted {
+            let quoted = word.chars().all(|c| matches!(c, ' ' | '\\') || is_plain(c)) && word.chars().any(is_plain);
+            if words.is_empty() || !quoted || !takes_backslashes(word, Some(first), written) {
                 return None;
             }
             (word, after)
         } else {
             let (word, after) = rest.split_at(rest.find(' ').unwrap_or(rest.len()));
-            if !word.chars().all(is_plain) {
+            // PowerShell takes `sub\x` for a command of the module `sub`.
+            let plain = word.chars().all(|c| (c == '\\' && !words.is_empty()) || is_plain(c));
+            if !plain || !takes_backslashes(word, None, written) {
                 return None;
             }
             (word, after)
@@ -57,10 +64,37 @@ fn is_plain(c: char) -> bool {
     c.is_ascii_alphanumeric() || "_-./:=,@+".contains(c)
 }
 
+/// Whether a program gets each `\` in `word` as it is written, where the word
+/// stands in `quotes` or in none (the change's decision 3).
+fn takes_backslashes(word: &str, quotes: Option<char>, written: Written) -> bool {
+    if !word.contains('\\') {
+        return true;
+    }
+    match written {
+        // On another host it is a part of a name, or an escape, and a shell
+        // that isn't known may read it as one.
+        Written { on_windows: false, .. } | Written { shell: Shell::Unknown, .. } => false,
+        // PowerShell has no escape by it. Two dividers side by side may name
+        // another machine, which Windows then logs on to. 5.1 doesn't double
+        // one at the end of a quoted word, where the program reads `\"`.
+        Written { shell: Shell::PowerShell, on_windows: true } => {
+            let beside_another = word.as_bytes().windows(2).any(|pair| matches!(pair, [b'\\', b'\\' | b'/'] | [b'/', b'\\']));
+            !beside_another && !(quotes.is_some() && word.ends_with('\\'))
+        }
+        // In double quotes, bash escapes by it only what is no letter and no
+        // digit. Anything else isn't taken, whether it would be safe or not.
+        Written { shell: Shell::Bash, on_windows: true } => {
+            quotes == Some('"') && word.split('\\').skip(1).all(|after| after.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        }
+    }
+}
+
 /// The words that a rule gives [`runs`], when a simple command can start with
 /// them. The errors' [`ERRORS_TOO`] isn't one: it is never in the first words.
+/// A `\` may stand where any command's may.
 pub(crate) fn first_words(text: &str) -> Option<Vec<String>> {
-    let words = if text.contains('>') { None } else { simple_words(text) }?;
+    let widest = Written { shell: Shell::PowerShell, on_windows: true };
+    let words = if text.contains('>') { None } else { simple_words(text, widest) }?;
     Some(words.into_iter().map(str::to_owned).collect())
 }
 
@@ -77,30 +111,54 @@ pub(crate) enum Runs {
 }
 
 /// Whether `command` starts with `words`, of which there is one at least.
-pub(crate) fn runs(command: &str, words: &[String]) -> Runs {
-    let (Some(given), Some((program, _))) = (simple_words(command), words.split_first()) else {
+pub(crate) fn runs(command: &str, words: &[String], written: Written) -> Runs {
+    let (Some(given), Some((program, _))) = (simple_words(command, written), words.split_first()) else {
         return Runs::InDoubt;
     };
-    let same = given.iter().zip(words).take_while(|(given, wanted)| *given == wanted).count();
+    let same = given.iter().zip(words).take_while(|(given, wanted)| is_one(given, wanted, written)).count();
     let doubt = match (given.get(same..).unwrap_or_default(), words.get(same..).unwrap_or_default()) {
         (_, []) => return Runs::Yes,
         // The program alone, or with fewer words.
         ([], _) => false,
         (given, _) if same == 0 => given.iter().any(|word| names_program(word, program_name(program))),
-        (given, words) => stand_later(given, words),
+        (given, words) => stand_later(given, words, written),
     };
     if doubt { Runs::InDoubt } else { Runs::No }
+}
+
+/// Whether a command's word is a rule's. On Windows, so are two ways to write
+/// one path: on a drive, or with the other divider, which is in no file's name
+/// there. That isn't said of what starts with a divider (a switch), of what
+/// has a `:` (a URL), or of what has a space: that may be a text of another
+/// shell, where a `\` is an escape.
+fn is_one(given: &str, wanted: &str, written: Written) -> bool {
+    given == wanted
+        || written.on_windows
+            && (path::is_one_on_a_drive(given, wanted, written.paths())
+                || !given.starts_with(['/', '\\']) && !given.contains([':', ' ']) && is_one_but_for_dividers(given, wanted, |a, b| a == b))
+}
+
+/// Whether two texts are one when `\` is `/`, by `same` for any other byte.
+fn is_one_but_for_dividers(left: &str, right: &str, same: fn(&u8, &u8) -> bool) -> bool {
+    let divides = |byte: &u8| matches!(byte, b'/' | b'\\');
+    left.len() == right.len() && left.bytes().zip(right.bytes()).all(|(a, b)| same(&a, &b) || divides(&a) && divides(&b))
 }
 
 /// Whether what a rule still wants after the same first words may be in the
 /// rest of a command: an option before the next word (`git -C . push`), one of
 /// the words further on (`git push origin --force`), or an option that the rule
 /// wants next, which may have another name (`-f`). `git status` has none of
-/// `push`, so it isn't `git push --force`.
-fn stand_later(given: &[&str], words: &[String]) -> bool {
+/// `push`, so it isn't `git push --force`. On Windows, a path that may be a
+/// wanted one written in another way is looked at in the widest way.
+fn stand_later(given: &[&str], words: &[String], written: Written) -> bool {
     let is_option = |word: &str| !word.starts_with(|c: char| c.is_ascii_alphanumeric());
+    let may_be = |word: &str, part: &str| {
+        word.eq_ignore_ascii_case(part)
+            || written.on_windows
+                && (is_one_but_for_dividers(word, part, u8::eq_ignore_ascii_case) || path::is_one_on_a_drive(word, part, Style::GitBash))
+    };
     // One by one: the caller pays for each word over the whole command.
-    let is_wanted = |part: &str| words.iter().any(|word| word.eq_ignore_ascii_case(part));
+    let is_wanted = |part: &str| words.iter().any(|word| may_be(word, part));
     given.first().is_some_and(|word| is_option(word))
         || words.first().is_some_and(|word| is_option(word))
         || given.iter().any(|word| is_wanted(word) || parts(word).any(is_wanted))
@@ -120,9 +178,13 @@ fn names_program(word: &str, name: &str) -> bool {
     let is_switch = |part: &str| part.starts_with(['-', '/']) && !part.starts_with("--");
     parts(word).any(is_name)
         || word.split(BESIDE_A_WORD).filter(|part| is_switch(part)).any(|part| {
-            part.split('/').find(|piece| !piece.is_empty()).is_some_and(ends_with_name)
+            part.split(DIVIDERS).find(|piece| !piece.is_empty()).is_some_and(ends_with_name)
         })
 }
+
+/// What divides a path. A `\` is in a simple command's word only where it does
+/// ([`takes_backslashes`]), so this needs no host.
+const DIVIDERS: [char; 2] = ['/', '\\'];
 
 /// What stands beside a word in another one, which may be a list, a value, or
 /// a text of its own.
@@ -130,14 +192,14 @@ const BESIDE_A_WORD: [char; 5] = [' ', '=', ':', ',', '@'];
 
 /// The words that may stand in one.
 fn parts(word: &str) -> impl Iterator<Item = &str> {
-    word.split(BESIDE_A_WORD).flat_map(|part| part.split('/'))
+    word.split(BESIDE_A_WORD).flat_map(|part| part.split(DIVIDERS))
 }
 
 /// The name of a program, without its directories and the end that Windows lets
 /// a command leave out.
-fn program_name(program: &str) -> &str {
+pub(crate) fn program_name(program: &str) -> &str {
     const ENDS: [&str; 5] = ["exe", "cmd", "bat", "com", "ps1"];
-    let name = program.rsplit('/').next().unwrap_or(program);
+    let name = program.rsplit(DIVIDERS).next().unwrap_or(program);
     match name.rsplit_once('.') {
         Some((short, end)) if !short.is_empty() && ENDS.iter().any(|known| end.eq_ignore_ascii_case(known)) => short,
         Some(_) | None => name,
@@ -149,6 +211,12 @@ fn program_name(program: &str) -> &str {
 pub(crate) fn one_word(word: &str) -> Option<String> {
     let one = !word.is_empty() && !word.contains(|c: char| c.is_whitespace() || c.is_control());
     one.then(|| lower(word))
+}
+
+/// `text` with `/` for `\`, when it has one: the second look of `mentions`. It
+/// finds all that the first one does.
+pub(crate) fn with_one_divider(text: &str) -> Option<String> {
+    text.contains('\\').then(|| text.replace('\\', "/"))
 }
 
 /// `text` with every letter small, each by itself. One that isn't ASCII takes
@@ -185,8 +253,38 @@ pub(crate) fn mentions<E>(command: &str, word: &str, mut pay: impl FnMut() -> Re
 mod tests {
     use super::*;
 
+    const fn on(shell: Shell, on_windows: bool) -> Written {
+        Written { shell, on_windows }
+    }
+
+    const POWERSHELL: Written = on(Shell::PowerShell, true);
+    const GIT_BASH: Written = on(Shell::Bash, true);
+
+    /// Every other shell and host, where no command may hold a `\`.
+    const OTHERS: [Written; 4] =
+        [on(Shell::Unknown, false), on(Shell::Unknown, true), on(Shell::PowerShell, false), on(Shell::Bash, false)];
+
     fn words(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_string()).collect()
+    }
+
+    /// For what every shell on every host has to read in one way.
+    #[track_caller]
+    fn simple_words(command: &str) -> Option<Vec<&str>> {
+        let read = super::simple_words(command, OTHERS[0]);
+        for written in OTHERS.into_iter().chain([POWERSHELL, GIT_BASH]).filter(|_| !command.contains('\\')) {
+            assert_eq!(super::simple_words(command, written), read, "{command:?} for {written:?}");
+        }
+        read
+    }
+
+    #[track_caller]
+    fn runs(command: &str, words: &[String]) -> Runs {
+        let answer = super::runs(command, words, OTHERS[0]);
+        for written in OTHERS.into_iter().chain([POWERSHELL, GIT_BASH]).filter(|_| !command.contains('\\')) {
+            assert_eq!(super::runs(command, words, written), answer, "{command:?} for {written:?}");
+        }
+        answer
     }
 
     fn mentioned(command: &str, word: &str) -> bool {
@@ -321,6 +419,136 @@ mod tests {
         }
         assert_eq!(runs("cargo +nightly test", &words(&["cargo", "test"])), Runs::InDoubt);
         assert_eq!(runs("npm test", &words(&["rm"])), Runs::No);
+    }
+
+    /// Decision 3's table for PowerShell, of `agents-rules-joined-commands`.
+    #[test]
+    fn powershell_on_windows_leaves_a_backslash_alone() {
+        for (command, wanted) in [
+            (r"cat a\b", &["cat", r"a\b"][..]),
+            (r"cat C:\a\b.txt", &["cat", r"C:\a\b.txt"]),
+            (r"cat C:\a\ x", &["cat", r"C:\a\", "x"]),
+            (r"cat .\a ..\.git\x", &["cat", r".\a", r"..\.git\x"]),
+            (r#"cat "C:\a b\c" 'C:\d e\f'"#, &["cat", r"C:\a b\c", r"C:\d e\f"]),
+            (r"cat --to=C:\a 2>&1", &["cat", r"--to=C:\a"]),
+            (r"cat \a", &["cat", r"\a"]),
+        ] {
+            assert_eq!(super::simple_words(command, POWERSHELL).as_deref(), Some(wanted), "{command}");
+            for written in OTHERS {
+                assert_eq!(super::simple_words(command, written), None, "{command} for {written:?}");
+            }
+        }
+        for command in [
+            // The sign and the quote are read as if the `\` were a letter.
+            r"cat a\;b", r#"cat a\"b"#, r#"cat a\"b""#, r"cat a\&b", r"cat a\|b", r"cat a\ > b", r"cat a\$b", r"cat a\`b", r"cat a\(b)",
+            // 5.1 hands this to a program as `C:\a b" x`.
+            r#"cat "C:\a b\" x"#, r#"cat "C:\a b\""#, r#"cat "C:\a\""#, r"cat 'C:\a\' x", r#"cat "\""#,
+            // A share, by either divider and after another sign.
+            r"cat \\server\share", r"cat \\?\C:\a", r"cat \\.\pipe\a", r"cat --to=\\server\a", r"cat \/server/a", r"cat /\server\a",
+            r#"cat "\\server\a""#, r"cat a\\b", r"cat a\/b", r"cat a/\b", r"cat a\\",
+            // A module's command.
+            r"sub\x", r".\x.ps1", r"C:\bin\rm.exe x", r"\x", r"& .\x",
+            // Another character after it is still not plain.
+            r"cat a\é", "cat a\\\nb", "cat a\\\tb",
+        ] {
+            for written in OTHERS.into_iter().chain([POWERSHELL]) {
+                assert_eq!(super::simple_words(command, written), None, "{command} for {written:?}");
+            }
+        }
+    }
+
+    /// The same decision's table for known bash.
+    #[test]
+    fn bash_on_windows_takes_a_backslash_in_double_quotes_before_a_letter_or_a_digit() {
+        for (command, wanted) in [
+            (r#"ls "C:\a\1""#, &["ls", r"C:\a\1"][..]),
+            (r#"ls -la "C:\bcap\tmp""#, &["ls", "-la", r"C:\bcap\tmp"]),
+            (r#"ls "C:\a b\c" 2>&1"#, &["ls", r"C:\a b\c"]),
+            (r#"grep "\bx" a"#, &["grep", r"\bx", "a"]),
+        ] {
+            assert_eq!(super::simple_words(command, GIT_BASH).as_deref(), Some(wanted), "{command}");
+            for written in OTHERS {
+                assert_eq!(super::simple_words(command, written), None, "{command} for {written:?}");
+            }
+        }
+        for command in [
+            r"ls C:\a", r"ls a\b", r"ls C:\a\", r"ls 'C:\a'", r"ls 'C:\a b'",
+            r#"ls "C:\a\""#, r#"ls "a\" b""#, r#"ls "a\" b"#, r#"ls "\\server\a""#, r#"ls "a\\b""#, r#"ls "a\$b""#, r#"ls "a\`b""#, r#"ls "a\!b""#,
+            r#"ls "C:\.git""#, r#"ls "a\_b""#, r#"ls "a\-b""#, r#"ls "a\/b""#, r#"ls "a\ b""#, r#"ls "a\é""#, "ls \"a\\\nb\"", r#"ls "\""#,
+            r#""C:\bin\rm.exe" x"#, r#"ls "C:\a"b"#, r#"ls b"C:\a""#, r#"ls "C:\a"\ b"#,
+        ] {
+            for written in OTHERS.into_iter().chain([GIT_BASH]) {
+                assert_eq!(super::simple_words(command, written), None, "{command} for {written:?}");
+            }
+        }
+        // Every ASCII character after it, in each kind of quotes and in none.
+        for c in (0..128u8).map(char::from) {
+            let taken = |command: String| super::simple_words(&command, GIT_BASH).is_some();
+            assert_eq!(taken(format!("ls \"a\\{c}b\"")), c.is_ascii_alphanumeric(), "{c:?}");
+            assert!(!taken(format!("ls 'a\\{c}b'")) && !taken(format!("ls a\\{c}b")), "{c:?}");
+        }
+    }
+
+    /// What looks inside words divides them at a `\` too.
+    #[test]
+    fn a_program_behind_a_backslash_leaves_runs_in_doubt() {
+        let rm = words(&["rm"]);
+        for (command, written) in [
+            (r"env C:\bin\rm.exe x", POWERSHELL),
+            (r"env C:\bin\RM x", POWERSHELL),
+            (r"env .\rm", POWERSHELL),
+            (r"env \rm", POWERSHELL),
+            (r"cmd /c\rm x", POWERSHELL),
+            (r"cmd /cC:\bin\rm x", POWERSHELL),
+            (r"env -SC:\bin\rm x", POWERSHELL),
+            (r"bash -c 'C:\bin\rm x'", POWERSHELL),
+            (r#"env "C:\bin\rm.exe" x"#, GIT_BASH),
+            (r#"bash -c "C:\bin\rm x""#, GIT_BASH),
+        ] {
+            assert_eq!(super::runs(command, &rm, written), Runs::InDoubt, "{command}");
+        }
+        assert_eq!(super::runs(r"env C:\bin\arm.exe x", &rm, POWERSHELL), Runs::No);
+        assert_eq!(super::runs(r"git -C a\b push", &words(&["git", "push"]), POWERSHELL), Runs::InDoubt);
+        assert_eq!(super::runs(r"git x\push", &words(&["git", "push"]), POWERSHELL), Runs::InDoubt);
+    }
+
+    /// Decision 4: `runs` compares paths in one form on a Windows host.
+    #[test]
+    fn a_path_in_another_form_is_the_rules_word_on_windows() {
+        let runs = |command: &str, rule: &str, written| super::runs(command, &first_words(rule).expect("words"), written);
+        for (command, rule) in [
+            (r"python scripts\a.py", "python scripts/a.py"),
+            (r"python scripts\a.py", r"python scripts\a.py"),
+            ("python scripts/a.py", r"python scripts\a.py"),
+            (r"ls C:\a\b", "ls C:/a/b"),
+            (r"ls c:\A\b\", "ls C:/a/b"),
+            (r"ls 'C:\a b'", "ls 'C:/a b'"),
+            (r"x --to=a\b", "x --to=a/b"),
+        ] {
+            assert_eq!(runs(command, rule, POWERSHELL), Runs::Yes, "{command} for {rule}");
+        }
+        for command in ["ls /c/a/b", "ls C:/a/b", r#"ls "C:\a\b""#, "ls /C/A/b/"] {
+            assert_eq!(runs(command, "ls C:/a/b", GIT_BASH), Runs::Yes, "{command}");
+        }
+        assert_eq!(runs("/c/bin/ls x", "C:/bin/ls", GIT_BASH), Runs::Yes);
+        // What may be the same isn't a plain no, and isn't a yes.
+        for (command, rule, written) in [
+            ("ls /c/a/b", "ls C:/a/b", POWERSHELL),
+            ("ls /c/a/b", "ls C:/a/b", on(Shell::Unknown, true)),
+            (r"python Scripts\a.py", "python scripts/a.py", POWERSHELL),
+            (r"bash -c 'cat a\b'", "bash -c 'cat a/b'", POWERSHELL),
+            (r"cmd \c x", "cmd /c x", POWERSHELL),
+            (r"ls x:a\b", "ls x:a/b", POWERSHELL),
+        ] {
+            assert_eq!(runs(command, rule, written), Runs::InDoubt, "{command} for {rule}");
+        }
+        for (command, rule) in [(r"python scripts\b.py", "python scripts/a.py"), ("ls D:/a/b", "ls C:/a/b"), (r"ls a\b", "ls ab")] {
+            assert_eq!(runs(command, rule, POWERSHELL), Runs::No, "{command} for {rule}");
+        }
+        // Elsewhere a word is one only as it is written.
+        for (command, rule) in [("ls /c/a/b", "ls C:/a/b"), ("python scripts/a.py", r"python scripts\a.py"), ("ls c:/a", "ls C:/a/")] {
+            assert_ne!(runs(command, rule, on(Shell::Bash, false)), Runs::Yes, "{command} for {rule}");
+        }
     }
 
     /// Every command that the captures of `remote-agent/tests/fixtures/acp/`

@@ -4765,9 +4765,9 @@ fn block_element(
         // Confirmation's description slot.
         BlockBody::Permission { title, description, options, outcome, ruled, detail, spoken, call, .. } => {
             let state = match outcome {
-                Some(PermissionOutcome::Ruled { rule, .. }) => {
+                Some(PermissionOutcome::Ruled { by, .. }) => {
                     let label = ruled.clone().unwrap_or_default();
-                    match rule.decision {
+                    match by.decision() {
                         RuleDecision::Allow => ConfirmationState::Accepted { label },
                         RuleDecision::Deny => ConfirmationState::Rejected { label },
                     }

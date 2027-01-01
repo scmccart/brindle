@@ -3,7 +3,7 @@
 
 use brindle_rules::{
     Answer, Asked, Decision, Facts, Failure, Filter, ListForm, Location, McpTool, Mode, Offered, OptionKind, Reading, Request,
-    RuleForm, RuleSet, Steps, TerminalCommand, ToolKind, Unanswered, Verdict, Why, decide, lint, suggest,
+    RuleForm, RuleSet, Shell, ShellSaid, Steps, TerminalCommand, ToolKind, Unanswered, Verdict, Why, decide, lint, suggest,
 };
 use serde_json::{Value, json};
 
@@ -291,6 +291,7 @@ fn words_in_another_order_never_make_an_allow() {
             raw_input: Some(json!({"command": command})),
             earlier_input: None,
             terminal: None,
+            shell: ShellSaid::ByTheTool(Shell::Unknown),
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,
@@ -301,6 +302,7 @@ fn words_in_another_order_never_make_an_allow() {
             ],
             profile: "Agent".into(),
             cwd: "/w".into(),
+            worktrees: Vec::new(),
             host: "local".into(),
             own: Vec::new(),
         });
@@ -329,8 +331,12 @@ fn a_random_request_is_decided_and_each_suggestion_allows_it() {
         ToolKind::Read, ToolKind::Edit, ToolKind::Delete, ToolKind::Move, ToolKind::Search, ToolKind::Execute, ToolKind::Think,
         ToolKind::Fetch, ToolKind::SwitchMode, ToolKind::Other,
     ];
-    const WORDS: [&str; 16] = [
-        "cargo", "test", " ", " ", "\"", "'", "\\", "\\(", "|", "2>&1", "é", "\n", "/w/a", "../b", "C:\\w", "~/.config/brindle/a",
+    const WORDS: [&str; 24] = [
+        "cargo", "test", " ", " ", "\"", "'", "\\", "\\(", "|", "2>&1", "é", "\n", "/w/a", "../b", "C:\\w", "~/.config/brindle/a", " && ", "; ",
+        "ls a", "pwd", "cd /w", " | tail -5", "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command ", "'ls a'",
+    ];
+    const SHELLS: [ShellSaid; 4] = [
+        ShellSaid::ByTheTool(Shell::Unknown), ShellSaid::ByTheTool(Shell::PowerShell), ShellSaid::ByTheTool(Shell::Bash), ShellSaid::ByCodexsWrapper,
     ];
     let mut random = Random(0x1234_5678_9ABC_DEF1);
     let (mut suggested, mut allowed) = (0, 0);
@@ -353,6 +359,7 @@ fn a_random_request_is_decided_and_each_suggestion_allows_it() {
             earlier_input: input(&mut random),
             earlier_kind: (random.below(8) == 0).then(|| KINDS[random.below(KINDS.len())]),
             terminal: (random.below(8) == 0).then(|| TerminalCommand { text: text(&mut random), directory: None }),
+            shell: SHELLS[random.below(SHELLS.len())],
             locations: (0..random.below(3)).map(|_| Location { path: text(&mut random), line: None }).collect(),
             changes: (0..random.below(2)).map(|_| text(&mut random)).collect(),
             mcp: (random.below(5) == 0).then(|| McpTool { server: text(&mut random), tool: text(&mut random) }),
@@ -363,6 +370,7 @@ fn a_random_request_is_decided_and_each_suggestion_allows_it() {
             ],
             profile: "Agent".into(),
             cwd: random.one(&["/w", "C:\\w", "", "/home/u"]).into(),
+            worktrees: (0..random.below(3)).map(|_| text(&mut random)).collect(),
             host: "local".into(),
             own: vec!["/home/u/.config/brindle".into()],
         };

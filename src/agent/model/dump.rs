@@ -1311,7 +1311,7 @@ impl ChatModel {
                     Some(PermissionOutcome::Selected { option }) => format!("selected:{option}"),
                     Some(PermissionOutcome::Cancelled) => "cancelled".to_string(),
                     Some(PermissionOutcome::AllowedByBrindle { option }) => format!("brindle:{option}"),
-                    Some(PermissionOutcome::Ruled { rule, .. }) => ruled_word(rule),
+                    Some(PermissionOutcome::Ruled { by, .. }) => ruled_word(by),
                 };
                 // Why no rule may answer it (`agents-permission-rules`).
                 let by_hand = by_hand_word(asks.as_ref().and_then(|asked| asked.by_hand.as_ref()));
@@ -2766,7 +2766,7 @@ mod tests {
     /// request, and why no rule may decide one that waits.
     #[test]
     fn the_dump_says_what_the_permission_rules_did() {
-        use crate::agent::transcript::{Asked, ByHand, PermissionOutcome, RuleDecision, RuleList, RuleRef};
+        use crate::agent::transcript::{Asked, ByHand, PermissionOutcome, RuleDecision, RuleList, RuleRef, RuledBy};
         let rule = RuleRef { list: RuleList::Global, number: 1, name: Some("cargo test".into()), decision: RuleDecision::Allow };
         let mut zone = Zone::ready();
         let Entry::Permission { title, options, .. } = permission("Run it") else { unreachable!() };
@@ -2778,7 +2778,7 @@ mod tests {
             options: options.clone(),
             outcome,
         };
-        let ruled = PermissionOutcome::Ruled { option: "allow-once".into(), rule };
+        let ruled = PermissionOutcome::Ruled { option: "allow-once".into(), by: RuledBy::One(rule) };
         zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
         zone.feed(&[added(2, with(Some(ruled), None)), added(3, with(None, Some(ByHand::OwnFiles)))]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);

@@ -5,7 +5,7 @@
 use brindle_ui::{DropdownMenu, FooterItem, FooterMark};
 
 use super::*;
-use crate::agent::transcript::{RuleDecision, RuleList, RuleRef, RulesState};
+use crate::agent::transcript::{RuleDecision, RuleList, RuleRef, RuledBy, RulesState};
 use crate::agent::view::RULES_ITEM;
 
 fn state(paused: bool, broken: &[RuleList]) -> Event {
@@ -133,7 +133,7 @@ fn a_call_a_rule_decided_names_the_rule_and_asks_nothing() {
     let ruled = |call: Option<&str>, name: Option<&str>, decision| {
         let Entry::Permission { title, description, asks, options, .. } = permission() else { unreachable!() };
         let rule = RuleRef { list: RuleList::Global, number: 2, name: name.map(str::to_owned), decision };
-        let outcome = Some(PermissionOutcome::Ruled { option: "allow-once".into(), rule });
+        let outcome = Some(PermissionOutcome::Ruled { option: "allow-once".into(), by: RuledBy::One(rule) });
         Entry::Permission { call: call.map(str::to_owned), title, description, asks, options, outcome }
     };
     let mut f = Fixture::new();

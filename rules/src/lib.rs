@@ -37,6 +37,19 @@
 //!   the request, whatever is before them in a pipe. **`inside` doesn't follow
 //!   symbolic links**: it goes by the names in a path alone.
 //!
+//! # A command of several parts
+//!
+//! `cargo test && git status` is divided into its parts when every shell would
+//! divide it in the same way ([`Joined`], OpenSpec change
+//! `agents-rules-joined-commands`), and each part then needs an `allow` rule.
+//! A `deny` or an `ask` is tried on the whole and on each part. For a part, a
+//! filter sees the request with the part as its `command`, and an `allow` rule
+//! has no answer for what tells of the whole: `title`, `rawInput`, and the
+//! request as one value. What Codex runs in PowerShell on Windows is read out
+//! of its wrapper first, and seen in the same way.
+//!
+//! [`Filter::run`] knows nothing of parts, since it has the object alone.
+//!
 //! # Where it differs from jq
 //!
 //! - For a `deny` or an `ask` rule ([`Mode::Lenient`]), `null` in `startswith`,
@@ -68,12 +81,14 @@ mod decide;
 mod filter;
 mod lint;
 mod own;
+mod parts;
 mod patch;
 mod path;
 mod read;
 mod refusal;
 mod request;
 mod run;
+mod shell;
 mod suggest;
 
 pub use decide::{
@@ -81,10 +96,12 @@ pub use decide::{
 };
 pub use filter::Filter;
 pub use lint::{Warning, lint};
+pub use parts::Joined;
 pub use patch::is_diff_of;
 pub use refusal::{Refusal, Why};
 pub use request::{
     Act, Asked, CommandForm, Facts, Location, McpTool, Offered, OptionKind, Reading, Request, TerminalCommand, ToolKind, Unclear,
 };
 pub use run::{Answer, Failure, Kind, Mode, Output, Steps, Unanswered};
-pub use suggest::{Allows, Suggestion, suggest};
+pub use shell::{Shell, ShellSaid};
+pub use suggest::{Allows, FirstWords, Suggestion, suggest};

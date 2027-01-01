@@ -27,7 +27,7 @@ pub enum Warning {
     Everything,
     /// An `allow` goes by an MCP server's name.
     ServersName,
-    /// A `deny` goes by `runs`, which a command joined to another escapes.
+    /// A `deny` goes by `runs`, which a program started by another escapes.
     DenyWithRuns,
     /// A `deny` or an `ask` that reads the command fails on a request with
     /// none.
@@ -56,7 +56,7 @@ impl fmt::Display for Warning {
             }
             Warning::Everything => "Allows everything Brindle can read whole",
             Warning::ServersName => "A project's own configuration can give a server this name",
-            Warning::DenyWithRuns => "Use `mentions`, or `cd x && rm …` is asked about and not denied",
+            Warning::DenyWithRuns => "Use `mentions`, or `env rm …` is asked about and not denied",
             Warning::FailsWithoutCommand => {
                 "Fails on a request with no command, so each is asked. Put `.kind == \"execute\" and` before it, or use `mentions`"
             }
@@ -429,7 +429,11 @@ mod tests {
         // What isn't `make` alone is denied, a joined command included.
         warns(Decision::Deny, r#"runs("make") | not"#, &[]);
         assert!(denies(r#"runs("make") | not"#, command("cd x && rm y")));
-        assert!(!denies(r#"runs("rm")"#, command("cd x && rm y")) && denies(r#"mentions("rm")"#, command("cd x && rm y")));
+        // A part of a joined command doesn't escape, and what starts the
+        // program does.
+        assert!(denies(r#"runs("rm")"#, command("cd x && rm y")) && denies(r#"mentions("rm")"#, command("cd x && rm y")));
+        assert!(!denies(r#"runs("rm")"#, command("env rm y")) && denies(r#"mentions("rm")"#, command("env rm y")));
+        assert!(Warning::DenyWithRuns.to_string().contains("env rm"));
         warns(Decision::Ask, r#"runs("rm")"#, &[]);
         for decision in [Decision::Deny, Decision::Ask] {
             for filter in [r#"mentions("rm")"#, "true", r#".title | contains("a")"#, r#".command | startswith("rm")"#] {

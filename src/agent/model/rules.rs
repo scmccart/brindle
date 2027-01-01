@@ -8,7 +8,7 @@
 
 use gpui::SharedString;
 
-use crate::agent::transcript::{ByHand, EntryId, PermissionKind, RuleDecision, RuleList, RuleRef, RulesState, ThreadId};
+use crate::agent::transcript::{ByHand, EntryId, PermissionKind, RuleDecision, RuleList, RuleRef, RuledBy, RulesState, ThreadId};
 
 use super::asks::AskRow;
 use super::list::blocks::BlockBody;
@@ -138,21 +138,19 @@ pub fn ruled_words(rule: &RuleRef, profile: &str) -> String {
     }
 }
 
-/// The dump's word for a rule's answer: `rule:allow:NAME`, by its number and
-/// its list without one.
-pub fn ruled_word(rule: &RuleRef) -> String {
-    let decision = match rule.decision {
+/// The dump's word for an answer of rules: `rule:allow:NAME`, by its number and
+/// its list without one, and with a comma between those of several.
+pub fn ruled_word(by: &RuledBy) -> String {
+    let decision = match by.decision() {
         RuleDecision::Allow => "allow",
         RuleDecision::Deny => "deny",
     };
-    let list = match rule.list {
-        RuleList::Global => "global",
-        RuleList::Profile => "profile",
+    let called = |rule: &RuleRef| match (&rule.name, rule.list) {
+        (Some(name), _) => format!("{name:?}"),
+        (None, RuleList::Global) => format!("global-{}", rule.number),
+        (None, RuleList::Profile) => format!("profile-{}", rule.number),
     };
-    match &rule.name {
-        Some(name) => format!("rule:{decision}:{name:?}"),
-        None => format!("rule:{decision}:{list}-{}", rule.number),
-    }
+    format!("rule:{decision}:{}", by.rules().iter().map(called).collect::<Vec<_>>().join(","))
 }
 
 /// The dump's ` by_hand=…` for a request that no rule may allow.
@@ -346,7 +344,7 @@ mod tests {
     use super::super::harness::*;
     use super::super::{ReplyError, Replied};
     use super::*;
-    use crate::agent::transcript::Event;
+    use crate::agent::transcript::{AllowedParts, Event};
 
     #[test]
     fn brindles_option_needs_a_server_that_takes_rules_and_a_key_of_its_own() {
@@ -422,8 +420,12 @@ mod tests {
         assert_eq!(words(RuleList::Profile, None, RuleDecision::Deny), "Denied by rule 3 (Claude)");
         assert_eq!(words(RuleList::Global, None, RuleDecision::Deny), "Denied by rule 3 (global)");
         assert_eq!(words(RuleList::Global, Some("a\u{1b}[2J\nb"), RuleDecision::Allow), "Allowed by rule \"a[2Jb\"");
-        assert_eq!(ruled_word(&rule(RuleList::Global, Some("cargo test"), RuleDecision::Allow)), "rule:allow:\"cargo test\"");
-        assert_eq!(ruled_word(&rule(RuleList::Profile, None, RuleDecision::Deny)), "rule:deny:profile-3");
+        let word = |list, name, decision| ruled_word(&RuledBy::One(rule(list, name, decision)));
+        assert_eq!(word(RuleList::Global, Some("cargo test"), RuleDecision::Allow), "rule:allow:\"cargo test\"");
+        assert_eq!(word(RuleList::Profile, None, RuleDecision::Deny), "rule:deny:profile-3");
+        let rules = vec![rule(RuleList::Global, Some("tests"), RuleDecision::Allow), rule(RuleList::Profile, None, RuleDecision::Allow)];
+        let parts = RuledBy::Parts(AllowedParts::new(rules).expect("rules that allow"));
+        assert_eq!(ruled_word(&parts), "rule:allow:\"tests\",profile-3");
         assert_eq!(by_hand_word(None), "");
         assert_eq!(by_hand_word(Some(&ByHand::OwnFiles)), " by_hand=own_files");
         assert_eq!(by_hand_word(Some(&ByHand::UnknownField { name: "cwd2".into() })), " by_hand=unknown_field:\"cwd2\"");

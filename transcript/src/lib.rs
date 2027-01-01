@@ -74,7 +74,9 @@
 //!   [`Event::RemoteControl`];
 //!   `agents-permission-rules`, its design decisions 7 and 8, by the same
 //!   rule: [`Event::Rules`], [`PermissionOutcome::Ruled`], and the optional
-//!   `by_hand` on an [`Asked`]).
+//!   `by_hand` on an [`Asked`];
+//!   `agents-rules-joined-commands`, its design decision 9, by the same
+//!   rule: the optional `also` of a [`RuledBy`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
@@ -152,7 +154,7 @@ pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};
 pub use picture::{MAX_PICTURE_PIXELS, PICTURE_HEAD, Picture, image_size};
 pub use remote::{MAX_REMOTE_LINK, REMOTE_CONTROL_COMMAND, RemoteControl, RemoteLink, offers_remote_control};
-pub use rules::{ByHand, RuleDecision, RuleList, RuleRef, RulesState};
+pub use rules::{AllowedParts, ByHand, MAX_RULED, RuleDecision, RuleList, RuleRef, RuledBy, RulesState};
 pub use sent::{
     MAX_SENT_BYTES, MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, NotKept, NotShown, Original, SentCopy, SentFile,
     SentFiles, SentId, SentPath, SentState, StoreName, path_refusal, plain_path, sent_caption,

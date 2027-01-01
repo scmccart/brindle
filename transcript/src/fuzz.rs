@@ -101,12 +101,21 @@ fn outcome(rng: &mut XorShift) -> PermissionOutcome {
         match option.len() % 4 {
             1 => PermissionOutcome::AllowedByBrindle { option },
             2 => {
-                let rule = rule(&option);
-                PermissionOutcome::Ruled { option, rule }
+                let by = ruled_by(&option);
+                PermissionOutcome::Ruled { option, by }
             }
             _ => PermissionOutcome::Selected { option },
         }
     }
+}
+
+/// What decided a request, from a text that was drawn: a rule, or for some
+/// that allow up to 32 of them (`agents-rules-joined-commands`).
+fn ruled_by(drawn: &str) -> RuledBy {
+    let first = rule(drawn);
+    let more = drawn.chars().count() as u32 % 8 * 5;
+    let all = (0..=more).map(|at| RuleRef { number: first.number + at, ..first.clone() }).collect();
+    AllowedParts::new(all).map_or(RuledBy::One(first), RuledBy::Parts)
 }
 
 /// A rule, from a text that was drawn (`agents-permission-rules`).

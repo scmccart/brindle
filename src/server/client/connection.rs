@@ -5800,7 +5800,7 @@ mod tests {
             })),
             ToCore::AgentRuleTry(ask) => {
                 let unknown = client::RuleSuggestion { allows: client::RuleAllows::Unknown { kind: "later".into() }, filter: "b".into() };
-                let tried = client::RuleTried::Waits { suggestions: vec![unknown, known()], would_allow: Some(true) };
+                let tried = client::RuleTried::Waits { suggestions: vec![unknown, known()], would_allow: Some(true), command: Some("ls".into()) };
                 out.send(ToClient::AgentRuleTried(client::AgentRuleTried { req: ask.req, session: ask.session, tried }));
             }
             _ => fake::spawning(message, out),
@@ -5816,7 +5816,7 @@ mod tests {
         let req = running.try_rule(Some(2), 3, Some("true")).expect("offered");
         let ToCore::AgentRuleTry(sent) = far.next() else { panic!("not AGENT_RULE_TRY") };
         assert_eq!(sent, client::AgentRuleTry { req, session: running.id(), entry: 3, thread: Some(2), when: Some("true".into()) });
-        let tried = client::RuleTried::Waits { suggestions: vec![known()], would_allow: Some(true) };
+        let tried = client::RuleTried::Waits { suggestions: vec![known()], would_allow: Some(true), command: Some("ls".into()) };
         assert_eq!(seen(&tab), format!("tried {req} {tried:?}"));
         assert!(connection.state.lock().requests.is_empty(), "answered");
         let refused = running.try_rule(None, 3, None).expect("offered");

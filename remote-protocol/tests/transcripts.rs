@@ -202,7 +202,7 @@ forms!(kept_rules_form, KEPT_RULES_FORMS, holder::KeptRules, "holder::KeptRules:
 
 forms!(rule_tried_form, RULE_TRIED_FORMS, client::RuleTried, "client::RuleTried::": Waits, Gone, Lost, Refused);
 forms!(rule_allows_form, RULE_ALLOWS_FORMS, client::RuleAllows, "client::RuleAllows::":
-    ThisCommand, AnyArguments, ShortArguments, ChangeFiles, ReadFiles, ChangeDirectory, ReadDirectory, ThisTool, ThisUrl, Unknown);
+    ThisCommand, AnyArguments, ShortArguments, Parts, ChangeFiles, ReadFiles, ChangeDirectory, ReadDirectory, ThisTool, ThisUrl, Unknown);
 
 /// Whether an `AGENT_RULE_TRY` has a filter, and what its answer says of it.
 fn rule_try_form(ask: &client::AgentRuleTry) -> &'static str {
@@ -213,8 +213,9 @@ fn rule_try_form(ask: &client::AgentRuleTry) -> &'static str {
 }
 fn rule_tried_forms(tried: &client::RuleTried) -> Vec<&'static str> {
     let mut forms = vec![rule_tried_form(tried)];
-    if let client::RuleTried::Waits { suggestions, would_allow } = tried {
+    if let client::RuleTried::Waits { suggestions, would_allow, command } = tried {
         forms.extend(suggestions.iter().map(|suggestion| rule_allows_form(&suggestion.allows)));
+        forms.extend(command.as_ref().map(|_| "client::RuleTried::Waits.command=Some"));
         forms.push(match would_allow {
             Some(_) => "client::RuleTried::Waits.would_allow=Some",
             None => "client::RuleTried::Waits.would_allow=None",
@@ -228,6 +229,7 @@ const RULE_TRY_FORMS: &[&str] = &[
     "client::AgentRuleTry.thread=Some",
     "client::RuleTried::Waits.would_allow=Some",
     "client::RuleTried::Waits.would_allow=None",
+    "client::RuleTried::Waits.command=Some",
 ];
 
 /// The forms `agents-permission-rules` adds: whether a `WELCOME` takes rules,
@@ -4308,7 +4310,7 @@ fn rules_transcripts() -> Vec<Transcript> {
         c(client::ToCore::AgentRuleTry(client::AgentRuleTry { req, session, entry, thread, when: when.map(str::to_owned) }))
     };
     let tried = |req, tried| s(client::ToClient::AgentRuleTried(client::AgentRuleTried { req, session: 1, tried }));
-    let waits = |suggestions, would_allow| client::RuleTried::Waits { suggestions, would_allow };
+    let waits = |suggestions, would_allow| client::RuleTried::Waits { suggestions, would_allow, command: None };
     let offer = |allows, filter: &str| client::RuleSuggestion { allows, filter: filter.into() };
     vec![
         Transcript {
@@ -4452,6 +4454,40 @@ fn rules_transcripts() -> Vec<Transcript> {
                 tried(8, client::RuleTried::Lost),
                 ask(9, 2, 1, None, None),
                 error(Some(9), Some(2), "session 2 isn't attached to this client"),
+            ],
+        },
+        // OpenSpec change `agents-rules-joined-commands`: protocol 4, amended.
+        Transcript {
+            name: "client-agent-rule-try-parts",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with permission rules for joined commands: the core suggests one rule for the parts of a command, and for Codex's command on Windows it says the command that rules see, which isn't the one in the log.",
+            steps: vec![
+                hello_4(TOKEN),
+                s(client::ToClient::Welcome(client::Welcome { small_pictures: true, remote: true, rules: true, ..old.clone() })),
+                ask(2, 1, 3, None, None),
+                tried(
+                    2,
+                    waits(
+                        vec![
+                            offer(client::RuleAllows::ThisCommand, ".command == \"cargo build && ls\" and .directory == null and .cwd == \"/w\""),
+                            offer(
+                                client::RuleAllows::Parts {
+                                    each: vec![
+                                        client::AllowedCommand { words: "cargo build".into(), short: true },
+                                        client::AllowedCommand { words: "ls".into(), short: false },
+                                    ],
+                                },
+                                "runs(\"cargo build\") and (.command | contains(\"--\") | not) or runs(\"ls\")",
+                            ),
+                        ],
+                        None,
+                    ),
+                ),
+                ask(3, 1, 4, None, Some("runs(\"Get-Content\")")),
+                tried(
+                    3,
+                    client::RuleTried::Waits { suggestions: Vec::new(), would_allow: Some(true), command: Some("Get-Content notes.txt".into()) },
+                ),
             ],
         },
         Transcript {

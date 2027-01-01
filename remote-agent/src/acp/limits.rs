@@ -32,8 +32,8 @@
 //! | `Added` of sent files; `SentLooked` (`agents-mcp-server`, decision 9) | a [`MAX_SENT_CAPTION`] caption and [`MAX_SENT_FILES`] files of a [`MAX_SENT_NAME`] name, the [`MAX_PATH`] path given and the real one, a size and a time, and its copy's store, id and dimensions ([`SENT_COPY`], `agents-sent-files`) | [`SENT_EVENT`] |
 //! | `ToolItems` | items of at most T of `wire_len` together, or one larger item alone (at most [`LARGEST_ITEM`]) | [`TOOL_ITEMS_EVENT`] |
 //! | `ToolOutput` | a piece or the filter's held line, a [`SIGNAL_RESERVE`] name | 2T + 128 + F |
-//! | `Added` of a permission | call, title, an AIR description and a command of [`FIELD_LIMIT`], its [`MAX_PATH`] directory, a raw input of [`RAW_LIMIT`],[`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`], and why no rule may allow it ([`BY_HAND`]) or the rule that decided it ([`RULE_REF`]) (`agents-permission-rules`) | [`PERMISSION_EVENT`] |
-//! | `Answered` | an option id, and in a replay a rule | 2 × [`MAX_PERMISSION_ID`] + [`RULE_REF`] + F |
+//! | `Added` of a permission | call, title, an AIR description and a command of [`FIELD_LIMIT`], its [`MAX_PATH`] directory, a raw input of [`RAW_LIMIT`],[`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`], and why no rule may allow it ([`BY_HAND`]) or the rules that decided it ([`RULED`]) (`agents-permission-rules`, `agents-rules-joined-commands`) | [`PERMISSION_EVENT`] |
+//! | `Answered` | an option id, and in a replay up to [`MAX_RULED`] rules of [`RULE_REF`] each | 2 × [`MAX_PERMISSION_ID`] + [`RULED`] + F |
 //! | `Rules` (`agents-permission-rules`, decision 8) | three counts, a flag, and two lists' names | [`RULES_EVENT`] |
 //! | `Added` of a question (`agents-form-elicitation`, decision 6) | the entry measured within [`FORM_LIMIT`] (call, message of [`MAX_FORM_MESSAGE`], [`MAX_FORM_FIELDS`] fields of a [`MAX_FORM_KEY`] key, [`MAX_FORM_TITLE`] titles, [`MAX_FORM_DESCRIPTION`] descriptions, a [`MAX_FORM_PATTERN`] pattern, [`MAX_FORM_CHOICES`] options of a [`MAX_CHOICE_VALUE`] value and a [`MAX_FORM_PREVIEW`] preview), and in a replay its outcome: choice values within the form's encoding again, a [`MAX_ANSWER_TEXT`] typed value and its key a field | [`QUESTION_EVENT`] |
 //! | `Replied` | an outcome as above | [`REPLIED_EVENT`] |
@@ -146,7 +146,7 @@ use brindle_remote_protocol::client::{MAX_STARTING_OPTIONS, MAX_STARTING_TEXT};
 use brindle_remote_protocol::tools::{MAX_SEND_CAPTION, MAX_SEND_FILES, MAX_SEND_PATH};
 use brindle_transcript::{
     ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, LEAST_CUT, LIST_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
-    MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS, MAX_REMOTE_LINK, PLAN_ITEM_TEXT,
+    MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS, MAX_REMOTE_LINK, MAX_RULED, PLAN_ITEM_TEXT,
     PLAN_TEXT, PLANS_LIMIT, MAX_CITATIONS, MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, PROMPT_IMAGES, RAW_LIMIT,
     SIGNAL_RESERVE, TEXT_CHUNK,
 };
@@ -493,13 +493,18 @@ pub const PERMISSION_EVENT: usize = 2 * FIELD_LIMIT
     + 2 * MAX_PERMISSION_ID
     + 48
     + BY_HAND
-    + RULE_REF
+    + RULED
     + EVENT_FIELDS;
 
 /// The most the rule that decided a request encodes to (OpenSpec change
 /// `agents-permission-rules`, decision 7): a name of at most 80 characters,
 /// a list, a number, and a decision, with their names.
 pub const RULE_REF: usize = 80 * 4 + 160;
+
+/// The most what decided a request encodes to: as many rules as can allow the
+/// parts of one command (OpenSpec change `agents-rules-joined-commands`,
+/// decision 9), and the name of their list.
+pub const RULED: usize = MAX_RULED * RULE_REF + 16;
 
 /// The most a request's `by_hand` encodes to (decision 11): a reason, and the
 /// name of a field, of which 40 characters are kept, each written out as at
@@ -509,7 +514,7 @@ pub const BY_HAND: usize = 40 * 11 + 64;
 /// The most a `Rules` event encodes to (decision 8).
 pub const RULES_EVENT: usize = EVENT_FIELDS + 64;
 
-const _: () = assert!(2 * MAX_PERMISSION_ID + RULE_REF + EVENT_FIELDS <= MAX_EVENT);
+const _: () = assert!(2 * MAX_PERMISSION_ID + RULED + EVENT_FIELDS <= MAX_EVENT);
 
 /// The most fields a form shows, its custom-answer fields included
 /// (OpenSpec change `agents-form-elicitation`, decision 6): past it the
@@ -1187,7 +1192,7 @@ mod tests {
         assert!(event.encoded_len() <= RULES_EVENT, "{}", event.encoded_len());
         let answered = Event::Answered { id: EntryId(u64::MAX), outcome: largest_ruled() };
         assert_fits("ruled", &answered);
-        assert!(answered.encoded_len() <= 2 * MAX_PERMISSION_ID + RULE_REF + EVENT_FIELDS, "{}", answered.encoded_len());
+        assert!(answered.encoded_len() <= 2 * MAX_PERMISSION_ID + RULED + EVENT_FIELDS, "{}", answered.encoded_len());
         assert!(brindle_remote_protocol::serde_json::to_vec(&largest_by_hand()).expect("a value").len() <= BY_HAND);
     }
 
@@ -1196,13 +1201,14 @@ mod tests {
         RulesState { allow: u32::MAX, ask: u32::MAX, deny: u32::MAX, paused: true, broken: vec![RuleList::Global, RuleList::Profile] }
     }
 
-    /// A rule's answer with each part at its bound: a name of 80 characters
-    /// that take the most bytes.
+    /// The answer of as many rules as there can be, with each part at its
+    /// bound: a name of 80 characters that take the most bytes.
     fn largest_ruled() -> PermissionOutcome {
-        use brindle_transcript::{RuleDecision, RuleList, RuleRef};
+        use brindle_transcript::{AllowedParts, RuleDecision, RuleList, RuleRef, RuledBy};
         let name = Some("\u{10ffff}".repeat(brindle_rules::NAME));
-        let rule = RuleRef { list: RuleList::Profile, number: u32::MAX, name, decision: RuleDecision::Allow };
-        PermissionOutcome::Ruled { option: quotes(MAX_PERMISSION_ID), rule }
+        let rule = |before| RuleRef { list: RuleList::Profile, number: u32::MAX - before, name: name.clone(), decision: RuleDecision::Allow };
+        let rules = AllowedParts::new((0..MAX_RULED as u32).map(rule).collect()).expect("rules that allow");
+        PermissionOutcome::Ruled { option: quotes(MAX_PERMISSION_ID), by: RuledBy::Parts(rules) }
     }
 
     /// The name of a field as `brindle-rules` makes it, with the characters

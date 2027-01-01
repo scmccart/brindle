@@ -226,6 +226,11 @@ pub enum RuleTried {
         suggestions: Vec<RuleSuggestion>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         would_allow: Option<bool>,
+        /// The request's command as rules see it, sent only when it isn't the
+        /// one in the log: Codex's, out of its wrapper (OpenSpec change
+        /// `agents-rules-joined-commands`, decision 9).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
     },
     /// The request waits for no answer any more.
     Gone,
@@ -276,10 +281,35 @@ pub enum RuleAllows {
     ThisTool { server: String, tool: String },
     /// This URL exactly.
     ThisUrl,
+    /// Any of these, two at least, for the parts of a joined command
+    /// (`agents-rules-joined-commands`, decision 11).
+    Parts {
+        #[serde(deserialize_with = "two_or_more")]
+        each: Vec<AllowedCommand>,
+    },
     /// One that this build doesn't know, or that lacks what it goes by. It
     /// isn't offered, since nothing can say what it would allow.
     #[serde(untagged)]
     Unknown { kind: String },
+}
+
+/// One of the commands that [`RuleAllows::Parts`] allows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowedCommand {
+    /// Its first words, which any arguments may follow.
+    pub words: String,
+    /// But for long options and paths.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short: bool,
+}
+
+/// Fewer would read as another kind, or as nothing, so they aren't known.
+fn two_or_more<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<AllowedCommand>, D::Error> {
+    let each = Vec::<AllowedCommand>::deserialize(deserializer)?;
+    if each.len() < 2 {
+        return Err(serde::de::Error::invalid_length(each.len(), &"two commands or more"));
+    }
+    Ok(each)
 }
 
 #[cfg(test)]
@@ -395,6 +425,12 @@ mod tests {
             (json!({"kind": "this_command"}), RuleAllows::ThisCommand),
             (json!({"kind": "any_arguments", "words": "cargo test"}), RuleAllows::AnyArguments { words: words() }),
             (json!({"kind": "short_arguments", "words": "cargo test"}), RuleAllows::ShortArguments { words: words() }),
+            (
+                json!({"kind": "parts", "each": [{"words": "cargo test", "short": true}, {"words": "ls"}]}),
+                RuleAllows::Parts {
+                    each: vec![AllowedCommand { words: words(), short: true }, AllowedCommand { words: "ls".into(), short: false }],
+                },
+            ),
             (json!({"kind": "change_files"}), RuleAllows::ChangeFiles),
             (json!({"kind": "read_files"}), RuleAllows::ReadFiles),
             (json!({"kind": "change_directory"}), RuleAllows::ChangeDirectory),
@@ -410,6 +446,10 @@ mod tests {
             json!({"kind": "any_arguments"}),
             json!({"kind": "short_arguments", "words": 7}),
             json!({"kind": "this_tool", "server": "a"}),
+            json!({"kind": "parts"}),
+            json!({"kind": "parts", "each": []}),
+            json!({"kind": "parts", "each": [{"words": "ls"}]}),
+            json!({"kind": "parts", "each": [{"words": "ls"}, {"short": true}]}),
             json!({"kind": "any_domain", "domain": "a.example"}),
         ] {
             let read = serde_json::from_value::<RuleAllows>(value.clone()).expect("a kind");
@@ -417,8 +457,8 @@ mod tests {
         }
         let suggestion = |allows| RuleSuggestion { allows, filter: "true".into() };
         let suggestions = vec![suggestion(RuleAllows::Unknown { kind: "any_domain".into() }), suggestion(RuleAllows::ThisUrl)];
-        let known = RuleTried::Waits { suggestions, would_allow: Some(true) }.known();
-        assert_eq!(known, RuleTried::Waits { suggestions: vec![suggestion(RuleAllows::ThisUrl)], would_allow: Some(true) });
+        let waits = |suggestions| RuleTried::Waits { suggestions, would_allow: Some(true), command: Some("ls".into()) };
+        assert_eq!(waits(suggestions).known(), waits(vec![suggestion(RuleAllows::ThisUrl)]));
         assert_eq!(RuleTried::Lost.known(), RuleTried::Lost);
         for value in [json!({}), json!({"kind": 7}), json!("this_url"), json!(null)] {
             assert!(serde_json::from_value::<RuleAllows>(value.clone()).is_err(), "{value}");

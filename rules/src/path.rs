@@ -10,11 +10,27 @@
 //! A path that a program might take for another place than its names say is
 //! [`Place::Doubtful`], and so is one that isn't written plainly.
 
-/// How paths are written on the session's host, by its directory.
+/// How paths are written on the session's host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Style {
+pub(crate) enum Style {
     Unix,
     Windows,
+    /// A command of a Windows host's Git Bash, where `/c/a` is `C:\a` too.
+    GitBash,
+}
+
+impl Style {
+    /// By the session's directory.
+    pub(crate) fn of(cwd: &str) -> Style {
+        if cwd.starts_with('/') { Style::Unix } else { Style::Windows }
+    }
+}
+
+/// Whether a session in `cwd` is on a Windows host. Everything that is read
+/// more widely there rests on this, so a directory that isn't plainly a
+/// Windows one is none.
+pub(crate) fn is_on_windows(cwd: &str) -> bool {
+    Style::of(cwd) == Style::Windows && whole(cwd, Style::Windows).is_some()
 }
 
 /// Where a path is, seen from a directory.
@@ -52,7 +68,7 @@ struct Whole<'p> {
 /// A relative path is in `cwd`; the directory is a whole one. Links aren't
 /// followed (see the module).
 pub(crate) fn place(path: &str, directory: &str, cwd: &str) -> Place {
-    let style = if cwd.starts_with('/') { Style::Unix } else { Style::Windows };
+    let style = Style::of(cwd);
     let (Some(cwd), Some(directory)) = (whole(cwd, style), whole(directory, style)) else {
         return Place::Doubtful;
     };
@@ -64,12 +80,12 @@ pub(crate) fn place(path: &str, directory: &str, cwd: &str) -> Place {
 
 /// Whether `path` says by itself where it is, in a session that runs in `cwd`.
 pub(crate) fn is_whole(path: &str, cwd: &str) -> bool {
-    whole(path, if cwd.starts_with('/') { Style::Unix } else { Style::Windows }).is_some()
+    whole(path, Style::of(cwd)).is_some()
 }
 
 /// Whether two paths are plainly one, each from `cwd` when it is relative.
 pub(crate) fn is_same(left: &str, right: &str, cwd: &str) -> bool {
-    let style = if cwd.starts_with('/') { Style::Unix } else { Style::Windows };
+    let style = Style::of(cwd);
     let found = |path| whole(path, style).or_else(|| below(path, whole(cwd, style)?, style));
     match (found(left), found(right)) {
         (Some(left), Some(right)) => seen_from(&left, &right, style) == Place::Same,
@@ -77,24 +93,56 @@ pub(crate) fn is_same(left: &str, right: &str, cwd: &str) -> bool {
     }
 }
 
+/// Where the whole path `path` is, seen from `directory`.
+fn whole_from(path: &str, directory: &str, style: Style) -> Place {
+    match (whole(path, style), whole(directory, style)) {
+        (Some(path), Some(directory)) => seen_from(&path, &directory, style),
+        (None, _) | (_, None) => Place::Doubtful,
+    }
+}
+
+/// Whether the whole paths `left` and `right` are plainly one place on a
+/// drive. Neither is so for a path with no drive.
+pub(crate) fn is_one_on_a_drive(left: &str, right: &str, style: Style) -> bool {
+    match (whole(left, style), whole(right, style)) {
+        (Some(left @ Whole { root: Root::Drive(_), .. }), Some(right)) => seen_from(&left, &right, style) == Place::Same,
+        (Some(_), _) | (None, _) => false,
+    }
+}
+
 /// Whether a command that runs in `directory` runs in the session's directory
 /// `cwd` or below it. A relative one is in doubt: it may start from another.
-pub(crate) fn is_at_or_below(directory: &str, cwd: &str) -> bool {
-    let style = if cwd.starts_with('/') { Style::Unix } else { Style::Windows };
-    match (whole(directory, style), whole(cwd, style)) {
-        (Some(directory), Some(cwd)) => {
-            matches!(seen_from(&directory, &cwd, style), Place::Same | Place::Below | Place::Hidden)
-        }
-        (None, _) | (_, None) => false,
-    }
+pub(crate) fn is_at_or_below(directory: &str, cwd: &str, style: Style) -> bool {
+    matches!(whole_from(directory, cwd, style), Place::Same | Place::Below | Place::Hidden)
+}
+
+/// Whether the whole path `directory` is the directory `of`, or below it with
+/// no hidden name on the way.
+pub(crate) fn is_openly_in(directory: &str, of: &str, style: Style) -> bool {
+    matches!(whole_from(directory, of, style), Place::Same | Place::Below)
+}
+
+/// Whether the whole path `directory` is plainly the directory `of`.
+pub(crate) fn is_at(directory: &str, of: &str, style: Style) -> bool {
+    whole_from(directory, of, style) == Place::Same
 }
 
 fn divides(c: char, style: Style) -> bool {
     match style {
         // On Linux a `\` is a part of a name.
         Style::Unix => c == '/',
-        Style::Windows => c == '/' || c == '\\',
+        Style::Windows | Style::GitBash => c == '/' || c == '\\',
     }
+}
+
+/// The drive and the names of Git Bash's `/x/NAME`. `/c` alone is a switch of
+/// many programs, and with a `\` anywhere in it, MSYS2 takes the path for one
+/// on the current drive.
+fn of_git_bash(path: &str) -> Option<(char, &str)> {
+    let mut chars = path.strip_prefix('/')?.chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    let names = chars.as_str().strip_prefix('/')?;
+    (!path.contains('\\') && names.contains(|c| c != '/')).then_some((letter, names))
 }
 
 /// `path` with its root, or `None` when it has none, or isn't plain.
@@ -110,7 +158,10 @@ fn whole(path: &str, style: Style) -> Option<Whole<'_>> {
             (!rest.starts_with('/')).then_some(())?;
             Some(Whole { root: Root::Unix, names: names(rest, style)? })
         }
-        Style::Windows => {
+        Style::Windows | Style::GitBash => {
+            if let (Style::GitBash, Some((letter, rest))) = (style, of_git_bash(path)) {
+                return Some(Whole { root: Root::Drive(letter.to_ascii_uppercase()), names: names(rest, style)? });
+            }
             if let Some(rest) = path.strip_prefix(divider).and_then(|rest| rest.strip_prefix(divider)) {
                 // `\\?\` and `\\.\` have names that aren't plain here.
                 let mut parts = rest.splitn(3, divider);
@@ -153,7 +204,7 @@ fn is_plain(name: &str, style: Style) -> bool {
     anywhere
         && match style {
             Style::Unix => true,
-            Style::Windows => {
+            Style::Windows | Style::GitBash => {
                 // `:` starts a stream, and the others are wildcards or in no
                 // name. A dot or a space at the end is dropped.
                 let read_as_written = !name.contains([':', '<', '>', '"', '|', '?', '*']) && !name.ends_with(['.', ' ']);
@@ -193,9 +244,9 @@ fn alike(left: &str, right: &str, style: Style) -> Alike {
     match style {
         Style::Unix if left == right => Alike::Yes,
         Style::Unix => Alike::No,
-        Style::Windows if left.eq_ignore_ascii_case(right) => Alike::Yes,
-        Style::Windows if small(left) == small(right) => Alike::Perhaps,
-        Style::Windows => Alike::No,
+        Style::Windows | Style::GitBash if left.eq_ignore_ascii_case(right) => Alike::Yes,
+        Style::Windows | Style::GitBash if small(left) == small(right) => Alike::Perhaps,
+        Style::Windows | Style::GitBash => Alike::No,
     }
 }
 
@@ -361,7 +412,7 @@ mod tests {
             ("c:/W/a", "C:\\w"),
             ("C:\\a", "C:\\"),
         ] {
-            assert!(is_at_or_below(directory, cwd), "{directory} in {cwd}");
+            assert!(is_at_or_below(directory, cwd, Style::of(cwd)), "{directory} in {cwd}");
         }
         for (directory, cwd) in [
             ("", "/w"),
@@ -384,7 +435,60 @@ mod tests {
             ("C:\\w\\PROGRA~1", "C:\\w"),
             ("D:\\w", "C:\\w"),
         ] {
-            assert!(!is_at_or_below(directory, cwd), "{directory} in {cwd}");
+            assert!(!is_at_or_below(directory, cwd, Style::of(cwd)), "{directory} in {cwd}");
         }
+    }
+
+    #[test]
+    fn a_directory_is_openly_in_another_without_a_hidden_name() {
+        for (directory, of, style) in [
+            ("/w", "/w", Style::Unix),
+            ("/w/a", "/w", Style::Unix),
+            ("/w/.claude/trees/a/src", "/w/.claude/trees/a", Style::Unix),
+            ("c:/W/a", "C:\\w", Style::Windows),
+            ("/c/w/a", "C:\\w", Style::GitBash),
+            ("/C/W", "C:\\w", Style::GitBash),
+            ("C:/w/a", "C:\\w", Style::GitBash),
+        ] {
+            assert!(is_openly_in(directory, of, style), "{directory} in {of}");
+        }
+        for (directory, of, style) in [
+            ("/w/.git", "/w", Style::Unix),
+            ("/w/.claude/trees/a", "/w", Style::Unix),
+            ("/", "/w", Style::Unix),
+            ("a", "/w", Style::Unix),
+            ("/c/w", "C:\\w", Style::Unix),
+            ("/c/w", "C:\\w", Style::Windows),
+            ("C:\\w\\.git", "C:\\w", Style::Windows),
+            ("/c/w/.git", "C:\\w", Style::GitBash),
+            ("/d/w", "C:\\w", Style::GitBash),
+        ] {
+            assert!(!is_openly_in(directory, of, style), "{directory} in {of}");
+        }
+        assert!(is_at("/w/", "/w", Style::Unix) && !is_at("/w/a", "/w", Style::Unix) && !is_at("w", "w", Style::Unix));
+    }
+
+    /// Decision 4's table of `agents-rules-joined-commands`.
+    #[test]
+    fn a_path_of_git_bash_is_on_its_drive_only_there() {
+        let one = |path, style| is_one_on_a_drive(path, "C:\\a\\b", style);
+        for path in ["C:\\a\\b", "C:/a/b", "c:\\A\\b", "C:/a//b/"] {
+            assert!(one(path, Style::Windows) && one(path, Style::GitBash) && !one(path, Style::Unix), "{path}");
+        }
+        for path in ["/c/a/b", "/C/a/b", "/c//a/b/"] {
+            assert!(one(path, Style::GitBash) && !one(path, Style::Windows) && !one(path, Style::Unix), "{path}");
+        }
+        for path in [
+            "/mnt/c/a/b", "/tmp/a/b", "/usr/a/b", "/c", "/c/", "/c//", "/c\\a\\b", "/c/a\\b", "\\c\\a\\b", "/d/a/b", "/cc/a/b", "//c/a/b",
+            "/c/a/../a/b", "/c/a/b.", "/c/a/b:x", "/c/PROGRA~1", "/1/a/b", "c/a/b", "C:a/b", "\\a\\b", "\\\\?\\C:\\a\\b", " /c/a/b",
+        ] {
+            for style in [Style::Unix, Style::Windows, Style::GitBash] {
+                assert!(!one(path, style), "{path} {style:?}");
+            }
+        }
+        // What has no drive is no one's double here.
+        assert!(!is_one_on_a_drive("/a/b", "/a/b", Style::Unix) && !is_one_on_a_drive("\\\\s\\t\\a", "\\\\s\\t\\a", Style::Windows));
+        // A request for files names no shell.
+        all_are(Place::Doubtful, "C:\\w", "C:\\w", &["/c/w/a", "/c/w"]);
     }
 }
