@@ -6595,11 +6595,7 @@ For a joined command the editor SHALL offer a rule for its whole text first. It 
 - **THEN** it offers the exact command alone
 
 ### Requirement: A rule's words stand below the call's title
-The words that say which rules decided a call SHALL always stand on a line of their own below its title, from the title's left edge, whatever the zone's width and however many the rules. They SHALL wrap over as many lines as they need, and SHALL never be cut. The title SHALL still be cut with an ellipsis, and the icon, the chevron, and a summary such as `exit 0` SHALL stay on its line. A request that rules decided and whose call isn't in the conversation SHALL show the words in the same way, below its own title.
-
-#### Scenario: A request without its call
-- **WHEN** the rule named `tests` allowed a request whose call isn't in the conversation
-- **THEN** the request's line shows its title, and `Allowed by rule "tests"` on the line below, from the title's left edge
+The words that say which rules decided a call SHALL always stand on a line of their own below its title, from the title's left edge, whatever the zone's width and however many the rules. They SHALL wrap over as many lines as they need, and SHALL never be cut. The title SHALL still be cut with an ellipsis, and the icon, the chevron, and a summary such as `exit 0` SHALL stay on its line.
 
 #### Scenario: A wide zone
 - **WHEN** one rule named `tests` allowed a call that ended with `exit 0`, in a zone 1,200 pixels wide
@@ -6608,3 +6604,10 @@ The words that say which rules decided a call SHALL always stand on a line of th
 #### Scenario: A narrow zone
 - **WHEN** five rules with names of 80 characters allowed the parts of a call, in a zone 300 pixels wide
 - **THEN** all five names can be read whole, over several lines, within the zone
+
+### Requirement: A rule's words on a request without its call
+A request that rules decided and whose call isn't in the conversation SHALL show the rules' words as a call's line does: on a line of their own below its title, wrapped and never cut.
+
+#### Scenario: A request without its call
+- **WHEN** the rule named `tests` allowed a request whose call isn't in the conversation
+- **THEN** the request's line shows its title, and `Allowed by rule "tests"` on the line below, from the title's left edge
