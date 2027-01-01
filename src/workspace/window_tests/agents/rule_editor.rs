@@ -583,6 +583,45 @@ fn the_warning_the_invalid_reason_and_the_failed_save_are_drawn() {
     assert!(drawn(&mut f, "field-error"), "why it wasn't saved");
 }
 
+/// "Two commands that are suggested" and "Codex on Windows"
+/// (`agents-rules-joined-commands`, task 6.3): the whole command first, then
+/// one rule for its parts, whose label names both, and the name is the command
+/// as rules see it. An answer without the new field is every other test's.
+#[test]
+fn a_joined_command_offers_a_rule_for_its_parts_and_is_named_as_rules_see_it() {
+    use brindle_remote_protocol::client::AllowedCommand;
+    use brindle_ui::a11y::Role;
+    const INNER: &str = "cargo build && cargo test";
+    const PARTS: &str = r#"(runs("cargo build") or runs("cargo test")) and (.command | contains("--") | not)"#;
+    const LABEL: &str = "cargo build and cargo test, with any arguments but long options and paths, in the session's directory";
+    let mut f = pending(true, None);
+    press_always(&mut f);
+    let (request, _) = tried_with(&mut f);
+    let part = |words: &str| AllowedCommand { words: words.into(), short: true };
+    let suggestions = vec![
+        RuleSuggestion { allows: RuleAllows::ThisCommand, filter: format!(".command == {INNER:?}") },
+        RuleSuggestion { allows: RuleAllows::Parts { each: vec![part("cargo build"), part("cargo test")] }, filter: PARTS.into() },
+    ];
+    let tried = RuleTried::Waits { suggestions, would_allow: None, command: Some(INNER.into()) };
+    f.zones.borrow_mut()[0].sink.rule_tried(request, tried);
+    f.w.settle_agents();
+    let shown = editor(&mut f);
+    assert!(shown.contains("offer 0 \"This exact command, in this directory\""), "{shown}");
+    assert!(shown.contains(&format!("offer 1 {LABEL:?}")), "{shown}");
+    assert!(shown.contains(&format!(" name={INNER:?} chosen=none")), "{shown}");
+    let tree = f.w.tree();
+    tree.find(Role::RadioButton, LABEL);
+    assert_eq!(tree.find(Role::TextInput, "Name").value.as_deref(), Some(INNER), "the field shows it too");
+
+    // The one for the parts fills the rule and keeps the name.
+    f.w.keys("shift-tab shift-tab down");
+    let (request, when) = tried_with(&mut f);
+    assert_eq!(when.as_deref(), Some(PARTS));
+    answer(&mut f, request, Some(true));
+    let shown = editor(&mut f);
+    assert!(shown.contains(&format!(" name={INNER:?} chosen=1 save=on")), "an answer without the command keeps it: {shown}");
+}
+
 /// Name opens with the request's command, or its file, as the row shows it,
 /// and a suggestion chosen doesn't change it.
 #[test]

@@ -121,20 +121,50 @@ pub struct RulesActions {
     pub resume: bool,
 }
 
-/// What a call that a rule decided says in an option's place: `Allowed by
-/// rule "cargo test"`, or by its number and its list's name, which for the
-/// profile's is `profile`. The words are Brindle's, and the rule's name the
-/// user's, without what a line can't show.
-pub fn ruled_words(rule: &RuleRef, profile: &str) -> String {
-    let done = match rule.decision {
-        RuleDecision::Allow => "Allowed",
-        RuleDecision::Deny => "Denied",
-    };
+/// What a call says of the `answers` that rules gave its requests, oldest
+/// first: `Allowed by rule "cargo test"`, or with several rules for one
+/// command `Allowed by rules "a", "b", and 3 (global)`. A rule without a name
+/// goes by its number and its list's name, which for the profile's is
+/// `profile`. Every rule is named, once, in the order of the command's parts
+/// (OpenSpec change `agents-rules-joined-commands`, decision 10). `None` for
+/// no answer.
+///
+/// The words are Brindle's, and a rule's name the user's, without what a line
+/// can't show: nothing of the agent's is in them.
+pub fn ruled_words(answers: &[&RuledBy], profile: &str) -> Option<String> {
+    let mut said: Vec<(RuleDecision, String)> = Vec::new();
+    let mut phrases: Vec<String> = Vec::new();
+    for by in answers {
+        let decision = by.decision();
+        let before = said.len();
+        for rule in by.rules() {
+            let called = (decision, called(rule, profile));
+            if !said.contains(&called) {
+                said.push(called);
+            }
+        }
+        let new: Vec<&str> = said[before..].iter().map(|(_, called)| called.as_str()).collect();
+        let done = match decision {
+            RuleDecision::Allow => "Allowed",
+            RuleDecision::Deny => "Denied",
+        };
+        match new.as_slice() {
+            [] => {}
+            [one] => phrases.push(format!("{done} by rule {one}")),
+            [one, two] => phrases.push(format!("{done} by rules {one} and {two}")),
+            [first @ .., last] => phrases.push(format!("{done} by rules {}, and {last}", first.join(", "))),
+        }
+    }
+    (!phrases.is_empty()).then(|| phrases.join(" \u{b7} "))
+}
+
+/// A rule by its name, or its number and its list.
+fn called(rule: &RuleRef, profile: &str) -> String {
     let shown = |text: &str| text.chars().filter(|c| !c.is_control()).collect::<String>();
     match (&rule.name, rule.list) {
-        (Some(name), _) => format!("{done} by rule \"{}\"", shown(name)),
-        (None, RuleList::Global) => format!("{done} by rule {} (global)", rule.number),
-        (None, RuleList::Profile) => format!("{done} by rule {} ({})", rule.number, shown(profile)),
+        (Some(name), _) => format!("\"{}\"", shown(name)),
+        (None, RuleList::Global) => format!("{} (global)", rule.number),
+        (None, RuleList::Profile) => format!("{} ({})", rule.number, shown(profile)),
     }
 }
 
@@ -415,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_ruled_call_names_its_rule() {
-        let words = |list, name, decision| ruled_words(&rule(list, name, decision), "Claude");
+        let words = |list, name, decision| ruled_words(&[&RuledBy::One(rule(list, name, decision))], "Claude").expect("words");
         assert_eq!(words(RuleList::Profile, Some("cargo test"), RuleDecision::Allow), "Allowed by rule \"cargo test\"");
         assert_eq!(words(RuleList::Profile, None, RuleDecision::Deny), "Denied by rule 3 (Claude)");
         assert_eq!(words(RuleList::Global, None, RuleDecision::Deny), "Denied by rule 3 (global)");
@@ -429,6 +459,43 @@ mod tests {
         assert_eq!(by_hand_word(None), "");
         assert_eq!(by_hand_word(Some(&ByHand::OwnFiles)), " by_hand=own_files");
         assert_eq!(by_hand_word(Some(&ByHand::UnknownField { name: "cwd2".into() })), " by_hand=unknown_field:\"cwd2\"");
+    }
+
+    /// `agents-rules-joined-commands` 6.1: every rule is named, once, however
+    /// many there are and however often the call was asked about.
+    #[test]
+    fn a_call_names_every_rule_once() {
+        use RuleDecision::{Allow, Deny};
+        let numbered = |number, name: Option<&str>, decision| RuleRef { number, ..rule(RuleList::Global, name, decision) };
+        let parts = |names: &[(u32, Option<&str>)]| {
+            let rules = names.iter().map(|(number, name)| numbered(*number, *name, Allow)).collect();
+            RuledBy::Parts(AllowedParts::new(rules).expect("rules that allow"))
+        };
+        let one = |number, name, decision| RuledBy::One(numbered(number, name, decision));
+        let words = |answers: &[RuledBy]| ruled_words(&answers.iter().collect::<Vec<_>>(), "Claude");
+        let (tests, reads) = ((1, Some("tests")), (2, Some("git reads")));
+        for (answers, said) in [
+            (vec![parts(&[tests, reads])], "Allowed by rules \"tests\" and \"git reads\""),
+            (vec![parts(&[reads, tests])], "Allowed by rules \"git reads\" and \"tests\""),
+            (vec![parts(&[tests, reads, (3, None)])], "Allowed by rules \"tests\", \"git reads\", and 3 (global)"),
+            (
+                vec![parts(&[(1, Some("a")), (2, Some("b")), (3, Some("c")), (4, Some("d")), (5, None)])],
+                "Allowed by rules \"a\", \"b\", \"c\", \"d\", and 5 (global)",
+            ),
+            // The same rule for a second request of the call.
+            (vec![one(1, Some("tests"), Allow), one(1, Some("tests"), Allow)], "Allowed by rule \"tests\""),
+            (vec![one(1, Some("tests"), Allow), parts(&[tests, reads])], "Allowed by rule \"tests\" \u{b7} Allowed by rule \"git reads\""),
+            (vec![parts(&[tests, reads]), one(3, None, Deny)], "Allowed by rules \"tests\" and \"git reads\" \u{b7} Denied by rule 3 (global)"),
+            // Two rules of one name can't be told apart by it.
+            (vec![parts(&[tests, (2, Some("tests"))])], "Allowed by rule \"tests\""),
+        ] {
+            assert_eq!(words(&answers).as_deref(), Some(said));
+        }
+        assert_eq!(words(&[]), None);
+        // As many as there can be.
+        let most = parts(&(1..=32).map(|number| (number, None)).collect::<Vec<_>>());
+        let said = words(&[most]).expect("words");
+        assert!((1..=32).all(|number| said.contains(&format!("{number} (global)"))), "{said}");
     }
 
     /// Pausing asks once, and only while its row is there; the state follows

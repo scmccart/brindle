@@ -52,6 +52,12 @@ impl Gallery {
                         .tooltip_for("Dismiss", None),
                 ),
             )
+            .child(heading("Words below the title", cx))
+            .child(
+                TraceLine::new(TraceIcon::Icon(Icon::Terminal), "cargo test && git status")
+                    .description("exit 0")
+                    .below("Allowed by rules \"tests\" and \"git reads\""),
+            )
             .child(heading("Opening", cx))
             .child(div().text_color(t.foreground).flex().flex_col().gap_1().child(opening).when(self.trace_open, |d| d.child(content)))
     }

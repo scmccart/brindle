@@ -537,7 +537,7 @@ The rules this rests on: `fcis R1`–`R3` (pure decisions, time and files given 
 | Part | Follows | Difference |
 | --- | --- | --- |
 | The decided line | the trace line, AI Elements' Tool, https://ui.shadcn.com/docs/ai-elements/radix/tool | **gap G50, approved 2027-01-01:** a rule's words stand below the title, always, and wrap |
-| An answered request with no call | Confirmation, https://ui.shadcn.com/docs/ai-elements/radix/confirmation | none if its accepted label wraps, which task 6.2 checks |
+| An answered request with no call | Confirmation, https://ui.shadcn.com/docs/ai-elements/radix/confirmation | its accepted label didn't wrap (task 6.2), so a rule's words stand below its title as on a call's line, by the same G50; to confirm with the user |
 | The second suggestion | an item of today's Radio Group, https://ui.shadcn.com/docs/components/radio-group | none |
 
 ## What the user decided on the design's questions (2027-01-01)

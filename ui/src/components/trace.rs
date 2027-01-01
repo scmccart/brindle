@@ -28,6 +28,9 @@
 //! Brindle addition (G46): `TraceLine::also_described`,
 //! words only assistive technology reads after the description (a subagent's
 //! task, which the line shows beneath it).
+//! Brindle addition (G50): `TraceLine::below`, words on a line of their own
+//! below the title, from its left edge, that wrap and are never cut (the
+//! rules that decided a tool call).
 //!
 //! Accessibility: a pressable line is a button ([`trace_trigger_semantics`]),
 //! a collapsible's with its open state; a line that doesn't open, and the
@@ -105,6 +108,7 @@ pub struct TraceLine {
     description: Option<SharedString>,
     description_icon: Option<Icon>,
     also_described: Option<SharedString>,
+    below: Option<SharedString>,
     status: TraceStatus,
     shimmer: Option<f32>,
     struck: bool,
@@ -125,6 +129,7 @@ impl TraceLine {
             description: None,
             description_icon: None,
             also_described: None,
+            below: None,
             status: TraceStatus::Plain,
             shimmer: None,
             struck: false,
@@ -161,6 +166,16 @@ impl TraceLine {
     /// nowhere on the line (the owner draws them elsewhere).
     pub fn also_described(mut self, words: impl Into<SharedString>) -> Self {
         self.also_described = Some(words.into());
+        self
+    }
+
+    /// Words on a line of their own below the title, whatever the width,
+    /// from the title's left edge (G50): in the description's colour, over as
+    /// many lines as they need, and never cut. The icon, the description, and
+    /// the chevron stay on the title's line. A press on them is one on the
+    /// line.
+    pub fn below(mut self, words: impl Into<SharedString>) -> Self {
+        self.below = Some(words.into());
         self
     }
 
@@ -242,14 +257,15 @@ pub fn trace_trigger_semantics(title: &SharedString, description: Option<&Shared
     }
 }
 
-/// What assistive technology reads as a line's description: the visible
-/// words, then the `also` words, joined by `. `.
-pub fn spoken_description(shown: Option<&SharedString>, also: Option<&SharedString>) -> Option<SharedString> {
-    match (shown, also) {
-        (Some(shown), Some(also)) => Some(format!("{shown}. {also}").into()),
-        (Some(words), None) | (None, Some(words)) => Some(words.clone()),
-        (None, None) => None,
-    }
+/// What assistive technology reads as a line's description: the words after
+/// the title, then those `below` it, then the `also` words, joined by `. `.
+pub fn spoken_description(
+    shown: Option<&SharedString>,
+    below: Option<&SharedString>,
+    also: Option<&SharedString>,
+) -> Option<SharedString> {
+    let words: Vec<&str> = [shown, below, also].into_iter().flatten().map(SharedString::as_ref).collect();
+    (!words.is_empty()).then(|| words.join(". ").into())
 }
 
 impl RenderOnce for TraceLine {
@@ -257,7 +273,7 @@ impl RenderOnce for TraceLine {
         let t = cx.ui_theme();
         let colors = trace_colors(self.status, &t);
         let name = self.title.clone();
-        let described = spoken_description(self.description.as_ref(), self.also_described.as_ref());
+        let described = spoken_description(self.description.as_ref(), self.below.as_ref(), self.also_described.as_ref());
         let icon = match self.icon {
             TraceIcon::Icon(icon) => IconElement::new(icon).size(rems(1.)).color(colors.icon).into_any_element(),
             TraceIcon::Spinner(step) => Spinner::new().step(step).size(rems(1.)).color(colors.icon).into_any_element(),
@@ -326,21 +342,38 @@ impl RenderOnce for TraceLine {
         // flex w-fit max-w-full items-center gap-2 py-1 text-sm: the
         // description and chevron right after the title (OpenSpec change
         // `agents-tool-steps`, decision 6).
-        let trigger = div()
+        let line = div()
             .debug_selector(|| "trace-line".into())
             .flex()
             .flex_initial()
             .min_w_0()
-            .items_center()
-            .gap_2()
             .py_1()
             .text_size(rems(0.875))
-            .opacity(colors.opacity)
-            .child(div().flex_none().child(icon))
-            .child(title)
-            .children(description)
-            .children(description_icon)
-            .children(chevron);
+            .opacity(colors.opacity);
+        let first = |d: gpui::Div| {
+            d.items_center()
+                .gap_2()
+                .child(div().flex_none().child(icon))
+                .child(title)
+                .children(description)
+                .children(description_icon)
+                .children(chevron)
+        };
+        let trigger = match self.below {
+            None => first(line),
+            // The title's line, and the words under it (G50), inset by the
+            // icon (1rem) and the gap after it (gap-2).
+            Some(words) => line.flex_col().child(first(div().flex().w_full().min_w_0())).child(
+                div()
+                    .debug_selector(|| "trace-below".into())
+                    .w_full()
+                    .min_w_0()
+                    .pl(rems(1.5))
+                    .whitespace_normal()
+                    .text_color(colors.description)
+                    .child(words),
+            ),
+        };
         let id = self.id.clone();
         let trigger = match (self.on_sheet, open, self.on_toggle) {
             (Some(on_open), _, _) => trigger
@@ -488,10 +521,15 @@ mod tests {
     #[test]
     fn the_spoken_description_adds_words_no_one_sees() {
         let (shown, also): (SharedString, SharedString) = ("failed".into(), "Count them".into());
-        assert_eq!(spoken_description(Some(&shown), Some(&also)).as_deref(), Some("failed. Count them"));
-        assert_eq!(spoken_description(None, Some(&also)).as_deref(), Some("Count them"));
-        assert_eq!(spoken_description(Some(&shown), None).as_deref(), Some("failed"));
-        assert_eq!(spoken_description(None, None), None);
+        assert_eq!(spoken_description(Some(&shown), None, Some(&also)).as_deref(), Some("failed. Count them"));
+        assert_eq!(spoken_description(None, None, Some(&also)).as_deref(), Some("Count them"));
+        assert_eq!(spoken_description(Some(&shown), None, None).as_deref(), Some("failed"));
+        assert_eq!(spoken_description(None, None, None), None);
+        let below: SharedString = "Allowed by rule \"tests\"".into();
+        assert_eq!(
+            spoken_description(Some(&shown), Some(&below), Some(&also)).as_deref(),
+            Some("failed. Allowed by rule \"tests\". Count them")
+        );
     }
 
     #[test]
@@ -569,6 +607,54 @@ mod tests {
         assert_eq!(title.size.height, one.size.height, "{title:?}");
         assert!(title.left() >= px(0.) && title.right() <= description.left(), "{title:?} before {description:?}");
         assert!(description.right() <= px(220.), "{description:?}");
+    }
+
+    /// A line with `below` words, in a place of this width.
+    struct Ruled(Pixels, Option<&'static str>, &'static str);
+
+    impl Render for Ruled {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let line = TraceLine::new(TraceIcon::Icon(Icon::Terminal), self.2).id("line").description("exit 0").opens_sheet(|_, _| {});
+            let line = match self.1 {
+                Some(words) => line.below(words),
+                None => line,
+            };
+            div().w(self.0).child(line)
+        }
+    }
+
+    /// Where a [`Ruled`] line's parts are: the line, its icon's line (the
+    /// chevron), its title, its description, and the words below.
+    fn ruled(width: f32, below: Option<&'static str>, title: &'static str) -> [Option<gpui::Bounds<Pixels>>; 5] {
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(move |_, _| Ruled(px(width), below, title));
+        cx.run_until_parked();
+        ["trace-line", "trace-sheet-chevron", "trace-title", "trace-description", "trace-below"].map(|part| cx.debug_bounds(part))
+    }
+
+    /// G50: words below the title stand there from its left edge in a wide
+    /// place too, wrap in a narrow one without leaving it, and move nothing
+    /// on the title's line.
+    #[test]
+    fn words_below_the_title_wrap_and_leave_its_line_as_it_is() {
+        const WORDS: &str = "Allowed by rules \"cargo test, in the workspace and its crates\", \"git reads\", and 3 (global)";
+        let long = "cargo test --workspace --locked -- --include-ignored && git status --short";
+        for (width, title) in [(1200., "cargo test"), (1200., long), (300., "cargo test"), (300., long)] {
+            let [Some(plain), Some(plain_chevron), Some(plain_title), Some(plain_exit), None] = ruled(width, None, title) else {
+                panic!("a line with no words below");
+            };
+            let [Some(line), Some(chevron), Some(name), Some(exit), Some(below)] = ruled(width, Some(WORDS), title) else {
+                panic!("a line with words below");
+            };
+            assert_eq!((chevron, name, exit), (plain_chevron, plain_title, plain_exit), "{width}, {title}");
+            assert!(below.top() >= name.bottom(), "{width}: {below:?} below {name:?}");
+            assert!(line.right() <= px(width) && below.right() <= px(width), "{width}: {line:?}, {below:?}");
+            // Its padding is the icon and the gap, which the title stands after.
+            assert_eq!(below.left() + px(24.), name.left(), "{width}");
+            assert!(line.size.height > plain.size.height);
+            let lines = (below.size.height / name.size.height).round();
+            assert_eq!(lines > 1., width < 1000., "{width}: {lines} lines");
+        }
     }
 
     struct Toggled {

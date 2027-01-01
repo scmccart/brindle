@@ -7,7 +7,11 @@ protect, are in the [README](../README.md#permission-rules).
 
 The quickest way to write one is **Yes, and always allow in Brindle** on a
 request that waits. It opens an editor with suggestions, and says whether your
-filter matches that request.
+filter matches that request. For a [joined command](#joined-commands) it
+suggests the whole text first. When Brindle has a suggestion for each of its
+commands, one rule for all of them comes next, such as
+`runs("cargo build") or runs("cargo test")` with the same limits on their
+arguments as for one command.
 
 ## How a rule decides
 
@@ -26,8 +30,10 @@ shown to you, as without rules.** So is every doubt:
 - a request that doesn't offer exactly one option to allow once (to deny,
   exactly one to reject once).
 
-A call that a rule decided says so on its line: `Allowed by rule "tests"`, or,
-for a rule with no name, its number and list, as `Denied by rule 3 (global)`.
+A call that a rule decided says so below its title: `Allowed by rule "tests"`,
+or, for a rule with no name, its number and list, as
+`Denied by rule 3 (global)`. When several rules allowed the parts of a joined
+command, it names each of them: `Allowed by rules "tests" and "git reads"`.
 A rule that can't be used is named on the config line, with its line in the
 file.
 

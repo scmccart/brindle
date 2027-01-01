@@ -13,12 +13,14 @@
 //! Brindle addition (G46): `Tool::also_described`, words only assistive
 //! technology reads after the description (a subagent's task, which the
 //! line shows beneath it).
+//! Brindle addition (G50): `Tool::below`, words on a line of their own below
+//! the title that wrap and are never cut (the rules that decided the call).
 //!
 //! The call's input and output open in a sheet (the pattern's "Output in a
 //! Sheet", OpenSpec change `agents-ui-reference-gaps`, decision 5): a line
 //! the owner says opens ([`Tool::opens_sheet`]) ends in `chevron-right`, and
 //! a primary press asks the owner to open its sheet, which the owner draws;
-//! nothing is drawn below the line. Without it the line has no chevron and
+//! no output is drawn below the line. Without it the line has no chevron and
 //! a press does nothing. It takes no focus (gap G9).
 
 use std::rc::Rc;
@@ -37,6 +39,7 @@ pub struct Tool {
     status: TraceStatus,
     summary: Option<SharedString>,
     also_described: Option<SharedString>,
+    below: Option<SharedString>,
     shimmer: Option<f32>,
     on_open: Option<OnOpen>,
     hit_target: Option<SharedString>,
@@ -46,6 +49,7 @@ impl Tool {
     pub fn new(icon: TraceIcon, title: impl Into<SharedString>, status: TraceStatus) -> Self {
         Self { id: None, icon, title: title.into(), status, summary: None,
             also_described: None,
+            below: None,
             shimmer: None,
             on_open: None,
             hit_target: None,
@@ -69,6 +73,13 @@ impl Tool {
     /// ([`TraceLine::also_described`]).
     pub fn also_described(mut self, words: impl Into<SharedString>) -> Self {
         self.also_described = Some(words.into());
+        self
+    }
+
+    /// Words on a line of their own below the title, whatever the width,
+    /// wrapped and never cut ([`TraceLine::below`]).
+    pub fn below(mut self, words: impl Into<SharedString>) -> Self {
+        self.below = Some(words.into());
         self
     }
 
@@ -104,6 +115,9 @@ impl RenderOnce for Tool {
         }
         if let Some(words) = self.also_described {
             line = line.also_described(words);
+        }
+        if let Some(words) = self.below {
+            line = line.below(words);
         }
         if let Some(position) = self.shimmer {
             line = line.shimmer(position);

@@ -1901,10 +1901,12 @@ one with `$( )` or `>`, is shown to you.
 agent's own: **Yes, and always allow in Brindle**. It answers nothing by
 itself. It opens a dialog where you pick what to allow from Brindle's
 suggestions, or write the filter yourself, and see whether it matches this
-request. Give the rule a name if you like, and save it in the profile's list
-or for every agent. **Save and Allow Once** writes it to the config and then
-allows this request. When no rule could allow the request, the option is off,
-and the row says why. It isn't there on a server from before the rules.
+request. For a joined command, Brindle suggests the whole text, and then, when
+it has a suggestion for each of the commands, one rule for all of them. Give
+the rule a name if you like, and save it in the profile's list or for every
+agent. **Save and Allow Once** writes it to the config and then allows this
+request. When no rule could allow the request, the option is off, and the row
+says why. It isn't there on a server from before the rules.
 
 **What isn't protected.** Rules save you presses. They don't lock an agent
 in. They guard against what the model chooses: a tool, its arguments, and

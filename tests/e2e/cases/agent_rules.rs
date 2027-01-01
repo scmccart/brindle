@@ -11,8 +11,9 @@ use super::agent::{Script, gate, waited};
 use crate::brindle::Run;
 use crate::{Ctx, Outcome, Result, ensure};
 
-/// One rule of each decision. The `ask` one holds a command back that the
-/// `allow` one allows too.
+/// A rule of each decision, and a second that allows, for the other part of a
+/// joined command. The `ask` one holds a command back that the first `allow`
+/// one allows too.
 const RULES: &str = r#"
 [[agent.rules]]
 name = "no removals"
@@ -23,6 +24,11 @@ when = 'mentions("rm")'
 name = "tests"
 decision = "allow"
 when = 'runs("cargo test") or runs("git push")'
+
+[[profiles.rules]]
+name = "git reads"
+decision = "allow"
+when = 'runs("git status")'
 
 [[profiles.rules]]
 name = "pushes"
@@ -53,8 +59,9 @@ fn told(received: &Path, id: &str) -> Result<Option<String>> {
 }
 
 /// `agent-permission-rules`: a rule allows one request, another denies one,
-/// and the third holds one for the person though a rule allows it; with
-/// Brindle closed, a request is allowed all the same; and once the config
+/// and the third holds one for the person though a rule allows it; two rules
+/// together allow a joined command, whose line names both (OpenSpec change
+/// `agents-rules-joined-commands`, task 7.1); with Brindle closed, a request is allowed all the same; and once the config
 /// file changes while Brindle runs, the command whose rule went is asked
 /// about. The conversation says each, and that the rules changed.
 pub fn permission_rules(ctx: &Ctx) -> Result<Outcome> {
@@ -66,6 +73,8 @@ pub fn permission_rules(ctx: &Ctx) -> Result<Outcome> {
         .step(r#"expect-response "allowed""#)
         .step(asks("denied", "rm -r build"))
         .step(r#"expect-response "denied""#)
+        .step(asks("joined", "cargo test && git status"))
+        .step(r#"expect-response "joined""#)
         .step(asks("held", "git push"))
         .step(format!("wait-file {}", closed.display()))
         .step(asks("detached", "cargo test --workspace"))
@@ -81,7 +90,7 @@ pub fn permission_rules(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .first_prompt("one")
         .keep_detached()
-        .wait_for("--- rules rules=active allow=1 ask=1 deny=1 paused=no")
+        .wait_for("--- rules rules=active allow=2 ask=1 deny=1 paused=no")
         .wait_for("outcome=pending")
         .action("quit")
         .expect_exit()
@@ -89,6 +98,7 @@ pub fn permission_rules(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     ensure!(told(&received, "allowed")?.as_deref() == Some("allow-once"), "the first `cargo test`");
     ensure!(told(&received, "denied")?.as_deref() == Some("reject-once"), "the `rm`");
+    ensure!(told(&received, "joined")?.as_deref() == Some("allow-once"), "`cargo test && git status`");
     ensure!(told(&received, "held")?.is_none(), "the `git push` waits for the person");
 
     // No Brindle runs: the server decides.
@@ -131,6 +141,7 @@ pub fn permission_rules(ctx: &Ctx) -> Result<Outcome> {
     };
     starts("cargo test", &["rule:allow:\"tests\"", "pending"])?;
     starts("rm -r build", &["rule:deny:\"no removals\""])?;
+    starts("cargo test && git status", &["rule:allow:\"tests\",\"git reads\""])?;
     starts("git push", &["selected:allow-once"])?;
     starts("cargo test --workspace", &["rule:allow:\"tests\""])?;
     ensure!(told(&received, "changed")?.is_none(), "the last `cargo test` waits");
