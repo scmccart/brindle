@@ -135,6 +135,30 @@ fn divides(c: char, style: Style) -> bool {
     }
 }
 
+/// The directory `path` as rules see it: with one divider where several stand
+/// side by side, and with none at its end, so that a rule that compares it
+/// finds it however it was written. A root keeps its own, and a share's name
+/// its first two. Nothing else is changed: `.` and `..`, the letters, and which
+/// divider it is stay as they are.
+pub(crate) fn plain(path: &str, style: Style) -> String {
+    let divider = |c: char| divides(c, style);
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        let is_shares = style != Style::Unix && out.len() == 1;
+        if !divider(c) || !out.ends_with(divider) || is_shares {
+            out.push(c);
+        }
+    }
+    let is_root = |path: &str| {
+        let before = path.trim_end_matches(divider);
+        before.is_empty() || style != Style::Unix && before.len() == 2 && before.ends_with(':')
+    };
+    if out.ends_with(divider) && !is_root(&out) {
+        out.pop();
+    }
+    out
+}
+
 /// The drive and the names of Git Bash's `/x/NAME`. `/c` alone is a switch of
 /// many programs, and with a `\` anywhere in it, MSYS2 takes the path for one
 /// on the current drive.
@@ -279,6 +303,34 @@ fn seen_from(path: &Whole<'_>, directory: &Whole<'_>, style: Style) -> Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_directory_is_plain_with_one_divider_and_none_at_its_end() {
+        for (style, path, wanted) in [
+            (Style::Unix, "/w/secret", "/w/secret"),
+            (Style::Unix, "/w/secret/", "/w/secret"),
+            (Style::Unix, "/w//secret///", "/w/secret"),
+            (Style::Unix, "//w/secret", "/w/secret"),
+            (Style::Unix, "/", "/"),
+            (Style::Unix, "//", "/"),
+            (Style::Unix, "a/", "a"),
+            (Style::Unix, "", ""),
+            // What isn't about dividers stays, and a `\` is a part of a name.
+            (Style::Unix, "/w/./a/../b/", "/w/./a/../b"),
+            (Style::Unix, "/w/a\\\\b\\", "/w/a\\\\b\\"),
+            (Style::Windows, "C:\\w\\secret\\", "C:\\w\\secret"),
+            (Style::Windows, "C:\\w\\\\/secret/\\", "C:\\w\\secret"),
+            (Style::Windows, "C:/w//secret/", "C:/w/secret"),
+            (Style::Windows, "C:\\", "C:\\"),
+            (Style::Windows, "C://", "C:/"),
+            (Style::Windows, "\\\\server\\\\share\\", "\\\\server\\share"),
+            (Style::Windows, "\\\\\\server", "\\\\server"),
+            (Style::GitBash, "/c/w//secret/", "/c/w/secret"),
+            (Style::GitBash, "//server/share/", "//server/share"),
+        ] {
+            assert_eq!(plain(path, style), wanted, "{path:?} for {style:?}");
+        }
+    }
 
     #[track_caller]
     fn all_are(wanted: Place, directory: &str, cwd: &str, paths: &[&str]) {

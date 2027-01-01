@@ -16,7 +16,7 @@ For an agent session with an `allow` rule, the core SHALL read the worktrees of 
 - **THEN** its worktrees are known, and its main checkout too when it has one
 
 ### Requirement: A worktree counts only when both sides name each other
-A directory SHALL count as a worktree only when the repository's entry names the directory's `.git` file and that file names the entry, and the entry lies in the repository's own list. The session's own directory SHALL be held to the same before any other counts.
+A directory SHALL count as a worktree only when the repository's entry names the directory's `.git` file and that file names the entry, and the entry lies in the repository's own list. The session's own directory SHALL be held to the same before any other counts. A directory that the repository's main checkout lies in SHALL NOT count.
 
 #### Scenario: A repository that names another's directory
 - **WHEN** an agent writes an entry in its own repository that names `/home/u/other/.git`, which is another repository
@@ -25,6 +25,14 @@ A directory SHALL count as a worktree only when the repository's entry names the
 #### Scenario: A session that names another repository
 - **WHEN** an agent puts a `.git` file in its directory whose target it made itself, with another repository as its common directory
 - **THEN** no worktree of that repository counts
+
+#### Scenario: A worktree around the repository
+- **WHEN** an agent in `/home/u/w` writes an entry that names `/home/u/.git`, and `git worktree repair` writes that file
+- **THEN** `/home/u` isn't a worktree of the session's
+
+#### Scenario: A worktree in another worktree
+- **WHEN** a session runs in the worktree `/v/fix/.claude/worktrees/b` of the repository in `/w`, which has the worktree `/v/fix` too
+- **THEN** `/v/fix` is a worktree of the session's
 
 #### Scenario: A submodule
 - **WHEN** the session's directory is a submodule

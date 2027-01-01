@@ -44,6 +44,15 @@ impl Written {
         Written { shell, on_windows: path::is_on_windows(cwd) }
     }
 
+    /// Whether `cmd` may read it, which looks for a program in the directory
+    /// that it is in before any other, and goes to no other drive by `cd`.
+    pub(crate) fn may_be_cmds(self) -> bool {
+        match self.shell {
+            Shell::Unknown => self.on_windows,
+            Shell::PowerShell | Shell::Bash => false,
+        }
+    }
+
     /// How the paths in it are written.
     pub(crate) fn paths(self) -> Style {
         match (self.on_windows, self.shell) {

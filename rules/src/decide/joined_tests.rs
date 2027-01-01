@@ -300,6 +300,113 @@ fn a_rule_about_the_directory_goes_by_where_a_part_runs() {
     allowed(&[cd, r#".command | startswith("make")"#], &["cd x && make", "cd /etc && make"], command);
 }
 
+/// The security review's second finding: a `cd` that needs no rule takes a path
+/// apart, and a `deny` has to find it all the same.
+#[test]
+fn a_cd_takes_no_path_away_from_a_deny() {
+    let ls = (Allow, r#"runs("ls") or runs("cat") or runs("cd")"#);
+    for (deny, text, wanted) in [
+        (r#".directory == "/w/secret""#, "cd /w/secret && ls", "deny global 1"),
+        (r#".directory == "/w/secret""#, "cd /w/secret/ && ls", "deny global 1"),
+        (r#".directory == "/w/secret""#, "cd /w//secret && ls", "deny global 1"),
+        (r#".directory == "/w/secret""#, "cd /w/secrets/ && ls", "allow global 2"),
+        (r#"mentions("config/prod.env")"#, "cd /w/config && cat prod.env", "deny global 1"),
+        (r#"mentions("config/prod.env")"#, "cd /w/config && ls && cat ./prod.env", "deny global 1"),
+        (r#"mentions("config/prod.env")"#, "cd /w/config/a && cat ../prod.env", "deny global 1"),
+        (r#"mentions("/w/config/")"#, "cd /w/config && cat prod.env", "deny global 1"),
+        (r#"mentions("config/prod.env")"#, "cd /w/config && ls | cat prod.env.old", "deny global 1"),
+        (r#"mentions("config/prod.env")"#, "cd /w/config && ls a; cat b", "allow global 2"),
+        (r#"mentions("config/prod.env")"#, "cd /w/other && cat prod.env", "allow global 2"),
+        (r#"mentions("rm")"#, "cd /w/rm-tools && ls a", "allow global 2"),
+        // In a directory that isn't known, where it could matter.
+        (r#"mentions("config/prod.env")"#, "cd config && cat prod.env", "doubt global 1"),
+        (r#"mentions("config/prod.env")"#, "cd config && cat x", "no rule"),
+        (r#"mentions("config")"#, "cd /etc && cat prod.env", "no rule"),
+    ] {
+        assert_eq!(verdict(&set(&[(Deny, deny), ls], &[]), command(text)), wanted, "{deny} on {text}");
+        let asks = wanted.replace("deny", "ask");
+        assert_eq!(verdict(&set(&[(Ask, deny), ls], &[]), command(text)), asks, "{deny} on {text}");
+    }
+    // By the directory that a request names itself.
+    for (deny, directory, text, wanted) in [
+        (r#".directory == "/w/secret""#, "/w/secret/", "ls", "deny global 1"),
+        (r#".directory == "/w/secret""#, "/w//secret", "ls", "deny global 1"),
+        (r#"mentions("config/prod.env")"#, "/w/config/", "cat prod.env", "deny global 1"),
+        (r#"mentions("config/prod.env")"#, "config", "cat prod.env", "deny global 1"),
+        (r#"mentions("config/prod.env")"#, "/w", "cat prod.env", "allow global 2"),
+    ] {
+        assert_eq!(verdict(&set(&[(Deny, deny), ls], &[]), within(text, directory)), wanted, "{deny} on {text} in {directory}");
+    }
+    let here = [(Allow, r#"runs("ls") and .directory == .cwd"#)];
+    for (directory, cwd) in [("/w/", "/w"), ("/w", "/w/"), ("/w/", "/w/")] {
+        assert_eq!(verdict(&set(&here, &[]), Facts { cwd: cwd.into(), ..within("ls", directory) }), "allow global 1", "{directory} in {cwd}");
+    }
+    // An `allow` that goes by a path not being there has no answer.
+    let not = [r#"runs("cat") and (mentions("config/prod.env") | not)"#];
+    refused(&not, &["cd /w/config && cat prod.env"], command);
+    allowed(&not, &["cd /w/config && cat a", "cat a"], command);
+    let rules = set(&[(Deny, r#"mentions("config/prod.env")"#), (Allow, r#"runs("Get-Content")"#)], &[]);
+    for text in [r"cd C:\w\config; Get-Content prod.env", r"cd C:\w\config\ && Get-Content .\prod.env", "cd C:/w/config && Get-Content prod.env"] {
+        assert!(!verdict(&rules, on_windows(POWERSHELL)(text)).starts_with("allow"), "{text}");
+    }
+    assert_eq!(verdict(&rules, on_windows(POWERSHELL)(r"cd C:\w\config && Get-Content prod.env")), "deny global 1");
+}
+
+#[test]
+fn a_word_that_may_name_another_computer_is_not_simple_on_windows() {
+    let read = ["runs(\"Get-Content\")", "runs(\"cat\")", "runs(\"curl\")"];
+    let words = ["//evil/share/x", "-Path://evil/share/x", "//evil@80/share/x", "'//evil/share/x y'", "a//b", "-Path=//evil/x", "file://evil/share/x", "x:://evil/x"];
+    for shell in [POWERSHELL, BASH, UNKNOWN] {
+        for word in words {
+            refused(&read, &[&format!("Get-Content {word}"), &format!("cat {word}"), &format!("cat a | cat {word}")], on_windows(shell));
+        }
+        let urls = ["curl https://example.com/a", "curl -o a --url=http://example.com", "curl \"https://example.com/a\" && cat a"];
+        allowed(&read, &urls, on_windows(shell));
+    }
+    refused(&read, &[r"Get-Content //evil\share\x", r"Get-Content /\evil\share\x", r"Get-Content a\/b"], on_windows(POWERSHELL));
+    refused(&read, &[r#"cat "//evil/share\x""#], on_windows(BASH));
+    for word in words.iter().filter(|word| !word.contains('\'')) {
+        refused(&read, &[&format!("Get-Content {word}")], in_codexs_wrapper);
+    }
+    allowed(&read, &["curl https://example.com/a"], in_codexs_wrapper);
+    // There it is one path of this computer.
+    allowed(&read, &["cat //evil/share/x", "cat a//b"], command);
+}
+
+/// fish goes to a directory that stands alone.
+#[test]
+fn a_path_alone_is_a_move_for_brindles_own_files() {
+    let all = [r#".kind == "execute""#];
+    refused(
+        &all,
+        &["/home/u/.config/a && rm -r ../brindle", "/home/u/.config/a && ls ../brindle/config.toml", "ls; /home/u && ls .config", "./../home/u/.config/a; ls ../brindle"],
+        command,
+    );
+    allowed(&all, &["/home/u/src/a && rm -r ../b", "/home/u/.config/a b && ls c"], command);
+    let scripts = ["runs(\"./check.sh\")", "runs(\"make\")"];
+    allowed(&scripts, &["./check.sh && make", "make; ./check.sh; make", "./check.sh && ./check.sh && make | ./check.sh"], command);
+}
+
+#[test]
+fn many_directories_are_not_looked_at() {
+    allowed(&["true"], &["cd a && cd b && cd c && ls", "cd a && ls && cd b"], command);
+    refused(&["true"], &["cd a && cd b && cd c && cd d && ls"], command);
+    assert_eq!(Request::new(command("cd a; cd b; cd c; cd d; ls")).act(), Err(&Unclear::OwnFiles));
+}
+
+#[test]
+fn cutting_the_output_needs_a_rule_in_an_unknown_shell_on_windows() {
+    let test = ["runs(\"cargo test\")"];
+    for cut in ["cargo test | head -5", "cargo test 2>&1 | tail -20 | wc -l"] {
+        for shell in [BASH, POWERSHELL] {
+            allowed(&test, &[cut], on_windows(shell));
+        }
+        allowed(&test, &[cut], in_codexs_wrapper);
+        refused(&test, &[cut], on_windows(UNKNOWN));
+        allowed(&[test[0], "runs(\"head\")", "runs(\"tail\")", "runs(\"wc\")"], &[cut], on_windows(UNKNOWN));
+    }
+}
+
 #[test]
 fn cutting_the_output_needs_no_rule() {
     let test = ["runs(\"cargo test\")"];

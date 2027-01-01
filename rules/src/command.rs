@@ -9,6 +9,8 @@
 //! ([`takes_backslashes`]). Whatever is in doubt isn't simple, and a person is
 //! asked.
 
+use std::ops::Range;
+
 use crate::path::{self, Style};
 use crate::shell::{Shell, Written};
 
@@ -54,6 +56,9 @@ pub(crate) fn simple_words(command: &str, written: Written) -> Option<Vec<&str>>
         if !after.is_empty() && !after.starts_with(' ') {
             return None;
         }
+        if written.on_windows && may_name_another_computer(word) {
+            return None;
+        }
         words.push(word);
         rest = after.trim_start_matches(' ');
     }
@@ -62,6 +67,26 @@ pub(crate) fn simple_words(command: &str, written: Written) -> Option<Vec<&str>>
 
 fn is_plain(c: char) -> bool {
     c.is_ascii_alphanumeric() || "_-./:=,@+".contains(c)
+}
+
+/// Whether `word` has two dividers side by side, in any mix. On Windows that
+/// may name another computer, which Windows signs in to with the user's
+/// credentials as soon as a program looks at the path, and it may stand after
+/// any sign (`-Path://host/share`).
+///
+/// The two after a URL's scheme don't count. The scheme has two letters or
+/// more, since one is a drive, and starts the word or follows a `=`, or
+/// `-Path:` would be one. `file:` is none: its host is another computer too.
+fn may_name_another_computer(word: &str) -> bool {
+    let is_divider = |byte: &u8| matches!(byte, b'/' | b'\\');
+    let bytes = word.as_bytes();
+    let pairs = bytes.windows(2).enumerate().filter(|(_, pair)| pair.iter().all(is_divider));
+    let follows_a_scheme = |at: usize| {
+        let before = word.get(..at).and_then(|before| before.strip_suffix(':')).unwrap_or_default();
+        let scheme = before.rsplit('=').next().unwrap_or_default();
+        scheme.len() >= 2 && scheme.bytes().all(|byte| byte.is_ascii_alphabetic()) && !scheme.eq_ignore_ascii_case("file")
+    };
+    pairs.into_iter().any(|(at, pair)| pair != b"//" || !follows_a_scheme(at))
 }
 
 /// Whether a program gets each `\` in `word` as it is written, where the word
@@ -74,13 +99,9 @@ fn takes_backslashes(word: &str, quotes: Option<char>, written: Written) -> bool
         // On another host it is a part of a name, or an escape, and a shell
         // that isn't known may read it as one.
         Written { on_windows: false, .. } | Written { shell: Shell::Unknown, .. } => false,
-        // PowerShell has no escape by it. Two dividers side by side may name
-        // another machine, which Windows then logs on to. 5.1 doesn't double
-        // one at the end of a quoted word, where the program reads `\"`.
-        Written { shell: Shell::PowerShell, on_windows: true } => {
-            let beside_another = word.as_bytes().windows(2).any(|pair| matches!(pair, [b'\\', b'\\' | b'/'] | [b'/', b'\\']));
-            !beside_another && !(quotes.is_some() && word.ends_with('\\'))
-        }
+        // PowerShell has no escape by it. 5.1 doesn't double one at the end of
+        // a quoted word, where the program reads `\"`.
+        Written { shell: Shell::PowerShell, on_windows: true } => !(quotes.is_some() && word.ends_with('\\')),
         // In double quotes, bash escapes by it only what is no letter and no
         // digit. Anything else isn't taken, whether it would be safe or not.
         Written { shell: Shell::Bash, on_windows: true } => {
@@ -91,10 +112,11 @@ fn takes_backslashes(word: &str, quotes: Option<char>, written: Written) -> bool
 
 /// The words that a rule gives [`runs`], when a simple command can start with
 /// them. The errors' [`ERRORS_TOO`] isn't one: it is never in the first words.
-/// A `\` may stand where any command's may.
+/// A `\` may stand where any command's may, and so may two `/`.
 pub(crate) fn first_words(text: &str) -> Option<Vec<String>> {
-    let widest = Written { shell: Shell::PowerShell, on_windows: true };
-    let words = if text.contains('>') { None } else { simple_words(text, widest) }?;
+    let on_windows = Written { shell: Shell::PowerShell, on_windows: true };
+    let elsewhere = Written { shell: Shell::Unknown, on_windows: false };
+    let words = if text.contains('>') { None } else { simple_words(text, on_windows).or_else(|| simple_words(text, elsewhere)) }?;
     Some(words.into_iter().map(str::to_owned).collect())
 }
 
@@ -188,7 +210,7 @@ const DIVIDERS: [char; 2] = ['/', '\\'];
 
 /// What stands beside a word in another one, which may be a list, a value, or
 /// a text of its own.
-const BESIDE_A_WORD: [char; 5] = [' ', '=', ':', ',', '@'];
+pub(crate) const BESIDE_A_WORD: [char; 5] = [' ', '=', ':', ',', '@'];
 
 /// The words that may stand in one.
 fn parts(word: &str) -> impl Iterator<Item = &str> {
@@ -230,13 +252,24 @@ pub(crate) fn lower(text: &str) -> String {
 /// nothing beside it: `/etc` stands in `-C/etc`. Both are [`lower`]ed.
 /// `pay` is called before each search from a place in the text, and ends them
 /// by its error.
-pub(crate) fn mentions<E>(command: &str, word: &str, mut pay: impl FnMut() -> Result<(), E>) -> Result<bool, E> {
-    let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+pub(crate) fn mentions<E>(command: &str, word: &str, pay: impl FnMut() -> Result<(), E>) -> Result<bool, E> {
+    mentions_within(command, word, 0..command.len(), pay)
+}
+
+/// Whether a letter beside a word makes it another one.
+pub(crate) fn joins(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+/// The same for a `word` that starts at one of the places `starts` of
+/// `command`. What is before them still counts as what stands beside it.
+pub(crate) fn mentions_within<E>(command: &str, word: &str, starts: Range<usize>, mut pay: impl FnMut() -> Result<(), E>) -> Result<bool, E> {
     let (first, last) = (joins(word.chars().next()), joins(word.chars().next_back()));
-    let mut from = 0;
+    let mut from = starts.start;
     loop {
         pay()?;
-        let Some(at) = command[from..].find(word).map(|found| from + found) else {
+        let found = command.get(from..).and_then(|rest| rest.find(word)).map(|found| from + found);
+        let Some(at) = found.filter(|at| *at < starts.end) else {
             return Ok(false);
         };
         let longer_before = first && joins(command[..at].chars().next_back());
@@ -268,11 +301,20 @@ mod tests {
         words.iter().map(|word| (*word).to_string()).collect()
     }
 
+    /// Each shell and host that reads `command` as the others do: all of them,
+    /// but where it has a `\`, or what may name another computer to Windows.
+    fn alike(command: &str) -> impl Iterator<Item = Written> {
+        let on_linux_only = command.split(' ').any(may_name_another_computer);
+        let all = OTHERS.into_iter().chain([POWERSHELL, GIT_BASH]);
+        let has_backslash = command.contains('\\');
+        all.filter(move |written| !has_backslash && !(written.on_windows && on_linux_only))
+    }
+
     /// For what every shell on every host has to read in one way.
     #[track_caller]
     fn simple_words(command: &str) -> Option<Vec<&str>> {
         let read = super::simple_words(command, OTHERS[0]);
-        for written in OTHERS.into_iter().chain([POWERSHELL, GIT_BASH]).filter(|_| !command.contains('\\')) {
+        for written in alike(command) {
             assert_eq!(super::simple_words(command, written), read, "{command:?} for {written:?}");
         }
         read
@@ -281,7 +323,7 @@ mod tests {
     #[track_caller]
     fn runs(command: &str, words: &[String]) -> Runs {
         let answer = super::runs(command, words, OTHERS[0]);
-        for written in OTHERS.into_iter().chain([POWERSHELL, GIT_BASH]).filter(|_| !command.contains('\\')) {
+        for written in alike(command) {
             assert_eq!(super::runs(command, words, written), answer, "{command:?} for {written:?}");
         }
         answer
@@ -457,6 +499,33 @@ mod tests {
         }
     }
 
+    /// The same decision: what Windows may take for another computer.
+    #[test]
+    fn two_dividers_side_by_side_are_not_simple_on_windows() {
+        let on_windows = [POWERSHELL, GIT_BASH, on(Shell::Unknown, true)];
+        for word in [
+            "//evil/share/x", "//evil", "//evil@80/share/x", "-Path://evil/share/x", "--to=//evil/a", "'//evil/share/x y'", "a//b", "a,//evil/x", "x@//evil/x",
+            "c://evil/x", "-c=c://evil/x", "x:://evil/x", "://evil/x", "h2://evil/x", "a-b://evil/x", "-https://evil/x", "'a https://evil/x'",
+            "https:///evil/x", "https://a//evil/x", "https:////evil/x", "file://evil/x", "FILE://evil/x", "--url=file://evil/x",
+        ] {
+            for written in on_windows {
+                assert_eq!(super::simple_words(&format!("cat {word}"), written), None, "{word} for {written:?}");
+            }
+            assert!(super::simple_words(&format!("cat {word}"), OTHERS[0]).is_some(), "{word}");
+        }
+        for word in ["https://example.com/a/b", "ssh://u@host:22/a", "--url=http://a", "-a=b=https://a", "'https://a/b c'", "a/b/c", "HTTP://a"] {
+            for written in on_windows {
+                assert!(super::simple_words(&format!("cat {word}"), written).is_some(), "{word} for {written:?}");
+            }
+        }
+        for word in [r"//evil\share", r"/\evil/x", r"\/evil/x", r"\\evil\x", r"https:\/a", r"https:/\a", r"https:\\a"] {
+            assert_eq!(super::simple_words(&format!("cat {word}"), POWERSHELL), None, "{word}");
+        }
+        assert_eq!(super::simple_words(r#"cat "//evil/share\x""#, GIT_BASH), None);
+        // A rule is read before it is known which host it is for.
+        assert_eq!(first_words("ls a//b"), Some(words(&["ls", "a//b"])));
+    }
+
     /// The same decision's table for known bash.
     #[test]
     fn bash_on_windows_takes_a_backslash_in_double_quotes_before_a_letter_or_a_digit() {
@@ -594,6 +663,9 @@ mod tests {
                 "seq 1 4",
             ]
         );
+        // Git Bash's way to write a switch for `cmd` reads as another computer.
+        let on_windows = |command: &&&str| super::simple_words(command, on(Shell::Unknown, true)).is_none();
+        assert_eq!(simple.iter().filter(on_windows).collect::<Vec<_>>(), [&"cmd //c echo 1 2 3 4"]);
         // One simple command to our shell, which runs another one's text.
         assert_eq!(simple_words("bash -lc 'python --version'"), Some(vec!["bash", "-lc", "python --version"]));
         assert_eq!(runs("bash -lc 'python --version'", &words(&["python"])), Runs::InDoubt);

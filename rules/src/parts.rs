@@ -19,7 +19,8 @@ use serde_json::Value;
 
 use crate::command::{self, ERRORS_TOO};
 use crate::path;
-use crate::shell::{Shell, Written};
+use crate::relative::is_rooted;
+use crate::shell::Written;
 
 /// The most parts of a command, and the longest text that is divided. The
 /// longest captured one has 3.
@@ -27,8 +28,10 @@ const PARTS: usize = 16;
 const TEXT: usize = 8 * 1024;
 
 /// The most directories that the parts of a command are looked at from, for
-/// Brindle's own files.
-const PLACES: usize = 64;
+/// Brindle's own files: what three `cd`s one after another lead to. An ordinary
+/// command has one or two. The look isn't paid for by a request's steps, so
+/// this and [`TEXT`] bound it.
+const PLACES: usize = 8;
 
 /// The words of a shell's language: what starts with one is no command by
 /// itself. bash's, zsh's, fish's, PowerShell's, and `cmd`'s.
@@ -42,7 +45,7 @@ const OF_THE_LANGUAGE: [&str; 54] = [
 /// What changes the shell for the parts after it: which program a name is, a
 /// variable, or an option. No list of these is whole
 /// (`docs/permission-rules.md` says so).
-const CHANGES_THE_SHELL: [&str; 91] = [
+const CHANGES_THE_SHELL: [&str; 105] = [
     ".", "source", "eval", "exec", "builtin", "command", "export", "alias", "unalias", "abbr", "set", "unset", "setenv", "unsetenv",
     "setopt", "unsetopt", "shopt", "enable", "disable", "emulate", "zmodload", "autoload", "typeset", "declare", "local", "readonly",
     "integer", "float", "read", "mapfile", "readarray", "vared", "let", "hash", "rehash", "umask", "ulimit", "prompt", "path",
@@ -50,6 +53,10 @@ const CHANGES_THE_SHELL: [&str; 91] = [
     // `getopts a PATH -a` makes the PATH `a`, and `wait -p PATH` empties it.
     "getopts", "wait", "sched", "private", "nameref", "limit", "unlimit", "zparseopts", "getln", "functions", "unfunction", "unhash",
     "fish_add_path", "__fish_macos_set_env",
+    // zsh's that write what they find to a variable, and `shift PATH=3`, which
+    // it takes for a sum. bash's `compgen -V` is alike.
+    "shift", "zformat", "zstyle", "zregexparse", "strftime", "zstat", "zselect", "zgetattr", "pcre_match", "sysopen", "sysread", "sysseek", "syswrite",
+    "compgen",
     // PowerShell's.
     "enter-pshostprocess", "remove-alias", "set-alias", "sal", "new-alias", "nal", "import-alias", "ipal", "set-variable", "sv", "new-variable", "nv", "set-item", "si",
     "import-module", "ipmo", "new-module", "nmo", "remove-module", "rmo", "import-pssession", "ipsn", "enter-pssession", "etsn",
@@ -311,7 +318,9 @@ fn placed(pieces: &[Piece<'_>], around: &Around<'_>) -> Option<Vec<Part>> {
         for (piece, words) in pipe {
             let needs = match piece.after {
                 _ if free.is_some() => Needs::Nothing(Free::Cd),
-                Some(Sign::Pipe) if only_cuts_output(words) => Needs::Nothing(Free::CutsOutput),
+                // Windows has none of the three, and `cmd` would run a
+                // `head.bat` of the project.
+                Some(Sign::Pipe) if only_cuts_output(words) && !around.written.may_be_cmds() => Needs::Nothing(Free::CutsOutput),
                 Some(Sign::Pipe) => Needs::RuleWithOpenArguments(with_one_more(&piece.text).into()),
                 Some(Sign::And | Sign::Or | Sign::Semicolon | Sign::Break) | None => Needs::Rule,
             };
@@ -363,7 +372,10 @@ fn is_more_than_a_command(words: &[String], is_last: bool) -> bool {
         let word = word.to_ascii_lowercase();
         OTHER_DRIVES.iter().any(|drive| word.contains(drive))
     };
-    let sets_a_variable = is_one_of(program, &["printf", "print"]) && arguments.iter().any(|word| word.starts_with("-v"));
+    // `print -rv PATH a`, and zsh's `test -t PATH=3`, which takes the word
+    // after the `-t` for a sum.
+    let sets_a_variable = is_one_of(program, &["printf", "print"]) && arguments.iter().any(|word| word.starts_with('-') && word.contains('v'))
+        || is_one_of(program, &["test", "["]) && arguments.iter().any(|word| word == "-t");
     !is_last && (is_one_of(program, &CHANGES_THE_SHELL) || sets_a_variable || words.iter().any(other_drive))
 }
 
@@ -396,12 +408,10 @@ fn free_cd(words: &[String], around: &Around<'_>) -> Option<RunsIn> {
     if is_the_sessions(directory) && around.directory.is_none_or(is_the_sessions) {
         return Some(RunsIn::AsSent);
     }
-    let there = Value::from(directory.as_str());
+    // Or `cd /w/secret/` would pass a `deny` by `.directory`.
+    let there = Value::from(path::plain(directory, style));
     // `cmd` stays where it is when the drive is another one, and says nothing.
-    Some(match around.written {
-        Written { shell: Shell::Unknown, on_windows: true } => RunsIn::Either(there),
-        Written { .. } => RunsIn::There(there),
-    })
+    Some(if around.written.may_be_cmds() { RunsIn::Either(there) } else { RunsIn::There(there) })
 }
 
 /// Whether a part is a `head`, a `tail`, or a `wc` of its input alone: it names
@@ -446,19 +456,21 @@ fn places(parts: &[Part], around: &Around<'_>) -> Option<Vec<Option<String>>> {
     for (at, part) in parts.iter().enumerate() {
         let words = command::simple_words(part.text(), around.written).unwrap_or_default();
         let words: Vec<String> = words.into_iter().map(str::to_owned).collect();
-        if !is_a_move(&words) {
+        // fish goes to a directory whose name stands alone. Mostly it is a
+        // program, so this counts here, and not for where a part runs.
+        let may_move = is_a_move(&words) || matches!(words.as_slice(), [path] if path.contains(['/', '\\']));
+        // Nothing runs after the last one.
+        if !may_move || at + 1 == parts.len() {
             continue;
         }
-        let is_last = at + 1 == parts.len();
-        let targets = match targets(&words) {
-            Some(targets) => targets,
-            // Nothing runs after it.
-            None if is_last => continue,
-            None => return None,
-        };
+        let targets = targets(&words)?;
         let from_each = places.iter().flat_map(|place| targets.iter().map(|target| Some(seen_from(place.as_deref(), target))));
         let more: Vec<Option<String>> = from_each.take(PLACES).collect();
-        places.extend(more);
+        for place in more {
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
         if places.len() > PLACES {
             return None;
         }
@@ -507,9 +519,8 @@ fn targets(words: &[String]) -> Option<Vec<String>> {
 
 /// `target` as a path, seen from `place`.
 fn seen_from(place: Option<&str>, target: &str) -> String {
-    let is_whole = target.starts_with(['/', '\\', '~']) || target.chars().nth(1) == Some(':');
     match place {
-        Some(place) if !is_whole => format!("{place}/{target}"),
+        Some(place) if !is_rooted(target) => format!("{place}/{target}"),
         Some(_) | None => target.to_owned(),
     }
 }
@@ -517,6 +528,7 @@ fn seen_from(place: Option<&str>, target: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::Shell;
 
     const LINUX: Written = Written { shell: Shell::Unknown, on_windows: false };
     const POWERSHELL: Written = Written { shell: Shell::PowerShell, on_windows: true };
@@ -639,6 +651,8 @@ mod tests {
         for text in [
             "set/p x && a", "@set x && a", "set.x && a", "/usr/bin/env.x/export a && b", "subst.exe x && a", "C:/Windows/System32/subst.exe x: a && b",
             "set; a", "export PATH:x && a", "./source a && b",
+            // zsh takes what is after `-t` for a sum, and `PATH=3` sets it.
+            "test -t PATH=3; a", "[ -t PATH=3 ]; a", "test a -a -t 1 && b", "print -rv PATH a && b", "print -nv PATH a; b", "printf -rv PATH a && b",
             "printf -v PATH a && b", "printf -vPATH a && b", "print -v PATH a && b", "printf a -v b && c", "PRINTF -v a && b",
             // PowerShell's drives, in any word.
             "Set-Content env:PATH a && b", "Set-Content Env:/PATH a; b", "Set-Content function:cargo x && cargo a", "a alias:b && c",

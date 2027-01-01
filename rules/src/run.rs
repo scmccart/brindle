@@ -17,6 +17,7 @@ use crate::command::{self, Runs};
 use crate::filter::{Comparison, Filter, Function, Join, Node, Step};
 use crate::parts::Joined;
 use crate::path::{self, Place};
+use crate::relative::{self, Base, Leads};
 use crate::request;
 use crate::shell::{self, Shell, Written};
 
@@ -517,20 +518,53 @@ impl<'a> Run<'a, '_> {
 
     /// What `mentions` says of `command`. It looks again with `/` for each `\`:
     /// `a/b` may be `a\b`, and may not, so an `allow` rule gets no answer when
-    /// only the second look finds it.
+    /// only the second look finds it. The third, for the relative paths in the
+    /// command as they are seen from where it runs, is the same for it.
     fn mentions(&mut self, command: &str, word: &str) -> Result<bool, Stop> {
+        const PART: &str = "mentions";
         if self.is_found_in(command, word)? {
             return Ok(true);
         }
         let other = (command::with_one_divider(command), command::with_one_divider(word));
-        if other == (None, None) {
-            return Ok(false);
-        }
         let (other_command, other_word) = (other.0.as_deref().unwrap_or(command), other.1.as_deref().unwrap_or(word));
-        match (self.is_found_in(other_command, other_word)?, self.mode) {
-            (true, Mode::Strict) => self.in_doubt("mentions"),
-            (found, Mode::Strict | Mode::Lenient) => Ok(found),
+        let is_found = other != (None, None) && self.is_found_in(other_command, other_word)?;
+        let leads = if is_found { Leads::There } else { self.leads_to(command, other_word)? };
+        match (leads, self.mode) {
+            (Leads::There, Mode::Lenient) => Ok(true),
+            (Leads::There, Mode::Strict) | (Leads::InDoubt, _) => self.in_doubt(PART),
+            (Leads::Elsewhere, Mode::Strict | Mode::Lenient) => Ok(false),
         }
+    }
+
+    /// What the relative paths in `command` say of `word`. A command that isn't
+    /// one simple one says nothing: its parts are looked at by themselves, and
+    /// where it has none, only a rule that names all of it can allow it.
+    fn leads_to(&mut self, command: &str, word: &str) -> Result<Leads, Stop> {
+        let Seen { request, part, form, written, .. } = self.seen;
+        let is_one = match form {
+            Form::One => true,
+            Form::Divided(_) | Form::Wrapper => false,
+        };
+        // Any other word can't reach from a directory into a path.
+        if !is_one || !word.contains('/') {
+            return Ok(Leads::Elsewhere);
+        }
+        let text = |name| request.get(name).and_then(Value::as_str);
+        let directory = match part.map(|part| part.directory) {
+            Some(Directory::Unknown) => None,
+            Some(Directory::There(directory)) => Some(directory.as_str()),
+            Some(Directory::AsSent) | None => Some(text("directory")),
+        };
+        let base = match (directory, text("cwd")) {
+            (None, _) => Base::Unknown,
+            (Some(directory), Some(cwd)) => {
+                self.read(WHOLE_PATH * (directory.map_or(0, str::len) + cwd.len()))?;
+                Base::of(directory, cwd, written.paths())
+            }
+            // No request is without one.
+            (Some(_), None) => return Ok(Leads::Elsewhere),
+        };
+        relative::leads_to(command, word, &base, written, |bytes| self.spend(1 + bytes.div_ceil(PIECE)))
     }
 
     fn is_found_in(&mut self, command: &str, word: &str) -> Result<bool, Stop> {

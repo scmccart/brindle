@@ -198,6 +198,13 @@ impl Disk for Files {
         if self.expired() {
             return Err(TooSlow);
         }
+        // By its path, and not through the handle that `look` had on it, which
+        // each platform would need unsafe code of its own for. A link that was
+        // put in its place since gives another directory's names, and each of
+        // them is opened with no link followed, so they make nothing count. On
+        // Windows a link to a share would sign in there. Only a program that
+        // runs beside the core right then can put one, and it could go there
+        // itself.
         let entries = fs::read_dir(dir).into_iter().flatten().take(WORKTREES);
         Ok(entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok()).collect())
     }

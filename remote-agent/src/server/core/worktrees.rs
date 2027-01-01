@@ -17,6 +17,9 @@
 //!   this costs only the sessions that themselves run in a path through one.
 //! - **No name of another computer is looked at.** On Windows that alone would
 //!   send it the user's credentials. A path starts at a root of this host.
+//! - **None is around the repository's main checkout.** `git worktree repair`
+//!   writes the other side for an entry that an agent made up, and one such
+//!   directory would hold all that is beside the project.
 //! - **Doubt is no worktree**, and then a person is asked about the command.
 //!
 //! [`worktrees`] reads through the [`Disk`] that it is given, and [`Turns`]
@@ -171,8 +174,17 @@ impl Whole {
     }
 
     fn is(&self, other: &Whole) -> bool {
-        let same = |(a, b): (&String, &String)| is_same(a, b, self.style);
-        self.root == other.root && self.names.len() == other.names.len() && self.names.iter().zip(&other.names).all(same)
+        self.names.len() == other.names.len() && self.is_on_the_way_to(other)
+    }
+
+    /// Whether `other` is in it, at any depth.
+    fn is_above(&self, other: &Whole) -> bool {
+        self.names.len() < other.names.len() && self.is_on_the_way_to(other)
+    }
+
+    /// Whether the names that both have are the same ones.
+    fn is_on_the_way_to(&self, other: &Whole) -> bool {
+        self.root == other.root && self.names.iter().zip(&other.names).all(|(a, b)| is_same(a, b, self.style))
     }
 
     fn text(&self) -> String {
@@ -297,14 +309,20 @@ pub fn worktrees(cwd: &str, style: PathStyle, disk: &impl Disk) -> Result<Vec<St
         return Ok(Vec::new());
     };
     // A bare one has no checkout of its own, and is called otherwise.
-    let mut found: Vec<String> = repository.clone().of_its_git().iter().map(Whole::text).collect();
+    let main = repository.clone().of_its_git();
+    let mut found: Vec<String> = main.iter().map(Whole::text).collect();
     let entries = repository.with(&["worktrees"]);
     if reader.look(&entries)? != Look::NotAFile {
         return Ok(found);
     }
     for name in disk.names(&entries.text())?.into_iter().take(WORKTREES) {
         let Some(entry) = entries.at(&name) else { continue };
-        found.extend(reader.of_an_entry(&entry)?.as_ref().map(Whole::text));
+        // Hardly anybody has one around the main checkout, and a made-up one
+        // there would make everything beside the project count. (Around the
+        // session's own directory is no such sign: that may be a worktree
+        // below another one.)
+        let top = reader.of_an_entry(&entry)?.filter(|top| !main.as_ref().is_some_and(|main| top.is_above(main)));
+        found.extend(top.as_ref().map(Whole::text));
     }
     Ok(found)
 }
@@ -492,6 +510,43 @@ mod tests {
         for cwd in ["/", "/v", "/home/u", "w", "", "/w/../v/fix", "/v/fix/.."] {
             assert_eq!(tree.read(cwd), [""; 0], "{cwd}");
         }
+    }
+
+    /// What `git worktree repair` writes for an entry that an agent made up
+    /// looks like a real worktree. One around the repository would make all
+    /// that is beside it count.
+    #[test]
+    fn a_worktree_above_the_main_checkout_does_not_count() {
+        let linked = |tree: Tree, top: &str| {
+            let entry = "/home/u/src/w/.git/worktrees/x";
+            tree.set("/home/u/src/w/.git/HEAD", HEAD)
+                .set(&format!("{entry}/commondir"), "../..\n")
+                .set(&format!("{entry}/gitdir"), &format!("{top}/.git\n"))
+                .set(&format!("{top}/.git"), &format!("gitdir: {entry}\n"))
+        };
+        let of = |top: &str| linked(Tree::posix(&[]), top).read("/home/u/src/w");
+        for above in ["/home/u/src", "/home/u", "/home"] {
+            assert_eq!(of(above), ["/home/u/src/w"], "{above}");
+        }
+        for elsewhere in ["/home/u/src/fix", "/home/u/src/w/.claude/worktrees/a", "/home/u/src/w2", "/v"] {
+            assert_eq!(of(elsewhere), ["/home/u/src/w", elsewhere]);
+        }
+        // Above the session's directory, and not above the main checkout.
+        let nested = repository()
+            .set("/w/.git/worktrees/b/commondir", "../..\n")
+            .set("/w/.git/worktrees/b/gitdir", "/v/fix/.claude/worktrees/b/.git\n")
+            .set("/v/fix/.claude/worktrees/b/.git", "gitdir: /w/.git/worktrees/b\n");
+        assert_eq!(nested.read("/v/fix/.claude/worktrees/b"), ["/w", "/v/fix/.claude/worktrees/b", "/v/fix"]);
+        // A bare repository has no main checkout.
+        let bare = Tree::posix(&[
+            ("/b/r.git/HEAD", HEAD),
+            ("/b/r.git/worktrees/one/commondir", "../..\n"),
+            ("/b/r.git/worktrees/one/gitdir", "/b/.git\n"),
+            ("/b/.git", "gitdir: /b/r.git/worktrees/one\n"),
+        ]);
+        assert_eq!(bare.read("/b"), ["/b"]);
+        let on_windows = on_windows().set(r"C:\.git", "gitdir: C:/w/.git/worktrees/x\n").set(r"C:\w\.git\worktrees\x\gitdir", "c:/.git\n");
+        assert_eq!(on_windows.read(r"C:\W"), [r"C:\W", r"D:\v\Fix"]);
     }
 
     #[test]

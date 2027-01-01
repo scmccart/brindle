@@ -86,6 +86,7 @@ mod patch;
 mod path;
 mod read;
 mod refusal;
+mod relative;
 mod request;
 mod run;
 mod shell;

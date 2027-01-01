@@ -1014,7 +1014,10 @@ fn json(facts: &Facts, found: &Found, paths: &Paths, said: Said) -> Value {
     let mut put = |name: &str, value: Value| fields.insert(name.to_string(), value);
     put("kind", kind.into());
     put("command", run.command.clone().into());
-    put("directory", run.directory.clone().into());
+    // Both plain, so that they can be compared with each other and by a rule.
+    // `rawInput` has the agent's own text.
+    let style = path::Style::of(&facts.cwd);
+    put("directory", run.directory.as_deref().map(|directory| path::plain(directory, style)).into());
     put("paths", paths.paths.clone().into());
     put("mcp", mcp.map_or(Value::Null, |tool| json!({"server": tool.server, "tool": tool.tool})));
     put("title", facts.title.clone().into());
@@ -1022,7 +1025,7 @@ fn json(facts: &Facts, found: &Found, paths: &Paths, said: Said) -> Value {
     put("locations", locations.collect());
     put("options", options.collect());
     put("profile", facts.profile.clone().into());
-    put("cwd", facts.cwd.clone().into());
+    put("cwd", path::plain(&facts.cwd, style).into());
     put("host", facts.host.clone().into());
     Value::Object(fields)
 }

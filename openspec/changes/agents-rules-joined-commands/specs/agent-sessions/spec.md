@@ -45,6 +45,10 @@ A command SHALL NOT be divided when a part before the last starts with a command
 - **WHEN** the lists allow `runs("Set-Content")` and `runs("cargo test")`, and the agent asks to run `Set-Content function:cargo x; cargo test`
 - **THEN** the request waits for a person
 
+#### Scenario: A variable set by a test
+- **WHEN** the lists allow `runs("test")`, `runs("print")`, and `runs("cargo test")`, and the agent asks to run `test -t PATH=3; cargo test` or `print -rv PATH x && cargo test`
+- **THEN** each request waits for a person
+
 ### Requirement: A command with a semicolon or a line break is allowed in both readings
 `cmd` doesn't divide at `;`. When a command has a `;` or a line break, rules SHALL allow it only when they also allow the command that has a space in the place of each, by its own parts.
 
@@ -150,6 +154,43 @@ After such a `cd`, the parts SHALL be taken to run in `DIR`, and `runs` SHALL ta
 - **WHEN** the lists hold deny `runs("rm")` and allow `.kind == "execute"`, and the agent asks to run `cd /etc && rm x`
 - **THEN** the agent receives the `reject_once` option
 
+### Requirement: A directory has one plain form for rules
+`directory` and `cwd` SHALL reach a rule with no divider at the end and none twice in a row, but for the ones that a root and a share's name need, whether a `cd` or the request names the directory. `rawInput` SHALL stay as the agent sent it.
+
+#### Scenario: A denied directory in another form
+- **WHEN** the lists hold deny `.directory == "/w/secret"` and allow `.kind == "execute"`, and the agent asks to run `cd /w/secret/ && ls`, `cd /w//secret && ls`, or `ls` in the directory `/w/secret/`
+- **THEN** each time the agent receives the `reject_once` option
+
+### Requirement: Deny and ask rules find a path through its directory
+For a `deny` and an `ask` rule, `mentions` with a path SHALL also be `true` when a relative path in a simple command or a part, seen from the directory that it runs in, holds that path and reaches into it. Where that directory isn't known, it SHALL be in doubt only when an end of the rule's path is how the relative path starts. An `allow` rule SHALL get no answer in either case.
+
+#### Scenario: A path divided by a change of the directory
+- **WHEN** the lists hold deny `mentions("config/prod.env")` and allow `.kind == "execute"`, and the agent asks to run `cd /w/config && cat prod.env`, or `cat ./prod.env` in the directory `/w/config`
+- **THEN** each time the agent receives the `reject_once` option
+
+#### Scenario: Another file there
+- **WHEN** the same rules meet `cd /w/config && cat dev.env`
+- **THEN** the agent receives the `allow_once` option
+
+#### Scenario: A directory that isn't known
+- **WHEN** the same rules meet `cd a && cat prod.env`, and then `cd a && git status`
+- **THEN** the first waits for a person, and the second is allowed
+
+### Requirement: Brindle's own files are looked for from each directory
+No rule SHALL allow a joined command when a part of it, seen from any directory that the command may go to, may touch Brindle's own files. For this check, a path that stands alone as a part SHALL count as a change of the directory. A command that may go to more than 8 directories SHALL wait for a person.
+
+#### Scenario: A path alone
+- **WHEN** a rule allows `.kind == "execute"`, and the agent asks to run `/home/u/.config/a && rm -r ../brindle`, where Brindle's config is in `/home/u/.config/brindle`
+- **THEN** the request waits for a person
+
+#### Scenario: A script before another part
+- **WHEN** the rules are allow `runs("./check.sh")` and allow `runs("make")`, and the agent asks to run `./check.sh && make`
+- **THEN** the agent receives the `allow_once` option
+
+#### Scenario: Too many directories
+- **WHEN** a rule allows `.kind == "execute"`, and the agent asks to run `cd a && cd b && cd c && cd d && ls`
+- **THEN** the request waits for a person
+
 ### Requirement: Parts after another change of the directory
 After any other change of the directory, an `allow` rule that looks at `directory` in whatever way SHALL NOT match a part. `runs` SHALL be in doubt for a part that it would be `true` for in the session's directory.
 
@@ -162,7 +203,7 @@ After any other change of the directory, an `allow` rule that looks at `director
 - **THEN** the request waits for a person
 
 ### Requirement: Cutting a command's output needs no rule
-`head`, `tail`, and `wc` after a `|` SHALL need no rule when their arguments are only options that they are known to take, and the numbers of these. With any other argument, or in another place, they SHALL need a rule as any command does.
+`head`, `tail`, and `wc` after a `|` SHALL need no rule when their arguments are only options that they are known to take, and the numbers of these. With any other argument, in another place, or in a shell that isn't known on Windows, they SHALL need a rule as any command does.
 
 #### Scenario: Cut output
 - **WHEN** a rule allows `runs("cargo test")`, and the agent asks to run `cargo test 2>&1 | tail -20`, `cargo test | head -n 5`, `cargo test | tail -n +3 | wc -l`, or `cargo test | tail --lines=5`
@@ -171,6 +212,10 @@ After any other change of the directory, an `allow` rule that looks at `director
 #### Scenario: A file, or no end
 - **WHEN** the same rule meets `cargo test | tail 20`, `cargo test | wc -l 5`, `cargo test | head -n 5 a`, `cargo test | tail -f`, `cargo test | wc --files0-from=a`, `cargo test | /tmp/tail -5`, or `cargo test; tail -5`
 - **THEN** each request waits for a person
+
+#### Scenario: A shell that isn't known on Windows
+- **WHEN** the same rule meets `cargo test | head -5` on Windows, from an agent whose shell isn't known, and then from Claude's `Bash` tool
+- **THEN** the first waits for a person, and the second is allowed
 
 ### Requirement: The shell of a command is known only by the agent's program
 The server SHALL take a command for PowerShell's or bash's only by what the agent's own program writes: Codex's wrapper, or the tool that Claude names in the call before the request. It SHALL NOT go by the command's text, its title, or the host. In every other case the shell SHALL be unknown.
@@ -252,6 +297,21 @@ When PowerShell is known to run a command on Windows, a word after the first MAY
 - **WHEN** a rule allows `.kind == "execute"`, and a command is `type C:\a` from a shell that isn't known, `cat C:\a` from Claude's `Bash` tool, or from its `PowerShell` tool `x "C:\a b\" c`, `x \\server\share`, or `.\x a`
 - **THEN** each request waits for a person
 
+### Requirement: A word that may name another computer on Windows
+On a Windows host, a command SHALL NOT count as simple when a word of it has two dividers side by side, in any mix of `/` and `\`, whichever shell runs it. Only the `//` right after a URL's scheme SHALL be let through, where the scheme has two letters or more, isn't `file`, and starts the word or follows a `=`. On another host `//` SHALL change nothing.
+
+#### Scenario: Another computer's share
+- **WHEN** a rule allows `.kind == "execute"`, and an agent on Windows asks to run `Get-Content //evil/share/x`, `Get-Content -Path://evil/share/x`, or `curl file://evil/share/x`
+- **THEN** each request waits for a person
+
+#### Scenario: A URL
+- **WHEN** a rule allows `runs("curl")`, and the same agent asks to run `curl https://example.com/a` or `curl --url=https://example.com/a`
+- **THEN** each time the agent receives the `allow_once` option
+
+#### Scenario: Two dividers on Linux
+- **WHEN** a rule allows `runs("cat")`, and an agent on Linux asks to run `cat //w/a`
+- **THEN** the agent receives the `allow_once` option
+
 ### Requirement: Paths are compared in one form
 On a Windows host, `runs`, `inside`, and a `cd` SHALL take `C:\a\b`, `C:/a/b`, and `c:\a\b` for one place, and `/c/a/b` for the same place only in a command that bash is known to run. Any other path with no drive SHALL be in doubt. On another host `/c/a/b` SHALL be an ordinary directory. What runs, what the log keeps, and what is shown SHALL stay as the agent sent them.
 
@@ -276,7 +336,7 @@ On a Windows host, `runs`, `inside`, and a `cd` SHALL take `C:\a\b`, `C:/a/b`, a
 - **THEN** the agent receives the `allow_once` option
 
 ### Requirement: Comparisons of text stay as written
-`==`, `!=`, `contains`, `startswith`, and `endswith` SHALL compare a text as the agent sent it, with no other form of a path. `mentions` SHALL look for its word with either divider, and in an `allow` rule SHALL be in doubt when the two looks differ. For a `deny` and an `ask` rule, no form of a path SHALL take away a match that the text as written has.
+`==`, `!=`, `contains`, `startswith`, and `endswith` SHALL compare a text as the agent sent it, with no other form of a path, but for the dividers of a directory. `mentions` SHALL look for its word with either divider, and in an `allow` rule SHALL be in doubt when the two looks differ. For a `deny` and an `ask` rule, no form of a path SHALL take away a match that the text as written has.
 
 #### Scenario: Two ways to write a file
 - **WHEN** a session in `C:\w` has the rule allow `.paths[] == "C:/w/a"`, and the agent asks to edit `C:\w\a`
@@ -327,7 +387,7 @@ A rule's filter SHALL be able to use `runs("WORDS")`, `true` only for one simple
 - **THEN** `mentions("/etc")` is `true`, and it is `false` for `cat /etcetera`
 
 ### Requirement: What a simple command is
-A command SHALL count as simple only when it is words of ASCII letters, digits, and `_-./:=,@+`, divided by spaces, with at most a final `2>&1`. A word after the first MAY be quoted whole, and then have spaces in it. On Windows, a word MAY also have a `\` where PowerShell or bash is known to read it as it is written. A command that some shell could read in another way SHALL NOT count as simple.
+A command SHALL count as simple only when it is words of ASCII letters, digits, and `_-./:=,@+`, divided by spaces, with at most a final `2>&1`. A word after the first MAY be quoted whole, and then have spaces in it. On Windows, a word MAY also have a `\` where PowerShell or bash is known to read it as it is written, and SHALL NOT have what may name another computer. A command that some shell could read in another way SHALL NOT count as simple.
 
 #### Scenario: A quoted argument
 - **WHEN** the command is `git commit -m "fix a b"`
