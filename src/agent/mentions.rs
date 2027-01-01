@@ -55,13 +55,18 @@ pub fn word(text: &str, cursor: usize) -> Option<Mention> {
     Some(Mention { range: start..end, query: rest.replace('\\', "/") })
 }
 
+/// How many words of `text` are `@` and `name`.
+pub fn naming(text: &str, name: &str) -> usize {
+    text.split(breaks).filter(|word| word.strip_prefix('@') == Some(name)).count()
+}
+
 /// `text` with the bytes `range` (a mention word) written out as `@` and
-/// the chosen `path`, and the cursor past the space after it: the one
-/// already there, else one added.
-pub fn complete(text: &str, range: Range<usize>, path: &str) -> (String, usize) {
+/// the chosen file's `name`, and the cursor past the space after it: the
+/// one already there, else one added.
+pub fn complete(text: &str, range: Range<usize>, name: &str) -> (String, usize) {
     let (before, after) = (&text[..range.start.min(text.len())], &text[range.end.min(text.len())..]);
     let after = after.strip_prefix(' ').unwrap_or(after);
-    let written = format!("{before}@{path} ");
+    let written = format!("{before}@{name} ");
     let cursor = written.len();
     (written + after, cursor)
 }
@@ -115,11 +120,18 @@ mod tests {
     }
 
     #[test]
-    fn a_completed_word_is_the_path_with_one_space_after_it() {
-        let main = "src/main.rs";
-        assert_eq!(complete("fix @ma now", 4..7, main), ("fix @src/main.rs now".into(), 17));
-        assert_eq!(complete("fix @ma", 4..7, main), ("fix @src/main.rs ".into(), 17));
-        assert_eq!(complete("@", 0..1, main), ("@src/main.rs ".into(), 13));
+    fn words_naming_a_file_are_whole_words() {
+        let text = format!("@a.rs b @a.rs{TOKEN_CHAR}@a.rs\nx@a.rs @a.rsx a.rs @src/a.rs");
+        assert_eq!(naming(&text, "a.rs"), 3);
+        assert_eq!(naming("", "a.rs"), 0);
+    }
+
+    #[test]
+    fn a_completed_word_is_the_name_with_one_space_after_it() {
+        let main = "main.rs";
+        assert_eq!(complete("fix @ma now", 4..7, main), ("fix @main.rs now".into(), 13));
+        assert_eq!(complete("fix @ma", 4..7, main), ("fix @main.rs ".into(), 13));
+        assert_eq!(complete("@", 0..1, main), ("@main.rs ".into(), 9));
         assert_eq!(complete("a\n@ma\nb", 2..5, "é.rs"), ("a\n@é.rs \nb".into(), 9), "the line break stays");
         let chip = format!("@ma{TOKEN_CHAR}");
         assert_eq!(complete(&chip, 0..3, "a"), (format!("@a {TOKEN_CHAR}"), 3), "the chip stays");
