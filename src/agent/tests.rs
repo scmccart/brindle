@@ -1712,7 +1712,7 @@ fn every_stop_of_the_agents_own_turn_goes_to_the_server() {
 
 /// `agents-file-mentions` 4.4: typing an `@` word sends a search, its
 /// answer becomes the list, the next query waits for it, and enter attaches
-/// the file and takes the word out; a search that can't go shows nothing.
+/// the file and writes its name out; a search that can't go shows nothing.
 #[test]
 fn a_mention_searches_through_the_sink_and_a_choice_attaches_the_file() {
     use crate::agent::commands::CompletionKey;
@@ -1743,7 +1743,7 @@ fn a_mention_searches_through_the_sink_and_a_choice_attaches_the_file() {
     });
     zone.agent.update(&mut cx, |agent, cx| agent.completion(Some(CompletionKey::Enter), None, cx));
     settle(&cx);
-    assert_eq!(drained(&mut updates), [AgentUpdate::SetDraftAt("fix ".into(), 4)]);
+    assert_eq!(drained(&mut updates), [AgentUpdate::SetDraftAt("fix @main.rs ".into(), 13)]);
     zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().drafts(), [Draft::link("src/main.rs")]));
 
     zone.refuse.set(Some(NotSent::NotOffered));

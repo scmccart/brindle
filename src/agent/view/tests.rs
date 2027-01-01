@@ -4543,7 +4543,7 @@ fn presses_on_the_login_row_choose_log_in_and_cancel() {
 
 /// A press on an `@` word's file row (the prompt input's suggestion rows
 /// have no name of their own, so it presses the row where the frame drew
-/// it) attaches the file as a link and takes the word out, and the prompt
+/// it) attaches the file as a link and writes its name out, and the prompt
 /// keeps focus.
 #[test]
 fn a_press_on_a_mentions_file_row_attaches_it_and_keeps_the_prompt_focused() {
@@ -4571,7 +4571,7 @@ fn a_press_on_a_mentions_file_row_attaches_it_and_keeps_the_prompt_focused() {
     f.cx.simulate_click(row.center(), Modifiers::none());
     f.settle();
     f.zone.agent.read_with(f.cx, |agent, _| assert_eq!(agent.model().drafts(), [Draft::link("docs/main.md")]));
-    assert_eq!(f.draft(), "fix ", "the word went");
+    assert_eq!(f.draft(), "fix @main.md ", "the word written out");
     assert_eq!(f.focused(), Some(f.prompt_handle()), "the prompt kept focus");
 }
 

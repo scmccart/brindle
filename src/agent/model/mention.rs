@@ -148,8 +148,24 @@ impl ChatModel {
     /// The mention under the draft's cursor, unless the slash list shows.
     pub(super) fn follow_mention(&mut self, slash_shows: bool) -> Option<Completion> {
         let mention = if slash_shows { None } else { mentions::word(&self.draft.0, self.draft.1) };
+        // The word of a file already attached (a chosen one's, with the
+        // cursor back on it) lists nothing: enter there sends, and doesn't
+        // attach the file again.
+        let mention = mention.filter(|mention| !self.names_attached(&mention.query));
         self.mentions.follow(mention.as_ref());
         mention.and_then(|mention| self.mentions.completion(&mention))
+    }
+
+    /// Whether every `@` word of the draft that is `name` has a link of
+    /// that name attached. One word more than there are links asks for
+    /// another file of the name (a second `mod.rs`).
+    fn names_attached(&self, name: &str) -> bool {
+        let linked = |draft: &Draft| match draft {
+            Draft::Link { name: linked, .. } => linked == name,
+            Draft::Text { .. } | Draft::Image { .. } => false,
+        };
+        let links = self.attachments().iter().filter(|attached| linked(&attached.draft)).count();
+        links > 0 && mentions::naming(&self.draft.0, name) <= links
     }
 
     /// A search to send now: the shell sends it and says how
@@ -223,14 +239,17 @@ impl ChatModel {
     }
 
     /// The file `path` chosen from the list over the word `range`: a link
-    /// attachment added, as Attach File adds, and the word taken out of
-    /// the text (decision 6). A refusal (a ninth attachment) keeps the
-    /// text, its words for the notice line.
+    /// attachment added, as Attach File adds, and the word written out as
+    /// the file's name, as the link has it (OpenSpec change
+    /// `agents-mention-keeps-name`). A refusal (a ninth attachment) keeps
+    /// the text, its words for the notice line.
     pub(super) fn take_file(&mut self, path: &str, range: std::ops::Range<usize>) -> KeyOutcome {
-        if let Err(refusal) = self.attach(Draft::link(path)) {
+        let link = Draft::link(path);
+        let name = link.name().to_string();
+        if let Err(refusal) = self.attach(link) {
             return KeyOutcome::Refused(refusal.text(path));
         }
-        let (text, cursor) = mentions::remove(&self.draft.0, range);
+        let (text, cursor) = mentions::complete(&self.draft.0, range, &name);
         self.typed(&text, cursor, false);
         KeyOutcome::Text(text, cursor)
     }
@@ -365,11 +384,11 @@ mod tests {
     }
 
     /// Decision 6 and 7's keys: up and down move, enter and tab take a
-    /// file (a link attached, the word gone), escape dismisses until the
-    /// word changes, a press takes a row, and a ninth attachment is refused
-    /// with the text kept.
+    /// file (a link attached, the word written out as its name), escape
+    /// dismisses until the word changes, a press takes a row, and a ninth
+    /// attachment is refused with the text kept.
     #[test]
-    fn a_chosen_file_becomes_a_link_and_leaves_the_text() {
+    fn a_chosen_file_becomes_a_link_and_its_name_stays_in_the_text() {
         let mut zone = with_lists();
         // The draft `text` with the cursor at `cursor`, its search answered
         // when one is asked (else the last answer stands).
@@ -385,9 +404,21 @@ mod tests {
         assert_eq!(zone.model.completion_key(CompletionKey::Down), Some(KeyOutcome::Redraw));
         assert_eq!(zone.model.completion_key(CompletionKey::Down), Some(KeyOutcome::Redraw));
         assert_eq!(zone.model.completion().map(|c| c.highlighted), Some(0), "wrapped");
-        assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Text("fix now".into(), 4)));
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Enter),
+            Some(KeyOutcome::Text("fix @main.rs now".into(), 13))
+        );
         assert_eq!(zone.model.drafts(), [Draft::link("src/main.rs")]);
         assert!(zone.model.completion().is_none());
+        // Back on the word: its file is attached, so nothing is listed.
+        typing(&mut zone, "fix @main.rs");
+        assert_eq!((zone.model.take_search(), zone.model.completion()), (None, None));
+        // The name once more asks for another file of that name.
+        typing(&mut zone, "fix @main.rs and @main.rs");
+        assert_eq!(zone.model.take_search().as_deref(), Some("main.rs"));
+        zone.model.searched("main.rs".into(), Ok(5));
+        zone.model.files_found(5, "main.rs".into(), paths(&["src/main.rs"]), false);
+        assert_eq!(rows(&zone), ["src/main.rs"]);
 
         found(&mut zone, "@ma", 3, 2);
         assert_eq!(rows(&zone), ["src/main.rs", "docs/main.md"], "the last answer, for this query");
@@ -400,7 +431,7 @@ mod tests {
         zone.model.searched("ma".into(), Ok(3));
         zone.model.files_found(3, "ma".into(), paths(&["docs/main.md"]), false);
         assert_eq!(rows(&zone), ["docs/main.md"], "another word lists again");
-        assert_eq!(zone.model.suggestion_pressed("docs/main.md"), Some(KeyOutcome::Text("x ".into(), 2)));
+        assert_eq!(zone.model.suggestion_pressed("docs/main.md"), Some(KeyOutcome::Text("x @main.md ".into(), 11)));
         assert_eq!(zone.model.completion_key(CompletionKey::Tab), None, "no list");
 
         for n in 2..MAX_ATTACHMENTS {

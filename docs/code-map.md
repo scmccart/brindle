@@ -1260,11 +1260,11 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
     From outside the zone: `workspace/targets.rs` (pure) has `target_plan` (none, one, or a list by focus) and `output_name`, and `workspace/send_output.rs` gathers the window's agent zones for Send Last Command Output to Agent (`TerminalView`'s `SendOutput`, from `Terminal::last_output_to_send`, whose pure `output_to_send` says why there is none: `NoOutput::{NoPromptMarks, NotInScrollback}`, each a notice line), opens `PaletteKind::AgentTarget` when asked, and runs Attach File…'s prompt (`AgentAsk::AttachFile`);
     a refusal reaches the notice line as `AttachNotice`.
     The dump's `attachments=`, `--- attached`, `--- draft` and queued `attachments=N` are `model/dump.rs`'s.
-  - **File mentions (OpenSpec change `agents-file-mentions`):** `mentions.rs` (pure) finds the `@` word under the cursor (`word`: at the start or after whitespace, path-like characters after it, `\` read as `/`) and takes a chosen file's word out (`remove`, one space kept where two would meet).
+  - **File mentions (OpenSpec change `agents-file-mentions`):** `mentions.rs` (pure) finds the `@` word under the cursor (`word`: at the start or after whitespace, path-like characters after it, `\` read as `/`) and writes a chosen file's word out as its name (`complete`, one space after it; OpenSpec change `agents-mention-keeps-name`).
     `model/mention.rs` (pure) keeps `Mentions`: `Asking::{Idle, Waiting, Behind}` (one search in flight, the latest query behind it), the query due (`take_search`, which `Agent::search_due` sends through `Requests::find_files` and reports with `searched`), the query last asked, the latest answer and a dismissed word's start.
-    `refresh_completion` (`model/options.rs`) asks for the mention only when the slash list doesn't show;
+    `refresh_completion` (`model/options.rs`) asks for the mention only when the slash list doesn't show, and a word that is an attached link's name is none (`names_attached`), so enter on it sends, unless the text has more words of that name than there are links;
     its rows are the answer's paths still matching the query (`fuzzy_match`), as `Stage::Files { partial }` and `Pick::File { path }`, with the slash list's keys.
-    Taking one (`take_file`) attaches `Draft::link(path)`, as Attach File does, and removes the word;
+    Taking one (`take_file`) attaches `Draft::link(path)`, as Attach File does, and completes the word;
     a ninth comes back as `KeyOutcome::Refused` for the notice line.
     `AgentEvent::Files` brings `AGENT_FILES` (`files_found`);
     a search's failed reply (`search_failed`) and one that couldn't go show nothing.
