@@ -2056,8 +2056,8 @@ forces it), an *approved gap* (naming the change and gap id), or a
   never cut. The icon, the title with its ellipsis, the description, and
   the chevron stay on the first line. `Confirmation::label_below` draws an
   answered request the same way when rules answered it and its call isn't
-  there to say so, since its label ran out of a narrow zone too (to confirm
-  with the user). A line without such words is as it was.
+  there to say so, since its label ran out of a narrow zone too (approved
+  by the user 2027-01-01). A line without such words is as it was.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`

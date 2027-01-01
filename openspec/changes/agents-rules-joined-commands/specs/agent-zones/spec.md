@@ -16,7 +16,11 @@ For a joined command the editor SHALL offer a rule for its whole text first. It 
 - **THEN** it offers the exact command alone
 
 ### Requirement: A rule's words stand below the call's title
-The words that say which rules decided a call SHALL always stand on a line of their own below its title, from the title's left edge, whatever the zone's width and however many the rules. They SHALL wrap over as many lines as they need, and SHALL never be cut. The title SHALL still be cut with an ellipsis, and the icon, the chevron, and a summary such as `exit 0` SHALL stay on its line.
+The words that say which rules decided a call SHALL always stand on a line of their own below its title, from the title's left edge, whatever the zone's width and however many the rules. They SHALL wrap over as many lines as they need, and SHALL never be cut. The title SHALL still be cut with an ellipsis, and the icon, the chevron, and a summary such as `exit 0` SHALL stay on its line. A request that rules decided and whose call isn't in the conversation SHALL show the words in the same way, below its own title.
+
+#### Scenario: A request without its call
+- **WHEN** the rule named `tests` allowed a request whose call isn't in the conversation
+- **THEN** the request's line shows its title, and `Allowed by rule "tests"` on the line below, from the title's left edge
 
 #### Scenario: A wide zone
 - **WHEN** one rule named `tests` allowed a call that ended with `exit 0`, in a zone 1,200 pixels wide
@@ -29,7 +33,7 @@ The words that say which rules decided a call SHALL always stand on a line of th
 ## MODIFIED Requirements
 
 ### Requirement: A permission a rule decided
-A tool call whose permission rules decided SHALL show no permission row and SHALL NOT mark the zone or its tab as needing attention. The call's line SHALL say, in place of an option's name, that it was allowed or denied, with the name of every rule that took part, or its number and list when it has none, in words that nothing the agent sends can change. A denied call SHALL look as one the user rejected.
+A tool call whose permission rules decided SHALL show no permission row and SHALL NOT mark the zone or its tab as needing attention. The call's line SHALL say, in place of an option's name, that it was allowed or denied, with the name of every rule that took part, or its number and list when it has none, in words that nothing the agent sends can change. A name that several of these rules share SHALL be said once. A denied call SHALL look as one the user rejected.
 
 #### Scenario: Allowed by a named rule
 - **WHEN** the rule named `cargo test` allowed the call `cargo test -p app`

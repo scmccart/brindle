@@ -1389,10 +1389,11 @@ fn the_server_core_and_holder_name_no_platform_type() {
     );
 }
 
-/// The opt-in suites (`testing R3`), by `[[test]]` target name.
-const OPT_IN_SUITES: [&str; 2] = ["e2e", "perf"];
+/// The opt-in suites (`testing R3`), by their crate's directory and their
+/// `[[test]]` target name.
+const OPT_IN_SUITES: [(&str, &str); 3] = [(".", "e2e"), (".", "perf"), ("rules", "real_shells")];
 
-/// The root manifest's `[[test]]` target named `suite`.
+/// The `[[test]]` target of a crate's manifest that is named `suite`.
 fn test_target<'a>(manifest: &'a toml::Table, suite: &str) -> &'a toml::Value {
     manifest["test"]
         .as_array()
@@ -1405,10 +1406,9 @@ fn test_target<'a>(manifest: &'a toml::Table, suite: &str) -> &'a toml::Value {
 /// testing R3: the opt-in suites keep their own runner.
 #[test]
 fn the_opt_in_suites_are_harness_false_targets() {
-    let manifest = manifest(".");
-    for suite in OPT_IN_SUITES {
+    for (dir, suite) in OPT_IN_SUITES {
         assert_eq!(
-            test_target(&manifest, suite)
+            test_target(&manifest(dir), suite)
                 .get("harness")
                 .and_then(|harness| harness.as_bool()),
             Some(false),
@@ -1425,7 +1425,7 @@ fn literal_in_code(text: &str, literal: &str) -> bool {
         .any(|(at, _)| code.as_bytes()[at] == b'"')
 }
 
-/// The shared parser of the runners' arguments (`tests/common/mod.rs`): the
+/// The shared parser of the runners' arguments (`tests/common/runner.rs`): the
 /// one place that reads `--shard`.
 const SHARED_PARSER: &str = "Selection::parse";
 
@@ -1433,7 +1433,7 @@ const SHARED_PARSER: &str = "Selection::parse";
 /// `text` doesn't name in code (not in a comment): the variable that
 /// enables it (`BRINDLE_<SUITE>`, a string literal), `--list`,
 /// `--self-test` and `--shard` (string literals too, the last also through
-/// [`SHARED_PARSER`], which holds the literal for both runners).
+/// [`SHARED_PARSER`], which holds the literal for every runner).
 fn runner_gaps(suite: &str, text: &str) -> Vec<&'static str> {
     let variable = format!("\"BRINDLE_{}\"", suite.to_uppercase());
     let shared = names_path(&code_of(text), SHARED_PARSER);
@@ -1454,13 +1454,13 @@ fn runner_gaps(suite: &str, text: &str) -> Vec<&'static str> {
 /// pure helpers, `fcis R8` binding production code only).
 #[test]
 fn each_opt_in_runner_has_its_variable_list_and_self_test() {
-    let manifest = manifest(".");
-    for suite in OPT_IN_SUITES {
+    for (dir, suite) in OPT_IN_SUITES {
+        let manifest = manifest(dir);
         let path = test_target(&manifest, suite)
             .get("path")
             .and_then(|path| path.as_str())
             .unwrap_or_else(|| panic!("the {suite} target names its runner's path"));
-        let file = root().join(path);
+        let file = root().join(dir).join(path);
         let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
         let gaps = runner_gaps(suite, &text);
         assert!(
@@ -1469,11 +1469,11 @@ fn each_opt_in_runner_has_its_variable_list_and_self_test() {
              (docs/architecture/testing-architecture.md R3)"
         );
     }
-    let common = root().join("tests/common/mod.rs");
+    let common = root().join("tests/common/runner.rs");
     let text = fs::read_to_string(&common).unwrap_or_else(|e| panic!("{}: {e}", common.display()));
     assert!(
         literal_in_code(&text, "\"--shard\""),
-        "tests/common/mod.rs, the runners' shared parser, no longer reads --shard \
+        "tests/common/runner.rs, the runners' shared parser, no longer reads --shard \
          (docs/architecture/testing-architecture.md R3)"
     );
 }
@@ -1661,12 +1661,15 @@ const PURE_MODULES: &[&str] = &[
     "rules/src/filter.rs",
     "rules/src/lint.rs",
     "rules/src/own.rs",
+    "rules/src/parts.rs",
     "rules/src/patch.rs",
     "rules/src/path.rs",
     "rules/src/read.rs",
     "rules/src/refusal.rs",
+    "rules/src/relative.rs",
     "rules/src/request.rs",
     "rules/src/run.rs",
+    "rules/src/shell.rs",
     "rules/src/suggest.rs",
     "src/notify/kitty.rs",
     "src/grid_size.rs",

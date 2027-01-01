@@ -1593,7 +1593,6 @@ mod tests {
         }
     }
 
-    /// A request that names `paths`, in a session that runs in `cwd`.
     /// What a filter sees of `make a`, a part of `ls && make a` that the agent
     /// asked for with a directory of its own.
     fn of_a_part(mode: Mode, filter: &str, directory: Directory<'_>) -> Result<Vec<Value>, Stop> {
@@ -1646,6 +1645,7 @@ mod tests {
         assert_eq!(of_a_part(Mode::Strict, ".directory", Directory::AsSent), Ok(vec![json!("/w")]));
     }
 
+    /// A request that names `paths`, in a session that runs in `cwd`.
     fn naming(paths: &[&str], cwd: &str) -> Value {
         json!({"kind": "edit", "command": null, "paths": paths, "cwd": cwd, "other": "/w/src"})
     }

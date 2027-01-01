@@ -1,6 +1,6 @@
 # Testing architecture
 
-How Brindle's tests are organised so they prove behaviour, run in parallel, and fail only for real reasons. It governs the unit tests in every crate, the real-process tests in `remote-agent/tests/`, the protocol's transcript and fuzz tests, `tests/architecture.rs`, and the two opt-in suites, `tests/e2e/` and `tests/perf/`. The stance: a test checks a rule of the system, every run is hermetic, and a flaky test is a bug with a cause, never something to retry. Code review enforces the **Rules** section; reviewers cite rules by number (`testing R8`).
+How Brindle's tests are organised so they prove behaviour, run in parallel, and fail only for real reasons. It governs the unit tests in every crate, the real-process tests in `remote-agent/tests/`, the protocol's transcript and fuzz tests, `tests/architecture.rs`, and the three opt-in suites, `tests/e2e/`, `tests/perf/`, and `rules/tests/real_shells.rs`. The stance: a test checks a rule of the system, every run is hermetic, and a flaky test is a bug with a cause, never something to retry. Code review enforces the **Rules** section; reviewers cite rules by number (`testing R8`).
 
 ## Why
 
@@ -20,6 +20,7 @@ Each kind of test answers one question and has one home:
 | view and `Workspace` tests | does this view or window behave: focus, keys, menus, palettes, and the model behind what is drawn? | `#[cfg(test)]` modules in `src/`, on a GPUI test window |
 | end-to-end cases | does the shipped app behave, seen from outside, where only the launched app shows it? | `tests/e2e/` (opt-in) |
 | performance cases | how fast, compared with last time? | `tests/perf/` (opt-in, numbers only) |
+| real shells | does a shell run exactly the parts that the rules divide a command into? | `rules/tests/real_shells.rs` (opt-in) |
 | gallery checks | does each `brindle-ui` component meet its scenarios? | `cargo run -p brindle-ui --example gallery -- --check` (headless under `scripts/with-xvfb`, in CI's `test` job) |
 | manual checks | what needs real keys or a pointer | the list in `docs/manual-checks/README.md` |
 
@@ -62,7 +63,7 @@ fn bursts_are_paced_after_four_quick_updates() {
 | A change to | Ships with |
 | --- | --- |
 | a pure function or model | unit tests in its file |
-| a pure helper in a harness (`tests/e2e/`, `tests/perf/`) | its `--self-test` |
+| a pure helper in a harness (`tests/e2e/`, `tests/perf/`, `rules/tests/real_shells.rs`) | its `--self-test` |
 | a wire message or field | a transcript test; older fixtures unchanged; the decoder in `fuzz.rs` |
 | holder, core or relay behaviour | a real-process test in `remote-agent/tests/` |
 | behaviour a GPUI test window can show (focus, keys, menus, palettes, the model behind what is drawn) | a view or `Workspace` test in a GPUI test window |
@@ -109,9 +110,9 @@ fn bursts_are_paced_after_four_quick_updates() {
 
 ## Enforcement
 
-- `tests/architecture.rs`: `the_opt_in_suites_are_harness_false_targets` and `each_opt_in_runner_has_its_variable_list_and_self_test` (R3: each runner names its `BRINDLE_<SUITE>` variable, `--list`, `--self-test` and `--shard` in code, `--shard` through the shared `Selection::parse`, whose own `--shard` the same test checks; `a_runner_without_a_self_test_is_found` and `a_runner_without_shard_is_found` test the search), and `platform_cfgs_stay_in_their_seams`, which holds `ports R4` in production code and leaves test code's platform pairs alone.
-- Both harnesses hold R4 through `tests/common/server.rs`, which gives each case private directories and a hermetic environment, refuses a missing or stale `brindle-remote`, and fails a case that leaves a `serve` or `hold` running or ran one in a systemd scope.
-- CI runs `cargo test --workspace` and both harness self-tests on every push for Linux and Windows, `cargo clippy --workspace --all-targets -- -D warnings` on both, and the e2e suite in three advisory shards that upload `target/tmp/e2e/` on failure. The shards and `e2e-archive` run one shared Linux build (`e2e-build`), which `scripts/e2e-bundle` packs and unpacks with a commit and workspace stamp; the Windows e2e jobs build their own.
+- `tests/architecture.rs`: `the_opt_in_suites_are_harness_false_targets` and `each_opt_in_runner_has_its_variable_list_and_self_test` (R3: each runner names its `BRINDLE_<SUITE>` variable, `--list`, `--self-test` and `--shard` in code, `--shard` through the shared `Selection::parse` of `tests/common/runner.rs`, whose own `--shard` the same test checks; `a_runner_without_a_self_test_is_found` and `a_runner_without_shard_is_found` test the search), and `platform_cfgs_stay_in_their_seams`, which holds `ports R4` in production code and leaves test code's platform pairs alone.
+- The e2e and perf harnesses hold R4 through `tests/common/server.rs`, which gives each case private directories and a hermetic environment, refuses a missing or stale `brindle-remote`, and fails a case that leaves a `serve` or `hold` running or ran one in a systemd scope.
+- CI runs `cargo test --workspace` and the e2e and perf self-tests on every push for Linux and Windows, `cargo clippy --workspace --all-targets -- -D warnings` on both, and the e2e suite in three advisory shards that upload `target/tmp/e2e/` on failure. The shards and `e2e-archive` run one shared Linux build (`e2e-build`), which `scripts/e2e-bundle` packs and unpacks with a commit and workspace stamp; the Windows e2e jobs build their own.
 - `tests/architecture.rs`: `test_waits_go_through_the_wait_helper` (R7: no `std::thread::sleep` in `remote-agent/tests/**` outside `support/wait.rs`, the one module that sleeps, scaled, and none in `tests/e2e/cases/**`, whose waits go through `Scale`; `every_allowed_sleeper_exists` and `a_sleep_in_a_test_is_found` test the search, which follows imports and renames), and `tests_set_no_process_environment` (R7, `ports R10`: no `std::env::set_var` or `remove_var` in `tests/**`, `remote-agent/tests/**` or the test code of any crate's `src/`, with `a_set_var_in_a_test_is_found`).
 - R18: the e2e runner asks each binary `--list-fault-switches` and gates a case on its `Case::needs` (`tests/e2e/switches.rs`, with its `--self-test`), `Run::env` refuses an undeclared `BRINDLE_TEST_*` variable, the real-process tests call `skip(Capability::FaultSwitches, …)` (`remote-agent/tests/support/capability.rs`, which Brindle's unit tests include by `#[path]` as `test_support::capability`, for `built-helpers`), and CI's `BRINDLE_TEST_REQUIRE` and `BRINDLE_E2E_SWITCHES_REQUIRED` turn a skip into a failure where the runner provides the capability.
 - R1, R2, R5–R17 otherwise rely on review, and so does R19. No lint keeps `std::thread::sleep` or `Instant::now` out of the `#[cfg(test)]` modules in `src/`.

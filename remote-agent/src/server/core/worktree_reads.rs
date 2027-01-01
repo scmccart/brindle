@@ -5,8 +5,9 @@
 //!
 //! - **When:** a session with at least one `allow` rule is read as its rules
 //!   come (at its start, at its adoption, or from a client), and whenever a
-//!   tool call of it ends, which may have made a worktree or removed one. What
-//!   was found is stepped in ([`Input::Worktrees`]) in place of the last list.
+//!   tool call or a turn of it ends, which may have made a worktree or removed
+//!   one. What was found is stepped in ([`Input::Worktrees`]) in place of the
+//!   last list.
 //! - **No request waits for a read.** It is decided by the list there is.
 //! - **A thread can be held for good**, by a file server that is gone. So it
 //!   has one of [`PLACES`](super::worktrees::PLACES) places that only these

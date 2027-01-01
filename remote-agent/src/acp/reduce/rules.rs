@@ -32,7 +32,7 @@
 
 use std::collections::VecDeque;
 
-use brindle_remote_protocol::rules::{AllowedCommand, RuleAllows,RuleDecision as Wire, RuleForm as WireRule, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
+use brindle_remote_protocol::rules::{AllowedCommand, RuleAllows, RuleDecision as Wire, RuleForm as WireRule, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
 use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_rules::{
     Act, Allows, Asked, Decision, Facts, Fault, FirstWords, List, ListForm, McpTool, Offered, OptionKind, Reading, Request, Rule, RuleForm, RuleSet,

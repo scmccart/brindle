@@ -27,6 +27,7 @@ cargo test -p brindle-remote-agent --bin brindle-fake-acp-agent # the scripted t
 - **Opt-in suites** (`harness = false`, skipped by plain `cargo test`):
   - the e2e GUI suite, `BRINDLE_E2E=1 cargo test --test e2e`, run headless on Linux under `scripts/with-xvfb`: [`docs/reference/e2e.md`](docs/reference/e2e.md);
   - the performance suite, `BRINDLE_PERF=1 cargo test --test perf`, after `cargo build --release`: [`docs/reference/perf.md`](docs/reference/perf.md);
+  - the comparison of divided commands with real shells, `BRINDLE_REAL_SHELLS=1 cargo test -p brindle-rules --test real_shells`, which starts bash, dash, zsh, and pwsh, and says at the end which it compared and which are missing;
   - the Docker and SSH transport test, `BRINDLE_REMOTE_DOCKER_TEST=1 cargo test -p brindle --locked server::transport`: [`docs/reference/e2e.md`](docs/reference/e2e.md), "Docker transport test".
 - `brindle-fake-acp-agent` is a test binary that nothing packages: [`docs/reference/e2e.md`](docs/reference/e2e.md), "The fake ACP agent".
 

@@ -375,7 +375,12 @@ fn label(suggestion: &RuleSuggestion) -> String {
         RuleAllows::Parts { each } => {
             let named = |short: bool| {
                 let words: Vec<String> = each.iter().filter(|command| command.short == short).map(|command| clean(&command.words)).collect();
-                (!words.is_empty()).then(|| words.join(" and "))
+                match words.as_slice() {
+                    [] => None,
+                    [one] => Some(one.clone()),
+                    [one, two] => Some(format!("{one} and {two}")),
+                    [first @ .., last] => Some(format!("{}, and {last}", first.join(", "))),
+                }
             };
             match (named(true), named(false)) {
                 (Some(short), Some(any)) => {
@@ -687,6 +692,7 @@ mod tests {
             "cargo build and cargo test, with any arguments but long options and paths, in the session's directory"
         );
         assert_eq!(parts(&[("ls", false), ("pwd", false)]), "ls and pwd, with any arguments, in the session's directory");
+        assert_eq!(parts(&[("ls", false), ("pwd", false), ("wc", false)]), "ls, pwd, and wc, with any arguments, in the session's directory");
         assert_eq!(
             parts(&[("cargo test", true), ("ls", false)]),
             "ls, with any arguments, and cargo test, with any but long options and paths, in the session's directory"
