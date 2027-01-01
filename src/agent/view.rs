@@ -4710,7 +4710,7 @@ fn block_element(
         }
         // Its title is `tool::line_title`'s (a command's description when it
         // has one); an MCP or skill call's icon is its hint's.
-        BlockBody::Tool { kind, title, hint, status, summary, review, exit_failed, state, answer } => {
+        BlockBody::Tool { kind, title, hint, status, summary, review, exit_failed, state, answer, ruled } => {
             // A subagent's line (decision 6): lucide `bot`, the subagent's
             // state, a press showing its conversation; a backgrounded
             // command's (decision 7): its task's state. Either's words
@@ -4741,6 +4741,7 @@ fn block_element(
             Tool::new(TraceIcon::Icon(icon), title.clone(), status)
                 .id(id("tool"))
                 .when_some(summary, |tool, summary| tool.summary(summary))
+                .when_some(ruled.clone(), Tool::below)
                 .shimmer(motion.running(title).1)
                 // A press shows the subagent's conversation; on any other
                 // line it opens its detail in the zone's sheet (decision 5),
@@ -4785,6 +4786,7 @@ fn block_element(
             // answered one plain whatever its tone.
             let mut confirmation = Confirmation::new(id("permission"), title.clone(), state)
                 .tone(ConfirmationTone::Destructive)
+                .label_below(ruled.is_some())
                 .spoken(spoken.clone())
                 .hit_targets(move |option| hit_name(AgentStop::Permission(entry.0, option.as_str().to_string())));
             // Its media is the call's icon (decision 2); the destructive

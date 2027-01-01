@@ -434,7 +434,7 @@ Inside the project an agent can make a directory with a hidden name on the way c
 
 The rules themselves look at no disk. So a link that is put *below* a worktree, or in the place of one after it was read, is followed by the `cd`, as `inside` has it, and documented.
 
-**When.** A read starts when a session with at least one `allow` rule starts, is adopted, or is given other rules, and whenever a tool call or a turn ends (`git::ends_work`). A session has one read at a time and at most one more due. The result comes to the reducer as `Input::Worktrees`, and replaces the list.
+**When.** A read starts when a session with at least one `allow` rule starts, is adopted, or is given other rules, and whenever a tool call (`git::ends_work`) or a turn ends. A session has one read at a time and at most one more due. The result comes to the reducer as `Input::Worktrees`, and replaces the list.
 
 - *A request never waits for a read.* It is decided by the list there is. With none yet, a `cd` to a worktree needs a rule.
 - *A worktree that the agent just made* counts once the read after that tool call is done. That takes milliseconds, and the model's next request takes longer. If it doesn't, a person is asked once.
@@ -470,7 +470,7 @@ pub enum RuledBy { One(RuleRef), Parts(AllowedParts) }
 On the wire it is today's `rule`, and with more than one a list `also` of the rest: `{"option": "a", "rule": {…}, "also": [{…}]}`.
 
 - One rule encodes to the same bytes as today, and the fixture `answered-by-a-rule.json` stays.
-- `AllowedParts` has 2 to 32 rules (16 parts in two readings), all with `decision: allow`. Only its constructor makes one, so a denial by several rules can't be written. A decoder that meets one, or more than 32, refuses the event as any malformed one (`railway R5`).
+- `AllowedParts` has 2 to 32 rules (16 parts in two readings), all with `decision: allow`, and none twice, by its list and number. Only its constructor makes one, so a denial by several rules can't be written. Rules that it refuses allow nothing together, and the request waits for a person. A decoder that meets such a list refuses the event as any malformed one (`railway R5`).
 - A client from before this change reads `rule` and ignores `also`. It names the first rule only. That is additive under `process R4` and needs no new version.
 - `acp/limits.rs`: `RULE_REF` counts 32 times in the two events that hold an outcome. The fold, `refused()`, the fuzz test, and the dump's word (`rule:allow:tests,git reads`) follow.
 
@@ -485,7 +485,7 @@ On the wire it is today's `rule`, and with more than one a list `also` of the re
 - one rule: as today, `Allowed by rule "tests"`;
 - several: `Allowed by rules "tests" and "git reads"`, and `Allowed by rules "a", "b", and 3 (global)` with one that has no name.
 
-Each rule stands once, in the order of the parts. `RULES_NAMED` and "and by N more" go, since the user decided that every rule is named. Names are at most 80 characters and come from the user's config, so nothing that the agent sends is in these words.
+Each rule stands once, in the order of the parts. Two rules with one name are said once too, so `Allowed by rule "tests"` may stand for both: a name said twice would tell nobody which is which. The log and the dump keep each. `RULES_NAMED` and "and by N more" go, since the user decided that every rule is named. Names are at most 80 characters and come from the user's config, so nothing that the agent sends is in these words.
 
 **The wrap (gap G50, approved 2027-01-01).** A trace line draws its description whole and on one line (`flex_none`, `whitespace_nowrap` in `ui/src/components/trace.rs`), so a long one runs out of a narrow zone. The line gets a second form: a rule's words **always** stand on a line of their own below the title, from the title's left edge, over as many lines as they need. That is so in a wide zone and with a single rule too, so that a line doesn't change its form with the zone's width. The title goes on being cut with an ellipsis, the icon and the chevron stay on the first line, and a summary such as `exit 0` stays beside the title.
 
@@ -525,7 +525,7 @@ A `cd` that isn't free, and any program outside today's two lists, leave the fir
 | Which shell a request has, `Input::Worktrees`, the outcome | pure | `remote-agent/src/acp/reduce/rules.rs` |
 | Which worktrees count, over a reader that it is given | pure | `remote-agent/src/server/core/worktrees.rs`, new, as `dirs.rs` is |
 | When to read, the worker, the files | shell | `remote-agent/src/server/core/worktree_reads.rs`, new |
-| The words of the line, the labels | pure | `src/agent/model/rules.rs`, `src/rule_editor.rs` |
+| The words of the line, the labels | pure | `src/agent/model/rules.rs`, `src/rule_editor/model.rs` |
 | The wrapped line | component | `ui/src/components/{trace, tool}.rs` |
 
 The rules this rests on: `fcis R1`–`R3` (pure decisions, time and files given in), `types` (closed `Shell`, `Needs`, `RunsIn`, and `RuledBy`), `railway R3` and `R5`, `ports R3` (no new dependency) and `R4` (no new `cfg`: the style of a path comes from the session's directory), `process R4`–`R6`, `R8`, and `R19`. R8 and R19 change in their document, in the commits that need it: R8 by the worker above, and R19's "by a rule that the user wrote" to "by rules", with a joined command and Codex's wrapper in its list of what is one plain thing. Neither is an exception with an end, beyond those that stand.
@@ -537,7 +537,7 @@ The rules this rests on: `fcis R1`–`R3` (pure decisions, time and files given 
 | Part | Follows | Difference |
 | --- | --- | --- |
 | The decided line | the trace line, AI Elements' Tool, https://ui.shadcn.com/docs/ai-elements/radix/tool | **gap G50, approved 2027-01-01:** a rule's words stand below the title, always, and wrap |
-| An answered request with no call | Confirmation, https://ui.shadcn.com/docs/ai-elements/radix/confirmation | none if its accepted label wraps, which task 6.2 checks |
+| An answered request with no call | Confirmation, https://ui.shadcn.com/docs/ai-elements/radix/confirmation | its accepted label didn't wrap (task 6.2), so a rule's words stand below its title as on a call's line, by the same G50, approved 2027-01-01 |
 | The second suggestion | an item of today's Radio Group, https://ui.shadcn.com/docs/components/radio-group | none |
 
 ## What the user decided on the design's questions (2027-01-01)

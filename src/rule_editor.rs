@@ -146,6 +146,7 @@ impl RuleEditor {
                     Ok(tried) => this.model.tried(tried.clone()),
                     Err(why) => this.model.not_tried(why.text()),
                 }
+                this.show_name(cx);
                 this.try_next(cx);
             }),
             cx.observe(&agent, |this: &mut Self, _, cx| this.check_waiting(cx)),

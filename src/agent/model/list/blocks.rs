@@ -85,6 +85,10 @@ pub enum BlockBody {
         /// An answered request's words before the summary (OpenSpec change
         /// `agents-ui-reference-gaps`, decision 2: [`answer_words`]).
         answer: Option<SharedString>,
+        /// The words of the rules that decided it ([`ruled_words`]), which
+        /// stand below the title (OpenSpec change
+        /// `agents-rules-joined-commands`, decision 10).
+        ruled: Option<SharedString>,
     },
     /// The buttons, reject kinds first, then allow kinds, each group in
     /// the agent's order. While pending, `detail` holds the parts of the
@@ -409,9 +413,30 @@ pub(in crate::agent::model) enum Place {
     /// Nothing: a call whose request `by` waits, or an answered request
     /// whose call `by` carries its answer.
     Hidden { by: EntryId },
-    /// A call's line, its answer first in its description; or a request that
-    /// a rule answered and whose call isn't held.
-    Answered { answer: SharedString },
+    /// A call's line, with what its requests came to; or a request that a
+    /// rule answered and whose call isn't held.
+    Answered(Answers),
+}
+
+/// What a call's line says of its answered requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::agent::model) struct Answers {
+    /// The newest one's answer, first in the line's description, unless rules
+    /// gave it ([`answer_words`]).
+    chosen: Option<SharedString>,
+    /// Every rule that decided one of them, below the title ([`ruled_words`]).
+    ruled: Option<SharedString>,
+}
+
+impl Place {
+    /// What the line says of answered requests: nothing but where it is
+    /// `Answered`.
+    fn answers(self) -> Answers {
+        match self {
+            Place::Answered(answers) => answers,
+            Place::Own | Place::Hidden { .. } => Answers::default(),
+        }
+    }
 }
 
 /// A tool call line's description: an answer's words, then the summary
@@ -430,59 +455,40 @@ pub fn line_summary(answer: Option<&SharedString>, summary: Option<&SharedString
 /// agent's, which may change it to anything after the answer.
 pub const ALLOWED_BY_BRINDLE: &str = "Brindle allowed send_files";
 
-/// The most rules that a call's line names.
-const RULES_NAMED: usize = 3;
-
-/// What a call's line says first of its `answered` requests, oldest first: the
-/// newest one's answer, as [`answer_words`] has it. A rule's is kept before it,
-/// whatever came later: nobody looked when a rule decided, so the line is the
-/// one sign of it, and an agent can ask again and take that back.
-fn answers_words(answered: &[&Entry], profile: &str) -> Option<SharedString> {
-    let newest = answer_words(answered.last()?, profile)?;
-    let mut words: Vec<SharedString> = Vec::new();
+/// What a call's line says of its `answered` requests, oldest first: the
+/// newest one's answer, as [`answer_words`] has it, and every rule that
+/// decided one, whatever came later. Nobody looked when a rule decided, so the
+/// line is the one sign of it, and an agent can ask again and take that back.
+/// A rule without a name goes by its list's, which for the session's profile's
+/// is `profile`.
+fn answers(answered: &[&Entry], profile: &str) -> Answers {
+    let mut rulings: Vec<&RuledBy> = Vec::new();
     for entry in answered {
         if let Entry::Permission { outcome: Some(PermissionOutcome::Ruled { by, .. }), .. } = entry {
-            for rule in by.rules() {
-                let said = SharedString::from(ruled_words(rule, profile));
-                if !words.contains(&said) {
-                    words.push(said);
-                }
-            }
+            rulings.push(by);
         }
     }
-    if words.len() > RULES_NAMED {
-        let more = words.len() - RULES_NAMED;
-        words.truncate(RULES_NAMED);
-        words.push(format!("and by {more} more").into());
+    Answers {
+        chosen: answered.last().and_then(|newest| answer_words(newest)),
+        ruled: ruled_words(&rulings, profile).map(Into::into),
     }
-    if !words.contains(&newest) && !matches!(answered.last(), Some(Entry::Permission { outcome: Some(PermissionOutcome::Ruled { .. }), .. })) {
-        words.push(newest);
-    }
-    Some(words.iter().map(SharedString::as_ref).collect::<Vec<_>>().join(" \u{b7} ").into())
 }
 
 /// What an answered permission request's call line says first: the chosen
 /// option's name (its id when the request lists none by it), or
-/// `Cancelled`; `None` for a request not answered.
-/// A rule of the user's is named, by its list's name when it has none:
-/// `profile` is the session's.
-pub(super) fn answer_words(entry: &Entry, profile: &str) -> Option<SharedString> {
+/// `Cancelled`; `None` for a request not answered, and for one that rules
+/// answered, whose words stand below the title ([`ruled_words`]).
+pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
     let Entry::Permission { options, outcome: Some(outcome), .. } = entry else { return None };
-    Some(match outcome {
-        PermissionOutcome::Selected { option } => match options.iter().find(|own| own.id == *option) {
+    match outcome {
+        PermissionOutcome::Selected { option } => Some(match options.iter().find(|own| own.id == *option) {
             Some(chosen) => chosen.name.clone().into(),
             None => option.clone().into(),
-        },
-        PermissionOutcome::Cancelled => "Cancelled".into(),
-        PermissionOutcome::AllowedByBrindle { .. } => ALLOWED_BY_BRINDLE.into(),
-        PermissionOutcome::Ruled { by, .. } => every_ruled_words(by, profile).into(),
-    })
-}
-
-/// What each rule that took part says, one after the other, until one line
-/// names them all (OpenSpec change `agents-rules-joined-commands`, group 6).
-fn every_ruled_words(by: &RuledBy, profile: &str) -> String {
-    by.rules().iter().map(|rule| ruled_words(rule, profile)).collect::<Vec<_>>().join(" \u{b7} ")
+        }),
+        PermissionOutcome::Cancelled => Some("Cancelled".into()),
+        PermissionOutcome::AllowedByBrindle { .. } => Some(ALLOWED_BY_BRINDLE.into()),
+        PermissionOutcome::Ruled { .. } => None,
+    }
 }
 
 /// The entry relayed text `id` is nested under (decision 1): the newest
@@ -742,10 +748,7 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
         }
         Entry::Tool { .. } | Entry::Permission { .. } if matches!(draw.place, Place::Hidden { .. }) => Vec::new(),
         Entry::Tool { kind, status, .. } => {
-            let answer = match draw.place {
-                Place::Answered { answer } => Some(answer),
-                Place::Own | Place::Hidden { .. } => None,
-            };
+            let Answers { chosen, ruled } = draw.place.answers();
             let state = draw.state.unwrap_or(RowState::Nothing);
             let review = tool::review(entry);
             one(BlockBody::Tool {
@@ -757,7 +760,8 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
                 review: review.is_some(),
                 exit_failed: tool::last_exit_failed(entry),
                 state,
-                answer,
+                answer: chosen,
+                ruled,
             })
         }
         Entry::Permission { title, options, outcome, description, asks, .. } => one(BlockBody::Permission {
@@ -774,10 +778,7 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             },
             options: buttons(options),
             outcome: outcome.clone(),
-            ruled: match draw.place {
-                Place::Answered { answer } => Some(answer),
-                Place::Own | Place::Hidden { .. } => None,
-            },
+            ruled: draw.place.answers().ruled,
             detail: if outcome.is_none() { draw.detail.into() } else { Arc::from([]) },
             shows: if outcome.is_none() { draw.shows } else { None },
             call: if outcome.is_none() { draw.call } else { None },
@@ -1063,8 +1064,7 @@ impl ChatList {
     /// Where tool call or permission request `id` is drawn now (decision
     /// 2): a call a pending request shows or a waiting question stands in
     /// for is hidden, as is an answered request whose call is held; a
-    /// call's line carries its newest
-    /// answered request's words.
+    /// call's line carries the words of its answered requests ([`answers`]).
     pub(in crate::agent::model) fn place(&self, id: EntryId, entry: &Entry) -> Place {
         match entry {
             Entry::Tool { .. } => {
@@ -1077,15 +1077,15 @@ impl ChatList {
                     return Place::Hidden { by };
                 }
                 let answered: Vec<&Entry> = self.facts.answers_of(id).filter_map(|permission| self.held(permission)).collect();
-                match answers_words(&answered, &self.profile) {
-                    Some(answer) => Place::Answered { answer },
-                    None => Place::Own,
+                match answers(&answered, &self.profile) {
+                    Answers { chosen: None, ruled: None } => Place::Own,
+                    said => Place::Answered(said),
                 }
             }
             Entry::Permission { outcome: Some(outcome), .. } => match (self.facts.answered.get(&id), outcome) {
                 (Some(tool), _) if self.held(*tool).is_some() => Place::Hidden { by: *tool },
                 // A row of its own names the rule too: it isn't an option.
-                (Some(_) | None, PermissionOutcome::Ruled { by, .. }) => Place::Answered { answer: every_ruled_words(by, &self.profile).into() },
+                (Some(_) | None, PermissionOutcome::Ruled { .. }) => Place::Answered(answers(&[entry], &self.profile)),
                 (
                     Some(_) | None,
                     PermissionOutcome::Selected { .. } | PermissionOutcome::Cancelled | PermissionOutcome::AllowedByBrindle { .. },
@@ -1156,12 +1156,9 @@ impl ChatList {
                     return matches!(entry, Entry::Tool { .. } | Entry::Permission { .. });
                 }
                 match (entry, drawn) {
-                    (Entry::Tool { .. }, Some(BlockBody::Tool { state, answer, .. })) => {
-                        let wanted = match place {
-                            Place::Answered { answer } => Some(answer),
-                            Place::Own | Place::Hidden { .. } => None,
-                        };
-                        *state != self.tool_state(*id, entry) || *answer != wanted
+                    (Entry::Tool { .. }, Some(BlockBody::Tool { state, answer, ruled, .. })) => {
+                        let wanted = place.answers();
+                        *state != self.tool_state(*id, entry) || (answer, ruled) != (&wanted.chosen, &wanted.ruled)
                     }
                     (Entry::Permission { outcome: None, .. }, Some(BlockBody::Permission { shows, .. })) => {
                         *shows != self.facts.pending.get(id).and_then(|pending| pending.tool)
@@ -2637,6 +2634,12 @@ mod tests {
         answer.as_ref().map(ToString::to_string)
     }
 
+    /// The words of the rules below tool entry `id`'s title.
+    fn ruled_on(model: &ChatModel, id: u64) -> Option<String> {
+        let BlockBody::Tool { ruled, .. } = own(model, id) else { panic!() };
+        ruled.as_ref().map(ToString::to_string)
+    }
+
     /// OpenSpec change `agents-ui-reference-gaps`, decision 2: a rejected
     /// or cancelled request's words go on its call's line; a request far
     /// below its call still hides it while pending; a request naming no
@@ -2695,7 +2698,7 @@ mod tests {
             zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
             zone.feed(&[added(2, in_progress("c1", Vec::new())), added(3, with(Some("c1"))), added(4, with(None))]);
             assert!(hidden(&zone.model, 3) && zone.model.pending_permissions().is_empty());
-            assert_eq!(answer_on(&zone.model, 2).as_deref(), Some(words));
+            assert_eq!((answer_on(&zone.model, 2), ruled_on(&zone.model, 2).as_deref()), (None, Some(words)));
             let BlockBody::Permission { ruled, .. } = own(&zone.model, 4) else { panic!("its own line") };
             assert_eq!(ruled.as_deref(), Some(words));
             assert_drawn_afresh(&zone.model);
@@ -2703,10 +2706,12 @@ mod tests {
     }
 
     /// The third review's S3: a later request for a call never hides which rule
-    /// decided an earlier one, whatever it comes to.
+    /// decided an earlier one, whatever it comes to. Every rule is named below
+    /// the title, and the later answer stands beside it
+    /// (`agents-rules-joined-commands` 6.1).
     #[test]
     fn a_later_request_doesnt_hide_the_rule() {
-        use crate::agent::transcript::{RuleDecision, RuleList, RuleRef};
+        use crate::agent::transcript::{AllowedParts, RuleDecision, RuleList, RuleRef};
         let ruled = |number, decision| PermissionOutcome::Ruled {
             option: "allow-once".into(),
             by: RuledBy::One(RuleRef { list: RuleList::Global, number, name: None, decision }),
@@ -2715,16 +2720,24 @@ mod tests {
         let deny = |number| ruled(number, RuleDecision::Deny);
         let cancelled = || PermissionOutcome::Cancelled;
         let selected = || PermissionOutcome::Selected { option: "reject-once".into() };
-        for (outcomes, words) in [
-            (vec![allowed(), cancelled()], "Allowed by rule 2 (global) \u{b7} Cancelled"),
-            (vec![allowed(), selected()], "Allowed by rule 2 (global) \u{b7} Reject"),
-            (vec![allowed(), deny(3)], "Allowed by rule 2 (global) \u{b7} Denied by rule 3 (global)"),
-            (vec![selected(), allowed()], "Allowed by rule 2 (global)"),
-            (vec![deny(3), deny(3), cancelled()], "Denied by rule 3 (global) \u{b7} Cancelled"),
-            (vec![selected(), cancelled()], "Cancelled"),
+        let parts = || {
+            let named = |number, name: &str| RuleRef { list: RuleList::Global, number, name: Some(name.into()), decision: RuleDecision::Allow };
+            let rules = AllowedParts::new(vec![named(1, "tests"), named(2, "git reads")]).expect("rules that allow");
+            PermissionOutcome::Ruled { option: "allow-once".into(), by: RuledBy::Parts(rules) }
+        };
+        for (outcomes, answer, ruled) in [
+            (vec![parts()], None, Some("Allowed by rules \"tests\" and \"git reads\"")),
+            (vec![parts(), cancelled()], Some("Cancelled"), Some("Allowed by rules \"tests\" and \"git reads\"")),
+            (vec![allowed(), cancelled()], Some("Cancelled"), Some("Allowed by rule 2 (global)")),
+            (vec![allowed(), selected()], Some("Reject"), Some("Allowed by rule 2 (global)")),
+            (vec![allowed(), deny(3)], None, Some("Allowed by rule 2 (global) \u{b7} Denied by rule 3 (global)")),
+            (vec![selected(), allowed()], None, Some("Allowed by rule 2 (global)")),
+            (vec![deny(3), deny(3), cancelled()], Some("Cancelled"), Some("Denied by rule 3 (global)")),
+            (vec![selected(), cancelled()], Some("Cancelled"), None),
             (
-                vec![deny(1), deny(3), deny(4), deny(5), deny(6)],
-                "Denied by rule 1 (global) \u{b7} Denied by rule 3 (global) \u{b7} Denied by rule 4 (global) \u{b7} and by 2 more",
+                vec![deny(1), deny(3), deny(4), deny(5)],
+                None,
+                Some("Denied by rule 1 (global) \u{b7} Denied by rule 3 (global) \u{b7} Denied by rule 4 (global) \u{b7} Denied by rule 5 (global)"),
             ),
         ] {
             let mut zone = Zone::ready();
@@ -2736,7 +2749,7 @@ mod tests {
                 zone.feed(&[added(id, entry), Event::Answered { id: EntryId(id), outcome }]);
                 assert!(hidden(&zone.model, id));
             }
-            assert_eq!(answer_on(&zone.model, 2).as_deref(), Some(words));
+            assert_eq!((answer_on(&zone.model, 2).as_deref(), ruled_on(&zone.model, 2).as_deref()), (answer, ruled));
             assert_drawn_afresh(&zone.model);
         }
     }

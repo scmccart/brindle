@@ -5,7 +5,7 @@
 use brindle_ui::{DropdownMenu, FooterItem, FooterMark};
 
 use super::*;
-use crate::agent::transcript::{RuleDecision, RuleList, RuleRef, RuledBy, RulesState};
+use crate::agent::transcript::{AllowedParts, RuleDecision, RuleList, RuleRef, RuledBy, RulesState};
 use crate::agent::view::RULES_ITEM;
 
 fn state(paused: bool, broken: &[RuleList]) -> Event {
@@ -148,7 +148,7 @@ fn a_call_a_rule_decided_names_the_rule_and_asks_nothing() {
     ]);
     let answers: Vec<String> = f.zone.agent.read_with(f.cx, |agent, _| {
         let answer = |block: &Block| match &block.body {
-            BlockBody::Tool { answer, .. } => answer.as_ref().map(ToString::to_string),
+            BlockBody::Tool { ruled, .. } => ruled.as_ref().map(ToString::to_string),
             BlockBody::Permission { ruled, .. } => ruled.as_ref().map(|words| format!("own: {words}")),
             _ => None,
         };
@@ -166,4 +166,151 @@ fn a_call_a_rule_decided_names_the_rule_and_asks_nothing() {
     f.cx.dispatch_action(crate::actions::ToggleAgentSteps);
     f.settle();
     assert!(f.cx.debug_bounds("step-inset").is_some());
+}
+
+/// Rules of these names that allowed the parts of one command, or the one.
+fn allowed_by(names: &[&str]) -> PermissionOutcome {
+    let rule = |(at, name): (usize, &&str)| RuleRef {
+        list: RuleList::Global,
+        number: at as u32 + 1,
+        name: Some((*name).to_owned()),
+        decision: RuleDecision::Allow,
+    };
+    let mut rules: Vec<RuleRef> = names.iter().enumerate().map(rule).collect();
+    let by = match rules.len() {
+        1 => RuledBy::One(rules.remove(0)),
+        _ => RuledBy::Parts(AllowedParts::new(rules).expect("rules that allow")),
+    };
+    PermissionOutcome::Ruled { option: "allow-once".into(), by }
+}
+
+/// A zone `width` pixels wide whose one call, titled `title`, ended with
+/// `exit 0`. Rules of `names` allowed it, or nobody asked when there are none.
+fn ended_call(width: f32, title: &str, names: &[&str]) -> Fixture {
+    use crate::agent::transcript::{Exit, Output, ToolItem, ToolKind, ToolStatus};
+    let mut call = Entry::tool("call_1".into(), title.into(), ToolKind::Execute, ToolStatus::Completed);
+    let Entry::Tool { content, .. } = &mut call else { unreachable!() };
+    let exit = Some(Exit::Code { code: 0 });
+    content.push(ToolItem::Output(Output { command: Some(title.into()), text: "ok\n".into(), exit, ..Output::default() }));
+    let mut f = Fixture::new();
+    f.cx.simulate_resize(gpui::size(px(width), px(900.)));
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, call)]);
+    if !names.is_empty() {
+        let Entry::Permission { call, title, description, asks, options, .. } = permission() else { unreachable!() };
+        f.feed(&[added(3, Entry::Permission { call, title, description, asks, options, outcome: Some(allowed_by(names)) })]);
+    }
+    f.feed(&[ended(StopReason::EndTurn)]);
+    f
+}
+
+/// Five names of 80 characters, one of them with nowhere to break.
+fn long_names() -> Vec<String> {
+    (0..5).map(|n| if n == 2 { "x".repeat(80) } else { format!("{n}{}", " cargo test".repeat(8)).chars().take(80).collect() }).collect()
+}
+
+/// `words` are whole in the lines drawn at `below`, which are as high as
+/// `title`: enough of them, in the test window's font, whose every glyph is
+/// 0.6 em wide, at 0.875 rem. The title stands a rem and a half in, after the
+/// icon and its gap, and the words with it.
+fn all_drawn(words: &str, below: gpui::Bounds<Pixels>, title: gpui::Bounds<Pixels>) -> bool {
+    let inset = title.left() - below.left();
+    let glyph = inset / 1.5 * 0.875 * 0.6;
+    let needed = (glyph * words.chars().count() as f32 / (below.size.width - inset)).ceil();
+    (below.size.height / title.size.height).round() >= needed
+}
+
+/// "A wide zone" and "A narrow zone" (`agents-rules-joined-commands` 6.2,
+/// G50): with one rule and with five, the words stand below the call's title
+/// from its left edge, whole and within the zone, and the title's line is
+/// what it is for a call that no rule decided.
+#[test]
+fn a_rules_words_stand_below_the_title_at_every_width() {
+    let long = "cargo test --workspace --locked -- --include-ignored && git status --short && git log --oneline -20 && \
+        cargo clippy --workspace --all-targets -- -D warnings && cargo doc --workspace --no-deps";
+    let names = long_names();
+    let five: Vec<&str> = names.iter().map(String::as_str).collect();
+    for width in [1200., 300.] {
+        for title in ["cargo test", long] {
+            let parts = |f: &mut Fixture| {
+                ["trace-title", "trace-description", "trace-sheet-chevron", "trace-line"]
+                    .map(|part| f.cx.debug_bounds(part).unwrap_or_else(|| panic!("{part} at {width}")))
+            };
+            let mut plain = ended_call(width, title, &[]);
+            let [plain_title, plain_exit, plain_chevron, plain_line] = parts(&mut plain);
+            assert!(plain.cx.debug_bounds("trace-below").is_none(), "no rule, no words");
+            assert!(plain_chevron.right() <= px(width));
+            for (names, lines) in [(&["tests"][..], Some(1.)), (&five[..], None)] {
+                let mut f = ended_call(width, title, names);
+                let [name, exit, chevron, line] = parts(&mut f);
+                let below = f.cx.debug_bounds("trace-below").expect("the rules");
+                let at = format!("{} rules at {width} under {title:?}", names.len());
+                // The first line is the one that it was.
+                let offset = name.origin - plain_title.origin;
+                assert_eq!((name.size, exit.size, chevron.size), (plain_title.size, plain_exit.size, plain_chevron.size), "{at}");
+                assert_eq!((exit.origin - plain_exit.origin, chevron.origin - plain_chevron.origin), (offset, offset), "{at}");
+                assert!(line.size.height > plain_line.size.height, "{at}");
+                // The words are under it, from its left edge, in the zone.
+                assert!(below.top() >= name.bottom() && below.top() >= exit.bottom(), "{at}: {below:?}");
+                // The chevron is a rem wide, as the icon is.
+                assert_eq!(below.left() + chevron.size.width * 1.5, name.left(), "{at}");
+                assert!(below.right() <= px(width) && line.right() <= px(width), "{at}: {below:?}");
+                let words = ruled_words_of(&mut f);
+                assert!(names.iter().all(|name| words.contains(name)), "{words}");
+                assert!(all_drawn(&words, below, name),"{at}: {below:?} for {} characters", words.len());
+                if let Some(lines) = lines {
+                    assert_eq!((below.size.height / name.size.height).round(), lines, "{at}");
+                }
+            }
+        }
+    }
+}
+
+/// The words of the rules in the conversation's one line that has some.
+fn ruled_words_of(f: &mut Fixture) -> String {
+    f.zone.agent.read_with(f.cx, |agent, _| {
+        let words = |block: &Block| match &block.body {
+            BlockBody::Tool { ruled, .. } | BlockBody::Permission { ruled, .. } => ruled.as_ref().map(ToString::to_string),
+            _ => None,
+        };
+        agent.model().blocks().iter().find_map(words).expect("a line with rules")
+    })
+}
+
+/// A request that rules allowed and whose call isn't held says so in the same
+/// way: Confirmation's accepted label, below its title and within the zone.
+#[test]
+fn an_accepted_requests_rules_wrap_below_its_title() {
+    let names = long_names();
+    let five: Vec<&str> = names.iter().map(String::as_str).collect();
+    for width in [1200., 300.] {
+        for names in [&["tests"][..], &five[..]] {
+            let Entry::Permission { title, description, asks, options, .. } = permission() else { unreachable!() };
+            let request = Entry::Permission { call: None, title, description, asks, options, outcome: Some(allowed_by(names)) };
+            let mut f = Fixture::new();
+            f.cx.simulate_resize(gpui::size(px(width), px(900.)));
+            f.feed(&[ready(), added(1, user("go")), working(), added(2, request), ended(StopReason::EndTurn)]);
+            let title = f.cx.debug_bounds("trace-title").expect("the request's title");
+            let below = f.cx.debug_bounds("trace-below").expect("its rules");
+            assert!(f.cx.debug_bounds("trace-description").is_none(), "nothing beside the title");
+            assert!(below.top() >= title.bottom() && below.right() <= px(width), "{width}: {below:?} under {title:?}");
+            let words = ruled_words_of(&mut f);
+            assert!(names.iter().all(|name| words.contains(name)), "{words}");
+            assert!(all_drawn(&words, below, title),"{width}: {below:?}");
+        }
+    }
+}
+
+/// "Asked again": what a person, or nobody, answered later stands beside the
+/// title as any answer does, and the rule stays below it.
+#[test]
+fn a_later_answer_stands_beside_the_title_and_the_rule_below_it() {
+    let mut f = ended_call(1200., "cargo test", &["tests"]);
+    let Entry::Permission { call, title, description, asks, options, .. } = permission() else { unreachable!() };
+    let before = f.cx.debug_bounds("trace-description").expect("exit 0").size.width;
+    let outcome = Some(PermissionOutcome::Cancelled);
+    f.feed(&[added(4, Entry::Permission { call, title, description, asks, options, outcome })]);
+    let beside = f.cx.debug_bounds("trace-description").expect("Cancelled, then exit 0");
+    assert!(beside.size.width > before, "{beside:?}");
+    let below = f.cx.debug_bounds("trace-below").expect("the rule");
+    assert!(below.top() >= beside.bottom());
 }

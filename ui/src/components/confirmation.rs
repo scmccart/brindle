@@ -17,6 +17,9 @@
 //!
 //! Brindle addition (agents-zone-attention): `ConfirmationTone::Destructive`,
 //! a pending request's warning icon, tint and destructive border.
+//! Brindle addition (G50): `Confirmation::label_below`, an answered request's
+//! label on a line of its own below the title, wrapped and never cut (the
+//! rules that answered it).
 //!
 //! The owner keys each action ([`ItemKey`]), so a press names the action
 //! the person saw even when the list is rebuilt.
@@ -237,6 +240,7 @@ pub struct Confirmation {
     state: ConfirmationState,
     tone: ConfirmationTone,
     icon: Icon,
+    label_below: bool,
     actions: Vec<ConfirmationAction>,
     on_action: Option<OnAction>,
     hit_targets: Option<KeyNamer>,
@@ -262,6 +266,7 @@ impl Confirmation {
             state,
             tone: ConfirmationTone::Default,
             icon: Icon::ShieldCheck,
+            label_below: false,
             actions: Vec::new(),
             on_action: None,
             hit_targets: None,
@@ -309,6 +314,14 @@ impl Confirmation {
     /// warning icon takes its place.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = icon;
+        self
+    }
+
+    /// Once answered, whether its label stands on a line of its own below
+    /// the title, wrapped ([`TraceLine::below`]), and not after the title on
+    /// one line: a label that isn't an action's and may be long.
+    pub fn label_below(mut self, below: bool) -> Self {
+        self.label_below = below;
         self
     }
 
@@ -366,12 +379,13 @@ impl RenderOnce for Confirmation {
         let frame = confirmation_frame(self.tone, &self.state, &t);
         // Answered: a trace line, the shield and the outcome.
         if let Some((icon, label)) = self.state.outcome() {
+            let line = TraceLine::new(TraceIcon::Icon(icon), self.title);
             return div()
                 .id(self.id)
                 .debug_selector(|| "confirmation-outcome".into())
                 .w_full()
                 .min_w_0()
-                .child(TraceLine::new(TraceIcon::Icon(icon), self.title).description(label))
+                .child(if self.label_below { line.below(label) } else { line.description(label) })
                 .into_any_element();
         }
         let on_action = self.on_action;

@@ -12,3 +12,10 @@ publish = false
 [dependencies]
 jaq-core = { version = "3.1.2", default-features = false }
 serde_json = "1.0.145"
+
+# Opt-in comparison with real shells:
+# BRINDLE_REAL_SHELLS=1 cargo test -p brindle-rules --test real_shells -- [shell...]
+[[test]]
+name = "real_shells"
+path = "tests/real_shells.rs"
+harness = false

@@ -36,10 +36,11 @@ use std::time::Instant;
 #[cfg(windows)]
 use common::server::under;
 use common::fake_agent;
+use common::runner::take_shard;
 use common::server::{Suite, TRAY, check_helper, end_roles, helper, private_dir, server_processes};
 #[cfg(windows)]
 use common::winproc;
-use common::{Selection, take_shard};
+use common::Selection;
 pub use common::Result;
 use switches::{Listing, Readiness, SwitchHost, TestSwitch};
 pub use wait::Scale;

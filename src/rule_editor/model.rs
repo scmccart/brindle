@@ -76,7 +76,8 @@ enum Request {
 
 pub struct Model {
     filter: String,
-    /// The name of a rule that is about the request: its subject.
+    /// The name of a rule that is about the request: its subject, or its
+    /// command as rules see it once the server has said that it differs.
     opening: String,
     /// The name as the person left it, once they changed it.
     typed: Option<String>,
@@ -208,7 +209,12 @@ impl Model {
     pub fn tried(&mut self, tried: RuleTried) {
         let Some(when) = self.asked.take() else { return };
         match tried.known() {
-            RuleTried::Waits { suggestions, would_allow, .. } => {
+            RuleTried::Waits { suggestions, would_allow, command } => {
+                // Rules see the command without the agent's wrapper, and the
+                // server says so only where it isn't what the log has.
+                if let Some(command) = command {
+                    self.opening = opening_name(&command);
+                }
                 self.suggestions = suggestions;
                 self.suggested = true;
                 let said = would_allow.map_or(Said::Suggestions, Said::Matches);
@@ -369,7 +375,12 @@ fn label(suggestion: &RuleSuggestion) -> String {
         RuleAllows::Parts { each } => {
             let named = |short: bool| {
                 let words: Vec<String> = each.iter().filter(|command| command.short == short).map(|command| clean(&command.words)).collect();
-                (!words.is_empty()).then(|| words.join(" and "))
+                match words.as_slice() {
+                    [] => None,
+                    [one] => Some(one.clone()),
+                    [one, two] => Some(format!("{one} and {two}")),
+                    [first @ .., last] => Some(format!("{}, and {last}", first.join(", "))),
+                }
             };
             match (named(true), named(false)) {
                 (Some(short), Some(any)) => {
@@ -604,6 +615,45 @@ mod tests {
         }
     }
 
+    /// "Codex on Windows" (`agents-rules-joined-commands`, task 6.3): the name
+    /// is the command as rules see it. An answer without one leaves it, and so
+    /// does a name that was typed.
+    #[test]
+    fn the_name_is_the_command_that_rules_see() {
+        let tried = |command: Option<&str>| RuleTried::Waits { suggestions: Vec::new(), would_allow: None, command: command.map(str::to_owned) };
+        let wrapped = "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command 'Get-Content notes.txt'";
+        let mut model = Model::new(Some(wrapped));
+        let whole = model.name().to_owned();
+        model.next_try();
+        model.tried(tried(None));
+        assert_eq!(model.name(), whole, "an older server, or a command with no wrapper");
+
+        let mut model = Model::new(Some(wrapped));
+        model.next_try();
+        model.tried(tried(Some("Get-Content notes.txt")));
+        assert_eq!(model.name(), "Get-Content notes.txt");
+        // A later answer that leaves it out takes nothing back, and a filter
+        // written by hand has no such name.
+        model.set_filter("true");
+        assert_eq!(model.name(), "");
+        assert_eq!(model.next_try(), Some(Some("true".into())));
+        model.tried(tried(None));
+        model.set_filter("");
+        assert_eq!(model.name(), "Get-Content notes.txt");
+        let mut model = Model::new(Some(wrapped));
+        model.next_try();
+        model.tried(tried(Some("a\u{202e}\nb")));
+        assert_eq!(model.name(), "a\u{27e8}U+202E\u{27e9} \u{21b5} b", "as a subject is written");
+
+        for typed in ["mine", ""] {
+            let mut model = Model::new(Some(wrapped));
+            model.next_try();
+            model.set_name(typed);
+            model.tried(tried(Some("Get-Content notes.txt")));
+            assert_eq!(model.name(), typed);
+        }
+    }
+
     #[test]
     fn the_name_starts_as_the_subject_cleaned_on_one_line_and_cut() {
         assert_eq!(Model::new(None).name(), "");
@@ -642,6 +692,7 @@ mod tests {
             "cargo build and cargo test, with any arguments but long options and paths, in the session's directory"
         );
         assert_eq!(parts(&[("ls", false), ("pwd", false)]), "ls and pwd, with any arguments, in the session's directory");
+        assert_eq!(parts(&[("ls", false), ("pwd", false), ("wc", false)]), "ls, pwd, and wc, with any arguments, in the session's directory");
         assert_eq!(
             parts(&[("cargo test", true), ("ls", false)]),
             "ls, with any arguments, and cargo test, with any but long options and paths, in the session's directory"

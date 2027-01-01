@@ -621,8 +621,9 @@ rule, not a convenience.
     `TraceStatus` (no border, no badge). With `.opens_sheet(on_open)` it
     ends in `chevron-right` and a primary press asks the owner to open the
     call's sheet (the pattern's "Output in a Sheet", the line needing an
-    `.id`; `TraceLine::opens_sheet` underneath); nothing is drawn below the
-    line. Without it: no chevron, and a press does nothing.
+    `.id`; `TraceLine::opens_sheet` underneath); its output is never drawn
+    below the line. Without it: no chevron, and a press does nothing.
+    `.below(words)` puts words below the title, wrapped (G50).
   - `Plan` (`components/plan.rs`): an agent's plan, a collapsible
     `TraceLine` (lucide `route`, the owner's `.title` such as
     `Plan: Run the tests`, and `.progress` such as `3 of 7 done` as its
@@ -665,7 +666,8 @@ rule, not a convenience.
     owner's handle), `on_action(key)`; a detail moves the actions to the
     item's footer (G3). Once `Accepted`, `Rejected` or `Cancelled`, a
     `TraceLine`: `shield-check` or `shield-x`, the title and the label as
-    its description (`ConfirmationState::outcome`).
+    its description (`ConfirmationState::outcome`), or below the title and
+    wrapped with `.label_below(true)` (G50).
     `.tone(ConfirmationTone::Destructive)` marks a request as a risk: while
     `Requested` its media is `triangle-alert` in `destructive`, over the
     `destructive_tint` with a `destructive` border (`confirmation_frame`
@@ -756,6 +758,8 @@ rule, not a convenience.
     at half strength, `Error` in `destructive`; `trace_colors` decides).
     The title is as wide as its text (shrinking to fit) and the
     description, chevron and `action`s follow it at `gap-2`, always shown.
+    `.below(words)` adds words on a line of their own under the title, from
+    its left edge, wrapped and never cut (G50).
     With an `open` state it is a collapsible's trigger: a chevron, a press
     asks the owner to flip it, and `action`s sit beside it, outside the
     part a press flips. `TraceContent` is the open content (indented after
@@ -2041,6 +2045,19 @@ forces it), an *approved gap* (naming the change and gap id), or a
   by the user 2026-12-26): the reference's textarea takes a font by a class
   (`font-mono`), and a component here sets its own styling, so
   `Textarea::code_font` offers it. Nothing else of the textarea changes.
+- **G50, words below a trace line's title** (`agents-rules-joined-commands`,
+  approved by the user 2027-01-01): the reference's `TraceDescription` is
+  `shrink-0` after the title, on one line, so the names of the rules that
+  allowed a call's parts ran out of a narrow zone. `TraceLine::below` and
+  `Tool::below` put them on a line of their own below the title, always, in
+  a wide zone and with one rule too, so that a line doesn't change its form
+  with the zone's width. They start at the title's left edge, in the
+  description's colour and size, take as many lines as they need, and are
+  never cut. The icon, the title with its ellipsis, the description, and
+  the chevron stay on the first line. `Confirmation::label_below` draws an
+  answered request the same way when rules answered it and its call isn't
+  there to say so, since its label ran out of a narrow zone too (approved
+  by the user 2027-01-01). A line without such words is as it was.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`
@@ -2172,6 +2189,11 @@ the additions listed for it.
   after the line's description and nothing shows (the task a subagent's
   line shows beneath it).
 - `Tool::also_described` (G46): the same words, on a tool line.
+- `TraceLine::below` (G50): words on a line of their own below the title,
+  wrapped and never cut (the rules that decided a tool call).
+- `Tool::below` (G50): the same words, on a tool line.
+- `Confirmation::label_below` (G50): an answered request's label below its
+  title in that way (the rules that answered it).
 - `CodeBlock::show_all` (G8): a footer holding a small ghost `Show all`
   button that asks the owner and takes no focus (a capped tool detail).
 - `Button::wrap` (G43): a label that wraps on up to a number of lines,

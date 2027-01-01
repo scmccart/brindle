@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The core knows a session's worktrees
-For an agent session with an `allow` rule, the core SHALL read the worktrees of the repository that holds the session's directory from Git's own files, and SHALL NOT run a program for it. It SHALL read them when the session starts or is adopted, when its first such rule arrives, and when a tool call ends. A repository that can't be read SHALL have none, and a read that takes too long SHALL leave the last ones.
+For an agent session with an `allow` rule, the core SHALL read the worktrees of the repository that holds the session's directory from Git's own files, and SHALL NOT run a program for it. It SHALL read them when the session starts or is adopted, when its first such rule arrives, and when a tool call or a turn ends. A repository that can't be read SHALL have none, and a read that takes too long SHALL leave the last ones.
 
 #### Scenario: A worktree that the agent made
 - **WHEN** an agent in `/w` makes the worktree `/v/fix` with a tool call, and then asks to run `cd /v/fix && make`, which a rule allows
