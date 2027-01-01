@@ -1,0 +1,1 @@
+{"event":"answered","id":7,"outcome":{"also":[{"decision":"allow","list":"profile","number":1}],"option":"allow_once","outcome":"ruled","rule":{"decision":"allow","list":"global","name":"tests","number":1}}}

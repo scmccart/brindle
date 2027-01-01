@@ -10,6 +10,9 @@
 //! The state is a session's, beside the log, as Remote Control's is: the last
 //! value wins, and it is in every replay and page. **It outlasts a clear and a
 //! rewind**, since the rules are the session's and not its conversation's.
+//!
+//! Several rules may allow the parts of one command (OpenSpec change
+//! `agents-rules-joined-commands`, design decision 9): [`RuledBy`].
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -43,6 +46,96 @@ pub struct RuleRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub decision: RuleDecision,
+}
+
+/// The most rules that allow one command: 16 parts, read in two ways
+/// (OpenSpec change `agents-rules-joined-commands`, design decision 9).
+pub const MAX_RULED: usize = 32;
+
+/// What decided a request: one rule, or the two or more that allowed a joined
+/// command's parts.
+///
+/// On the wire it is `rule`, and with more than one `also` beside it, with the
+/// others in order. So one rule is written as it was before there could be
+/// more, and a reader from then finds the first one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Written", into = "Written")]
+pub enum RuledBy {
+    One(RuleRef),
+    Parts(AllowedParts),
+}
+
+/// The rules that allowed the parts of one command, each once, in the order of
+/// the parts: 2 to [`MAX_RULED`], and none that denies, since one is enough
+/// for that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedParts(Vec<RuleRef>);
+
+impl AllowedParts {
+    /// `None` for what can't be: too few or too many, a rule twice, or one
+    /// that denies.
+    pub fn new(rules: Vec<RuleRef>) -> Option<Self> {
+        let place = |rule: &RuleRef| (rule.list, rule.number);
+        let again = |(at, rule): (usize, &RuleRef)| rules.iter().take(at).any(|before| place(before) == place(rule));
+        let can_be = (2..=MAX_RULED).contains(&rules.len())
+            && rules.iter().all(|rule| rule.decision == RuleDecision::Allow)
+            && !rules.iter().enumerate().any(again);
+        can_be.then_some(Self(rules))
+    }
+
+    pub fn rules(&self) -> &[RuleRef] {
+        &self.0
+    }
+}
+
+impl RuledBy {
+    /// Every rule that took part, in order.
+    pub fn rules(&self) -> &[RuleRef] {
+        match self {
+            Self::One(rule) => std::slice::from_ref(rule),
+            Self::Parts(parts) => parts.rules(),
+        }
+    }
+
+    pub fn decision(&self) -> RuleDecision {
+        match self {
+            Self::One(rule) => rule.decision,
+            Self::Parts(_) => RuleDecision::Allow,
+        }
+    }
+}
+
+/// [`RuledBy`] as it is written.
+#[derive(Serialize, Deserialize)]
+struct Written {
+    rule: RuleRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    also: Vec<RuleRef>,
+}
+
+impl From<RuledBy> for Written {
+    fn from(by: RuledBy) -> Self {
+        match by {
+            RuledBy::One(rule) => Self { rule, also: Vec::new() },
+            RuledBy::Parts(AllowedParts(mut rules)) => {
+                // There are two at least, by the constructor.
+                let rule = rules.remove(0);
+                Self { rule, also: rules }
+            }
+        }
+    }
+}
+
+impl TryFrom<Written> for RuledBy {
+    type Error = &'static str;
+
+    fn try_from(Written { rule, also }: Written) -> Result<Self, Self::Error> {
+        if also.is_empty() {
+            return Ok(Self::One(rule));
+        }
+        let rules = std::iter::once(rule).chain(also).collect();
+        AllowedParts::new(rules).map(Self::Parts).ok_or("rules that can't have decided one request together")
+    }
 }
 
 /// What a client shows of a session's rules. A session with none has no state.
@@ -177,6 +270,48 @@ mod tests {
             let written = serde_json::to_value(&reason).expect("a value");
             assert_eq!(written["why"], reason.name());
             assert_eq!(serde_json::from_value::<ByHand>(written).expect("a reason"), reason);
+        }
+    }
+
+    fn a_rule(number: u32, decision: RuleDecision) -> RuleRef {
+        RuleRef { list: RuleList::Global, number, name: None, decision }
+    }
+
+    #[test]
+    fn only_rules_that_allow_decide_a_request_together_and_each_once() {
+        let allows = |numbers: std::ops::RangeInclusive<u32>| numbers.map(|number| a_rule(number, RuleDecision::Allow)).collect::<Vec<_>>();
+        for (rules, can_be) in [
+            (allows(1..=2), true),
+            (allows(1..=32), true),
+            (allows(1..=33), false),
+            (allows(1..=1), false),
+            (Vec::new(), false),
+            (vec![a_rule(1, RuleDecision::Deny), a_rule(2, RuleDecision::Deny)], false),
+            (vec![a_rule(1, RuleDecision::Allow), a_rule(2, RuleDecision::Deny)], false),
+            (vec![a_rule(1, RuleDecision::Allow), a_rule(2, RuleDecision::Allow), a_rule(1, RuleDecision::Allow)], false),
+            (vec![a_rule(1, RuleDecision::Allow), RuleRef { list: RuleList::Profile, ..a_rule(1, RuleDecision::Allow) }], true),
+        ] {
+            assert_eq!(AllowedParts::new(rules.clone()).is_some(), can_be, "{rules:?}");
+            // The decoder takes what the constructor does, and one rule alone.
+            let Some((first, also)) = rules.split_first() else { continue };
+            let read = Event::from_value(&json!({"event": "answered", "id": 7, "outcome": {"outcome": "ruled", "option": "a", "rule": first, "also": also}}));
+            assert_eq!(read.is_ok(), can_be || also.is_empty(), "{rules:?}");
+        }
+    }
+
+    /// One rule reads and is written as before there could be more.
+    #[test]
+    fn one_rule_has_no_others_beside_it() {
+        let one = RuledBy::One(a_rule(3, RuleDecision::Deny));
+        let written = serde_json::to_value(&one).expect("a value");
+        assert_eq!(written, json!({"rule": {"list": "global", "number": 3, "decision": "deny"}}));
+        let mut empty = written.clone();
+        empty["also"] = json!([]);
+        for written in [written, empty] {
+            assert_eq!(serde_json::from_value::<RuledBy>(written).expect("one rule"), one);
+        }
+        for also in [json!(null), json!(7), json!([7]), json!({})] {
+            assert!(serde_json::from_value::<RuledBy>(json!({"rule": a_rule(1, RuleDecision::Allow), "also": also})).is_err(), "{also}");
         }
     }
 

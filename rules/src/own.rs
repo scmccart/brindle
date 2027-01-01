@@ -6,9 +6,11 @@
 //! about, unless a person's own rule is wide enough for it. This catches the
 //! plain spellings of a path that such a rule would let through. It isn't, and
 //! can't be, a list of every way to write one in a command: a link, a script, a
-//! variable with the whole path in it, an escape (`.conf\ig`), a glob
-//! (`.conf?g`), and a directory changed on the way (`cd ~ && rm -r .config`)
-//! all get by.
+//! variable with the whole path in it, an escape (`.conf\ig`), and a glob
+//! (`.conf?g`) all get by. So does a directory changed on the way
+//! (`cd ~; rm -r .conf*`) in a command that can't be divided into parts. In
+//! one that can, each part is looked at from every directory that it may run
+//! in ([`crate::parts`]).
 //!
 //! What it does look at, it reads towards yes: a path is folded before it is
 //! compared (`.`, `..`, `//`, and either separator), in any case of letters,
@@ -148,8 +150,21 @@ fn with_substitutions(text: &str) -> Cow<'_, str> {
 struct Read(String);
 
 impl Read {
-    fn of(path: &str) -> Option<Read> {
-        Some(Read(command::lower(&one_form(path)?)))
+    fn of(path: &str, on_windows: bool) -> Option<Read> {
+        Some(Read::small(&one_form(path)?, on_windows))
+    }
+
+    /// A path whose variables are in one form. `on_windows` is for one that
+    /// may be Git Bash's, in which `/c/a` is `c:/a`. Which shell reads it
+    /// doesn't matter here. `/c` alone stays what it is, or every `cmd /c …`
+    /// would reach the drive's root.
+    fn small(path: &str, on_windows: bool) -> Read {
+        let path = command::lower(path);
+        let drive = match path.as_bytes() {
+            [b'/', letter, b'/', ..] if on_windows && letter.is_ascii_alphabetic() => path.get(1..2).zip(path.get(2..)),
+            _ => None,
+        };
+        Read(drive.map(|(letter, rest)| format!("{letter}:{rest}")).unwrap_or(path))
     }
 
     /// Its names from where it starts, which is `base` when it is relative.
@@ -219,7 +234,7 @@ impl Own {
         if self.directories.is_empty() {
             return false;
         }
-        match (Read::of(path), Read::of(cwd)) {
+        match (Read::of(path, !cwd.starts_with('/')), Read::of(cwd, false)) {
             (Some(path), Some(cwd)) => holds(&path, &Base::of(&cwd)),
             (None, _) | (_, None) => true,
         }
@@ -274,7 +289,7 @@ impl Own {
     /// Whether a word of `text` reaches one, seen from the session's directory
     /// `cwd`.
     pub(crate) fn is_named_in(&self, text: &str, cwd: &str) -> bool {
-        self.is_theirs("", cwd, |_, base| has_a_path(text, |path| self.is_reached_from(path, base)))
+        self.is_theirs("", cwd, |_, base| has_a_path(text, base, |path| self.is_reached_from(path, base)))
     }
 
     /// Whether the command `text` reaches one, or runs in one. Its words are
@@ -290,7 +305,7 @@ impl Own {
                 return true;
             }
             let there = Base { names, is_unix: base.is_unix };
-            has_a_path(text, |path| is_unknown(&Base::of(path).names) || self.is_reached_from(path, &there))
+            has_a_path(text, base, |path| is_unknown(&Base::of(path).names) || self.is_reached_from(path, &there))
         })
     }
 
@@ -305,14 +320,14 @@ impl Own {
 }
 
 /// Whether a path in `text` `is_theirs`, or `text` can't be read.
-fn has_a_path(text: &str, is_theirs: impl Fn(&Read) -> bool) -> bool {
+fn has_a_path(text: &str, session: &Base<'_>, is_theirs: impl Fn(&Read) -> bool) -> bool {
     let Some(text) = one_form(text) else {
         return true;
     };
     let text = with_substitutions(&text);
     // Its variables are read by now, and a part of a word doesn't show whether
     // it is a URL's.
-    text.split(DIVIDERS).filter(|word| !word.is_empty()).flat_map(paths_in).any(|path| is_theirs(&Read(command::lower(path))))
+    text.split(DIVIDERS).filter(|word| !word.is_empty()).flat_map(paths_in).any(|path| is_theirs(&Read::small(path, !session.is_unix)))
 }
 
 /// The parts of a word that may be a path: all of it, and each part between a
@@ -609,9 +624,18 @@ mod tests {
             "/c/Users/u/AppData/Roaming",
             "//localhost/C$/Users/u/AppData/Roaming",
             "//localhost/C$/Users/u",
+            "/c/Users/u",
+            "/C/Users",
+            "/c/",
         ] {
             assert!(own.is_reached_by(path, "C:\\w"), "{path}");
         }
+        // A switch, another drive, and a directory of a Linux session.
+        for (path, cwd) in [("/c", "C:\\w"), ("/d/Users", "C:\\w"), ("/d/", "C:\\w"), ("/c/w", "C:\\w"), ("/c/Users", "/w")] {
+            assert!(!own.is_reached_by(path, cwd), "{path} in {cwd}");
+        }
+        assert!(own.is_run_on("rm -r u", Some("/c/Users"), "C:\\w") && own.is_run_on("tar -C/c/Users/u a", None, "C:\\w"));
+        assert!(!own.is_run_on("cmd /c dir", None, "C:\\w"));
         assert!(!own.is_reached_by("C:\\w\\a", "C:\\w") && !own.is_reached_by("D:\\", "C:\\w"));
         for text in [
             "type C:\\Users\\u\\AppData\\Roaming\\.\\brindle\\a",

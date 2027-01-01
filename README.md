@@ -1887,7 +1887,15 @@ A `deny` that matches wins, then an `ask`, then an `allow`, and everything
 else is shown to you. The rules are decided on the terminal server, so they go
 on while Brindle is closed. [`docs/permission-rules.md`](docs/permission-rules.md)
 has the filter's language, the fields of a request and what each agent sends,
-examples, the limits, and how to pause the rules.
+examples, the risks, the limits, and how to pause the rules.
+
+**Joined commands.** A command such as `cargo build && cargo test` is allowed
+when your rules allow each part, and denied when a rule denies one. Two things
+need no rule: a `cd` at the start, as in `cd /project && cargo test`, to a
+directory of the project or of a Git worktree of it, and `head`, `tail`, or `wc`
+at the end, as in `cargo test 2>&1 | tail -20`. So the rule `tests` above allows
+both of these commands. A command that Brindle can't divide for sure, such as
+one with `$( )` or `>`, is shown to you.
 
 **From a request.** A request that waits has one more option, after the
 agent's own: **Yes, and always allow in Brindle**. It answers nothing by
@@ -1915,7 +1923,8 @@ needn't ask at all. Also:
 - `runs("cargo test")` trusts the `cargo` that the agent's shell finds. An
   alias or a function of that name comes before `PATH`, and on Windows `cmd`
   looks in the current directory first, so an allowed edit of `cargo.bat` in
-  the project changes what the rule runs.
+  the project changes what the rule runs. The `head`, `tail`, and `wc` that
+  need no rule are the shell's in the same way.
 - **Any arguments after the words are allowed, and those of many programs run
   another program or write a file.** `cargo test --config FILE`,
   `git -c core.fsmonitor=PROGRAM status`,
@@ -1926,11 +1935,23 @@ needn't ask at all. Also:
   overwrite any file. A rule that looks as if it only reads can write. To
   allow one command and no other, name it whole with `.command == "…"`, and
   its directory.
-- **`git status` runs a program too, with no argument at all**, when the
-  repository's `config` names one (`core.fsmonitor`). Git takes any folder
-  with `HEAD`, `config`, `objects`, and `refs` in it for a repository.
-  `inside` refuses `.git`, but not a folder of the project with those names,
-  so allowed edits and an allowed `git status` below them run any program.
+- **`git status` and `git diff` run a program too, with no argument at all**,
+  when the repository's `config` names one (`core.fsmonitor`). Git takes any
+  folder with `HEAD`, `config`, `objects`, and `refs` in it for a repository.
+  An agent that may edit the project can write such a folder, and
+  `runs("git status")` then allows `cd /project/evil && git status`, which runs
+  any program. **`git config --global safe.bareRepository explicit`** (Git 2.38
+  or newer) makes Git refuse such a folder. It doesn't help where the folder
+  has a `.git` folder or file of its own. `inside(.cwd)` doesn't let an agent
+  write one, but a rule for every edit, `cp`, `mv`, or `git init` does.
+  [More on this](docs/permission-rules.md#the-directory-decides-what-some-commands-do).
+- **Two programs that are each allowed may do together what neither does
+  alone.** With a rule for `curl` and one for `sh`, `curl … | sh` is allowed.
+- Some commands change what the shell runs next, such as `export` and `alias`.
+  Brindle shows you a joined command that has one before another part, but no
+  list of them is whole.
+- A rule for `git worktree` or `git init` lets an agent make a worktree in
+  another directory, and your other rules hold there too.
 - A fetch's `prompt` goes to a model with the page, and a rule for a URL
   allows any prompt. The one who writes the rule doesn't see it.
 - `runs` takes a command that says no directory for one in the session's. An
@@ -1939,8 +1960,9 @@ needn't ask at all. Also:
   `docs/notes` is inside even when `docs` links elsewhere, and an allowed
   edit there changes a file outside the project. On Linux and in WSL it tells
   `/mnt/c/w/SECRET` from `/mnt/c/w/secret`, which Windows' own disks don't.
-- A `deny` by a path's or a command's text finds that text only. A link, a
-  variable, or a script reaches the same file by another name.
+- A `deny` by a path's or a command's text finds that text only. (`mentions` of
+  a path also finds it after a `cd`.) A link, a variable, or a script reaches
+  the same file by another name.
 - What an agent does without asking never reaches a rule. A `deny` isn't a
   ban.
 

@@ -299,7 +299,8 @@ impl AgentSession {
             | Input::ToolSeen { .. }
             | Input::ToolSent(_)
             | Input::ToolLooked(_)
-            | Input::Rules(_) => false,
+            | Input::Rules(_)
+            | Input::Worktrees(_) => false,
         }
     }
 }

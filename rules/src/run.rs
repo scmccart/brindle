@@ -15,7 +15,11 @@ use serde_json::{Number, Value};
 
 use crate::command::{self, Runs};
 use crate::filter::{Comparison, Filter, Function, Join, Node, Step};
+use crate::parts::Joined;
 use crate::path::{self, Place};
+use crate::relative::{self, Base, Leads};
+use crate::request;
+use crate::shell::{self, Shell, Written};
 
 /// The steps that all rules together have for one request. They take about
 /// 2 ms, and 10 ms for the texts and searches that are slowest.
@@ -324,11 +328,70 @@ fn tested<'v>(value: &'v Value, part: &'static str, mode: Mode) -> Result<Option
     }
 }
 
+/// What a filter is run on: a request, or a part of its command, and what is
+/// known of it beside that.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seen<'a> {
+    /// The object that the filter starts from.
+    pub(crate) request: &'a Value,
+    /// What it sees in place of the request's own command, if anything.
+    pub(crate) part: Option<Shown<'a>>,
+    pub(crate) form: Form<'a>,
+    pub(crate) written: Written,
+    /// The directories beside the session's that `runs` takes for it.
+    pub(crate) worktrees: &'a [String],
+}
+
+impl<'a> Seen<'a> {
+    /// The same for a part of the command, which runs in `directory`.
+    pub(crate) fn of_a_part(self, command: &'a Value, directory: Directory<'a>) -> Seen<'a> {
+        Seen { part: Some(Shown { command, directory }), form: Form::One, ..self }
+    }
+}
+
+/// A command that is only a part of what the request's fields hold: a part of
+/// a joined one, or what is in Codex's wrapper.
+///
+/// An `allow` rule gets no answer for a field that may hold all of it, `title`
+/// and `rawInput`, and none for the request as a whole. A `null` in their
+/// place would be one: `.rawInput.run_in_background == null` would allow a
+/// part of a request that has that field.
+///
+/// The other rules see all that the request has, and have to find a part as
+/// they would find it alone. So `.rawInput.command | startswith("rm")` gets the
+/// part there too. What the title of a part alone would be isn't known, and a
+/// look at it is in doubt.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shown<'a> {
+    pub(crate) command: &'a Value,
+    pub(crate) directory: Directory<'a>,
+}
+
+/// The directory that a part runs in, for a filter.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Directory<'a> {
+    AsSent,
+    There(&'a Value),
+    /// A look at it has no answer, and `runs` is in doubt.
+    Unknown,
+}
+
+/// What `runs` makes of the command.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Form<'a> {
+    /// It is simple, or else in doubt.
+    One,
+    /// All of a command whose parts are known.
+    Divided(&'a Joined),
+    /// Codex's wrapper. What it holds is looked at by itself.
+    Wrapper,
+}
+
 /// What every part of a filter has while it runs.
 struct Run<'a, 's> {
-    /// The whole request. `runs` and `mentions` look at it, whatever is before
-    /// them in a pipe.
-    request: &'a Value,
+    /// What the filter runs on. `runs` and `mentions` look at it, whatever is
+    /// before them in a pipe.
+    seen: Seen<'a>,
     mode: Mode,
     steps: &'s mut Steps,
     /// The first test that couldn't tell, in [`Mode::Lenient`].
@@ -344,22 +407,201 @@ impl<'a> Run<'a, '_> {
         self.steps.read(bytes)
     }
 
-    /// The request's command, for the test `part`.
-    fn command(&self, part: &'static str) -> Result<Option<&'a str>, Stop> {
-        tested(self.request.get("command").unwrap_or(&Value::Null), part, self.mode)
+    /// Whether `value` is all of the request, where that isn't all there is to
+    /// see ([`Shown`]).
+    fn is_all_of_a_part(&self, value: &Output<'_>) -> bool {
+        matches!(value.0, Held::Given(value) if std::ptr::eq(value, self.seen.request)) && self.seen.part.is_some()
     }
 
-    /// Whether the command runs in the session's directory or below it, or
-    /// doesn't say where. Both modes take a missing directory for that.
+    /// The items of `value`, as [`Output::items`] gives them, with what is
+    /// shown in place of some of them.
+    fn items(&mut self, value: &Output<'a>, part: &'static str) -> Result<Box<dyn Iterator<Item = &'a Value> + 'a>, Stop> {
+        let Held::Given(Value::Object(fields)) = value.0 else {
+            return value.items(part);
+        };
+        if self.seen.part.is_none() {
+            return value.items(part);
+        }
+        if self.mode == Mode::Strict && self.is_all_of_a_part(value) {
+            return Err(Unanswered::InDoubt { part }.into());
+        }
+        self.spend(fields.len())?;
+        let mut shown = Vec::new();
+        for (name, held) in fields {
+            shown.push(self.shown(value, name)?.unwrap_or(held));
+        }
+        Ok(Box::new(shown.into_iter()))
+    }
+
+    /// What `.name` of `value` gives, when that is something else than what
+    /// `value` holds.
+    fn shown(&mut self, value: &Output<'a>, name: &str) -> Result<Option<&'a Value>, Stop> {
+        let Some(part) = self.seen.part else {
+            return Ok(None);
+        };
+        let Held::Given(held) = value.0 else {
+            return Ok(None);
+        };
+        if std::ptr::eq(held, self.seen.request) {
+            // What is in the wrapper is all that the request asks for, and its
+            // title is about that.
+            let is_all = held.get("command").is_some_and(|command| std::ptr::eq(command, part.command));
+            return match (name, self.mode) {
+                ("command", _) => Ok(Some(part.command)),
+                ("directory", _) => self.directory(".directory"),
+                ("title", Mode::Lenient) if is_all => Ok(None),
+                // Of a part alone, the agent would have said another one.
+                ("title", Mode::Strict | Mode::Lenient) => self.in_doubt(".title").map(|_| None),
+                ("rawInput", Mode::Strict) => self.in_doubt(".rawInput").map(|_| None),
+                _ => Ok(None),
+            };
+        }
+        // An `allow` rule never gets here.
+        if !self.seen.request.get("rawInput").is_some_and(|input| std::ptr::eq(held, input)) {
+            return Ok(None);
+        }
+        match name {
+            // An agent may leave out the directory where it is the session's,
+            // and would have named another one.
+            request::DIRECTORY => self.directory(".cwd"),
+            _ if request::COMMAND.contains(&name) => Ok(held.get(name).filter(|command| command.is_string()).map(|_| part.command)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The directory of a part, when it isn't the request's, for a look at it
+    /// by `part`.
+    fn directory(&mut self, part: &'static str) -> Result<Option<&'a Value>, Stop> {
+        match self.seen.part.map(|part| part.directory) {
+            Some(Directory::There(directory)) => Ok(Some(directory)),
+            Some(Directory::Unknown) => self.in_doubt(part).map(|_| None),
+            Some(Directory::AsSent) | None => Ok(None),
+        }
+    }
+
+    /// The command that is looked at, for the test `part`.
+    fn command(&self, part: &'static str) -> Result<Option<&'a str>, Stop> {
+        let command = self.seen.part.map(|part| part.command).or_else(|| self.seen.request.get("command"));
+        tested(command.unwrap_or(&Value::Null), part, self.mode)
+    }
+
+    /// What `runs` makes of `command`, wherever it runs.
+    fn runs(&mut self, command: &str, words: &[String]) -> Result<Runs, Stop> {
+        let Seen { written, form, .. } = self.seen;
+        // Character by character, a list of the words, and each of them looked
+        // for, which takes longer than a search. On Windows, each may be a path
+        // in another form.
+        let each = if written.on_windows { WHOLE_PATH } else { 1 };
+        let mut of_one = |command: &str| {
+            self.read((16 + words.len() * each) * command.len())?;
+            Ok(command::runs(command, words, written))
+        };
+        match form {
+            Form::One => of_one(command),
+            Form::Divided(joined) => {
+                let mut all = Runs::No;
+                for part in joined.each() {
+                    match of_one(part.text())? {
+                        Runs::Yes => return Ok(Runs::Yes),
+                        Runs::InDoubt => all = Runs::InDoubt,
+                        Runs::No => {}
+                    }
+                }
+                Ok(all)
+            }
+            Form::Wrapper => {
+                let is_about_it = words.first().is_some_and(|word| command::program_name(word).eq_ignore_ascii_case(shell::WRAPPER));
+                Ok(if is_about_it { Runs::InDoubt } else { Runs::No })
+            }
+        }
+    }
+
+    /// What `mentions` says of `command`. It looks again with `/` for each `\`:
+    /// `a/b` may be `a\b`, and may not, so an `allow` rule gets no answer when
+    /// only the second look finds it. The third, for the relative paths in the
+    /// command as they are seen from where it runs, is the same for it.
+    fn mentions(&mut self, command: &str, word: &str) -> Result<bool, Stop> {
+        const PART: &str = "mentions";
+        if self.is_found_in(command, word)? {
+            return Ok(true);
+        }
+        let other = (command::with_one_divider(command), command::with_one_divider(word));
+        let (other_command, other_word) = (other.0.as_deref().unwrap_or(command), other.1.as_deref().unwrap_or(word));
+        let is_found = other != (None, None) && self.is_found_in(other_command, other_word)?;
+        let leads = if is_found { Leads::There } else { self.leads_to(command, other_word)? };
+        match (leads, self.mode) {
+            (Leads::There, Mode::Lenient) => Ok(true),
+            (Leads::There, Mode::Strict) | (Leads::InDoubt, _) => self.in_doubt(PART),
+            (Leads::Elsewhere, Mode::Strict | Mode::Lenient) => Ok(false),
+        }
+    }
+
+    /// What the relative paths in `command` say of `word`. A command that isn't
+    /// one simple one says nothing: its parts are looked at by themselves, and
+    /// where it has none, only a rule that names all of it can allow it.
+    fn leads_to(&mut self, command: &str, word: &str) -> Result<Leads, Stop> {
+        let Seen { request, part, form, written, .. } = self.seen;
+        let is_one = match form {
+            Form::One => true,
+            Form::Divided(_) | Form::Wrapper => false,
+        };
+        // Any other word can't reach from a directory into a path.
+        if !is_one || !word.contains('/') {
+            return Ok(Leads::Elsewhere);
+        }
+        let text = |name| request.get(name).and_then(Value::as_str);
+        let directory = match part.map(|part| part.directory) {
+            Some(Directory::Unknown) => None,
+            Some(Directory::There(directory)) => Some(directory.as_str()),
+            Some(Directory::AsSent) | None => Some(text("directory")),
+        };
+        let base = match (directory, text("cwd")) {
+            (None, _) => Base::Unknown,
+            (Some(directory), Some(cwd)) => {
+                self.read(WHOLE_PATH * (directory.map_or(0, str::len) + cwd.len()))?;
+                Base::of(directory, cwd, written.paths())
+            }
+            // No request is without one.
+            (Some(_), None) => return Ok(Leads::Elsewhere),
+        };
+        relative::leads_to(command, word, &base, written, |bytes| self.spend(1 + bytes.div_ceil(PIECE)))
+    }
+
+    fn is_found_in(&mut self, command: &str, word: &str) -> Result<bool, Stop> {
+        // Once to make it small, and once to look through it. What isn't ASCII
+        // takes longer, and so does each start of a search, which reads the
+        // word first.
+        self.read(command.len() * if command.is_ascii() { 2 } else { 10 })?;
+        let pay = || self.spend(8 + word.len().div_ceil(8));
+        command::mentions(&command::lower(command), word, pay)
+    }
+
+    /// Whether the command runs in the session's directory or below it, in one
+    /// of its repository's worktrees, or doesn't say where. Both modes take a
+    /// missing directory for that.
     fn is_in_session(&mut self) -> Result<bool, Stop> {
-        let request = self.request;
-        let field = |name| tested(request.get(name).unwrap_or(&Value::Null), "runs", Mode::Lenient);
-        let Some(directory) = field("directory")? else {
+        let Seen { request, part, written, worktrees, .. } = self.seen;
+        let directory = match part.map(|part| part.directory) {
+            Some(Directory::Unknown) => return Ok(false),
+            Some(Directory::There(directory)) => directory,
+            Some(Directory::AsSent) | None => request.get("directory").unwrap_or(&Value::Null),
+        };
+        let text = |value| tested(value, "runs", Mode::Lenient);
+        let Some(directory) = text(directory)? else {
             return Ok(true);
         };
-        let cwd = field("cwd")?.unwrap_or_default();
+        let cwd = text(request.get("cwd").unwrap_or(&Value::Null))?.unwrap_or_default();
         self.read(WHOLE_PATH * (directory.len() + cwd.len()))?;
-        Ok(path::is_at_or_below(directory, cwd))
+        if path::is_at_or_below(directory, cwd, written.paths()) {
+            return Ok(true);
+        }
+        for worktree in worktrees {
+            self.read(WHOLE_PATH * (directory.len() + worktree.len()))?;
+            if path::is_openly_in(directory, worktree, written.paths()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether every path that the request names, and there is one, is below
@@ -374,7 +616,7 @@ impl<'a> Run<'a, '_> {
     /// of `/w/a/../secret`, or of two files of which one is in the directory.
     fn is_inside(&mut self, directory: &str) -> Result<bool, Stop> {
         const PART: &str = "inside";
-        let (request, mode) = (self.request, self.mode);
+        let (request, mode) = (self.seen.request, self.mode);
         let field = |name| request.get(name).unwrap_or(&Value::Null);
         let paths = match field("paths") {
             Value::Array(paths) => paths.as_slice(),
@@ -429,10 +671,20 @@ impl Filter {
     /// Every value this gives for `request`, in order, or why it gives none.
     /// The request is the JSON object that rules see (the change's decision
     /// 6). `steps` are the request's, shared by all its rules.
+    ///
+    /// It knows of the request only what is in the object. What else there is
+    /// to a command, [`crate::decide`] knows.
     pub fn run<'a>(&'a self, request: &'a Value, mode: Mode, steps: &mut Steps) -> Result<Answer<'a>, Failure> {
+        let cwd = request.get("cwd").and_then(Value::as_str).unwrap_or_default();
+        let written = Written::of(Shell::Unknown, cwd);
+        self.run_on(Seen { request, part: None, form: Form::One, written, worktrees: &[] }, mode, steps)
+    }
+
+    /// The same for what `seen` says.
+    pub(crate) fn run_on<'a>(&'a self, seen: Seen<'a>, mode: Mode, steps: &mut Steps) -> Result<Answer<'a>, Failure> {
         // One doubt is enough: which test it was in doesn't matter.
-        let mut run = Run { request, mode, steps, doubt: None };
-        match (all_of(&self.0, &Output::given(request), &mut run), run.doubt) {
+        let mut run = Run { seen, mode, steps, doubt: None };
+        match (all_of(&self.0, &Output::given(seen.request), &mut run), run.doubt) {
             (Ok(outputs), Some(doubt)) if !outputs.iter().any(Output::is_true) => Ok(Answer::Unanswered(doubt)),
             (Ok(outputs), _) => Ok(Answer::Values(outputs)),
             (Err(Stop::Unanswered(unanswered)), _) => Ok(Answer::Unanswered(unanswered)),
@@ -534,7 +786,7 @@ fn follow<'a>(step: &Step, value: &Output<'a>, run: &mut Run<'a, '_>, out: &mut 
         Step::Each => {
             value.present(".[]", run.mode)?;
             let before = out.len();
-            for item in value.items(".[]")? {
+            for item in run.items(value, ".[]")? {
                 run.spend(1)?;
                 out.push(Output::given(item));
             }
@@ -546,6 +798,10 @@ fn follow<'a>(step: &Step, value: &Output<'a>, run: &mut Run<'a, '_>, out: &mut 
         }
         Step::Key(name) => {
             run.read(name.len())?;
+            if let Some(shown) = run.shown(value, name)? {
+                out.push(Output::given(shown));
+                return Ok(());
+            }
             match value.0 {
                 Held::Given(Value::Object(fields)) => fields.get(name),
                 Held::Given(Value::Null) | Held::Written(Value::Null) | Held::Made(Value::Null) => None,
@@ -613,7 +869,7 @@ fn some<'a>(
 ) -> Result<(), Stop> {
     input.present(part, run.mode)?;
     let mut looked_at_none = true;
-    for item in input.items(part)? {
+    for item in run.items(input, part)? {
         looked_at_none = false;
         run.spend(1)?;
         if settles(all_of(filter, &Output::given(item), run)?, part, wanted, run.mode)? {
@@ -640,7 +896,7 @@ fn settles(values: Vec<Output<'_>>, part: &'static str, wanted: bool, mode: Mode
 
 /// `inside`, for each directory that its filter gives for the request.
 fn inside<'a>(directory: &'a Node, run: &mut Run<'a, '_>, out: &mut Vec<Output<'a>>) -> Result<(), Stop> {
-    for directory in all_of(directory, &Output::given(run.request), run)? {
+    for directory in all_of(directory, &Output::given(run.seen.request), run)? {
         let is_inside = match directory.tested("inside", run.mode)? {
             Some(directory) => run.is_inside(directory)?,
             None => false,
@@ -702,27 +958,15 @@ fn plain<'a>(function: &Function, input: &Output<'a>, run: &mut Run<'a, '_>) -> 
             None => Ok(Output::made(false)),
         },
         Function::Runs(words) => match run.command("runs")? {
-            Some(command) => {
-                // Character by character, a list of the words, and each of them
-                // looked for, which takes longer than a search.
-                run.read((16 + words.len()) * command.len())?;
-                match command::runs(command, words) {
-                    Runs::Yes if run.is_in_session()? => Ok(Output::made(true)),
-                    Runs::Yes | Runs::InDoubt => run.in_doubt("runs").map(Output::made),
-                    Runs::No => Ok(Output::made(false)),
-                }
-            }
+            Some(command) => match run.runs(command, words)? {
+                Runs::Yes if run.is_in_session()? => Ok(Output::made(true)),
+                Runs::Yes | Runs::InDoubt => run.in_doubt("runs").map(Output::made),
+                Runs::No => Ok(Output::made(false)),
+            },
             None => Ok(Output::made(false)),
         },
         Function::Mentions(word) => match run.command("mentions")? {
-            Some(command) => {
-                // Once to make it small, and once to look through it. What
-                // isn't ASCII takes longer, and so does each start of a
-                // search, which reads the word first.
-                run.read(command.len() * if command.is_ascii() { 2 } else { 10 })?;
-                let pay = || run.spend(8 + word.len().div_ceil(8));
-                Ok(Output::made(command::mentions(&command::lower(command), word, pay)?))
-            }
+            Some(command) => run.mentions(command, word).map(Output::made),
             None => Ok(Output::made(false)),
         },
         // `give` runs these.
@@ -754,6 +998,9 @@ fn compare_all<'a>(
 ) -> Result<(), Stop> {
     for right in right {
         for left in left {
+            if run.mode == Mode::Strict && (run.is_all_of_a_part(left) || run.is_all_of_a_part(right)) {
+                return Err(Unanswered::InDoubt { part: "==" }.into());
+            }
             answered(left, comparison, right, run.mode)?;
             let (left, right, steps) = (left.value(), right.value(), &mut *run.steps);
             let holds = match comparison {
@@ -1347,6 +1594,58 @@ mod tests {
     }
 
     /// A request that names `paths`, in a session that runs in `cwd`.
+    /// What a filter sees of `make a`, a part of `ls && make a` that the agent
+    /// asked for with a directory of its own.
+    fn of_a_part(mode: Mode, filter: &str, directory: Directory<'_>) -> Result<Vec<Value>, Stop> {
+        let request = json!({
+            "kind": "execute", "command": "ls && make a", "directory": "/w", "paths": null, "title": "Make it", "cwd": "/w",
+            "rawInput": {"command": "ls && make a", "cwd": "/w", "description": "a"},
+        });
+        let part = json!("make a");
+        let filter = Filter::read(filter).unwrap_or_else(|refusal| panic!("{filter}: {refusal}"));
+        let written = Written::of(Shell::Unknown, "/w");
+        let whole = Seen { request: &request, part: None, form: Form::One, written, worktrees: &[] };
+        match filter.run_on(whole.of_a_part(&part, directory), mode, &mut Steps::for_request())? {
+            Answer::Values(outputs) => Ok(outputs.iter().map(|output| output.value().clone()).collect()),
+            Answer::Unanswered(unanswered) => Err(unanswered.into()),
+        }
+    }
+
+    #[test]
+    fn a_part_is_seen_as_it_would_be_alone() {
+        let there = json!("/w/b");
+        let doubt = |part| Err(Stop::from(Unanswered::InDoubt { part }));
+        for (filter, strict, lenient) in [
+            (".command", Ok(vec![json!("make a")]), Ok(vec![json!("make a")])),
+            (".kind, .cwd", Ok(vec![json!("execute"), json!("/w")]), Ok(vec![json!("execute"), json!("/w")])),
+            (".directory", Ok(vec![there.clone()]), Ok(vec![there.clone()])),
+            (".title", doubt(".title"), doubt(".title")),
+            (".title // 1", doubt(".title"), doubt(".title")),
+            (".rawInput.command", doubt(".rawInput"), Ok(vec![json!("make a")])),
+            (".rawInput | .command", doubt(".rawInput"), Ok(vec![json!("make a")])),
+            (".rawInput.cwd", doubt(".rawInput"), Ok(vec![there.clone()])),
+            (".rawInput.none == null", doubt(".rawInput"), Ok(vec![json!(true)])),
+            (".rawInput.description", doubt(".rawInput"), Ok(vec![json!("a")])),
+            (".[] | type", doubt(".[]"), doubt(".title")),
+            ("any(. == \"make a\")", doubt("any"), Ok(vec![json!(true)])),
+            (".rawInput | any(. == \"ls && make a\")", doubt(".rawInput"), Ok(vec![json!(false)])),
+            ("runs(\"make\"), mentions(\"ls\")", Ok(vec![json!(true), json!(false)]), Ok(vec![json!(true), json!(false)])),
+        ] {
+            assert_eq!(of_a_part(Mode::Strict, filter, Directory::There(&there)), strict, "{filter}");
+            assert_eq!(of_a_part(Mode::Lenient, filter, Directory::There(&there)), lenient, "{filter}");
+        }
+        // The request as one value is compared with nothing.
+        assert!(of_a_part(Mode::Strict, ". == null", Directory::AsSent).is_err());
+        for filter in [".directory", ".directory == null", ".directory // 1", "runs(\"make\")", "runs(\"make\") | not"] {
+            for mode in [Mode::Strict, Mode::Lenient] {
+                let answer = of_a_part(mode, filter, Directory::Unknown);
+                assert!(answer.is_err() || answer == Ok(vec![json!(true)]) && mode == Mode::Lenient, "{filter}: {answer:?}");
+            }
+        }
+        assert_eq!(of_a_part(Mode::Strict, "runs(\"ls\")", Directory::Unknown), Ok(vec![json!(false)]));
+        assert_eq!(of_a_part(Mode::Strict, ".directory", Directory::AsSent), Ok(vec![json!("/w")]));
+    }
+
     fn naming(paths: &[&str], cwd: &str) -> Value {
         json!({"kind": "edit", "command": null, "paths": paths, "cwd": cwd, "other": "/w/src"})
     }

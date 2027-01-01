@@ -79,7 +79,7 @@ fn answer(f: &mut FakeAgents, request: RequestId, would_allow: Option<bool>) {
         suggestion(RuleAllows::ThisCommand, ".command == \"cargo test\""),
         suggestion(RuleAllows::AnyArguments { words: "cargo test".into() }, "runs(\"cargo test\")"),
     ];
-    f.zones.borrow_mut()[0].sink.rule_tried(request, RuleTried::Waits { suggestions, would_allow });
+    f.zones.borrow_mut()[0].sink.rule_tried(request, RuleTried::Waits { suggestions, would_allow, command: None });
     f.w.settle_agents();
 }
 

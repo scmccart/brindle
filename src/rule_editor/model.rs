@@ -208,7 +208,7 @@ impl Model {
     pub fn tried(&mut self, tried: RuleTried) {
         let Some(when) = self.asked.take() else { return };
         match tried.known() {
-            RuleTried::Waits { suggestions, would_allow } => {
+            RuleTried::Waits { suggestions, would_allow, .. } => {
                 self.suggestions = suggestions;
                 self.suggested = true;
                 let said = would_allow.map_or(Said::Suggestions, Said::Matches);
@@ -366,6 +366,19 @@ fn label(suggestion: &RuleSuggestion) -> String {
         RuleAllows::ShortArguments { words } => {
             format!("{}, with any arguments but long options and paths, in the session's directory", clean(words))
         }
+        RuleAllows::Parts { each } => {
+            let named = |short: bool| {
+                let words: Vec<String> = each.iter().filter(|command| command.short == short).map(|command| clean(&command.words)).collect();
+                (!words.is_empty()).then(|| words.join(" and "))
+            };
+            match (named(true), named(false)) {
+                (Some(short), Some(any)) => {
+                    format!("{any}, with any arguments, and {short}, with any but long options and paths, in the session's directory")
+                }
+                (Some(short), None) => format!("{short}, with any arguments but long options and paths, in the session's directory"),
+                (None, any) => format!("{}, with any arguments, in the session's directory", any.unwrap_or_default()),
+            }
+        }
         RuleAllows::ChangeFiles => format!("Any change to {file}"),
         RuleAllows::ReadFiles => format!("Reading {file}"),
         RuleAllows::ChangeDirectory => "Any change in the session's directory".to_owned(),
@@ -379,6 +392,8 @@ fn label(suggestion: &RuleSuggestion) -> String {
 
 #[cfg(test)]
 mod tests {
+    use brindle_remote_protocol::client::AllowedCommand;
+
     use super::*;
 
     fn suggestion(allows: RuleAllows, filter: &str) -> RuleSuggestion {
@@ -391,7 +406,7 @@ mod tests {
             suggestion(RuleAllows::Unknown { kind: "later".into() }, "true"),
             suggestion(RuleAllows::AnyArguments { words: "ls".into() }, "runs(\"ls\")"),
         ];
-        RuleTried::Waits { suggestions, would_allow }
+        RuleTried::Waits { suggestions, would_allow, command: None }
     }
 
     /// Opened, and with the server's suggestions.
@@ -565,7 +580,7 @@ mod tests {
             let mut model = Model::new(Some("cargo test"));
             assert_eq!(model.next_try(), Some(None));
             let allows = RuleAllows::ThisCommand;
-            model.tried(RuleTried::Waits { suggestions: vec![RuleSuggestion { allows, filter: "true".into() }], would_allow: None });
+            model.tried(RuleTried::Waits { suggestions: vec![RuleSuggestion { allows, filter: "true".into() }], would_allow: None, command: None });
             model
         };
         let mut model = offered();
@@ -613,5 +628,23 @@ mod tests {
         let one = suggestion(RuleAllows::ChangeFiles, ".kind == \"edit\" and (.paths | all(. == \"/w/a\"))");
         let two = suggestion(RuleAllows::ReadFiles, ".paths | all(. == \"/w/a\" or . == \"/w/b\")");
         assert_eq!((label(&one).as_str(), label(&two).as_str()), ("Any change to this file", "Reading these files"));
+    }
+
+    /// Each command of a joined one is named with what it may have.
+    #[test]
+    fn a_label_names_every_part() {
+        let parts = |each: &[(&str, bool)]| {
+            let each = each.iter().map(|(words, short)| AllowedCommand { words: (*words).to_owned(), short: *short }).collect();
+            label(&suggestion(RuleAllows::Parts { each }, ""))
+        };
+        assert_eq!(
+            parts(&[("cargo build", true), ("cargo test", true)]),
+            "cargo build and cargo test, with any arguments but long options and paths, in the session's directory"
+        );
+        assert_eq!(parts(&[("ls", false), ("pwd", false)]), "ls and pwd, with any arguments, in the session's directory");
+        assert_eq!(
+            parts(&[("cargo test", true), ("ls", false)]),
+            "ls, with any arguments, and cargo test, with any but long options and paths, in the session's directory"
+        );
     }
 }

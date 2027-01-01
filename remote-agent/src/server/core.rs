@@ -101,6 +101,8 @@ mod tool_conns;
 mod tool_server;
 mod tools;
 mod usage;
+mod worktree_reads;
+mod worktrees;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -390,6 +392,10 @@ pub(super) struct Core<L: EventLoop> {
     /// the reads in flight (OpenSpec change `agents-git-status`), on
     /// `children`; memory only.
     git: git_reads::GitReads,
+    /// The reads of which directories are worktrees of a session's repository,
+    /// for its permission rules (OpenSpec change
+    /// `agents-rules-joined-commands`), on places of their own; memory only.
+    worktrees: worktree_reads::WorktreeReads,
     /// The small pictures of sent images, the one being made and those kept
     /// (OpenSpec change `agents-small-thumbnails`), on a place of their own
     /// on `children`; memory only.
@@ -469,6 +475,7 @@ impl<L: EventLoop> Core<L> {
             children: finder::ChildPlaces::default(),
             readers: usage::Readers::default(),
             git: git_reads::GitReads::default(),
+            worktrees: worktree_reads::WorktreeReads::default(),
             small: small_reads::SmallReads::default(),
             offer: tool_server::Offer::none(),
             tools: HashMap::new(),
@@ -514,6 +521,7 @@ impl<L: EventLoop> Core<L> {
         self.take_reads();
         self.take_cli_reads();
         self.take_git_reads();
+        self.take_worktree_reads();
         self.take_small();
         self.tend_ledger(Instant::now());
         self.reap_starters();

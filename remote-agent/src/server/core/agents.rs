@@ -778,7 +778,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
         | Input::ToolSeen { .. }
         | Input::ToolSent(_)
         | Input::ToolLooked { .. }
-        | Input::Rules(_) => return false,
+        | Input::Rules(_)
+        | Input::Worktrees(_) => return false,
     };
     fault::holds(bytes, marker)
 }
@@ -1765,6 +1766,9 @@ impl<L: EventLoop> Core<L> {
         // decision 5).
         if turn_ended || git::ends_work(events.iter().chain(threads.iter().map(|(_, event)| event))) {
             self.git_work_ended(id);
+            // It may have made a worktree, or removed one
+            // (`agents-rules-joined-commands`, decision 7).
+            self.worktrees_may_change(id);
         }
         // A turn's end may ask its process for its quota, with when the
         // turn began by this clock (`agents-quota-status`, decision 4); a

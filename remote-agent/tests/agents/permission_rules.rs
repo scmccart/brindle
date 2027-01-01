@@ -2,6 +2,8 @@
 // through a real core and holder: with no client, replaced while the agent
 // works, paused, and kept through a core that is killed, and a fork.
 
+use std::fs;
+
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::holder::{SetMeta, ToHolder};
 use brindle_remote_protocol::rules::{RuleDecision, RuleForm, RuleListForm, RulesForm};
@@ -73,7 +75,7 @@ fn outcomes(log: &Transcript) -> Vec<Option<PermissionOutcome>> {
 }
 
 fn is_ruled(outcome: &Option<PermissionOutcome>, wanted: u32) -> bool {
-    matches!(outcome, Some(PermissionOutcome::Ruled { rule, .. }) if rule.number == wanted)
+    matches!(outcome, Some(PermissionOutcome::Ruled { by, .. }) if by.rules().iter().map(|rule| rule.number).eq([wanted]))
 }
 
 fn is_paused(wanted: bool) -> impl FnMut(&Transcript) -> bool {
@@ -229,6 +231,182 @@ fn rules_and_their_pause_outlast_a_killed_core() {
     client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
 }
 
+// OpenSpec change `agents-rules-joined-commands`, task 4.2: the worktrees of a
+// session's repository, which its rules go by.
+
+/// A Git repository as Git writes one, with no `git` needed, in a directory
+/// whose path has no link in it. It isn't the core's: a command in that one is
+/// always a person's.
+struct Repository {
+    root: PathBuf,
+    _dir: TempDir,
+}
+
+impl Repository {
+    fn new(tag: &str) -> Self {
+        let dir = TempDir::new(tag);
+        let root = dir.path.canonicalize().unwrap();
+        let plain = root.to_str().unwrap().strip_prefix(r"\\?\").map(PathBuf::from);
+        let repository = Self { root: plain.unwrap_or(root), _dir: dir };
+        fs::create_dir_all(repository.project().join(".git/worktrees")).unwrap();
+        fs::write(repository.project().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        repository
+    }
+
+    fn project(&self) -> PathBuf {
+        self.root.join("project")
+    }
+
+    /// Where `git worktree add` writes of the worktree `name`.
+    fn entry(&self, name: &str) -> PathBuf {
+        self.project().join(".git").join("worktrees").join(name)
+    }
+
+    fn add(&self, name: &str) -> PathBuf {
+        let (entry, top) = (self.entry(name), self.root.join(name));
+        for dir in [&entry, &top] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(entry.join("commondir"), "../..\n").unwrap();
+        fs::write(entry.join("gitdir"), format!("{}\n", top.join(".git").display())).unwrap();
+        fs::write(top.join(".git"), format!("gitdir: {}\n", entry.display())).unwrap();
+        top
+    }
+}
+
+fn make_only() -> RulesForm {
+    rules(&[(RuleDecision::Allow, r#"runs("make")"#)])
+}
+
+/// A detached start of `script` in `cwd` with `rules`.
+fn with_rules_in(cwd: &Path, script: &Path, rules: RulesForm) -> client::SpawnAgent {
+    client::SpawnAgent { cwd: Some(cwd.display().to_string()), ..with_rules(script, rules) }
+}
+
+/// A `send` step of request `id`, for running `make` in `dir`: after a `cd`
+/// there, and on Windows, where no shell is known that reads such a path, by
+/// the directory beside the command.
+fn asks_to_make_in(id: &str, dir: &Path) -> String {
+    let dir = dir.display();
+    if cfg!(windows) {
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": format!("call-{id}"), "title": "make", "kind": "execute", "rawInput": {"command": "make", "cwd": dir.to_string()}},
+            "options": [{"optionId": "allow-once", "name": "Allow", "kind": "allow_once"}, {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}],
+        }});
+        return format!("send {message}");
+    }
+    asks(id, &format!("cd {dir} && make"))
+}
+
+/// A step of a tool call that ends at once.
+fn ends_a_call(call: &str) -> String {
+    update(json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "t", "kind": "edit", "status": "completed"}))
+}
+
+/// How many worktrees the rules of session `id` went by, by every core so far.
+fn known_worktrees(dir: &TempDir, id: SessionId) -> Vec<String> {
+    let start = format!("session {id}: permission rules go by ");
+    let of = |message: String| Some(message.strip_prefix(&start)?.split(' ').next()?.to_owned());
+    core_messages(dir).into_iter().filter_map(of).collect()
+}
+
+fn knows(dir: &TempDir, id: SessionId, counts: &[&str]) {
+    let known = eventually(TIMEOUT, || known_worktrees(dir, id) == counts);
+    assert!(known, "{counts:?} of session {id}; the log:\n{}", core_messages(dir).join("\n"));
+}
+
+/// Specs "A worktree that the agent made" and "After a restart of the core",
+/// with no client attached from the turn's start.
+#[test]
+fn a_worktree_that_a_tool_call_made_counts_from_then_on() {
+    let token = "token-rules-worktree";
+    let (mut dir, mut client) = agent_core("rules-worktree", &[]);
+    let repository = Repository::new("repository");
+    let (mut script, record) = started(&dir.path, "worktree");
+    script.step("expect session/prompt");
+    let made = script.gate();
+    script.step(ends_a_call("c1"));
+    let read = script.gate();
+    script.step(asks_to_make_in("p1", &repository.root.join("fix"))).step(r#"expect-response "p1""#);
+    let adopted = script.gate();
+    script.step(asks_to_make_in("p2", &repository.root.join("fix"))).step(r#"expect-response "p2""#);
+    // One that isn't a worktree: a person is asked.
+    script.step(asks_to_make_in("p3", &repository.root.join("other"))).step(r#"expect-response "p3""#).step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, with_rules_in(&repository.project(), &script.write(), make_only()));
+    knows(&dir, id, &["1"]);
+    client.prompt(id, "go").unwrap();
+    client.detach(id);
+    repository.add("fix");
+    made.open();
+    knows(&dir, id, &["1", "2"]);
+    read.open();
+    assert_eq!(outcome_sent(&answered(&record, 1)[0], "p1"), allowed());
+
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    knows(&dir, id, &["1", "2", "2"]);
+    adopted.open();
+    assert_eq!(outcome_sent(&answered(&record, 2)[1], "p2"), allowed());
+    client.attach_agent(id).unwrap();
+    let log = client.transcript_until(id, "waits on the third request", blocked);
+    assert!(outcomes(&log)[2].is_none());
+    client.answer(id, permissions(&log)[2].0, Some("reject-once")).unwrap();
+    client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
+}
+
+/// A session with no `allow` rule has none read, as it starts and after a tool
+/// call, until its first one comes.
+#[test]
+fn a_session_with_no_allow_rule_has_no_worktrees_read() {
+    let (mut dir, mut client) = agent_core("rules-worktree-none", &[]);
+    let repository = Repository::new("repository");
+    repository.add("fix");
+    let of = |dir: &TempDir, name: &str| {
+        let (mut script, _) = started(&dir.path, name);
+        script.step("expect session/prompt").step(ends_a_call("c1")).step(stop("end_turn"));
+        script.write()
+    };
+    let deny = rules(&[(RuleDecision::Deny, r#"mentions("rm")"#)]);
+    let (first, second) = (of(&dir, "without"), of(&dir, "with"));
+    let (without, _) = spawned(&mut client, &mut dir, with_rules_in(&repository.project(), &first, deny));
+    client.prompt(without, "go").unwrap();
+    client.transcript_until(without, "has the turn's end", turn_is(end(StopReason::EndTurn)));
+    let (with, _) = spawned(&mut client, &mut dir, with_rules_in(&repository.project(), &second, make_only()));
+    knows(&dir, with, &["2"]);
+    assert_eq!(known_worktrees(&dir, without), [""; 0]);
+    client.rules(Some(without), make_only()).unwrap();
+    knows(&dir, without, &["2"]);
+}
+
+/// Spec "A file that isn't one": a pipe that nobody writes to, where Git has a
+/// file, ends its read, since the next one runs.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_the_repository_holds_no_read() {
+    let (mut dir, mut client) = agent_core("rules-worktree-pipe", &[]);
+    let repository = Repository::new("repository");
+    let fix = repository.add("fix");
+    let common = repository.entry("fix").join("commondir");
+    fs::remove_file(&common).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&common).status().unwrap().success());
+    let (mut script, record) = started(&dir.path, "pipe");
+    script.step("expect session/prompt").step(asks("p1", "make")).step(r#"expect-response "p1""#);
+    let written = script.gate();
+    script.step(ends_a_call("c1"));
+    let read = script.gate();
+    script.step(asks_to_make_in("p2", &repository.project())).step(r#"expect-response "p2""#).step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, with_rules_in(&fix, &script.write(), make_only()));
+    client.prompt(id, "go").unwrap();
+    assert_eq!(outcome_sent(&answered(&record, 1)[0], "p1"), allowed());
+    fs::remove_file(&common).unwrap();
+    fs::write(&common, "../..\n").unwrap();
+    written.open();
+    knows(&dir, id, &["2"]);
+    read.open();
+    assert_eq!(outcome_sent(&answered(&record, 2)[1], "p2"), allowed());
+    client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
+}
+
 /// Kills the client's core, makes the rules in session `id`'s meta ones that
 /// can't be read, saying nothing of a pause, and starts another core.
 fn restarted_with_odd_rules(dir: &mut TempDir, client: &mut TestClient, token: &str, id: SessionId) -> TestClient {
@@ -380,9 +558,9 @@ fn a_filter_is_tried_on_a_request_that_waits() {
         client.tried_reply(id, req)
     };
     let waits = |would_allow| {
-        let filter = r#"runs("cargo test") and (.command | contains("--") or contains("/") or contains(".toml") | not)"#;
+        let filter = r#"runs("cargo test") and (.command | contains("--") or contains("/") or contains("\\") or contains(".toml") | not)"#;
         let allows = client::RuleAllows::ShortArguments { words: "cargo test".into() };
-        Ok(client::RuleTried::Waits { suggestions: vec![client::RuleSuggestion { allows, filter: filter.into() }], would_allow })
+        Ok(client::RuleTried::Waits { suggestions: vec![client::RuleSuggestion { allows, filter: filter.into() }], would_allow, command: None })
     };
     assert_eq!(tried(&mut client, None), waits(None));
     assert_eq!(tried(&mut client, Some(r#"mentions("rm") and .host == "local""#)), waits(Some(true)));

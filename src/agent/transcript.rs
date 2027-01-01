@@ -49,7 +49,10 @@ pub use brindle_transcript::{RemoteControl, RemoteLink, offers_remote_control};
 /// The user's permission rules in a session: their state, the one that
 /// answered a request, and why no rule may answer one (OpenSpec change
 /// `agents-permission-rules`).
-pub use brindle_transcript::{ByHand, RuleDecision, RuleList, RuleRef, RulesState};
+pub use brindle_transcript::{ByHand, RuleDecision, RuleList, RuleRef, RuledBy, RulesState};
+/// The rules that allowed a joined command's parts, which only tests make here.
+#[cfg(test)]
+pub use brindle_transcript::AllowedParts;
 /// What a user message's point allows (OpenSpec change
 /// `agents-air-session-management`, decision 3).
 pub use brindle_transcript::PointUse;

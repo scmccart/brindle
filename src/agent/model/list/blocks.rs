@@ -15,7 +15,7 @@ use crate::agent::asked::{self, Call, Heading, Pending, Says};
 use crate::agent::tool::{self, DetailPart, HintIcon, MessageLine, RowState, SpawnLine};
 use crate::agent::transcript::{
     Attachment, ByHand, Child, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, FileChange, MessagePhase,
-    NoticeLevel, PermissionKind, PermissionOption, PermissionOutcome, SentFiles, Severity, ThreadId, ToolHint, ToolKind, ToolStatus,
+    NoticeLevel, PermissionKind, PermissionOption, PermissionOutcome, RuledBy, SentFiles, Severity, ThreadId, ToolHint, ToolKind, ToolStatus,
 };
 
 use brindle_ui::TOKEN_CHAR;
@@ -441,10 +441,12 @@ fn answers_words(answered: &[&Entry], profile: &str) -> Option<SharedString> {
     let newest = answer_words(answered.last()?, profile)?;
     let mut words: Vec<SharedString> = Vec::new();
     for entry in answered {
-        if let Entry::Permission { outcome: Some(PermissionOutcome::Ruled { rule, .. }), .. } = entry {
-            let said = SharedString::from(ruled_words(rule, profile));
-            if !words.contains(&said) {
-                words.push(said);
+        if let Entry::Permission { outcome: Some(PermissionOutcome::Ruled { by, .. }), .. } = entry {
+            for rule in by.rules() {
+                let said = SharedString::from(ruled_words(rule, profile));
+                if !words.contains(&said) {
+                    words.push(said);
+                }
             }
         }
     }
@@ -473,8 +475,14 @@ pub(super) fn answer_words(entry: &Entry, profile: &str) -> Option<SharedString>
         },
         PermissionOutcome::Cancelled => "Cancelled".into(),
         PermissionOutcome::AllowedByBrindle { .. } => ALLOWED_BY_BRINDLE.into(),
-        PermissionOutcome::Ruled { rule, .. } => ruled_words(rule, profile).into(),
+        PermissionOutcome::Ruled { by, .. } => every_ruled_words(by, profile).into(),
     })
+}
+
+/// What each rule that took part says, one after the other, until one line
+/// names them all (OpenSpec change `agents-rules-joined-commands`, group 6).
+fn every_ruled_words(by: &RuledBy, profile: &str) -> String {
+    by.rules().iter().map(|rule| ruled_words(rule, profile)).collect::<Vec<_>>().join(" \u{b7} ")
 }
 
 /// The entry relayed text `id` is nested under (decision 1): the newest
@@ -1077,7 +1085,7 @@ impl ChatList {
             Entry::Permission { outcome: Some(outcome), .. } => match (self.facts.answered.get(&id), outcome) {
                 (Some(tool), _) if self.held(*tool).is_some() => Place::Hidden { by: *tool },
                 // A row of its own names the rule too: it isn't an option.
-                (Some(_) | None, PermissionOutcome::Ruled { rule, .. }) => Place::Answered { answer: ruled_words(rule, &self.profile).into() },
+                (Some(_) | None, PermissionOutcome::Ruled { by, .. }) => Place::Answered { answer: every_ruled_words(by, &self.profile).into() },
                 (
                     Some(_) | None,
                     PermissionOutcome::Selected { .. } | PermissionOutcome::Cancelled | PermissionOutcome::AllowedByBrindle { .. },
@@ -2670,7 +2678,7 @@ mod tests {
         use crate::agent::transcript::{RuleDecision, RuleList, RuleRef};
         let ruled = |list, name: Option<&str>, decision| PermissionOutcome::Ruled {
             option: "allow-once".into(),
-            rule: RuleRef { list, number: 2, name: name.map(str::to_owned), decision },
+            by: RuledBy::One(RuleRef { list, number: 2, name: name.map(str::to_owned), decision }),
         };
         for (outcome, words) in [
             (ruled(RuleList::Profile, Some("cargo\u{7} test"), RuleDecision::Allow), "Allowed by rule \"cargo test\""),
@@ -2701,7 +2709,7 @@ mod tests {
         use crate::agent::transcript::{RuleDecision, RuleList, RuleRef};
         let ruled = |number, decision| PermissionOutcome::Ruled {
             option: "allow-once".into(),
-            rule: RuleRef { list: RuleList::Global, number, name: None, decision },
+            by: RuledBy::One(RuleRef { list: RuleList::Global, number, name: None, decision }),
         };
         let allowed = || ruled(2, RuleDecision::Allow);
         let deny = |number| ruled(number, RuleDecision::Deny);

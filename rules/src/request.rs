@@ -16,8 +16,11 @@ use serde_json::{Map, Value, json};
 
 use crate::command;
 use crate::own::Own;
+use crate::parts::{Around, Joined, RunsIn};
 use crate::patch;
 use crate::path::{self, Place};
+use crate::run::{Directory, Form, Seen, Shown};
+use crate::shell::{self, Shell, ShellSaid, Written};
 
 /// The most text a request has in all, in bytes, for a rule to allow it.
 const TEXT: usize = 64 * 1024;
@@ -27,10 +30,10 @@ const TEXT: usize = 64 * 1024;
 const PATHS: usize = 1000;
 
 /// Where agents put a command, in a raw input.
-const COMMAND: [&str; 2] = ["command", "CommandLine"];
+pub(crate) const COMMAND: [&str; 2] = ["command", "CommandLine"];
 
 /// Where agents put the directory that a command runs in.
-const DIRECTORY: &str = "cwd";
+pub(crate) const DIRECTORY: &str = "cwd";
 
 /// The fields that stand beside a command in the captures, and don't change
 /// what runs. Any other may, as `dangerouslyDisableSandbox` does.
@@ -89,6 +92,8 @@ pub struct Facts {
     /// text isn't exactly what runs: when any of it was cut, cleaned, or
     /// quoted, or when the agent gave the terminal any environment.
     pub terminal: Option<TerminalCommand>,
+    /// Which shell its command is for.
+    pub shell: ShellSaid,
     /// All that the request and its call name.
     pub locations: Vec<Location>,
     /// The paths of all file changes in the request's and its call's content.
@@ -102,6 +107,9 @@ pub struct Facts {
     pub profile: String,
     /// The session's directory.
     pub cwd: String,
+    /// The directories of the Git worktrees of the repository that it is in,
+    /// by their whole paths, as far as the caller knows them.
+    pub worktrees: Vec<String>,
     /// `local`, or the remote's name.
     pub host: String,
     /// Brindle's own directories on the session's host: its config's, its
@@ -194,7 +202,8 @@ impl OptionKind {
 /// allow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
-    /// Running a command, and nothing beside it.
+    /// Running a command, and nothing beside it. `text` is what runs, which is
+    /// not all that the agent sent when Codex wrapped it.
     Command { text: String, form: CommandForm },
     /// Reading, changing, or deleting the files it names, one at least. For
     /// this act alone, the paths are all there is to it.
@@ -207,12 +216,14 @@ pub enum Act {
     Search,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandForm {
     /// One simple command.
     Simple,
-    /// More than one, or one that may be. Only a rule that names the whole
-    /// text allows it.
+    /// Two or more of them, each of which needs a rule that allows it, unless
+    /// one rule names the whole text.
+    Joined(Joined),
+    /// Anything else. Only a rule that names the whole text allows it.
     Compound,
 }
 
@@ -273,13 +284,62 @@ impl fmt::Display for Unclear {
 /// A request that rules can be matched on.
 #[derive(Clone, Debug)]
 pub struct Request {
-    json: Value,
+    now: Object,
+    /// The same with Codex's wrapper as it was sent, when that was taken off.
+    sent: Option<Object>,
     /// The same by what its call said before, and by its terminal, each only
-    /// when it says something else.
-    others: Vec<Value>,
+    /// when it says something else, and with their wrappers.
+    others: Vec<Object>,
+    worktrees: Vec<String>,
     act: Result<Act, Unclear>,
     allow_once: Option<String>,
     reject_once: Option<String>,
+}
+
+/// What a filter sees of a request, by one of those who said something of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Object {
+    /// In format 1.
+    json: Value,
+    written: Written,
+    command: Holds,
+}
+
+/// What an object's `.command` is.
+#[derive(Clone, Debug, PartialEq)]
+enum Holds {
+    /// The command as it was sent, or none.
+    AsSent(CommandForm),
+    /// What Codex's wrapper holds.
+    Inner(CommandForm),
+    /// That wrapper.
+    Wrapper,
+}
+
+impl Object {
+    /// It as a filter sees it, with `json` for what an `allow` rule sees.
+    fn seen<'a>(&'a self, json: &'a Value, worktrees: &'a [String]) -> Seen<'a> {
+        let (form, is_inner) = match &self.command {
+            Holds::AsSent(form) => (form, false),
+            Holds::Inner(form) => (form, true),
+            Holds::Wrapper => return Seen { request: json, part: None, form: Form::Wrapper, written: self.written, worktrees },
+        };
+        let form = match form {
+            CommandForm::Joined(joined) => Form::Divided(joined),
+            CommandForm::Simple | CommandForm::Compound => Form::One,
+        };
+        let inner = json.get("command").filter(|_| is_inner);
+        let part = inner.map(|command| Shown { command, directory: Directory::AsSent });
+        Seen { request: json, part, form, written: self.written, worktrees }
+    }
+
+    /// The parts of its command, if it is divided.
+    fn joined(&self) -> Option<&Joined> {
+        match &self.command {
+            Holds::AsSent(CommandForm::Joined(joined)) | Holds::Inner(CommandForm::Joined(joined)) => Some(joined),
+            Holds::AsSent(_) | Holds::Inner(_) | Holds::Wrapper => None,
+        }
+    }
 }
 
 impl Request {
@@ -287,45 +347,100 @@ impl Request {
         let found = Found::in_facts(&facts);
         let paths = paths(&facts);
         let options = Options::of(&facts.options);
-        let act = act(&facts, &found, &paths).and_then(|act| match (&options.shared, &options.allow_once) {
+        let spoken = |said| Spoken::of(found.by(said), &facts);
+        let commands = Commands { now: spoken(Said::Now), before: spoken(Said::Before), by_the_terminal: spoken(Said::ByTheTerminal) };
+        let act = act(&facts, &found, &commands, &paths).and_then(|act| match (&options.shared, &options.allow_once) {
             (true, _) => Err(Unclear::OptionsShareAnId),
             (false, None) => Err(Unclear::NoAllowOnce),
             (false, Some(_)) => Ok(act),
         });
-        let json = json(&facts, &found, &paths, Said::Now);
+        let objects = |said| objects(json(&facts, &found, &paths, said), commands.by(said), &facts);
+        let (now, sent) = objects(Said::Now);
         let others = [Said::Before, Said::ByTheTerminal].into_iter().filter(|said| may_differ(&facts, &found, *said));
-        let others = others.map(|said| self::json(&facts, &found, &paths, said)).filter(|other| *other != json).collect();
-        Request { json, others, act, allow_once: options.allow_once, reject_once: options.reject_once }
+        let others = others.flat_map(|said| {
+            let (object, wrapper) = objects(said);
+            [Some(object), wrapper].into_iter().flatten()
+        });
+        let others = others.filter(|other| other.json != now.json && sent.as_ref().is_none_or(|sent| other.json != sent.json)).collect();
+        let Options { allow_once, reject_once, .. } = options;
+        Request { now, sent, others, worktrees: facts.worktrees, act, allow_once, reject_once }
     }
 
-    /// The object that a filter sees, format 1.
+    /// The object that a filter sees, format 1. Its command is what runs, and
+    /// not Codex's wrapper.
     pub fn json(&self) -> &Value {
-        &self.json
+        &self.now.json
     }
 
-    /// Every object that a `deny` and an `ask` rule's filter sees: the request,
-    /// and what its call and its terminal say otherwise. Which of them is done
-    /// isn't known.
-    pub(crate) fn each_json(&self) -> impl Iterator<Item = &Value> {
-        std::iter::once(&self.json).chain(&self.others)
+    /// How its command is written.
+    pub(crate) fn written(&self) -> Written {
+        self.now.written
     }
 
-    /// The object that an `allow` rule's filter sees: the same, but `paths` and
-    /// `locations` are missing unless the request is for files. A command, an
-    /// MCP call, and a fetch may name a path beside what they do, and a rule
-    /// about paths would allow the rest unseen. It is made when it is asked
-    /// for, so that a request that is kept isn't kept twice.
-    pub fn json_for_allow(&self) -> Cow<'_, Value> {
-        if self.act == Ok(Act::Files) {
-            return Cow::Borrowed(&self.json);
-        }
-        let mut seen = self.json.clone();
-        for name in ["paths", "locations"] {
-            if let Some(field) = seen.get_mut(name) {
-                *field = Value::Null;
-            }
-        }
-        Cow::Owned(seen)
+    /// Everything that a `deny` and an `ask` rule is tried on: the request,
+    /// and what its call and its terminal say otherwise, since which of them is
+    /// done isn't known. Of each, the whole of it, and then each part of its
+    /// command.
+    ///
+    /// A `cd` takes nothing away here. Each part is tried in the directory that
+    /// the request says too, or a rule about `rm` would be in doubt about
+    /// `cd /etc && rm x`, and not deny it.
+    pub(crate) fn each_seen(&self) -> impl Iterator<Item = Seen<'_>> {
+        let objects = std::iter::once(&self.now).chain(&self.sent).chain(&self.others);
+        objects.flat_map(|object| {
+            let whole = object.seen(&object.json, &self.worktrees);
+            let parts = object.joined().into_iter().flat_map(Joined::each);
+            let parts = parts.flat_map(move |part| {
+                let elsewhere = match &part.runs_in {
+                    RunsIn::AsSent => None,
+                    RunsIn::There(directory) | RunsIn::Either(directory) => Some(Directory::There(directory)),
+                    RunsIn::Unknown => Some(Directory::Unknown),
+                };
+                let places = [Some(Directory::AsSent), elsewhere].into_iter().flatten();
+                places.map(move |directory| whole.of_a_part(&part.text, directory))
+            });
+            std::iter::once(whole).chain(parts)
+        })
+    }
+
+    /// The object that an `allow` rule's filter sees: [`Request::json`], but
+    /// `paths` and `locations` are missing unless the request is for files. A
+    /// command, an MCP call, and a fetch may name a path beside what they do,
+    /// and a rule about paths would allow the rest unseen. It is made when it
+    /// is asked for, so that a request that is kept isn't kept twice.
+    pub(crate) fn json_for_allow(&self) -> Cow<'_, Value> {
+        if self.act == Ok(Act::Files) { Cow::Borrowed(&self.now.json) } else { Cow::Owned(without_paths(&self.now.json)) }
+    }
+
+    /// What an `allow` rule is tried on, with what [`Request::json_for_allow`]
+    /// gave.
+    pub(crate) fn seen_by_allow<'a>(&'a self, json: &'a Value) -> Seen<'a> {
+        // A rule that names the whole of a joined command is asked about the
+        // whole, of which `runs` can't say one thing.
+        Seen { form: Form::One, ..self.now.seen(json, &self.worktrees) }
+    }
+
+    /// The same with Codex's wrapper as it was sent, if it was taken off, for a
+    /// rule that names all of it.
+    pub(crate) fn sent_for_allow(&self) -> Option<Value> {
+        self.sent.as_ref().map(|sent| without_paths(&sent.json))
+    }
+
+    /// What such a rule is tried on, with what [`Request::sent_for_allow`]
+    /// gave.
+    pub(crate) fn sent_seen_by_allow<'a>(&'a self, json: &'a Value) -> Seen<'a> {
+        Seen { request: json, part: None, form: Form::One, written: self.now.written, worktrees: &self.worktrees }
+    }
+
+    /// Its command as the agent sent it, with Codex's wrapper.
+    pub fn sent_command(&self) -> Option<&str> {
+        self.sent.as_ref().unwrap_or(&self.now).json["command"].as_str()
+    }
+
+    /// Its command as rules see it, when that isn't the one that was sent: what
+    /// Codex's wrapper holds.
+    pub fn unwrapped_command(&self) -> Option<&str> {
+        self.sent.as_ref().and_then(|_| self.now.json["command"].as_str())
     }
 
     /// What it asks for, or why no rule may allow it.
@@ -341,6 +456,87 @@ impl Request {
     /// The id of its one option that rejects once.
     pub(crate) fn reject_once(&self) -> Option<&str> {
         self.reject_once.as_deref()
+    }
+}
+
+fn without_paths(json: &Value) -> Value {
+    let mut json = json.clone();
+    for name in ["paths", "locations"] {
+        if let Some(field) = json.get_mut(name) {
+            *field = Value::Null;
+        }
+    }
+    json
+}
+
+/// The object that filters see by `json`, whose command is as it was sent, and
+/// the one of the wrapper that was taken off it.
+fn objects(json: Value, command: Option<&Spoken>, facts: &Facts) -> (Object, Option<Object>) {
+    let Some(spoken) = command else {
+        let written = Written::of(Shell::Unknown, &facts.cwd);
+        return (Object { json, written, command: Holds::AsSent(CommandForm::Compound) }, None);
+    };
+    let (form, written) = (spoken.form.clone(), spoken.written);
+    if !spoken.was_wrapped {
+        return (Object { json, written, command: Holds::AsSent(form) }, None);
+    }
+    let mut inner = json.clone();
+    if let Some(command) = inner.get_mut("command") {
+        *command = spoken.text.as_str().into();
+    }
+    (Object { json: inner, written, command: Holds::Inner(form) }, Some(Object { json, written, command: Holds::Wrapper }))
+}
+
+/// A command as its shell gets it.
+struct Spoken {
+    /// What runs: the text as it was sent, or what Codex's wrapper holds.
+    text: String,
+    was_wrapped: bool,
+    written: Written,
+    form: CommandForm,
+}
+
+impl Spoken {
+    /// The command of `run`, if it has one.
+    fn of(run: &Run, facts: &Facts) -> Option<Spoken> {
+        let sent = run.command.as_deref()?;
+        let (inner, shell) = match facts.shell {
+            ShellSaid::ByTheTool(shell) => (None, shell),
+            ShellSaid::ByCodexsWrapper => match shell::unwrapped(sent, &facts.cwd) {
+                Some(inner) => (Some(inner), Shell::PowerShell),
+                None => (None, Shell::Unknown),
+            },
+        };
+        let written = Written::of(shell, &facts.cwd);
+        let (was_wrapped, text) = (inner.is_some(), inner.unwrap_or_else(|| sent.to_owned()));
+        let form = if command::simple_words(&text, written).is_some() {
+            CommandForm::Simple
+        } else {
+            Joined::of(&text, &around(run, written, facts)).map_or(CommandForm::Compound, CommandForm::Joined)
+        };
+        Some(Spoken { text, was_wrapped, written, form })
+    }
+}
+
+/// What the directories of the command of `run` go by.
+fn around<'a>(run: &'a Run, written: Written, facts: &'a Facts) -> Around<'a> {
+    Around { written, cwd: &facts.cwd, directory: run.directory.as_deref(), worktrees: &facts.worktrees }
+}
+
+/// The command by each of those who said one.
+struct Commands {
+    now: Option<Spoken>,
+    before: Option<Spoken>,
+    by_the_terminal: Option<Spoken>,
+}
+
+impl Commands {
+    fn by(&self, said: Said) -> Option<&Spoken> {
+        match said {
+            Said::Now => self.now.as_ref(),
+            Said::Before => self.before.as_ref(),
+            Said::ByTheTerminal => self.by_the_terminal.as_ref(),
+        }
     }
 }
 
@@ -575,7 +771,7 @@ fn shown(name: &str) -> String {
 }
 
 /// What the request asks for, but for its options.
-fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
+fn act(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths) -> Result<Act, Unclear> {
     // First, since it says more than what else is wrong with the request.
     if facts.asked == Asked::Again {
         return Err(Unclear::AskedAgain);
@@ -608,20 +804,19 @@ fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
     if facts.earlier_mcp.as_ref().is_some_and(|before| mcp != Some(before)) {
         return Err(Unclear::MoreThanOne);
     }
-    let act = if let Some(text) = &found.now.command {
+    let act = if let (Some(sent), Some(spoken)) = (&found.now.command, &commands.now) {
         if mcp.is_some() || has_changes || found.terminal_differs {
             return Err(Unclear::MoreThanOne);
         }
         only(&BESIDE_A_COMMAND)?;
         // Copilot lists the programs of its command.
         for programs in inputs(facts).flat_map(fields).filter(|(name, _)| *name == "commands").map(|(_, value)| value) {
-            let is_in_it = |program: &Value| program.as_str().is_some_and(|program| text.contains(program));
+            let is_in_it = |program: &Value| program.as_str().is_some_and(|program| sent.contains(program));
             if !programs.as_array().is_some_and(|programs| programs.iter().all(is_in_it)) {
                 return Err(Unclear::MoreThanOne);
             }
         }
-        let form = if command::simple_words(text).is_some() { CommandForm::Simple } else { CommandForm::Compound };
-        Act::Command { text: text.clone(), form }
+        Act::Command { text: spoken.text.clone(), form: spoken.form.clone() }
     } else if let Some(tool) = mcp {
         if has_changes {
             return Err(Unclear::MoreThanOne);
@@ -678,7 +873,7 @@ fn act(facts: &Facts, found: &Found, paths: &Paths) -> Result<Act, Unclear> {
         }
     };
     agree(facts, &act)?;
-    own_files(facts, found, paths, &act)?;
+    own_files(facts, found, commands, paths, &act)?;
     Ok(act)
 }
 
@@ -734,7 +929,7 @@ fn each_text<'v>(values: impl Iterator<Item = &'v Value>, mut look: impl FnMut(&
 /// Refuses a request that names Brindle's own files, or may (decision 9), or
 /// another path that isn't sure to be where it says. A link counts by the name
 /// it was given.
-fn own_files(facts: &Facts, found: &Found, paths: &Paths, act: &Act) -> Result<(), Unclear> {
+fn own_files(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths, act: &Act) -> Result<(), Unclear> {
     let (own, cwd) = (Own::of(&facts.own), facts.cwd.as_str());
     let mut in_doubt = false;
     for path in &paths.paths {
@@ -752,10 +947,16 @@ fn own_files(facts: &Facts, found: &Found, paths: &Paths, act: &Act) -> Result<(
         // use of them.
         Act::Files => {}
         Act::Command { .. } => {
-            let others = [&found.before, &found.by_the_terminal].into_iter().filter(|other| **other != found.now);
-            for run in [&found.now].into_iter().chain(others) {
-                let text = run.command.as_deref().unwrap_or_default();
-                reached |= own.is_run_on(text, run.directory.as_deref(), cwd);
+            let others = [Said::Before, Said::ByTheTerminal].into_iter().filter(|said| *found.by(*said) != found.now);
+            for said in [Said::Now].into_iter().chain(others) {
+                let (run, spoken) = (found.by(said), commands.by(said));
+                let directory = run.directory.as_deref();
+                reached |= own.is_run_on(run.command.as_deref().unwrap_or_default(), directory, cwd);
+                let Some(spoken) = spoken else { continue };
+                reached |= spoken.was_wrapped && own.is_run_on(&spoken.text, directory, cwd);
+                if let CommandForm::Joined(joined) = &spoken.form {
+                    reached |= joined.reaches(&around(run, spoken.written, facts), |text, place| own.is_run_on(text, place, cwd));
+                }
             }
             in_doubt = false;
         }
@@ -813,7 +1014,10 @@ fn json(facts: &Facts, found: &Found, paths: &Paths, said: Said) -> Value {
     let mut put = |name: &str, value: Value| fields.insert(name.to_string(), value);
     put("kind", kind.into());
     put("command", run.command.clone().into());
-    put("directory", run.directory.clone().into());
+    // Both plain, so that they can be compared with each other and by a rule.
+    // `rawInput` has the agent's own text.
+    let style = path::Style::of(&facts.cwd);
+    put("directory", run.directory.as_deref().map(|directory| path::plain(directory, style)).into());
     put("paths", paths.paths.clone().into());
     put("mcp", mcp.map_or(Value::Null, |tool| json!({"server": tool.server, "tool": tool.tool})));
     put("title", facts.title.clone().into());
@@ -821,7 +1025,7 @@ fn json(facts: &Facts, found: &Found, paths: &Paths, said: Said) -> Value {
     put("locations", locations.collect());
     put("options", options.collect());
     put("profile", facts.profile.clone().into());
-    put("cwd", facts.cwd.clone().into());
+    put("cwd", path::plain(&facts.cwd, style).into());
     put("host", facts.host.clone().into());
     Value::Object(fields)
 }
@@ -846,6 +1050,7 @@ pub(crate) mod samples {
             raw_input: None,
             earlier_input: None,
             terminal: None,
+            shell: ShellSaid::ByTheTool(Shell::Unknown),
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,
@@ -857,6 +1062,7 @@ pub(crate) mod samples {
             ],
             profile: "Claude".into(),
             cwd: "/w".into(),
+            worktrees: Vec::new(),
             host: "local".into(),
             own: vec!["/home/u/.config/brindle".into(), "/home/u/.local/state/brindle".into()],
         }
@@ -947,7 +1153,7 @@ mod tests {
         for programs in [json!(["rm -rf /"]), json!(["ls", "rm"]), json!("rm"), json!([["ls"]])] {
             unclear(input(exec(), json!({"command": "ls", "commands": programs})), Unclear::MoreThanOne);
         }
-        is(command("ls | wc"), Act::Command { text: "ls | wc".into(), form: CommandForm::Compound });
+        is(command("ls | wc > a"), Act::Command { text: "ls | wc > a".into(), form: CommandForm::Compound });
         // The call said more than the request does.
         let earlier = Some(json!({"command": "ls", "mode": "sync", "initial_wait": 30}));
         is(Facts { earlier_input: earlier.clone(), ..input(exec(), json!({"command": "ls -a"})) }, simple("ls -a"));

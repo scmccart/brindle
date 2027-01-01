@@ -9,8 +9,10 @@ use serde_json::Value;
 
 use crate::command;
 use crate::decide::{Decision, List, ListForm, RuleForm, RuleSet, Verdict, decide};
+use crate::parts::{Needs, Part};
 use crate::path;
 use crate::request::{Act, CommandForm, Request};
+use crate::shell::Written;
 
 /// A filter that allows the request it was made from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,9 +30,12 @@ pub enum Allows {
     /// These first words with any arguments, in the directory of whichever
     /// session asks, or below it.
     AnyArguments(String),
-    /// The same, but for arguments with a `--`, a `/`, or a `.toml` in them: no
-    /// long options, and no paths.
+    /// The same, but for arguments with a `--`, a `/`, a `\`, or a `.toml` in
+    /// them: no long options, and no paths.
     ShortArguments(String),
+    /// Each of these, two at least, alone or joined: what the parts of a
+    /// command need.
+    Parts(Vec<FirstWords>),
     /// Reading, or any change to, these files exactly.
     TheseFiles,
     /// Reading, or any change to, every file in the directory of whichever
@@ -40,6 +45,14 @@ pub enum Allows {
     ThisTool,
     /// This URL exactly, fetched with no method or body of its own.
     ThisUrl,
+}
+
+/// The first words of a command that a suggestion allows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstWords {
+    pub words: String,
+    /// With [`Allows::ShortArguments`]' arguments, and not with any.
+    pub short: bool,
 }
 
 /// The first words that are offered with any arguments. **None of these has an
@@ -58,11 +71,11 @@ const ANY_ARGUMENTS: [&str; 3] = ["ls", "pwd", "wc"];
 ///   after a `--` (a test's `--logfile`) name programs and files;
 /// - so does `-m`, which is `--manifest-path`, alone or in `-qm`. It takes a
 ///   file called `Cargo.toml` only, in these letters. On Windows, `D:Cargo.toml`
-///   is one elsewhere with no `/` in it.
+///   is one elsewhere with no `/` in it, and a path may be written with `\`.
 const SHORT_ARGUMENTS: [&str; 6] = ["cargo build", "cargo check", "cargo clippy", "cargo test", "cargo bench", "cargo doc"];
 
 /// What an argument of [`SHORT_ARGUMENTS`] may not hold, as a filter.
-const NO_LONG_ONE: &str = r#"(.command | contains("--") or contains("/") or contains(".toml") | not)"#;
+const NO_LONG_ONE: &str = r#"(.command | contains("--") or contains("/") or contains("\\") or contains(".toml") | not)"#;
 
 /// What to offer for `request`: nothing when no rule may allow it, or when
 /// nothing that is known of it makes a rule. Each allows this request, as the
@@ -75,8 +88,13 @@ pub fn suggest(request: &Request) -> Vec<Suggestion> {
     let candidates = match act {
         Act::Command { text, form } => {
             let exactly = this_command(text, json);
+            let needs_a_rule = |part: &&Part| match &part.needs {
+                Needs::Rule | Needs::RuleWithOpenArguments(_) => true,
+                Needs::Nothing(_) => false,
+            };
             let arguments = match form {
-                CommandForm::Simple => any_arguments(text),
+                CommandForm::Simple => any_arguments([text.as_str()], request.written()),
+                CommandForm::Joined(joined) => any_arguments(joined.parts().iter().filter(needs_a_rule).map(Part::text), request.written()),
                 CommandForm::Compound => None,
             };
             vec![exactly, arguments]
@@ -135,15 +153,40 @@ fn this_command(command: &str, json: &Value) -> Option<Suggestion> {
     Some(Suggestion { allows: Allows::ThisCommandHere, filter: format!(".command == {command} and {here}") })
 }
 
-fn any_arguments(command: &str) -> Option<Suggestion> {
-    let given = command::simple_words(command)?;
-    let starts = |known: &&&str| given.starts_with(&known.split(' ').collect::<Vec<_>>());
-    if let Some(words) = ANY_ARGUMENTS.iter().find(starts) {
-        return Some(Suggestion { allows: Allows::AnyArguments(words.to_string()), filter: format!("runs(\"{words}\")") });
+/// The first words of each of `commands`, with the arguments that they may be
+/// offered with. One command that isn't in the lists leaves nothing to offer.
+fn any_arguments<'t>(commands: impl IntoIterator<Item = &'t str>, written: Written) -> Option<Suggestion> {
+    let mut each: Vec<FirstWords> = Vec::new();
+    for command in commands {
+        let words = known_words(command, written)?;
+        if !each.contains(&words) {
+            each.push(words);
+        }
     }
-    let words = SHORT_ARGUMENTS.iter().find(starts)?;
-    let filter = format!("runs(\"{words}\") and {NO_LONG_ONE}");
-    Some(Suggestion { allows: Allows::ShortArguments(words.to_string()), filter })
+    let runs = |short: bool| -> Vec<String> {
+        each.iter().filter(|known| known.short == short).map(|known| format!("runs(\"{}\")", known.words)).collect()
+    };
+    let (mut ways, short) = (runs(false), runs(true));
+    match short.as_slice() {
+        [] => {}
+        [one] => ways.push(format!("{one} and {NO_LONG_ONE}")),
+        // They share one copy of it, which keeps the filter readable.
+        several => ways.push(format!("({}) and {NO_LONG_ONE}", several.join(" or "))),
+    }
+    let allows = match <[FirstWords; 1]>::try_from(each) {
+        Ok([FirstWords { words, short: false }]) => Allows::AnyArguments(words),
+        Ok([FirstWords { words, short: true }]) => Allows::ShortArguments(words),
+        Err(each) if each.is_empty() => return None,
+        Err(each) => Allows::Parts(each),
+    };
+    Some(Suggestion { allows, filter: ways.join(" or ") })
+}
+
+fn known_words(command: &str, written: Written) -> Option<FirstWords> {
+    let given = command::simple_words(command, written)?;
+    let starts = |known: &&&str| given.starts_with(&known.split(' ').collect::<Vec<_>>());
+    let known = |words: &[&str], short| words.iter().find(starts).map(|words| FirstWords { words: words.to_string(), short });
+    known(&ANY_ARGUMENTS, false).or_else(|| known(&SHORT_ARGUMENTS, true))
 }
 
 fn these_files(kind: &str, json: &Value) -> Option<Suggestion> {
@@ -194,6 +237,7 @@ mod tests {
     use crate::lint::{Warning, lint};
     use crate::request::samples::{command, facts, fetch, files, mcp};
     use crate::request::{Asked, Facts, ToolKind};
+    use crate::shell::{Shell, ShellSaid};
 
     #[track_caller]
     fn offers(facts: Facts, wanted: &[(Allows, &str)]) {
@@ -214,8 +258,11 @@ mod tests {
     }
 
     fn short(words: &str) -> String {
-        format!(r#"runs("{words}") and (.command | contains("--") or contains("/") or contains(".toml") | not)"#)
+        format!(r#"runs("{words}") and {SHORT}"#)
     }
+
+    /// Written out, since a person reads it in the editor.
+    const SHORT: &str = r#"(.command | contains("--") or contains("/") or contains("\\") or contains(".toml") | not)"#;
 
     fn within(text: &str, directory: &str) -> Facts {
         Facts { raw_input: Some(json!({"command": text, "cwd": directory})), ..facts(ToolKind::Execute) }
@@ -284,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_compound_command_is_offered_whole() {
-        for text in ["cargo test 2>&1 | tail -20", "a \\(b) \"c\" \\\\( && d", "printf '\u{1}é\n' > \u{202e}a", "ls\nls"] {
+        for text in ["cargo test 2>&1 | tail -20 > a", "a \\(b) \"c\" \\\\( && d", "printf '\u{1}é\n' > \u{202e}a", "ls\nls &"] {
             offers(command(text), &[(Allows::ThisCommandHere, exactly(text).as_str())]);
         }
         // What a person can't see is written by its number, and reads the
@@ -307,6 +354,79 @@ mod tests {
         }
         // One that is longer than a filter can be.
         offers(command(&format!("ls | {}", "a".repeat(4096))), &[]);
+    }
+
+    fn first(words: &str, short: bool) -> FirstWords {
+        FirstWords { words: words.into(), short }
+    }
+
+    #[test]
+    fn a_joined_command_is_offered_whole_or_by_its_parts() {
+        let parts = |each: &[FirstWords]| Allows::Parts(each.to_vec());
+        for (text, allows, filter) in [
+            ("ls -la && pwd", parts(&[first("ls", false), first("pwd", false)]), r#"runs("ls") or runs("pwd")"#.into()),
+            (
+                "cargo build && cargo test -p app",
+                parts(&[first("cargo build", true), first("cargo test", true)]),
+                format!(r#"(runs("cargo build") or runs("cargo test")) and {SHORT}"#),
+            ),
+            (
+                "cargo test && ls /w/a; pwd",
+                parts(&[first("cargo test", true), first("ls", false), first("pwd", false)]),
+                format!(r#"runs("ls") or runs("pwd") or runs("cargo test") and {SHORT}"#),
+            ),
+            (
+                "cargo test && ls && cargo build | wc a",
+                parts(&[first("cargo test", true), first("ls", false), first("cargo build", true), first("wc", false)]),
+                format!(r#"runs("ls") or runs("wc") or (runs("cargo test") or runs("cargo build")) and {SHORT}"#),
+            ),
+            // All of its parts need the same.
+            ("ls a && ls b", Allows::AnyArguments("ls".into()), r#"runs("ls")"#.into()),
+            ("cargo test && cargo test -p app 2>&1", Allows::ShortArguments("cargo test".into()), short("cargo test")),
+            // Some need none.
+            ("cargo test 2>&1 | tail -20", Allows::ShortArguments("cargo test".into()), short("cargo test")),
+            ("cd /w/a && ls | head", Allows::AnyArguments("ls".into()), r#"runs("ls")"#.into()),
+            ("ls | wc", Allows::AnyArguments("ls".into()), r#"runs("ls")"#.into()),
+        ] {
+            offers(command(text), &[(Allows::ThisCommandHere, exactly(text).as_str()), (allows, filter.as_str())]);
+        }
+        // One part is in no list, or has an argument that isn't offered, or
+        // runs where none of these holds.
+        for text in [
+            "ls && make", "make; ls", "ls | sort", "cargo test && cargo run", "cargo test --fix && ls", "cargo test && cargo build --release", "cd x && ls",
+            "cd /etc && ls", "ls | tail x", "ls & pwd", "ls && pwd > a", "cd; ls", "cargo test\n--config=a",
+        ] {
+            offers(command(text), &[(Allows::ThisCommandHere, exactly(text).as_str())]);
+        }
+        // The limit holds for the command that it is beside, and for no other.
+        let both = format!(r#"runs("ls") or runs("cargo test") and {SHORT}"#);
+        assert!(allows(&both, &Request::new(command("ls --all /w && cargo test"))));
+        for text in ["ls && cargo test --config x", "ls && cargo test -m /x", r#"ls; cargo test "--config" x"#] {
+            assert!(!allows(&both, &Request::new(command(text))), "{text}");
+        }
+    }
+
+    /// Codex's command is offered by what is in its wrapper, and a path with
+    /// `\` is one where no path is offered.
+    #[test]
+    fn a_known_shells_command_is_offered_as_it_runs() {
+        let on_windows = |text: &str, shell| Facts { cwd: "C:\\w".into(), shell, ..command(text) };
+        let codex = |text: &str| {
+            let sent = format!(r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command '{text}'"#);
+            on_windows(&sent, ShellSaid::ByCodexsWrapper)
+        };
+        let exact = |text: &str| format!(".command == {} and .directory == null and .cwd == \"C:\\\\w\"", quoted(text).expect("a filter"));
+        for text in ["Get-Content notes.txt", "Get-Content a; Get-Content b", "Get-Content a > b"] {
+            offers(codex(text), &[(Allows::ThisCommandHere, exact(text).as_str())]);
+        }
+        offers(codex("ls a; pwd"), &[
+            (Allows::ThisCommandHere, exact("ls a; pwd").as_str()),
+            (Allows::Parts(vec![first("ls", false), first("pwd", false)]), r#"runs("ls") or runs("pwd")"#),
+        ]);
+        let text = r"cargo test -m x\Cargo.lock";
+        offers(on_windows(text, ShellSaid::ByTheTool(Shell::PowerShell)), &[(Allows::ThisCommandHere, exact(text).as_str())]);
+        let text = r#"cargo test -m "x\a""#;
+        offers(on_windows(text, ShellSaid::ByTheTool(Shell::Bash)), &[(Allows::ThisCommandHere, exact(text).as_str())]);
     }
 
     /// The agent picks the directory, so "this exact command" is for this one.

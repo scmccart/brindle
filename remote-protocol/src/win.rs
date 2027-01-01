@@ -444,6 +444,36 @@ pub fn file_identity(file: &File) -> io::Result<FileIdentity> {
     })
 }
 
+/// Whether the open file `file` belongs to this user, or to Administrators,
+/// whose files an ordinary user can't make (OpenSpec change
+/// `agents-rules-joined-commands`, design decision 7). What an elevated
+/// process of this user made belongs to them.
+pub fn is_own_file(file: &File) -> io::Result<bool> {
+    let mut owner = PSID::default();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the handle is open for the call; `owner` points into the
+    // descriptor, which is freed below once it has been read.
+    win32(unsafe {
+        GetSecurityInfo(
+            HANDLE(file.as_raw_handle()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            None,
+            None,
+            Some(&mut descriptor),
+        )
+    })?;
+    let _free = Local(descriptor.0);
+    if owner.is_invalid() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the file has no owner"));
+    }
+    // SAFETY: the owner SID points into the descriptor, which lives here.
+    let owner = unsafe { sid_string(owner) }?;
+    Ok(owner == access::ADMINISTRATORS_SID || owner == own_sid()?)
+}
+
 /// This process's image path (`GetModuleFileNameW`, through std). A server
 /// role runs from its per-build copy, so this is what it starts roles from.
 pub fn own_image_path() -> io::Result<PathBuf> {
@@ -1435,6 +1465,17 @@ mod tests {
             file_identity(&second).unwrap()
         );
         drop((first, again, second));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Windows' own files are `TrustedInstaller`'s.
+    #[test]
+    fn a_file_of_this_user_is_its_own_and_one_of_the_systems_isnt() {
+        let dir = scratch("own-file");
+        let path = dir.join("a");
+        File::create(&path).unwrap();
+        assert!(is_own_file(&File::open(&path).unwrap()).unwrap());
+        assert!(!is_own_file(&File::open(cmd_exe()).unwrap()).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

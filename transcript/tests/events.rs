@@ -44,7 +44,7 @@ use brindle_transcript::{
     Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
 };
 use brindle_transcript::AgentTurn;
-use brindle_transcript::{ByHand, RemoteControl, RemoteLink, RuleDecision, RuleList, RuleRef, RulesState};
+use brindle_transcript::{AllowedParts, ByHand, RemoteControl, RemoteLink, RuleDecision, RuleList, RuleRef, RuledBy, RulesState};
 use brindle_transcript::{Point, PointUse};
 use brindle_transcript::{
     Ask, BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
@@ -85,6 +85,7 @@ forms!(event_form, EVENT_FORMS, Event, "Event::":
     Conversation, Trimmed, Window, Commands, Options, Plan, PlanAppended, PlanRemoved, Cited, Revised,
     Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound, Child, Asked, AskSettled, Cut, SentLooked, Task, TaskRemoved, Goal,
     RemoteControl, Rules);
+forms!(ruled_by_form, RULED_BY_FORMS, RuledBy, "RuledBy::": One, Parts);
 forms!(rule_list_form, RULE_LIST_FORMS, RuleList, "RuleList::": Global, Profile);
 forms!(rule_decision_form, RULE_DECISION_FORMS, RuleDecision, "RuleDecision::": Allow, Deny);
 forms!(by_hand_form, BY_HAND_FORMS, ByHand, "ByHand::":
@@ -227,6 +228,7 @@ fn expected_forms() -> Vec<&'static str> {
         GOAL_STATUS_FORMS,
         GOAL_ACTION_FORMS,
         REMOTE_CONTROL_FORMS,
+        RULED_BY_FORMS,
         RULE_LIST_FORMS,
         RULE_DECISION_FORMS,
         BY_HAND_FORMS,
@@ -387,8 +389,9 @@ fn forms(event: &Event) -> Vec<&'static str> {
         Event::ToolOutput { exit, .. } => forms.extend(exit.iter().map(exit_form)),
         Event::Answered { outcome, .. } => {
             forms.push(outcome_form(outcome));
-            if let PermissionOutcome::Ruled { rule, .. } = outcome {
-                forms.extend([rule_list_form(&rule.list), rule_decision_form(&rule.decision)]);
+            if let PermissionOutcome::Ruled { by, .. } = outcome {
+                forms.push(ruled_by_form(by));
+                forms.extend(by.rules().iter().flat_map(|rule| [rule_list_form(&rule.list), rule_decision_form(&rule.decision)]));
             }
         }
         Event::Pointed { point, .. } => forms.extend(point.iter().map(|point| point_use_form(&point.uses))),
@@ -733,7 +736,13 @@ fn by_hand(why: ByHand) -> Event {
 /// A rule's answer.
 fn ruled(option: &str, list: RuleList, number: u32, name: Option<&str>, decision: RuleDecision) -> Event {
     let rule = RuleRef { list, number, name: name.map(str::to_owned), decision };
-    Event::Answered { id: id(7), outcome: PermissionOutcome::Ruled { option: option.into(), rule } }
+    Event::Answered { id: id(7), outcome: PermissionOutcome::Ruled { option: option.into(), by: RuledBy::One(rule) } }
+}
+
+/// The answer of several rules, each of which allowed a part of a command.
+fn ruled_by_parts(rules: Vec<RuleRef>) -> Event {
+    let by = RuledBy::Parts(AllowedParts::new(rules).expect("rules that allow"));
+    Event::Answered { id: id(7), outcome: PermissionOutcome::Ruled { option: "allow_once".into(), by } }
 }
 
 /// Every fixture: its name and its event.
@@ -2285,6 +2294,20 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ("rules-none", Event::Rules { state: None }),
         ("answered-by-a-rule", ruled("allow_once", RuleList::Global, 1, Some("cargo test"), RuleDecision::Allow)),
         ("answered-by-a-rule-denied", ruled("reject_once", RuleList::Profile, 3, None, RuleDecision::Deny)),
+        // OpenSpec change `agents-rules-joined-commands`: protocol 4, amended.
+        (
+            "answered-by-two-rules",
+            ruled_by_parts(vec![
+                RuleRef { list: RuleList::Global, number: 1, name: Some("tests".into()), decision: RuleDecision::Allow },
+                RuleRef { list: RuleList::Profile, number: 1, name: None, decision: RuleDecision::Allow },
+            ]),
+        ),
+        (
+            "answered-by-the-most-rules",
+            ruled_by_parts(
+                (1..=32).map(|number| RuleRef { list: RuleList::Global, number, name: None, decision: RuleDecision::Allow }).collect(),
+            ),
+        ),
         ("added-permission-by-hand-unread", by_hand(ByHand::Unread)),
         ("added-permission-by-hand-asked-again", by_hand(ByHand::AskedAgain)),
         ("added-permission-by-hand-too-large", by_hand(ByHand::TooLarge)),

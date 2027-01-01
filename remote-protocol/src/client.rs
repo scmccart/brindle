@@ -471,7 +471,9 @@
 //!   It names a permission request that waits, by its entry as
 //!   `AGENT_PERMISSION` does, and `state` ([`RuleTried`]) is `waits` with the
 //!   filters that would allow the request and, when the try has a filter
-//!   (`when`), whether that one would; `gone` when the request waits no more;
+//!   (`when`), whether that one would, with the command as rules see it
+//!   (`command`) when that isn't the log's (OpenSpec change
+//!   `agents-rules-joined-commands`); `gone` when the request waits no more;
 //!   `lost` when the core doesn't have it to read again; or `refused` with
 //!   `why`, when this core can't use the filter. The core holds one try of a
 //!   client and begins at most 10 a second: a newer one takes the place of
@@ -577,7 +579,7 @@ use serde::{Deserialize, Serialize};
 use crate::Frame;
 use crate::wire::{self, RequestId, SessionId};
 
-pub use crate::rules::{RULE_TRY_REPLACED, RuleAllows, RuleDecision, RuleForm, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
+pub use crate::rules::{AllowedCommand, RULE_TRY_REPLACED, RuleAllows, RuleDecision, RuleForm, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
 pub use crate::version::{NegotiationError, VersionRange, negotiate};
 
 /// The client protocol versions this build speaks.
@@ -3993,14 +3995,24 @@ pub(crate) mod samples {
                         RuleSuggestion { allows: RuleAllows::ThisCommand, filter: ".command == \"ls\"".into() },
                         RuleSuggestion { allows: RuleAllows::AnyArguments { words: "ls".into() }, filter: "runs(\"ls\")".into() },
                         RuleSuggestion { allows: RuleAllows::Unknown { kind: "later".into() }, filter: "true".into() },
+                        RuleSuggestion {
+                            allows: RuleAllows::Parts {
+                                each: vec![
+                                    AllowedCommand { words: "cargo test".into(), short: true },
+                                    AllowedCommand { words: "ls".into(), short: false },
+                                ],
+                            },
+                            filter: "runs(\"cargo test\") or runs(\"ls\")".into(),
+                        },
                     ],
                     would_allow: Some(false),
+                    command: Some("cargo test; ls".into()),
                 },
             }),
             ToClient::AgentRuleTried(AgentRuleTried {
                 req: 56,
                 session: 9,
-                tried: RuleTried::Waits { suggestions: Vec::new(), would_allow: None },
+                tried: RuleTried::Waits { suggestions: Vec::new(), would_allow: None, command: None },
             }),
             ToClient::AgentRuleTried(AgentRuleTried { req: 58, session: 9, tried: RuleTried::Gone }),
             ToClient::AgentRuleTried(AgentRuleTried { req: 59, session: 9, tried: RuleTried::Lost }),
@@ -5561,10 +5573,14 @@ mod tests {
         }
         let suggestion = RuleSuggestion { allows: RuleAllows::ThisUrl, filter: "true".into() };
         for (tried, said) in [
-            (RuleTried::Waits { suggestions: Vec::new(), would_allow: None }, r#""state":"waits","suggestions":[]"#),
+            (RuleTried::Waits { suggestions: Vec::new(), would_allow: None, command: None }, r#""state":"waits","suggestions":[]"#),
             (
-                RuleTried::Waits { suggestions: vec![suggestion], would_allow: Some(true) },
+                RuleTried::Waits { suggestions: vec![suggestion], would_allow: Some(true), command: None },
                 r#""state":"waits","suggestions":[{"allows":{"kind":"this_url"},"filter":"true"}],"would_allow":true"#,
+            ),
+            (
+                RuleTried::Waits { suggestions: Vec::new(), would_allow: None, command: Some("ls".into()) },
+                r#""state":"waits","suggestions":[],"command":"ls""#,
             ),
             (RuleTried::Gone, r#""state":"gone""#),
             (RuleTried::Lost, r#""state":"lost""#),

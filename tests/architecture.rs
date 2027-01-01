@@ -1817,6 +1817,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/server/core/small.rs",
     "remote-agent/src/server/core/tools.rs",
     "remote-agent/src/server/core/looks.rs",
+    "remote-agent/src/server/core/worktrees.rs",
     "remote-agent/src/server/holder/policy.rs",
     "remote-agent/src/server/login_env.rs",
     "remote-agent/src/server/mcp/protocol.rs",

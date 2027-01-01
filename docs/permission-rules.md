@@ -39,6 +39,87 @@ press Reject.
 An `allow` rule matches when its filter gives at least one value and every
 value is `true`. A `deny` or an `ask` rule matches when any value is `true`.
 
+## Joined commands
+
+Agents often join commands, as in `cd /w && cargo test 2>&1 | tail -20`.
+Brindle divides such a command and looks at each part. In a session in `/w`,
+the one rule `runs("cargo test")` allows each of these:
+
+```sh
+cargo test 2>&1 | tail -20
+cd /w && cargo test
+cd /w/crates/app && cargo test | head -n 5
+cargo test -p app && cargo test -p lib
+```
+
+With that rule alone, each of these is shown to you:
+
+```sh
+cargo test && git push
+cargo test | sort
+cd /etc && cargo test
+cargo test > out.txt
+cargo test $(cat names)
+cargo test & cargo test
+```
+
+- **Each part needs an `allow` rule.** They can be different rules: with
+  `runs("git status")` too, `cargo test && git status` is allowed.
+- **A `deny` or an `ask` is tried on the whole command and on each part**, and
+  one match is enough. `mentions("push")` finds the `git push` above.
+- A rule that names the whole text, such as `.command == "make && make test"`,
+  allows exactly that command, and needs no rule for its parts.
+
+### What needs no rule
+
+- **A `cd` into the project.** It has to come first, with `&&` after it, and
+  name a whole path: the session's directory, a worktree of its Git
+  repository, or a directory below one of these. A name on the way that starts
+  with a dot (`.git`) needs a rule, and so does `cd src && …`. What follows
+  then runs in that directory. Read [what the directory
+  decides](#the-directory-decides-what-some-commands-do) before you allow
+  `git status`.
+- **`head`, `tail`, and `wc` after a `|`**, with options and their numbers
+  only, such as `tail -20`. They need a rule to read a file (`tail 20` reads
+  one called `20`) or to go on for good (`tail -f`). On Windows they need one
+  too, unless Brindle knows that PowerShell or bash runs the command: for
+  `head`, `cmd` runs a `head.bat` of the project.
+
+### What isn't divided
+
+A command that Brindle doesn't divide is shown to you, unless a rule names its
+whole text. It is divided only when:
+
+- nothing but `&&`, `||`, `|`, `;`, or a line break joins the parts;
+- each part is a simple command, as [`runs`](#runs-for-allowing) has it;
+- it has at most 16 parts and 8 KiB;
+- no part before the last changes what the shell runs next, as `export`,
+  `alias`, `source`, and `eval` do, and no part sets a variable, as in
+  `PATH=./x cargo test`. Brindle has a list of such commands. No list of them
+  can be whole, so be sparing with rules for a shell's own commands.
+
+A command that changes the directory so often that it may run in more than 8
+directories is always shown to you.
+
+### What a rule sees of a part
+
+- `.command` is the part. `.directory` is where the part runs, when a `cd`
+  that needs no rule went there. After a `cd` to the session's own directory it
+  stays as the agent sent it, which is mostly `null`.
+- After any other `cd`, `runs` and a test of `.directory` have no answer in an
+  `allow` rule. **A rule by the text alone does.** With `runs("cd")` allowed
+  too, `.command == "make"` or `.command | startswith("make")` allows
+  `cd /tmp/x && make`. Use `runs`, or add a test of `.directory`.
+- After a `|`, a rule has to leave the arguments open, since the part also
+  reads what comes through the pipe. `runs("python")` allows the end of
+  `cat a.py | python`, and `.command == "python"` doesn't.
+- An `allow` rule that looks at `.title` or `.rawInput` matches no part. Both
+  are about the whole command. A `deny` or an `ask` finds the part in
+  `.rawInput.command` too.
+- With a `;` or a line break, the rules have to allow the command in two
+  readings: as parts, and as one command with more arguments, which `a; b` is
+  to `cmd`. `runs` allows both. A rule for a part's exact text mostly doesn't.
+
 ## The language
 
 A filter is written in jq's syntax, of which it can use a small part.
@@ -87,17 +168,32 @@ arithmetic, `test` or another regular expression, `env`, or `import`.
 
 ### `runs`, for allowing
 
-`runs("cargo test")` is true when the command:
+`runs("cargo test")` is true when the command, or a part of a joined one:
 
 - is **one simple command**: words of letters, digits, and `_ - . / : = , @ +`,
   with spaces between them. A word after the first may be quoted. A last
-  `2>&1` is taken. With `;`, `&`, `|`, `<`, `>`, `$`, a backtick, `\`, `*`, a
-  line break, or the like, it isn't simple;
+  `2>&1` is taken. With `&`, `<`, `>`, `$`, a backtick, `*`, or the like, it
+  isn't simple;
 - starts with exactly these words. `cargo testify` doesn't;
-- runs in the session's directory or below it, or says no directory.
+- runs in the session's directory or below it, in a worktree of its Git
+  repository or below one, or says no directory.
 
-It is for allowing. Don't deny with `runs`: `cd x && rm …` isn't one simple
-command, so it is asked about and not denied.
+On Windows:
+
+- **A `\` is simple only where Brindle knows the shell.** In PowerShell, a word
+  after the first may have one, as in `Get-Content C:\w\a.txt`. In Claude's
+  `Bash` tool, it may stand in double quotes before a letter or a digit, as in
+  `ls "C:\w\tmp"`. Two cases name the shell: Claude's own `Bash` and
+  `PowerShell` tools, and Codex's commands in PowerShell 7.
+- **Two dividers side by side aren't simple**, as in `//server/share` and
+  `a//b`, since Windows may sign in to another computer to read such a path. A
+  URL such as `https://example.com` is fine, but not in the middle of a quoted
+  text, and not with `file:`.
+- `runs` takes `C:\a\b`, `C:/a/b`, and `c:\a\b` for one path, and in Claude's
+  `Bash` tool `/c/a/b` too.
+
+It is for allowing. A `deny` with `runs` finds `cd x && rm …`, but only asks
+about `env rm …`, since `rm` isn't the first word there.
 
 ### `mentions`, for denying
 
@@ -105,6 +201,10 @@ command, so it is asked about and not denied.
 compound, in any case of letters, with no letter, digit, `_`, or `-` beside
 it. It takes one word. A part of a program's options is a poor thing to deny
 by: `rm -r -f`, `rm -fr`, and `rm --recursive` are written in many ways.
+
+A path is found through its directory too: `mentions("config/prod.env")` finds
+`cd /w/config && cat prod.env`. Where Brindle can't know the directory, such a
+command is shown to you. Either of `/` and `\` finds the other.
 
 ### `inside`, for paths
 
@@ -126,7 +226,7 @@ A filter looks at one object. Its fields:
 | --- | --- |
 | `.kind` | `execute` when the request names a command, `mcp` for a known MCP tool, else the agent's: `edit`, `read`, `delete`, `move`, `search`, `fetch`, or `other` |
 | `.command` | the command's text, else `null` |
-| `.directory` | the directory the command runs in, as the agent wrote it, else `null` |
+| `.directory` | the directory the command runs in, if the agent says it or a `cd` at the start went there, else `null` |
 | `.paths` | every path the request names, each once |
 | `.locations` | the files it names, as `[{"path": …, "line": …}]` |
 | `.mcp` | `{"server": …, "tool": …}` for an MCP tool that the agent names by structure, else `null` |
@@ -140,6 +240,12 @@ A filter looks at one object. Its fields:
 For an `allow` rule, `paths` and `locations` are there only for a read, an
 edit, or a delete. A command or an MCP tool may name a file beside what it
 does, and `inside(.cwd)` must not allow `rm -rf ~/x` for that.
+
+`==`, `contains`, `startswith`, and `endswith` compare a text as the agent wrote
+it: on Windows, `"C:/w/a"` isn't `"C:\\w\\a"` to them. Only `.directory` and
+`.cwd` are tidied. They have no `/` or `\` at the end and none twice in a row,
+so write `.directory == "/w/secret"`. **With a `/` at the end, as in
+`"/w/secret/"`, that rule never matches.**
 
 ### What each agent sends
 
@@ -160,8 +266,13 @@ What follows from it:
   every agent, more than by `.rawInput`.
 - **The model words some of these, so a rule on them proves nothing:**
   `.title`, `.rawInput.description`, and `.rawInput.toolSummary`.
-- Only Codex says a command's directory. A filter that goes by it has to say
-  what holds without one.
+- Only Codex says a command's directory. Others write a `cd` before it, or
+  nothing. A filter that goes by it has to say what holds without one.
+- On Windows, Codex wraps every command, as in
+  `"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'git status'`. Brindle
+  takes that wrapper off, and `.command` is `git status`. What you are shown,
+  and `.rawInput.command`, stay whole. A `deny` or an `ask` sees both texts.
+  Any other wrapper stays on, so rules for what is in it don't allow it.
 
 ## Examples
 
@@ -194,13 +305,90 @@ decision = "ask"
 when = 'mentions("push")'
 ```
 
+## Risks to know
+
+The README lists [what rules don't protect](../README.md#permission-rules).
+These come with directories and joined commands.
+
+### The directory decides what some commands do
+
+`cargo test` runs the `build.rs` of the directory it is in. `git status` and
+`git diff` read the `config` of the repository they are in, and that file can
+name a program to run (`core.fsmonitor`).
+
+So these two rules together let an agent run any program:
+
+```jq
+.kind == "edit" and inside(.cwd)
+runs("git status")
+```
+
+The agent writes a folder that is laid out as a Git repository, such as
+`/w/evil` with the files `HEAD` and `config` and the folders `objects` and
+`refs`. Then it asks for `cd /w/evil && git status`, or Codex names `/w/evil`
+as the command's directory. The rules allow it, and Git runs what
+`/w/evil/config` names.
+
+**To stop this, tell Git to refuse such folders.** It takes Git 2.38 or newer:
+
+```
+git config --global safe.bareRepository explicit
+```
+
+- Your own clones and worktrees go on working. Inside a real bare repository,
+  Git then needs `--git-dir`, as in `git --git-dir=. log`.
+- It is for your user on that machine. Set it on each remote too. A repository
+  can't turn it off for itself.
+- **It doesn't help where the folder has a `.git` of its own**, be it a folder
+  or a file: Git still runs what that repository's `config` names.
+  `inside(.cwd)` doesn't let an agent write one, since `.git` starts with a
+  dot. Other rules do: one that allows every edit, `runs("cp")`, `runs("mv")`,
+  or `runs("git init")`. With `git init --separate-git-dir=store evil`, the
+  config is `store/config`, which `inside(.cwd)` lets the agent edit.
+- Nor does it help where your project keeps a repository under a name without a
+  dot, such as `repo.git`, and a worktree uses it. An agent that may edit
+  `repo.git/config` chooses what runs in that worktree.
+
+If you can't rule these out, don't allow `git status`, or don't allow edits.
+
+### Rules that let an agent add a worktree
+
+A worktree of the repository counts as the project for `cd` and `runs`,
+wherever it is. An agent that may run one of these can make another directory
+count, and your other rules hold there too:
+
+- `git worktree add`, which is what it is for;
+- `git worktree repair`, which writes the `.git` file of a worktree that the
+  agent made up;
+- `git init --separate-git-dir`, which can write the same file.
+
+So think twice about `runs("git worktree")` and `runs("git init")`. A rule
+`runs("git")` allows any program anyway, by `git -c`.
+
+### A shell may stay where a `cd` left it
+
+After an allowed `cd /w/sub && ls`, some agents run their next command in
+`/w/sub`, and don't say so. So `.directory == null` means that the request
+names no directory, and not that the command runs in the session's.
+
+### Two allowed commands can do more together
+
+With a rule for `curl` and one for `sh`, `curl … | sh` is allowed, and runs
+what it fetched. Before you allow an interpreter (`sh`, `python`, or `node`),
+think of what your other rules let an agent pipe into it.
+
 ## Warnings
 
 Brindle warns of a rule that may do what you didn't mean, in the editor and,
 once, on the notice line. A warning stops nothing. It warns of an `allow` that
 goes by what the model words, by a command's text where `runs` would do, by
 `mentions`, or by `runs` being false; that names a command and no directory;
-that tells no requests apart; or that names an MCP server. It warns of a
+that tells no requests apart; or that names an MCP server.
+
+It warns too of an `allow` that goes by what a command's text doesn't hold, or
+by its length. A joined command is tried part by part, so
+`.command | contains("| sh") | not` allows `curl x | sh`: neither part has
+`| sh` in it. Name what is allowed with `runs` instead. It warns of a
 `deny` or `ask` that goes by `runs` or `inside`, or that fails for some kind
 of request.
 
@@ -211,6 +399,8 @@ of request.
 - A filter has at most 4 KiB. In it, brackets, pipes, `and`, and `or` come to
   at most 32, and commas, `//`, and comparisons to at most 128.
 - All the rules of one request share 200,000 steps of work.
+- A joined command has at most 16 parts and 8 KiB, and may run in at most 8
+  directories. Past that, it is shown to you.
 - A request with more than 64 KiB of text, more than 4,096 values in its
   inputs, or more than 1,000 paths is shown to you.
 
