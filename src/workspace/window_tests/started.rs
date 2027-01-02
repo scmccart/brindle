@@ -555,10 +555,9 @@ fn a_chosen_directory_that_is_gone_is_refused_on_the_tab() {
     starts.take_terminals();
     // The first tab's shell running, so its holder is up before the core
     // is stopped at the end: `brindle-remote stop` while a holder is still
-    // starting leaves that holder running (a production race, the
-    // proposal-only OpenSpec change `server-stop-while-holder-starts`).
-    // This waits on a condition, not a time (`testing R7`); drop the wait
-    // once that change lands.
+    // starting leaves it, with no session, until it exits by itself
+    // (`UNUSED_LIMIT`), and the check at the end finds it. This waits on a
+    // condition, not a time (`testing R7`).
     let shell = w.terminal();
     let running = eventually(HEARD_LIMIT, || {
         w.settle();
