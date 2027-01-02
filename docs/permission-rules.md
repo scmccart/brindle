@@ -245,7 +245,8 @@ A filter looks at one object. Its fields:
 
 For an `allow` rule, `paths` and `locations` are there only for a read, an
 edit, or a delete. A command or an MCP tool may name a file beside what it
-does, and `inside(.cwd)` must not allow `rm -rf ~/x` for that.
+does, and `inside(.cwd)` must not allow `rm -rf ~/x` for that. So `inside`
+allows no search either: go by `.rawInput.path`, with `==`.
 
 `==`, `contains`, `startswith`, and `endswith` compare a text as the agent wrote
 it: on Windows, `"C:/w/a"` isn't `"C:\\w\\a"` to them. Only `.directory` and
@@ -262,7 +263,9 @@ As Brindle has seen it in each agent's permission requests:
 | Command | `rawInput {command, description}` | `{command, cwd}`; on Windows the command is wrapped in `pwsh.exe -Command` | `{command, commands}` | `{CommandLine, WaitMsBeforeAsync, toolSummary}` |
 | Edit | `{file_path, …}` | no `rawInput`, only `locations` | `{fileName, diff}` and `locations` | `{Path, Target, Replacement}` or `{Path, Content}`, and `locations` |
 | Read | `{file_path}` and `locations` | a shell command, though its kind is `read` | `{path}` and `locations` | `{Path}` and `locations` |
-| Fetch | not captured | not captured | not captured | not captured |
+| Search of files | `{pattern, path, glob, output_mode, …}`, with the kind `search` | not captured | not captured | not captured |
+| Search of the web | `{query, mode, allowed_domains, blocked_domains}`, with the kind `fetch` | not captured | not captured | not captured |
+| Fetch | `{url, prompt, offset}` | not captured | not captured | not captured |
 | MCP tool | not captured; its calls name it | not captured; `{server, tool, arguments}` | not captured, so `.mcp` is `null` | `{ServerName, ToolName, Arguments}`, with the kind `execute` |
 | Plan | `{plan}`, never allowed by a rule | `{plan}`, never allowed by a rule | none | none |
 
@@ -279,6 +282,17 @@ What follows from it:
   takes that wrapper off, and `.command` is `git status`. What you are shown,
   and `.rawInput.command`, stay whole. A `deny` or an `ask` sees both texts.
   Any other wrapper stays on, so rules for what is in it don't allow it.
+- A search of the web is a `fetch` that has a `.rawInput.query` and no
+  `.rawInput.url`. **`.kind == "fetch"` alone allows both**, pages and searches.
+- A search of files that says no `path` is of the session's directory. When
+  that directory holds Brindle's own files, as your home directory does, you
+  are asked, whatever your rules say.
+- The pattern of Claude's `Grep` is a text to find, and is never taken for a
+  path. Any other search's pattern may be one, so you are asked when it goes up
+  (`..`), or when a folder in it has a sign other than `*` and `?`, as in
+  `{src,lib}/*.rs`. `src/**/*.{ts,tsx}` is fine.
+- The fields of a fetch and of both searches are known from Claude. They count
+  for any agent that sends the same ones.
 
 ## Examples
 
@@ -289,13 +303,15 @@ Each of these can be an `allow` rule's `when`:
 .kind == "read" and inside(.cwd)
 .mcp.server == "github" and .mcp.tool == "list_issues"
 .kind == "fetch" and (.rawInput.url | startswith("https://docs.rs/"))
+.kind == "fetch" and .rawInput.query != null
+.kind == "search" and .rawInput.path == "/usr/include"
 .host == "local" and runs("make")
 ```
 
 In order: one whole command, compound as it is, in the session's directory;
 reading a file of the project; one tool of one MCP server (a project's own
-configuration can give a server this name); any page of one site; and `make`
-on this machine only.
+configuration can give a server this name); any page of one site; any search of
+the web; any search of the files in one folder; and `make` on this machine only.
 
 Rules that hold back:
 
@@ -382,6 +398,20 @@ names no directory, and not that the command runs in the session's.
 With a rule for `curl` and one for `sh`, `curl … | sh` is allowed, and runs
 what it fetched. Before you allow an interpreter (`sh`, `python`, or `node`),
 think of what your other rules let an agent pipe into it.
+
+### A search can read and can tell
+
+- **A search of files shows what the files hold.** `.kind == "search"` alone
+  lets an agent read any file you can, such as `~/.ssh/id_ed25519`. Name the
+  folder.
+- **Name it with `==`.** Links aren't followed: with
+  `.rawInput.path | startswith("/w/")`, a link below `/w` leads a search
+  elsewhere, to Brindle's own files too. (You are always asked about a search
+  in `/proc`, which has links to everything.)
+- A folder doesn't bound a search of file *names* (Claude's `Glob`): its
+  `pattern` may start with another folder.
+- **A query leaves your machine.** The agent words it, so a rule for any search
+  of the web lets it send what it has read to the search engine.
 
 ## Warnings
 

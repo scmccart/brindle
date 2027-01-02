@@ -291,11 +291,13 @@ fn tells_requests_apart(node: &Node) -> bool {
         || names(node).next().is_some_and(|name| !OF_THE_SESSION.contains(&name))
 }
 
-/// Requests to try a filter on: two with no command, and one with no path and
-/// no directory.
+/// Requests to try a filter on: four with no command, of which one has no URL
+/// and one names no place, and one with no path and no directory.
 struct Samples {
     edit: Value,
     fetch: Value,
+    web_search: Value,
+    search: Value,
     command: Value,
 }
 
@@ -311,6 +313,8 @@ impl Samples {
         Samples {
             edit: request("edit", Value::Null, json!(["/w/a"]), json!({"file_path": "/w/a"})),
             fetch: request("fetch", Value::Null, json!([]), json!({"url": "https://example.com/"})),
+            web_search: request("fetch", Value::Null, json!([]), json!({"query": "a", "mode": "standard"})),
+            search: request("search", Value::Null, json!([]), json!({"pattern": "a"})),
             command: request("execute", json!("make"), json!([]), json!({"command": "make"})),
         }
     }
@@ -323,7 +327,7 @@ impl Samples {
     }
 
     fn fails(&self, filter: &Filter) -> bool {
-        [&self.edit, &self.fetch, &self.command].into_iter().any(|sample| {
+        [&self.edit, &self.fetch, &self.web_search, &self.search, &self.command].into_iter().any(|sample| {
             match filter.run(sample, Mode::Lenient, &mut Steps::for_request()) {
                 Ok(_) | Err(Failure::OutOfSteps) => false,
                 Err(Failure::WrongKind { .. } | Failure::NoOrder(..)) => true,
@@ -549,6 +553,14 @@ mod tests {
                 warns(decision, filter, &[Warning::FailsWithoutCommand]);
             }
             for filter in [r#".rawInput.url | ascii_downcase | contains("x")"#, r#".rawInput.url < "m""#, r#".kind == "execute" and (.directory | ascii_downcase | contains("x"))"#] {
+                warns(decision, filter, &[Warning::FailsWithoutValue]);
+            }
+            // A search of the web is a fetch with no URL, and one of files may
+            // say no place.
+            for filter in [
+                r#".kind == "fetch" and (.rawInput.url | ascii_downcase | contains("x"))"#,
+                r#".kind == "search" and (.rawInput.path | ascii_downcase | contains("x"))"#,
+            ] {
                 warns(decision, filter, &[Warning::FailsWithoutValue]);
             }
             // As the warnings advise, and what never fails.

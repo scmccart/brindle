@@ -126,16 +126,16 @@ const REQUEST_META: Shape = Fields(&[
 /// a call of it has: what a name says is done, beside the kind that a rule goes
 /// by.
 const TOOLS: &[OwnTool] = &[
-    // Claude's. Its `WebFetch`'s input (`url` and `prompt`) is the only one of a
-    // fetch that a rule allows. Its `Grep` and `WebSearch` are captured and
-    // aren't here: their inputs have fields that no act knows.
+    // Claude's. It calls a search of the web a fetch.
     OwnTool { name: "Read", kinds: &[ToolKind::Read] },
     OwnTool { name: "Edit", kinds: &[ToolKind::Edit] },
     OwnTool { name: "Write", kinds: &[ToolKind::Edit] },
     OwnTool { name: "Bash", kinds: &[ToolKind::Execute] },
     OwnTool { name: "PowerShell", kinds: &[ToolKind::Execute] },
     OwnTool { name: "Glob", kinds: &[ToolKind::Search] },
+    OwnTool { name: "Grep", kinds: &[ToolKind::Search] },
     OwnTool { name: "WebFetch", kinds: &[ToolKind::Fetch] },
+    OwnTool { name: "WebSearch", kinds: &[ToolKind::Fetch] },
     // Which no rule allows, and says so as a plan.
     OwnTool { name: "ExitPlanMode", kinds: &[ToolKind::SwitchMode] },
     // Codex's, which reads files with it too.

@@ -2,8 +2,8 @@
 //! always ends, within its steps, and never panics.
 
 use brindle_rules::{
-    Answer, Asked, Decision, Facts, Failure, Filter, ListForm, Location, McpTool, Mode, Offered, OptionKind, Reading, Request,
-    RuleForm, RuleSet, Shell, ShellSaid, Steps, TerminalCommand, ToolKind, Unanswered, Verdict, Why, decide, lint, suggest,
+    Answer, Asked, Decision, Facts, Failure, Filter, ListForm, Location, McpTool, Mode, Offered, OptionKind, PatternSaid, Reading,
+    Request, RuleForm, RuleSet, Shell, ShellSaid, Steps, TerminalCommand, ToolKind, Unanswered, Verdict, Why, decide, lint, suggest,
 };
 use serde_json::{Value, json};
 
@@ -292,6 +292,7 @@ fn words_in_another_order_never_make_an_allow() {
             earlier_input: None,
             terminal: None,
             shell: ShellSaid::ByTheTool(Shell::Unknown),
+            pattern: PatternSaid::MayBePaths,
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,
@@ -346,7 +347,7 @@ fn a_random_request_is_decided_and_each_suggestion_allows_it() {
             0 => None,
             1 => Some(value(random, 2)),
             _ => {
-                let name = random.one(&["command", "CommandLine", "file_path", "path", "url", "cwd", "notebook_path"]);
+                let name = random.one(&["command", "CommandLine", "file_path", "path", "url", "cwd", "notebook_path", "pattern", "query"]);
                 Some(json!({name: text(random), "description": "a"}))
             }
         };
@@ -360,6 +361,7 @@ fn a_random_request_is_decided_and_each_suggestion_allows_it() {
             earlier_kind: (random.below(8) == 0).then(|| KINDS[random.below(KINDS.len())]),
             terminal: (random.below(8) == 0).then(|| TerminalCommand { text: text(&mut random), directory: None }),
             shell: SHELLS[random.below(SHELLS.len())],
+            pattern: if random.below(2) == 0 { PatternSaid::Text } else { PatternSaid::MayBePaths },
             locations: (0..random.below(3)).map(|_| Location { path: text(&mut random), line: None }).collect(),
             changes: (0..random.below(2)).map(|_| text(&mut random)).collect(),
             mcp: (random.below(5) == 0).then(|| McpTool { server: text(&mut random), tool: text(&mut random) }),

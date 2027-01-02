@@ -2900,7 +2900,7 @@ mod tests {
     /// way of writing what its name promises.
     #[test]
     fn the_readmes_permission_rules_do_what_they_are_called() {
-        use brindle_rules::{Asked, Decision, Facts, ListForm, Location, McpTool, Offered, OptionKind, Reading, Request, RuleForm, RuleSet, Shell, ShellSaid, ToolKind, Verdict, decide};
+        use brindle_rules::{Asked, Decision, Facts, ListForm, Location, McpTool, Offered, OptionKind, PatternSaid, Reading, Request, RuleForm, RuleSet, Shell, ShellSaid, ToolKind, Verdict, decide};
         let readme = include_str!("../README.md");
         let section = &readme[readme.find("#### Permission rules\n").expect("the section")..];
         let block = |language: &str| {
@@ -2918,6 +2918,7 @@ mod tests {
             earlier_input: None,
             terminal: None,
             shell: ShellSaid::ByTheTool(Shell::Unknown),
+            pattern: PatternSaid::MayBePaths,
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,
@@ -2985,11 +2986,15 @@ mod tests {
         };
         let fetch = |url: &str| Facts { raw_input: input("url", url), ..facts(ToolKind::Fetch) };
         const TAIL: &str = "cargo test 2>&1 | tail -20";
-        let cases: [(Vec<Facts>, Vec<Facts>); 5] = [
+        let web = Facts { raw_input: input("query", "serde derive"), ..facts(ToolKind::Fetch) };
+        let search = |path: &str| Facts { raw_input: Some(json(&format!("{{\"pattern\": \"needle\", \"path\": {path:?}}}"))), ..facts(ToolKind::Search) };
+        let cases: [(Vec<Facts>, Vec<Facts>); 7] = [
             (vec![runs(TAIL), elsewhere(TAIL, "/w")], vec![elsewhere(TAIL, "/etc"), runs("cargo test 2>&1 | tail -21")]),
             (vec![of(ToolKind::Read, "/w/a")], vec![of(ToolKind::Read, "/etc/x"), of(ToolKind::Edit, "/w/a")]),
             (vec![mcp("list_issues")], vec![mcp("create_issue")]),
             (vec![fetch("https://docs.rs/serde")], vec![fetch("https://docs.rs.example.com/"), fetch("http://docs.rs/")]),
+            (vec![web], vec![fetch("https://docs.rs/serde")]),
+            (vec![search("/usr/include")], vec![search("/usr"), search("/usr/include/../lib"), of(ToolKind::Read, "/usr/include")]),
             (vec![runs("make"), runs("make all")], vec![Facts { host: "box".into(), ..runs("make") }, runs("make; ls")]),
         ];
         let reference = include_str!("../docs/permission-rules.md");

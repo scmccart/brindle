@@ -35,8 +35,8 @@ use std::collections::VecDeque;
 use brindle_remote_protocol::rules::{AllowedCommand, RuleAllows, RuleDecision as Wire, RuleForm as WireRule, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
 use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_rules::{
-    Act, Allows, Asked, Decision, Facts, Fault, FirstWords, List, ListForm, McpTool, Offered, OptionKind, Reading, Request, Rule, RuleForm, RuleSet,
-    Shell, ShellSaid, Suggestion, TerminalCommand, ToolKind, Unclear, Verdict, decide, is_diff_of, suggest,
+    Act, Allows, Asked, Decision, Facts, Fault, FirstWords, List, ListForm, McpTool, Offered, OptionKind, PatternSaid, Reading, Request, Rule, RuleForm,
+    RuleSet, Shell, ShellSaid, Suggestion, TerminalCommand, ToolKind, Unclear, Verdict, decide, is_diff_of, suggest,
 };
 use brindle_transcript::{
     AgentTurn, AllowedParts, ByHand, Entry, EntryId, Event, FileOp, MAX_LOCATIONS, MAX_PATH, NoticeLevel, NoticeWeight, PermissionKind, PermissionOutcome,
@@ -287,7 +287,7 @@ fn offered(suggestion: Suggestion, request: &Request) -> Option<RuleSuggestion> 
         Allows::TheDirectory => RuleAllows::ChangeDirectory,
         Allows::ThisTool => match request.act() {
             Ok(Act::Mcp(McpTool { server, tool })) => RuleAllows::ThisTool { server: server.clone(), tool: tool.clone() },
-            Ok(Act::Command { .. } | Act::Files | Act::Search | Act::Fetch) | Err(_) => return None,
+            Ok(Act::Command { .. } | Act::Files | Act::Search | Act::Fetch | Act::WebSearch) | Err(_) => return None,
         },
         Allows::ThisUrl => RuleAllows::ThisUrl,
     };
@@ -465,6 +465,15 @@ fn shell_of(agent: &str, tool: Option<OwnTool>) -> ShellSaid {
             Some(_) | None => Shell::Unknown,
         }),
         Some(Pinned::Antigravity) | None => ShellSaid::ByTheTool(Shell::Unknown),
+    }
+}
+
+/// What the pattern of a search is, by the tool that the agent's own program
+/// named.
+fn pattern_of(agent: &str, tool: Option<OwnTool>) -> PatternSaid {
+    match Pinned::of(agent) {
+        Some(Pinned::Claude) if tool.is_some_and(|tool| tool.name == "Grep") => PatternSaid::Text,
+        Some(Pinned::Claude | Pinned::Codex | Pinned::Antigravity) | None => PatternSaid::MayBePaths,
     }
 }
 
@@ -966,7 +975,7 @@ impl Step<'_> {
             Ok(Act::Command { .. }) => {
                 facts.terminal = named.sent_command().map(|text| TerminalCommand { text: text.to_owned(), directory });
             }
-            Ok(Act::Files | Act::Mcp(_) | Act::Fetch | Act::Search) => facts.reading = Reading::LeftOut,
+            Ok(Act::Files | Act::Mcp(_) | Act::Fetch | Act::WebSearch | Act::Search) => facts.reading = Reading::LeftOut,
             Err(_) => {}
         }
         Request::new(facts)
@@ -996,6 +1005,7 @@ impl Step<'_> {
             earlier_input: None,
             terminal: None,
             shell: shell_of(&self.s.usage.agent, None),
+            pattern: PatternSaid::MayBePaths,
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,
@@ -1048,7 +1058,9 @@ impl Step<'_> {
         // Two names of one call say nothing of it, so its shell isn't known.
         let has_two = matches!((call.detail.tool, before.tool), (Some(one), Some(other)) if one != other);
         left_out |= has_two;
-        facts.shell = shell_of(&self.s.usage.agent, call.detail.tool.or(before.tool).filter(|_| !has_two));
+        let tool = call.detail.tool.or(before.tool).filter(|_| !has_two);
+        facts.shell = shell_of(&self.s.usage.agent, tool);
+        facts.pattern = pattern_of(&self.s.usage.agent, tool);
         facts.reading = match (self.doubled, left_out) {
             (true, _) => Reading::KeyTwice,
             (false, true) => Reading::LeftOut,
@@ -1286,16 +1298,19 @@ mod tests {
         let get = "execute | Get-Content -Raw notes.txt | notes.txt | - | Command";
         let set = r#"execute | Set-Content -Path notes.txt -Value "- apples`n- bananas`n- oranges" |  | - | Command"#;
         let plan = "other | - |  | - | Plan";
-        let cases: [((&str, &str), &[&str]); 28] = [
+        let (grep, web) = ("search | - | brindle-rules-outside | - | Search", "fetch | - |  | - | WebSearch");
+        let cases: [((&str, &str), &[&str]); 31] = [
+            (capture!("claude-agent-acp-0.120.1-permission-grep-fields"), &[grep; 6]),
+            (capture!("claude-agent-acp-0.120.1-permission-websearch-domains"), &[web, web]),
+            (capture!("claude-agent-acp-0.120.1-permission-webfetch-offset"), &["fetch | - |  | - | Fetch"]),
             (capture!("claude-agent-acp-0.120.1-permission-powershell-copy"), &[r"execute | Copy-Item .\src\a.txt .\src\b.txt | a.txt | - | Command"]),
             (
                 capture!("claude-agent-acp-0.120.1-permission-powershell-joined"),
                 &[r"execute | Get-Content .\src\a.txt; Copy-Item .\src\a.txt .\src\b.txt | a.txt | - | Command"],
             ),
             (capture!("claude-agent-acp-0.120.1-permission-webfetch-agent"), &["fetch | - |  | - | Fetch"]),
-            // Tools that the rules don't know yet.
-            (capture!("claude-agent-acp-0.120.1-permission-grep-outside"), &["search | - | brindle-rules-outside | - | NotReadWhole(LeftOut)"]),
-            (capture!("claude-agent-acp-0.120.1-permission-websearch"), &["fetch | - |  | - | NotReadWhole(LeftOut)"]),
+            (capture!("claude-agent-acp-0.120.1-permission-grep-outside"), &[grep]),
+            (capture!("claude-agent-acp-0.120.1-permission-websearch"), &[web]),
             (capture!("codex-acp-2.18.0-permission-joined-pwsh"), &["execute | git status; git log -1 |  | - | Command"]),
             (capture!("codex-acp-2.18.0-permission-single-pwsh-off-path"), &["execute | git status |  | - | Command"]),
             (
@@ -1429,7 +1444,13 @@ mod tests {
         let one = capture!("claude-agent-acp-0.120.1-permission-powershell-copy");
         /// A capture, the rules that allow, and the option that they choose.
         type Case<'a> = ((&'a str, &'a str), &'a [&'a str], Option<&'a str>);
-        let cases: [Case<'_>; 13] = [
+        let grep = capture!("claude-agent-acp-0.120.1-permission-grep-outside");
+        let there = r#".kind == "search" and .rawInput.path == "C:\\Users\\user\\AppData\\Local\\Temp\\brindle-rules-outside""#;
+        let elsewhere = r#".kind == "search" and .rawInput.path == "C:\\Users\\user\\AppData\\Local\\Temp""#;
+        let web = capture!("claude-agent-acp-0.120.1-permission-websearch");
+        let any_web = r#".kind == "fetch" and .rawInput.query != null"#;
+        let this_web = r#".rawInput.query == "rust programming language" and .rawInput.mode == "standard""#;
+        let cases: [Case<'_>; 17] = [
             (joined, &[status, log], Some("allow_once")),
             (joined, &[status], None),
             (joined, &[log], None),
@@ -1441,9 +1462,12 @@ mod tests {
             (one, &[this_copy], Some("allow-once")),
             (one, &[get], None),
             (capture!("claude-agent-acp-0.120.1-permission-webfetch-agent"), &[page], Some("allow-once")),
-            // Tools that the rules don't know yet.
-            (capture!("claude-agent-acp-0.120.1-permission-grep-outside"), &[r#".kind == "search""#], None),
-            (capture!("claude-agent-acp-0.120.1-permission-websearch"), &[r#".kind == "fetch""#], None),
+            (grep, &[there], Some("allow-once")),
+            (grep, &[elsewhere], None),
+            (grep, &[r#".kind == "search" and inside(.cwd)"#], None),
+            (web, &[any_web], Some("allow-once")),
+            (web, &[this_web], Some("allow-once")),
+            (web, &[page], None),
         ];
         for ((name, log), rules, expected) in cases {
             let mut agent = of_capture(log);
@@ -1458,6 +1482,27 @@ mod tests {
             }
             let [id] = ids[..] else { panic!("{name}: {ids:?}") };
             assert_eq!(answered(&agent, id), expected.map(selected).as_ref(), "{name} with {rules:?}");
+        }
+    }
+
+    /// Claude's `Grep` looks for a text, which may look like a path. Any other
+    /// search's pattern may be one.
+    #[test]
+    fn only_a_pattern_of_claudes_grep_is_a_text() {
+        let answer = |agent: &str, tool: Option<&str>| {
+            let mut agent = named(agent, "s1", "/w");
+            agent.step(Input::Rules(RulesInput::Started(&given(&[(Wire::Allow, r#".kind == "search""#)]), Paused::No)));
+            let mut says = json!({"toolCallId": "c1", "title": "t", "kind": "search"});
+            if let Some(tool) = tool {
+                says["_meta"] = json!({"claudeCode": {"toolName": tool}});
+            }
+            agent.feed(&call(says));
+            agent.feed(&asking(7, json!({"toolCallId": "c1", "title": "t", "rawInput": {"pattern": "(// |/home/)u", "path": "/w"}})).to_string());
+            answered(&agent, 7).cloned()
+        };
+        assert_eq!(answer(CLAUDE, Some("Grep")), Some(selected("yes")));
+        for (agent, tool) in [(CLAUDE, Some("Glob")), (CLAUDE, None), ("Copilot", Some("Grep")), (CODEX, Some("Grep")), (ANTIGRAVITY, None)] {
+            assert_eq!(answer(agent, tool), None, "{tool:?} of {agent}");
         }
     }
 

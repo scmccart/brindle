@@ -101,7 +101,7 @@ pub use parts::Joined;
 pub use patch::is_diff_of;
 pub use refusal::{Refusal, Why};
 pub use request::{
-    Act, Asked, CommandForm, Facts, Location, McpTool, Offered, OptionKind, Reading, Request, TerminalCommand, ToolKind, Unclear,
+    Act, Asked, CommandForm, Facts, Location, McpTool, Offered, OptionKind, PatternSaid, Reading, Request, TerminalCommand, ToolKind, Unclear,
 };
 pub use run::{Answer, Failure, Kind, Mode, Output, Steps, Unanswered};
 pub use shell::{Shell, ShellSaid};

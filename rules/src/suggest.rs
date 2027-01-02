@@ -107,7 +107,7 @@ pub fn suggest(request: &Request) -> Vec<Suggestion> {
         // A fetch with a method or a body is unclear, so no rule allows one
         // by its URL.
         Act::Fetch => vec![json.get("rawInput").and_then(|input| text(input, "url")).and_then(this_url)],
-        Act::Search => Vec::new(),
+        Act::WebSearch | Act::Search => Vec::new(),
     };
     candidates.into_iter().flatten().filter(|suggestion| allows(&suggestion.filter, request)).collect()
 }

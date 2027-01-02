@@ -63,12 +63,33 @@ const DIFF: &str = "diff";
 const VALUES: usize = 4096;
 
 /// The fields of a fetch that say what is fetched, and what to do with it once
-/// it is there. A method or a body would make it another act. No capture holds
-/// a fetch: these are the fields of Claude's.
-const OF_A_FETCH: [&str; 2] = ["url", "prompt"];
+/// it is there, from which character on. A method or a body would make it
+/// another act.
+const OF_A_FETCH: [&str; 3] = ["url", "prompt", "offset"];
 
-/// The fields of a search.
-const OF_A_SEARCH: [&str; 2] = ["pattern", "path"];
+/// The fields of a search of the web, which agents call a fetch. None of them
+/// stands beside a URL.
+const OF_A_WEB_SEARCH: [&str; 4] = [QUERY, "mode", "allowed_domains", "blocked_domains"];
+
+const QUERY: &str = "query";
+
+/// The fields of a search of files: for what, where, in which of the files
+/// there, and how it is shown. None makes it write or run anything.
+const OF_A_SEARCH: [&str; 15] = [
+    "pattern", "path", "glob", "type", "multiline", "-i", "output_mode", "-n", "-o", "-A", "-B", "-C", "context", "head_limit", "offset",
+];
+
+/// Those of them that say which names or texts to find, and may be paths.
+const PATTERNS: [&str; 2] = ["pattern", "glob"];
+
+/// What the pattern of a search is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternSaid {
+    /// The agent's program named a tool that looks for a text in files.
+    Text,
+    /// Nobody says it, or the tool looks for files by their names.
+    MayBePaths,
+}
 
 /// What a permission request and its call say, as the agent sent them.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +115,8 @@ pub struct Facts {
     pub terminal: Option<TerminalCommand>,
     /// Which shell its command is for.
     pub shell: ShellSaid,
+    /// What its pattern is, if it is a search.
+    pub pattern: PatternSaid,
     /// All that the request and its call name.
     pub locations: Vec<Location>,
     /// The paths of all file changes in the request's and its call's content.
@@ -212,7 +235,9 @@ pub enum Act {
     Mcp(McpTool),
     /// Fetching a URL, with no method or body of its own.
     Fetch,
-    /// Searching for a pattern.
+    /// Asking a search engine, which rules see as a fetch with no URL.
+    WebSearch,
+    /// Searching files for a pattern, by their names or by what they hold.
     Search,
 }
 
@@ -712,7 +737,7 @@ fn agree(facts: &Facts, act: &Act) -> Result<(), Unclear> {
             Act::Command { .. } if COMMAND.contains(&name) => return true,
             Act::Command { .. } => name == DIRECTORY,
             Act::Files => PATH.contains(&name),
-            Act::Mcp(_) | Act::Fetch | Act::Search => false,
+            Act::Mcp(_) | Act::Fetch | Act::WebSearch | Act::Search => false,
         };
         let places = now.as_str().zip(before.as_str()).filter(|_| is_place);
         now == before || places.is_some_and(|(now, before)| is_same_place(now, before, &facts.cwd))
@@ -853,6 +878,13 @@ fn act(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths) -> Resu
                 Act::Files
             }
             _ if has_changes => return Err(Unclear::MoreThanOne),
+            ToolKind::Fetch if inputs(facts).flat_map(fields).any(|(name, _)| name == QUERY) => {
+                only(&OF_A_WEB_SEARCH)?;
+                if inputs(facts).flat_map(fields).any(|(name, query)| name == QUERY && !query.is_string()) {
+                    return Err(Unclear::NothingToGoBy);
+                }
+                Act::WebSearch
+            }
             ToolKind::Fetch => {
                 only(&OF_A_FETCH)?;
                 let urls = inputs(facts).flat_map(fields).filter(|(name, _)| *name == "url");
@@ -864,6 +896,12 @@ fn act(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths) -> Resu
             }
             ToolKind::Search => {
                 only(&OF_A_SEARCH)?;
+                if let Some(name) = &paths.unread {
+                    return Err(Unclear::UnknownField(name.clone()));
+                }
+                if let Some((name, _)) = inputs(facts).flat_map(fields).find(|(name, value)| PATTERNS.contains(name) && !value.is_string()) {
+                    return Err(Unclear::UnknownField(shown(name)));
+                }
                 if inputs(facts).next().is_none() {
                     return Err(Unclear::NothingToGoBy);
                 }
@@ -926,6 +964,61 @@ fn each_text<'v>(values: impl Iterator<Item = &'v Value>, mut look: impl FnMut(&
     }
 }
 
+/// Where the files that a pattern of paths names are.
+#[derive(Debug, PartialEq, Eq)]
+enum PatternStart {
+    /// In this directory below the search's own path, or there if it is empty.
+    Below(String),
+    /// In this directory, or it is this path.
+    In(String),
+    /// It may start or go elsewhere.
+    Unknown,
+}
+
+/// Each program reads its signs in its own way, so this takes none but `*` and
+/// `?` in the names before the last one, and there only plain characters beside
+/// them. The last name has no `/` in it, so it leads nowhere.
+fn start_of_pattern(pattern: &str, is_on_windows: bool) -> PatternStart {
+    let pattern = if is_on_windows { pattern.replace('\\', "/") } else { pattern.to_owned() };
+    // On Windows, one from the root names no drive, or another computer.
+    let starts_elsewhere = pattern.starts_with(['~', '$', '%']) || is_on_windows && pattern.starts_with('/');
+    if starts_elsewhere || pattern.split('/').any(|name| name == "..") {
+        return PatternStart::Unknown;
+    }
+    let Some((before, last)) = pattern.rsplit_once('/') else {
+        // `C:a` is in that drive's own directory.
+        return if is_on_windows && pattern.contains(':') { PatternStart::Unknown } else { PatternStart::Below(String::new()) };
+    };
+    let has_drive = is_on_windows && before.as_bytes().get(1) == Some(&b':') && before.as_bytes()[0].is_ascii_alphabetic();
+    let (is_whole, names) = match (has_drive, before.strip_prefix('/')) {
+        (true, _) => (true, before.get(2..).unwrap_or_default().strip_prefix('/')),
+        (false, Some(names)) => (true, Some(names)),
+        (false, None) => (before.is_empty(), Some(before)),
+    };
+    let is_sign = |c: char| matches!(c, '*' | '?');
+    let is_plain = |name: &str| {
+        let is_known = name.chars().all(|c| c.is_alphanumeric() || is_sign(c) || matches!(c, '-' | '_' | '.' | ' ' | '@' | '+' | '#' | '='));
+        // `.*` and `?.` may be `..` to some.
+        let may_go_up = name.contains('.') && name.contains(is_sign) && name.chars().all(|c| c == '.' || is_sign(c));
+        !name.is_empty() && is_known && !may_go_up
+    };
+    // Nothing between the root and the last name: `/a*`, `C:/a*`.
+    let is_right_below = is_whole && names.unwrap_or_default().is_empty() && (before.is_empty() || has_drive && before.len() == 2);
+    if !is_right_below && !names.is_some_and(|names| names.split('/').all(is_plain)) {
+        return PatternStart::Unknown;
+    }
+    if !is_whole {
+        let plain = before.find(is_sign).map_or(before, |sign| before[..sign].rsplit_once('/').map_or("", |(names, _)| names));
+        return PatternStart::Below(plain.split('/').filter(|name| *name != ".").collect::<Vec<_>>().join("/"));
+    }
+    let is_literal = |name: &str| name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
+    PatternStart::In(match before.find(is_sign) {
+        Some(sign) => before[..=before[..sign].rfind('/').unwrap_or_default()].to_owned(),
+        None if is_literal(last) => pattern,
+        None => format!("{before}/"),
+    })
+}
+
 /// Refuses a request that names Brindle's own files, or may (decision 9), or
 /// another path that isn't sure to be where it says. A link counts by the name
 /// it was given.
@@ -960,8 +1053,50 @@ fn own_files(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths, a
             }
             in_doubt = false;
         }
+        // It opens no file, and its query is no path: `TCP / IP`.
+        Act::WebSearch => {}
         Act::Mcp(_) | Act::Fetch | Act::Search => {
-            each_text(inputs(facts), |text| reached = reached || own.is_named_in(text, cwd) || own.is_reached_by(text, cwd));
+            if *act == Act::Search {
+                // A search that says no place is of all that is in the
+                // session's directory, and may show what the files there hold.
+                let says_where = inputs(facts).flat_map(fields).any(|(name, _)| PATH.contains(&name));
+                reached = !says_where && own.is_reached_by(cwd, cwd);
+                // Every Linux has links to its root there (`/proc/self/root`).
+                let is_in_proc = |path: &str| path::place(path, "/proc", cwd) != Place::Elsewhere;
+                let is_on_windows = !cwd.starts_with('/');
+                in_doubt |= !is_on_windows && paths.paths.iter().map(String::as_str).chain([cwd]).any(is_in_proc);
+                // Of a search by text they say no place: `glob` only narrows it.
+                let patterns = inputs(facts).flat_map(fields).filter(|(name, _)| facts.pattern == PatternSaid::MayBePaths && PATTERNS.contains(name));
+                let searched = || inputs(facts).flat_map(fields).filter(|(name, _)| PATH.contains(name)).filter_map(|(_, path)| path.as_str());
+                for pattern in patterns.filter_map(|(_, pattern)| pattern.as_str()) {
+                    // By the names in it, wherever it starts: a link may lead to
+                    // the home directory by another name.
+                    reached |= own.is_reached_by(pattern, cwd);
+                    match start_of_pattern(pattern, is_on_windows) {
+                        PatternStart::Below(names) => {
+                            let here = (!says_where).then_some(cwd);
+                            // An empty path is in doubt already.
+                            for place in searched().chain(here).filter(|place| !place.is_empty()) {
+                                let (directory, whole) = (format!("{place}/{names}"), format!("{place}/{pattern}"));
+                                reached |= own.is_reached_by(&directory, cwd) || own.is_reached_by(&whole, cwd);
+                                in_doubt |= !is_on_windows && is_in_proc(&directory);
+                            }
+                        }
+                        PatternStart::In(directory) => {
+                            reached |= own.is_reached_by(&directory, cwd);
+                            in_doubt |= !is_on_windows && is_in_proc(&directory);
+                        }
+                        PatternStart::Unknown => in_doubt = true,
+                    }
+                }
+            }
+            let look = |text: &str| reached = reached || own.is_named_in(text, cwd) || own.is_reached_by(text, cwd);
+            if *act == Act::Search {
+                // Its patterns are looked at above.
+                each_text(inputs(facts).flat_map(fields).filter(|(name, _)| !PATTERNS.contains(name)).map(|(_, value)| value), look);
+            } else {
+                each_text(inputs(facts), look);
+            }
         }
     }
     if reached {
@@ -1051,6 +1186,7 @@ pub(crate) mod samples {
             earlier_input: None,
             terminal: None,
             shell: ShellSaid::ByTheTool(Shell::Unknown),
+            pattern: PatternSaid::MayBePaths,
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,
@@ -1462,7 +1598,8 @@ mod tests {
             (read(), json!({"path": "/w/a", "offset": 1}), &["cmd", "commands", "command2", "destination", "pattern", "search_path"]),
             (files(ToolKind::Edit, &["/w/a"]), json!({"file_path": "/w/a"}), &["destination", "script", "edits", "cwd"]),
             (fetch("a"), json!({"url": "a", "prompt": "b"}), &["method", "body", "headers", "cmd", "path"]),
-            (facts(ToolKind::Search), json!({"pattern": "a"}), &["search_path", "paths", "command2"]),
+            (facts(ToolKind::Fetch), json!({"query": "a", "mode": "standard"}), &["url", "prompt", "method", "body", "path"]),
+            (facts(ToolKind::Search), json!({"pattern": "a"}), &["search_path", "paths", "command2", "query", "--pre"]),
         ] {
             let request = Facts { raw_input: Some(known.clone()), ..request };
             assert!(Request::new(request.clone()).act().is_ok(), "{known}");
@@ -1481,6 +1618,121 @@ mod tests {
         unclear(Facts { earlier_input: Some(json!({"url": "b"})), ..fetch("a") }, Unclear::NothingToGoBy);
         unclear(input(facts(ToolKind::Fetch), json!({"prompt": "b"})), Unclear::NothingToGoBy);
         unclear(input(facts(ToolKind::Fetch), json!({"url": ["a"]})), Unclear::NothingToGoBy);
+        unclear(input(facts(ToolKind::Fetch), json!({"query": ["a"]})), Unclear::NothingToGoBy);
+        unclear(input(facts(ToolKind::Search), json!({"pattern": "a", "path": ["/x"]})), Unclear::UnknownField("path".into()));
+    }
+
+    #[test]
+    fn a_search_of_the_web_is_not_a_fetch_of_a_page() {
+        let web = |query: &str| input(facts(ToolKind::Fetch), json!({"query": query, "mode": "standard"}));
+        is(web("rust"), Act::WebSearch);
+        assert_eq!(Request::new(web("rust")).json()["kind"], "fetch");
+        // The call says all that the request does, and nothing else.
+        is(Facts { earlier_input: Some(json!({"query": "rust", "mode": "standard"})), ..web("rust") }, Act::WebSearch);
+        for before in [json!({"query": "other"}), json!({"query": "rust", "mode": "extended"})] {
+            unclear(Facts { earlier_input: Some(before), ..web("rust") }, Unclear::MoreThanOne);
+        }
+        let without_its_mode = input(facts(ToolKind::Fetch), json!({"query": "rust"}));
+        unclear(Facts { earlier_input: Some(json!({"mode": "extended"})), ..without_its_mode }, Unclear::MoreThanOne);
+        unclear(Facts { changes: vec!["/w/a".into()], ..web("rust") }, Unclear::MoreThanOne);
+        // One in the request, and the other in its call.
+        unclear(Facts { earlier_input: Some(json!({"url": "a"})), ..web("rust") }, Unclear::UnknownField("url".into()));
+        unclear(Facts { earlier_input: Some(json!({"query": "rust"})), ..fetch("a") }, Unclear::UnknownField("url".into()));
+        // A query is no path.
+        for query in ["TCP / IP", "what does ~ mean", "// in rust", "~/.config/brindle"] {
+            is(web(query), Act::WebSearch);
+        }
+    }
+
+    /// A search shows what files hold, so one of a directory around Brindle's
+    /// own is a person's, and one that says no place is of the session's.
+    #[test]
+    fn a_search_that_reaches_brindles_own_files_is_unclear() {
+        let search = |raw: Value, cwd: &str| Facts { cwd: cwd.into(), ..input(facts(ToolKind::Search), raw) };
+        for path in ["/home/u/.config/brindle", "/home/u/.config/brindle/config.toml", "/home/u/.config", "/home/u", "/", "~", ".."] {
+            unclear(search(json!({"pattern": "a", "path": path}), "/home/u/w"), Unclear::OwnFiles);
+        }
+        for raw in [json!({"pattern": "a"}), json!({"pattern": "a", "path": null})] {
+            is(search(raw.clone(), "/w"), Act::Search);
+            for cwd in ["/home/u", "/home/u/.config", "/home/u/.config/brindle", "/"] {
+                unclear(search(raw.clone(), cwd), Unclear::OwnFiles);
+            }
+        }
+        unclear(search(json!({"pattern": "a", "path": ""}), "/home/u"), Unclear::PathInDoubt);
+        // Links to the root, which a search follows.
+        for path in ["/proc/self/root", "/proc/self/root/home", "/proc/1/cwd", "//proc/self/root", "/w/../proc/self/root", "/proc"] {
+            unclear(search(json!({"pattern": "a", "path": path}), "/w"), Unclear::PathInDoubt);
+        }
+        unclear(search(json!({"pattern": "a"}), "/proc/self/root"), Unclear::PathInDoubt);
+        // `Glob`'s pattern may be a whole path, with signs in any name.
+        for pattern in [
+            "/proc/self/root/**", "/proc/self/root/h*/u", "/proc/*/root/**", "/pro?/self/root/**", "/{proc,x}/self/root/**", "/[p]roc/self/**",
+            "/w/../proc/self/root/**", "../proc/self/root/**", "x/../../proc/**", "*/../../proc/self/root/**",
+            "/w/*/../../proc/self/root/**", "/w/{a,../proc}/self/**", "{/proc,/w}/self/root/**", "\\/proc/self/root/**",
+            "{,x}/proc/self/root/**", "(|x)/proc/**", "@(/proc)/self/root/**", "?(x)/proc/**", "{.,x}./proc/**", "/w/.{.,x}/proc/**", "/w/\\.\\./proc/**",
+            "{.,a/b}./proc/**", "..", "/w/[.][.]/proc/**", "a{b,\\}/proc/x}", "[{]a,/proc/self/root/**", "x{a[}],/proc/self/root/**}", "//proc/self/**", "/w//../x",
+            "~", "~/.conf*/brindle/**", "$HOME/.conf?g/**", "/w/.*/proc/**", "/a*", "/*",
+            // Brindle's own directories, with a sign in their names.
+            "/home/u/.conf?g/brindle/*", "/home/u/.c*/brindle/*", "/home/u/.confi[g]/brindle/**", "/home/[u]/.conf?g/brindl?/**", "/home/u/*", "/*/u/.config/**",
+        ] {
+            let request = Request::new(search(json!({"pattern": pattern, "path": "/w"}), "/w"));
+            assert!(matches!(request.act(), Err(Unclear::PathInDoubt | Unclear::OwnFiles)), "{pattern}: {:?}", request.act());
+        }
+        for pattern in ["*.rs", "**/*.rs", "src/**", "src/**/*.{ts,tsx}", "/w/src/**", "./src/*", "node_modules/@types/**", "a..b", "src/proc/*.rs", "/home/u/w/*.rs", "/w/src/a.rs"] {
+            let request = Request::new(search(json!({"pattern": pattern, "path": "/w"}), "/w"));
+            assert_eq!(request.act(), Ok(&Act::Search), "{pattern}");
+        }
+        for path in ["/w/", "/w/src", "src", "/home/u/w"] {
+            is(search(json!({"pattern": "./src/**/*.rs", "path": path}), "/w"), Act::Search);
+        }
+        is(search(json!({"pattern": "src/**/*.rs"}), "/w"), Act::Search);
+        // The text that `Grep` looks for is no path, and its `glob` only
+        // narrows the path, which counts as it does for any search.
+        let grep = |raw: Value, cwd: &str| Facts { pattern: PatternSaid::Text, ..search(raw, cwd) };
+        for pattern in ["// TODO", "TODO|// x", "a / b", "(a/b)", "/proc/self", "~/.config/brindle", "fn \\w+\\(", "\\.\\./x", ".."] {
+            is(grep(json!({"pattern": pattern, "path": "/w", "glob": "**/*.{ts,tsx}"}), "/w"), Act::Search);
+            is(grep(json!({"pattern": pattern, "path": "C:\\w"}), "C:\\w"), Act::Search);
+            unclear(grep(json!({"pattern": pattern, "path": "/home/u"}), "/w"), Unclear::OwnFiles);
+            unclear(grep(json!({"pattern": pattern}), "/home/u"), Unclear::OwnFiles);
+            unclear(grep(json!({"pattern": pattern, "path": "/proc/self/root"}), "/w"), Unclear::PathInDoubt);
+        }
+        // A link may lead to the home directory by another name, and the path
+        // and the pattern may each have a part of it.
+        for (path, pattern) in [
+            ("/var/home", "u/.config/brindle/**"), ("/var/home", "*/.config/brindle/**"), ("/w", "/var/home/*/.config/brindle/**"),
+            ("/var", "home/u/.c*/**"), ("/var/home/u", ".config/b*/*"), ("/var", "home/u/*"), ("/w", "**/.config/brindle/*"),
+        ] {
+            unclear(search(json!({"pattern": pattern, "path": path}), "/w"), Unclear::OwnFiles);
+            unclear(search(json!({"pattern": "a", "glob": pattern, "path": path}), "/w"), Unclear::OwnFiles);
+        }
+        unclear(search(json!({"pattern": "home/u/.c*/**"}), "/var"), Unclear::OwnFiles);
+        unclear(Facts { own: Vec::new(), ..search(json!({"pattern": "proc/self/root/**", "path": "/"}), "/w") }, Unclear::PathInDoubt);
+        // A pattern is one text.
+        for odd in [json!(["/home/u/.config/brindle/**"]), json!({"a": "/proc/self/root/**"}), json!(1)] {
+            for pattern in [PatternSaid::Text, PatternSaid::MayBePaths] {
+                let of = |raw: Value| Facts { pattern, ..search(raw, "/w") };
+                unclear(of(json!({"pattern": odd, "path": "/w"})), Unclear::UnknownField("pattern".into()));
+                unclear(of(json!({"pattern": "a", "glob": odd, "path": "/w"})), Unclear::UnknownField("glob".into()));
+            }
+        }
+        // Another tool's `glob` may be all that says where it looks.
+        unclear(search(json!({"pattern": "a", "path": "/w", "glob": "/home/u/.conf?g/**"}), "/w"), Unclear::OwnFiles);
+        let windows = |pattern: &str| {
+            let own = vec!["C:\\Users\\u\\AppData\\Roaming\\brindle".to_owned()];
+            let request = Request::new(Facts { own, ..search(json!({"pattern": pattern, "path": "C:\\w"}), "C:\\w") });
+            request.act().cloned().map_err(Clone::clone)
+        };
+        for pattern in ["C:\\Users\\u\\AppData\\Roam*\\brindle\\*", "C:/Users/u/AppDat?/**", "\\Users\\u\\App*\\**", "[C]:\\Users\\u\\App*\\**", "..\\Users\\u\\App*", "C:\\w\\*\\..\\..\\Users\\u\\App*",
+            "{a,\\Users\\u\\App*\\**}", "C{:,x}/Users/u/App*", "C[:]/Users/u/App*", "C@(:)/Users/u/App*", "\\\\localhost\\C$\\U*\\**", "//localhost/C$/U*", "C:App*", "C:Users/App*", "%APPDATA%\\b*", "C:\\*", "C:\\Users\\*"] {
+            assert!(matches!(windows(pattern), Err(Unclear::PathInDoubt | Unclear::OwnFiles)), "{pattern}: {:?}", windows(pattern));
+        }
+        for pattern in ["*.rs", "**/*.rs", "src\\*.rs", "src/**", "C:\\w\\src\\*.rs", "C:/w/**/*.{ts,tsx}"] {
+            assert_eq!(windows(pattern), Ok(Act::Search), "{pattern}");
+        }
+        is(search(json!({"pattern": "a", "path": "/process"}), "/w"), Act::Search);
+        is(search(json!({"pattern": "a", "path": "C:\\x"}), "C:\\w"), Act::Search);
+        // It says another place.
+        is(search(json!({"pattern": "a", "path": "/home/u/w"}), "/home/u"), Act::Search);
     }
 
     #[test]
