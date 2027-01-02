@@ -1956,6 +1956,11 @@ needn't ask at all. Also:
   another directory, and your other rules hold there too.
 - A fetch's `prompt` goes to a model with the page, and a rule for a URL
   allows any prompt. The one who writes the rule doesn't see it.
+- A search of the web sends what the agent words to a search engine. To rules
+  it is a fetch too, so `.kind == "fetch"` alone allows it.
+- A search of files shows what they hold, so `.kind == "search"` alone lets an
+  agent read any file that you can.
+  [More on both](docs/permission-rules.md#a-search-can-read-and-can-tell).
 - `runs` takes a command that says no directory for one in the session's. An
   agent whose shell stays where a `cd` left it may not say.
 - **`inside` doesn't follow links.** It goes by the path as it is written, so

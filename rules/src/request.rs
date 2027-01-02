@@ -63,12 +63,21 @@ const DIFF: &str = "diff";
 const VALUES: usize = 4096;
 
 /// The fields of a fetch that say what is fetched, and what to do with it once
-/// it is there. A method or a body would make it another act. No capture holds
-/// a fetch: these are the fields of Claude's.
-const OF_A_FETCH: [&str; 2] = ["url", "prompt"];
+/// it is there, from which character on. A method or a body would make it
+/// another act.
+const OF_A_FETCH: [&str; 3] = ["url", "prompt", "offset"];
 
-/// The fields of a search.
-const OF_A_SEARCH: [&str; 2] = ["pattern", "path"];
+/// The fields of a search of the web, which agents call a fetch. None of them
+/// stands beside a URL.
+const OF_A_WEB_SEARCH: [&str; 4] = [QUERY, "mode", "allowed_domains", "blocked_domains"];
+
+const QUERY: &str = "query";
+
+/// The fields of a search of files: for what, where, in which of the files
+/// there, and how it is shown. None makes it write or run anything.
+const OF_A_SEARCH: [&str; 15] = [
+    "pattern", "path", "glob", "type", "multiline", "-i", "output_mode", "-n", "-o", "-A", "-B", "-C", "context", "head_limit", "offset",
+];
 
 /// What a permission request and its call say, as the agent sent them.
 #[derive(Clone, Debug, PartialEq)]
@@ -212,7 +221,9 @@ pub enum Act {
     Mcp(McpTool),
     /// Fetching a URL, with no method or body of its own.
     Fetch,
-    /// Searching for a pattern.
+    /// Asking a search engine, which rules see as a fetch with no URL.
+    WebSearch,
+    /// Searching files for a pattern, by their names or by what they hold.
     Search,
 }
 
@@ -712,7 +723,7 @@ fn agree(facts: &Facts, act: &Act) -> Result<(), Unclear> {
             Act::Command { .. } if COMMAND.contains(&name) => return true,
             Act::Command { .. } => name == DIRECTORY,
             Act::Files => PATH.contains(&name),
-            Act::Mcp(_) | Act::Fetch | Act::Search => false,
+            Act::Mcp(_) | Act::Fetch | Act::WebSearch | Act::Search => false,
         };
         let places = now.as_str().zip(before.as_str()).filter(|_| is_place);
         now == before || places.is_some_and(|(now, before)| is_same_place(now, before, &facts.cwd))
@@ -853,6 +864,13 @@ fn act(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths) -> Resu
                 Act::Files
             }
             _ if has_changes => return Err(Unclear::MoreThanOne),
+            ToolKind::Fetch if inputs(facts).flat_map(fields).any(|(name, _)| name == QUERY) => {
+                only(&OF_A_WEB_SEARCH)?;
+                if inputs(facts).flat_map(fields).any(|(name, query)| name == QUERY && !query.is_string()) {
+                    return Err(Unclear::NothingToGoBy);
+                }
+                Act::WebSearch
+            }
             ToolKind::Fetch => {
                 only(&OF_A_FETCH)?;
                 let urls = inputs(facts).flat_map(fields).filter(|(name, _)| *name == "url");
@@ -864,6 +882,9 @@ fn act(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths) -> Resu
             }
             ToolKind::Search => {
                 only(&OF_A_SEARCH)?;
+                if let Some(name) = &paths.unread {
+                    return Err(Unclear::UnknownField(name.clone()));
+                }
                 if inputs(facts).next().is_none() {
                     return Err(Unclear::NothingToGoBy);
                 }
@@ -960,7 +981,11 @@ fn own_files(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths, a
             }
             in_doubt = false;
         }
-        Act::Mcp(_) | Act::Fetch | Act::Search => {
+        Act::Mcp(_) | Act::Fetch | Act::WebSearch | Act::Search => {
+            // A search that says no place is of all that is in the session's
+            // directory, and may show what the files there hold.
+            let says_where = inputs(facts).flat_map(fields).any(|(name, _)| PATH.contains(&name));
+            reached = *act == Act::Search && !says_where && own.is_reached_by(cwd, cwd);
             each_text(inputs(facts), |text| reached = reached || own.is_named_in(text, cwd) || own.is_reached_by(text, cwd));
         }
     }
@@ -1462,7 +1487,8 @@ mod tests {
             (read(), json!({"path": "/w/a", "offset": 1}), &["cmd", "commands", "command2", "destination", "pattern", "search_path"]),
             (files(ToolKind::Edit, &["/w/a"]), json!({"file_path": "/w/a"}), &["destination", "script", "edits", "cwd"]),
             (fetch("a"), json!({"url": "a", "prompt": "b"}), &["method", "body", "headers", "cmd", "path"]),
-            (facts(ToolKind::Search), json!({"pattern": "a"}), &["search_path", "paths", "command2"]),
+            (facts(ToolKind::Fetch), json!({"query": "a", "mode": "standard"}), &["url", "prompt", "method", "body", "path"]),
+            (facts(ToolKind::Search), json!({"pattern": "a"}), &["search_path", "paths", "command2", "query", "--pre"]),
         ] {
             let request = Facts { raw_input: Some(known.clone()), ..request };
             assert!(Request::new(request.clone()).act().is_ok(), "{known}");
@@ -1481,6 +1507,42 @@ mod tests {
         unclear(Facts { earlier_input: Some(json!({"url": "b"})), ..fetch("a") }, Unclear::NothingToGoBy);
         unclear(input(facts(ToolKind::Fetch), json!({"prompt": "b"})), Unclear::NothingToGoBy);
         unclear(input(facts(ToolKind::Fetch), json!({"url": ["a"]})), Unclear::NothingToGoBy);
+        unclear(input(facts(ToolKind::Fetch), json!({"query": ["a"]})), Unclear::NothingToGoBy);
+        unclear(input(facts(ToolKind::Search), json!({"pattern": "a", "path": ["/x"]})), Unclear::UnknownField("path".into()));
+    }
+
+    #[test]
+    fn a_search_of_the_web_is_not_a_fetch_of_a_page() {
+        let web = |query: &str| input(facts(ToolKind::Fetch), json!({"query": query, "mode": "standard"}));
+        is(web("rust"), Act::WebSearch);
+        assert_eq!(Request::new(web("rust")).json()["kind"], "fetch");
+        // The call says all that the request does, and nothing else.
+        is(Facts { earlier_input: Some(json!({"query": "rust", "mode": "standard"})), ..web("rust") }, Act::WebSearch);
+        for before in [json!({"query": "other"}), json!({"query": "rust", "mode": "extended"})] {
+            unclear(Facts { earlier_input: Some(before), ..web("rust") }, Unclear::MoreThanOne);
+        }
+        let without_its_mode = input(facts(ToolKind::Fetch), json!({"query": "rust"}));
+        unclear(Facts { earlier_input: Some(json!({"mode": "extended"})), ..without_its_mode }, Unclear::MoreThanOne);
+        unclear(Facts { changes: vec!["/w/a".into()], ..web("rust") }, Unclear::MoreThanOne);
+    }
+
+    /// A search shows what files hold, so one of a directory around Brindle's
+    /// own is a person's, and one that says no place is of the session's.
+    #[test]
+    fn a_search_that_reaches_brindles_own_files_is_unclear() {
+        let search = |raw: Value, cwd: &str| Facts { cwd: cwd.into(), ..input(facts(ToolKind::Search), raw) };
+        for path in ["/home/u/.config/brindle", "/home/u/.config/brindle/config.toml", "/home/u/.config", "/home/u", "/", "~", ".."] {
+            unclear(search(json!({"pattern": "a", "path": path}), "/home/u/w"), Unclear::OwnFiles);
+        }
+        for raw in [json!({"pattern": "a"}), json!({"pattern": "a", "path": null})] {
+            is(search(raw.clone(), "/w"), Act::Search);
+            for cwd in ["/home/u", "/home/u/.config", "/home/u/.config/brindle", "/"] {
+                unclear(search(raw.clone(), cwd), Unclear::OwnFiles);
+            }
+        }
+        unclear(search(json!({"pattern": "a", "path": ""}), "/home/u"), Unclear::PathInDoubt);
+        // It says another place.
+        is(search(json!({"pattern": "a", "path": "/home/u/w"}), "/home/u"), Act::Search);
     }
 
     #[test]

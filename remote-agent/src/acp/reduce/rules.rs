@@ -287,7 +287,7 @@ fn offered(suggestion: Suggestion, request: &Request) -> Option<RuleSuggestion> 
         Allows::TheDirectory => RuleAllows::ChangeDirectory,
         Allows::ThisTool => match request.act() {
             Ok(Act::Mcp(McpTool { server, tool })) => RuleAllows::ThisTool { server: server.clone(), tool: tool.clone() },
-            Ok(Act::Command { .. } | Act::Files | Act::Search | Act::Fetch) | Err(_) => return None,
+            Ok(Act::Command { .. } | Act::Files | Act::Search | Act::Fetch | Act::WebSearch) | Err(_) => return None,
         },
         Allows::ThisUrl => RuleAllows::ThisUrl,
     };
@@ -966,7 +966,7 @@ impl Step<'_> {
             Ok(Act::Command { .. }) => {
                 facts.terminal = named.sent_command().map(|text| TerminalCommand { text: text.to_owned(), directory });
             }
-            Ok(Act::Files | Act::Mcp(_) | Act::Fetch | Act::Search) => facts.reading = Reading::LeftOut,
+            Ok(Act::Files | Act::Mcp(_) | Act::Fetch | Act::WebSearch | Act::Search) => facts.reading = Reading::LeftOut,
             Err(_) => {}
         }
         Request::new(facts)
@@ -1286,16 +1286,19 @@ mod tests {
         let get = "execute | Get-Content -Raw notes.txt | notes.txt | - | Command";
         let set = r#"execute | Set-Content -Path notes.txt -Value "- apples`n- bananas`n- oranges" |  | - | Command"#;
         let plan = "other | - |  | - | Plan";
-        let cases: [((&str, &str), &[&str]); 28] = [
+        let (grep, web) = ("search | - | brindle-rules-outside | - | Search", "fetch | - |  | - | WebSearch");
+        let cases: [((&str, &str), &[&str]); 31] = [
+            (capture!("claude-agent-acp-0.120.1-permission-grep-fields"), &[grep; 6]),
+            (capture!("claude-agent-acp-0.120.1-permission-websearch-domains"), &[web, web]),
+            (capture!("claude-agent-acp-0.120.1-permission-webfetch-offset"), &["fetch | - |  | - | Fetch"]),
             (capture!("claude-agent-acp-0.120.1-permission-powershell-copy"), &[r"execute | Copy-Item .\src\a.txt .\src\b.txt | a.txt | - | Command"]),
             (
                 capture!("claude-agent-acp-0.120.1-permission-powershell-joined"),
                 &[r"execute | Get-Content .\src\a.txt; Copy-Item .\src\a.txt .\src\b.txt | a.txt | - | Command"],
             ),
             (capture!("claude-agent-acp-0.120.1-permission-webfetch-agent"), &["fetch | - |  | - | Fetch"]),
-            // Tools that the rules don't know yet.
-            (capture!("claude-agent-acp-0.120.1-permission-grep-outside"), &["search | - | brindle-rules-outside | - | NotReadWhole(LeftOut)"]),
-            (capture!("claude-agent-acp-0.120.1-permission-websearch"), &["fetch | - |  | - | NotReadWhole(LeftOut)"]),
+            (capture!("claude-agent-acp-0.120.1-permission-grep-outside"), &[grep]),
+            (capture!("claude-agent-acp-0.120.1-permission-websearch"), &[web]),
             (capture!("codex-acp-2.18.0-permission-joined-pwsh"), &["execute | git status; git log -1 |  | - | Command"]),
             (capture!("codex-acp-2.18.0-permission-single-pwsh-off-path"), &["execute | git status |  | - | Command"]),
             (
@@ -1429,7 +1432,13 @@ mod tests {
         let one = capture!("claude-agent-acp-0.120.1-permission-powershell-copy");
         /// A capture, the rules that allow, and the option that they choose.
         type Case<'a> = ((&'a str, &'a str), &'a [&'a str], Option<&'a str>);
-        let cases: [Case<'_>; 13] = [
+        let grep = capture!("claude-agent-acp-0.120.1-permission-grep-outside");
+        let there = r#".kind == "search" and .rawInput.path == "C:\\Users\\user\\AppData\\Local\\Temp\\brindle-rules-outside""#;
+        let elsewhere = r#".kind == "search" and .rawInput.path == "C:\\Users\\user\\AppData\\Local\\Temp""#;
+        let web = capture!("claude-agent-acp-0.120.1-permission-websearch");
+        let any_web = r#".kind == "fetch" and .rawInput.query != null"#;
+        let this_web = r#".rawInput.query == "rust programming language" and .rawInput.mode == "standard""#;
+        let cases: [Case<'_>; 17] = [
             (joined, &[status, log], Some("allow_once")),
             (joined, &[status], None),
             (joined, &[log], None),
@@ -1441,9 +1450,12 @@ mod tests {
             (one, &[this_copy], Some("allow-once")),
             (one, &[get], None),
             (capture!("claude-agent-acp-0.120.1-permission-webfetch-agent"), &[page], Some("allow-once")),
-            // Tools that the rules don't know yet.
-            (capture!("claude-agent-acp-0.120.1-permission-grep-outside"), &[r#".kind == "search""#], None),
-            (capture!("claude-agent-acp-0.120.1-permission-websearch"), &[r#".kind == "fetch""#], None),
+            (grep, &[there], Some("allow-once")),
+            (grep, &[elsewhere], None),
+            (grep, &[r#".kind == "search" and inside(.cwd)"#], None),
+            (web, &[any_web], Some("allow-once")),
+            (web, &[this_web], Some("allow-once")),
+            (web, &[page], None),
         ];
         for ((name, log), rules, expected) in cases {
             let mut agent = of_capture(log);
