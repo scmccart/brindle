@@ -126,8 +126,9 @@ const REQUEST_META: Shape = Fields(&[
 /// a call of it has: what a name says is done, beside the kind that a rule goes
 /// by.
 const TOOLS: &[OwnTool] = &[
-    // Claude's. No capture has its `WebFetch`, whose input (`url` and `prompt`)
-    // is the only one of a fetch that a rule allows.
+    // Claude's. Its `WebFetch`'s input (`url` and `prompt`) is the only one of a
+    // fetch that a rule allows. Its `Grep` and `WebSearch` are captured and
+    // aren't here: their inputs have fields that no act knows.
     OwnTool { name: "Read", kinds: &[ToolKind::Read] },
     OwnTool { name: "Edit", kinds: &[ToolKind::Edit] },
     OwnTool { name: "Write", kinds: &[ToolKind::Edit] },
