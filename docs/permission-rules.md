@@ -288,7 +288,8 @@ What follows from it:
   that directory holds Brindle's own files, as your home directory does, you
   are asked, whatever your rules say. You are asked too when a field has a
   `/`, `//`, or `~` that stands alone, as in `// TODO`, or a `/` between two
-  `*`, as in `**/*.rs`: it could be a path.
+  `*`, as in `**/*.rs`, and when the pattern's signs could lead to another
+  folder, as in `(a/b)`: it could be a path.
 - The fields of a fetch and of both searches are known from Claude. They count
   for any agent that sends the same ones.
 

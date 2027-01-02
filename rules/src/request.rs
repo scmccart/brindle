@@ -947,20 +947,50 @@ fn each_text<'v>(values: impl Iterator<Item = &'v Value>, mut look: impl FnMut(&
     }
 }
 
-/// Where the files of a `Glob`'s pattern are, when it says so itself: from the
-/// root, its names before the first that holds a sign. With a sign in its first
-/// name that is the root, which may be anywhere. One that goes up, before a
-/// sign or after it, or that starts with a choice of roots, has no place that is
-/// known, as an empty path has none.
-fn start_of_pattern(pattern: &str) -> Option<&str> {
-    let goes_up = pattern.split(['/', '\\', '{', ',', '}', '(', '|', ')']).any(|name| name == "..");
-    let chooses = pattern.starts_with(['{', '(', '\\']) && ["{/", "(/", ",/", "|/", "\\/"].iter().any(|root| pattern.contains(root));
-    if goes_up || chooses {
-        return Some("");
+/// Where the files that a `Glob`'s pattern names are.
+enum PatternStart {
+    /// Below the search's own path.
+    Below,
+    /// In this directory: its whole names before the first that holds a sign.
+    In(String),
+    /// Its signs may make it start or go elsewhere.
+    Unknown,
+}
+
+/// Reads no sign, since each program has its own: a pattern whose signs may
+/// stand for a root or for `..` is [`PatternStart::Unknown`]. A `Grep`'s, which
+/// looks the same, is asked about then too.
+fn start_of_pattern(pattern: &str, is_on_windows: bool) -> PatternStart {
+    let is_whole = pattern.starts_with('/') || is_on_windows && (pattern.starts_with('\\') || pattern.chars().nth(1) == Some(':'));
+    // There, a `\` stands between names, and in a `Grep`'s pattern before a sign.
+    let pattern = if is_on_windows && is_whole { pattern.replace('\\', "/") } else { pattern.to_owned() };
+    if !pattern.contains('/') && !(is_on_windows && pattern.contains('\\')) {
+        return if pattern == ".." { PatternStart::Unknown } else { PatternStart::Below };
     }
-    let sign = pattern.find(['*', '?', '[', '{', '(', '\\']);
-    let before = sign.map_or(pattern, |sign| pattern[..sign].rsplit_once('/').map_or("", |(before, _)| if before.is_empty() { "/" } else { before }));
-    pattern.starts_with('/').then_some(before)
+    let is_group = |c: char| matches!(c, '{' | '(');
+    let mut depth = 0_usize;
+    let divides_a_group = pattern.chars().any(|c| {
+        depth = if is_group(c) { depth + 1 } else if matches!(c, '}' | ')') { depth.saturating_sub(1) } else { depth };
+        c == '/' && depth > 0
+    });
+    let goes_up = pattern.split('/').any(|name| {
+        name.split('\\').any(|name| name == "..") || name.contains(['{', '(', '[', '\\']) && name.matches('.').count() > 1
+    });
+    // With nothing before its first `/`, it starts at the root.
+    let first = pattern.split('/').next().unwrap_or_default();
+    let may_be_empty = ["{,", ",,", ",}", "{}", "(|", "||", "|)", "()", "?(", "*(", "!("].iter().any(|nothing| first.contains(nothing)) || first == "\\";
+    let may_be_a_drive = is_on_windows && !is_whole && (pattern.contains(":/") || pattern.contains(":\\"));
+    if divides_a_group || goes_up || may_be_empty || may_be_a_drive {
+        return PatternStart::Unknown;
+    }
+    if !is_whole {
+        return PatternStart::Below;
+    }
+    let plain = pattern.find(['*', '?', '[', '{', '(', '\\', '@', '+', '!']).map_or(pattern.as_str(), |sign| {
+        let names = &pattern[..sign];
+        &names[..names.rfind('/').map_or(0, |slash| slash + 1)]
+    });
+    PatternStart::In(plain.to_owned())
 }
 
 /// Refuses a request that names Brindle's own files, or may (decision 9), or
@@ -1007,9 +1037,19 @@ fn own_files(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths, a
                 reached = !says_where && own.is_reached_by(cwd, cwd);
                 // Every Linux has links to its root there (`/proc/self/root`).
                 let is_in_proc = |path: &str| path::place(path, "/proc", cwd) != Place::Elsewhere;
+                let is_on_windows = !cwd.starts_with('/');
+                in_doubt |= !is_on_windows && paths.paths.iter().map(String::as_str).chain([cwd]).any(is_in_proc);
                 let patterns = inputs(facts).flat_map(fields).filter(|(name, _)| *name == "pattern").filter_map(|(_, pattern)| pattern.as_str());
-                let places = paths.paths.iter().map(String::as_str).chain([cwd]).chain(patterns.filter_map(start_of_pattern));
-                in_doubt |= cwd.starts_with('/') && places.into_iter().any(is_in_proc);
+                for pattern in patterns {
+                    match start_of_pattern(pattern, is_on_windows) {
+                        PatternStart::Below => {}
+                        PatternStart::In(directory) => {
+                            reached |= own.is_reached_by(&directory, cwd);
+                            in_doubt |= !is_on_windows && is_in_proc(&directory);
+                        }
+                        PatternStart::Unknown => in_doubt = true,
+                    }
+                }
             }
             each_text(inputs(facts), |text| reached = reached || own.is_named_in(text, cwd) || own.is_reached_by(text, cwd));
         }
@@ -1583,13 +1623,29 @@ mod tests {
             "/proc/self/root/**", "/proc/self/root/h*/u", "/proc/*/root/**", "/pro?/self/root/**", "/{proc,x}/self/root/**", "/[p]roc/self/**",
             "/w/../proc/self/root/**", "../proc/self/root/**", "x/../../proc/**", "*/../../proc/self/root/**",
             "/w/*/../../proc/self/root/**", "/w/{a,../proc}/self/**", "{/proc,/w}/self/root/**", "\\/proc/self/root/**",
+            "{,x}/proc/self/root/**", "(|x)/proc/**", "@(/proc)/self/root/**", "?(x)/proc/**", "{.,x}./proc/**", "/w/.{.,x}/proc/**", "/w/\\.\\./proc/**",
+            "{.,a/b}./proc/**", "..", "/w/[.][.]/proc/**",
+            // Brindle's own directories, with a sign in their names.
+            "/home/u/.conf?g/brindle/*", "/home/u/.c*/brindle/*", "/home/u/.confi[g]/brindle/**", "/home/[u]/.conf?g/brindl?/**", "/home/u/*", "/*/u/.config/**",
         ] {
             let request = Request::new(search(json!({"pattern": pattern, "path": "/w"}), "/w"));
             assert!(matches!(request.act(), Err(Unclear::PathInDoubt | Unclear::OwnFiles)), "{pattern}: {:?}", request.act());
         }
-        for pattern in ["*.rs", "src/**", "/w/src/**", "(a|b)/c", "/api/.*", "fn .*proc", "a..b", "src/proc/*.rs"] {
+        for pattern in ["*.rs", "src/**", "/w/src/**", "(a|b)/c", "/api/.*", "fn .*proc", "a..b", "src/proc/*.rs",
+            "src/*.{ts,tsx}", "{src,lib}/a", "foo\\(\\)", "a || b", "\\.\\.\\.", "/home/u/w/*.rs"] {
             let request = Request::new(search(json!({"pattern": pattern, "path": "/w"}), "/w"));
             assert_eq!(request.act(), Ok(&Act::Search), "{pattern}");
+        }
+        let windows = |pattern: &str| {
+            let own = vec!["C:\\Users\\u\\AppData\\Roaming\\brindle".to_owned()];
+            let request = Request::new(Facts { own, ..search(json!({"pattern": pattern, "path": "C:\\w"}), "C:\\w") });
+            request.act().cloned().map_err(Clone::clone)
+        };
+        for pattern in ["C:\\Users\\u\\AppData\\Roam*\\brindle\\*", "C:/Users/u/AppDat?/**", "\\Users\\u\\App*\\**", "[C]:\\Users\\u\\App*\\**", "..\\Users\\u\\App*", "C:\\w\\*\\..\\..\\Users\\u\\App*"] {
+            assert!(matches!(windows(pattern), Err(Unclear::PathInDoubt | Unclear::OwnFiles)), "{pattern}: {:?}", windows(pattern));
+        }
+        for pattern in ["*.rs", "src\\*.rs", "C:\\w\\src\\*.rs", "foo\\(a\\)", "fn \\w+\\("] {
+            assert_eq!(windows(pattern), Ok(Act::Search), "{pattern}");
         }
         is(search(json!({"pattern": "a", "path": "/process"}), "/w"), Act::Search);
         is(search(json!({"pattern": "a", "path": "C:\\x"}), "C:\\w"), Act::Search);
