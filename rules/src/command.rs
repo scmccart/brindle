@@ -632,7 +632,7 @@ mod tests {
     #[test]
     fn the_captured_commands_are_simple_or_not_as_they_look() {
         let captured: Vec<String> = serde_json::from_str(CAPTURED).expect("a list of texts");
-        assert_eq!(captured.len(), 88);
+        assert_eq!(captured.len(), 94);
         let simple: Vec<&str> =
             captured.iter().map(String::as_str).filter(|command| simple_words(command).is_some()).collect();
         assert_eq!(

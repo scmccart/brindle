@@ -216,7 +216,7 @@ mod tests {
     fn every_captured_wrapper_is_what_its_words_are_joined_to() {
         let captured: Vec<String> = serde_json::from_str(CAPTURED).expect("a list of texts");
         let wrapped: Vec<&String> = captured.iter().filter(|text| text.starts_with('"')).collect();
-        assert_eq!(wrapped.len(), 32);
+        assert_eq!(wrapped.len(), 35);
         let mut taken = 0;
         for text in wrapped {
             let words = split(text).unwrap_or_else(|| panic!("{text}"));
@@ -228,7 +228,7 @@ mod tests {
             // On Linux, Codex has no such wrapper.
             assert_eq!(unwrapped(text, "/w"), None);
         }
-        assert_eq!(taken, 30);
+        assert_eq!(taken, 33);
         for text in captured.iter().filter(|text| !text.starts_with('"')) {
             assert_eq!(unwrapped(text, HERE), None, "{text}");
         }

@@ -55,6 +55,6 @@ Before starting:
 
 These don't hold the change up. Each is a capture to ask the user for. 8.1 and 8.2 stay open when the change is archived: until they are there, a command in another wrapper than PowerShell 7's is shown to the user.
 
-- [ ] 8.1 Codex on Windows: a permission request for a joined command, and one with PowerShell 7 not installed, which shows the path and the switches of `powershell.exe`. Add them as fixtures, and only then decide on that path.
-- [ ] 8.2 Claude on Windows: a permission request of its `PowerShell` tool for a command with a `\`, with the call before it. Add it as a fixture, and check its `.command` and its shell.
+- [ ] 8.1 Codex on Windows: a permission request for a joined command, and one with PowerShell 7 not installed, which shows the path and the switches of `powershell.exe`. Add them as fixtures, and only then decide on that path. (2027-01-02: the joined command is captured and tested, with codex-acp 2.18.0. The other isn't: with `pwsh` off the `PATH`, Codex still starts PowerShell 7 from `C:\Program Files\PowerShell\7`, where it looks next, so it takes a machine without PowerShell 7.)
+- [x] 8.2 Claude on Windows: a permission request of its `PowerShell` tool for a command with a `\`, with the call before it. Add it as a fixture, and check its `.command` and its shell. (Done on 2027-01-02, with claude-agent-acp 0.120.1.)
 - [x] 8.3 Run `cargo clippy --locked --workspace --all-targets -- -D warnings`, the whole workspace's tests, and an architecture review of the diff, and archive the change.

@@ -1241,25 +1241,36 @@ mod tests {
     /// Every request of a capture, fed to a session as it came, and what is
     /// said of its shell.
     fn asked_in(log: &str) -> Vec<(Request, ShellSaid)> {
+        let mut agent = of_capture(log);
+        let mut read = Vec::new();
+        for line in told_in(log) {
+            if asks(&line) {
+                read.push((read_now(&mut agent, &line), shell_now(&mut agent, &line)));
+            }
+            agent.feed(&line.to_string());
+        }
+        read
+    }
+
+    fn asks(line: &Value) -> bool {
+        line["method"] == "session/request_permission"
+    }
+
+    /// The updates and the requests of a capture.
+    fn told_in(log: &str) -> impl Iterator<Item = Value> {
+        lines(log).filter(|line| line["method"] == "session/update" || asks(line))
+    }
+
+    /// The agent of a capture, ready in the capture's session and directory.
+    fn of_capture(log: &str) -> Agent {
         let name = lines(log).find_map(|line| Some(line.pointer("/result/agentInfo/name")?.as_str()?.to_owned())).expect("an agent");
         let cwd = log.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("c>a\t")?).ok());
         let cwd = cwd.filter_map(|line| Some(line.pointer("/params/cwd")?.as_str()?.to_owned())).next().expect("a directory");
-        let asks = |line: &Value| line["method"] == "session/request_permission";
         // A subagent may be the first to ask: the conversation starts it.
         let starts = |line: &Value| line["params"]["update"]["sessionUpdate"] == "subagent_spawned";
         let of = lines(log).find(starts).or_else(|| lines(log).find(asks)).expect("a request");
         let session = of["params"]["sessionId"].as_str().expect("a session").to_owned();
-        let mut agent = named(&name, &session, &cwd);
-        let mut read = Vec::new();
-        for line in lines(log).filter(|line| line["method"] == "session/update" || asks(line)) {
-            if !asks(&line) {
-                agent.feed(&line.to_string());
-                continue;
-            }
-            read.push((read_now(&mut agent, &line), shell_now(&mut agent, &line)));
-            agent.feed(&line.to_string());
-        }
-        read
+        named(&name, &session, &cwd)
     }
 
     macro_rules! capture {
@@ -1275,7 +1286,22 @@ mod tests {
         let get = "execute | Get-Content -Raw notes.txt | notes.txt | - | Command";
         let set = r#"execute | Set-Content -Path notes.txt -Value "- apples`n- bananas`n- oranges" |  | - | Command"#;
         let plan = "other | - |  | - | Plan";
-        let cases: [((&str, &str), &[&str]); 20] = [
+        let cases: [((&str, &str), &[&str]); 28] = [
+            (capture!("claude-agent-acp-0.120.1-permission-powershell-copy"), &[r"execute | Copy-Item .\src\a.txt .\src\b.txt | a.txt | - | Command"]),
+            (
+                capture!("claude-agent-acp-0.120.1-permission-powershell-joined"),
+                &[r"execute | Get-Content .\src\a.txt; Copy-Item .\src\a.txt .\src\b.txt | a.txt | - | Command"],
+            ),
+            (capture!("claude-agent-acp-0.120.1-permission-webfetch-agent"), &["fetch | - |  | - | Fetch"]),
+            // Tools that the rules don't know yet.
+            (capture!("claude-agent-acp-0.120.1-permission-grep-outside"), &["search | - | brindle-rules-outside | - | NotReadWhole(LeftOut)"]),
+            (capture!("claude-agent-acp-0.120.1-permission-websearch"), &["fetch | - |  | - | NotReadWhole(LeftOut)"]),
+            (capture!("codex-acp-2.18.0-permission-joined-pwsh"), &["execute | git status; git log -1 |  | - | Command"]),
+            (capture!("codex-acp-2.18.0-permission-single-pwsh-off-path"), &["execute | git status |  | - | Command"]),
+            (
+                capture!("codex-acp-2.18.0-permission-and-pipe-pwsh"),
+                &["execute | git status && git log -1 | Select-Object -First 3 |  | - | Command"],
+            ),
             (capture!("claude-agent-acp-0.112.0-edit-run"), &["edit | - | notes.txt | - | Files"]),
             (capture!("claude-agent-acp-0.115.1-air-plan"), &[plan, plan, "edit | - | notes.txt | - | Files"]),
             (capture!("claude-agent-acp-0.119.2-steering-permission"), &["execute | ping -n 5 127.0.0.1 > pong.txt | pong.txt | - | Command"]),
@@ -1334,7 +1360,15 @@ mod tests {
         let set = (r#"Set-Content -Path notes.txt -Value "- apples`n- bananas`n- oranges""#, true, WRAPPED);
         /// It, whether it came out of Codex's wrapper, and its shell.
         type Command<'a> = (&'a str, bool, ShellSaid);
-        let cases: [((&str, &str), &[Command<'_>]); 9] = [
+        let cases: [((&str, &str), &[Command<'_>]); 14] = [
+            (capture!("claude-agent-acp-0.120.1-permission-powershell-copy"), &[(r"Copy-Item .\src\a.txt .\src\b.txt", false, POWERSHELL)]),
+            (
+                capture!("claude-agent-acp-0.120.1-permission-powershell-joined"),
+                &[(r"Get-Content .\src\a.txt; Copy-Item .\src\a.txt .\src\b.txt", false, POWERSHELL)],
+            ),
+            (capture!("codex-acp-2.18.0-permission-joined-pwsh"), &[("git status; git log -1", true, WRAPPED)]),
+            (capture!("codex-acp-2.18.0-permission-joined-pwsh-off-path"), &[("git status; git log -1", true, WRAPPED)]),
+            (capture!("codex-acp-2.18.0-permission-and-pipe-pwsh"), &[("git status && git log -1 | Select-Object -First 3", true, WRAPPED)]),
             (capture!("claude-agent-acp-0.117.1-air-subagent-child"), &[("echo child", false, BASH), ("echo done", false, BASH)]),
             (capture!("claude-agent-acp-0.117.1-air-subagent"), &[(list, false, BASH), ("echo done", false, BASH)]),
             (capture!("claude-agent-acp-0.119.2-steering"), &[("ping -n 15 127.0.0.1", false, POWERSHELL)]),
@@ -1377,6 +1411,53 @@ mod tests {
             let found = commands(log);
             let is_unknown = |(_, unwrapped, shell): &(String, bool, ShellSaid)| (*unwrapped, *shell) == (false, ShellSaid::ByTheTool(Shell::Unknown));
             assert!(!found.is_empty() && found.iter().all(is_unknown), "{name}: {found:?}");
+        }
+    }
+
+    /// What rules make of the requests that Windows agents sent, from the
+    /// captured lines to the answer.
+    #[test]
+    fn a_captured_windows_request_is_answered_by_the_rules_for_its_parts() {
+        let (status, log) = (r#"runs("git status")"#, r#"runs("git log")"#);
+        let (get, copy) = (r#"runs("Get-Content")"#, r#"runs("Copy-Item")"#);
+        let select = r#"runs("Select-Object")"#;
+        let this_copy = r#"runs("Copy-Item .\\src\\a.txt .\\src\\b.txt")"#;
+        let page = r#".kind == "fetch" and .rawInput.url == "https://example.com""#;
+        let joined = capture!("codex-acp-2.18.0-permission-joined-pwsh");
+        let piped = capture!("codex-acp-2.18.0-permission-and-pipe-pwsh");
+        let both = capture!("claude-agent-acp-0.120.1-permission-powershell-joined");
+        let one = capture!("claude-agent-acp-0.120.1-permission-powershell-copy");
+        /// A capture, the rules that allow, and the option that they choose.
+        type Case<'a> = ((&'a str, &'a str), &'a [&'a str], Option<&'a str>);
+        let cases: [Case<'_>; 13] = [
+            (joined, &[status, log], Some("allow_once")),
+            (joined, &[status], None),
+            (joined, &[log], None),
+            (piped, &[status, log, select], Some("allow_once")),
+            (piped, &[status, log], None),
+            (both, &[get, copy], Some("allow-once")),
+            (both, &[get], None),
+            (both, &[copy], None),
+            (one, &[this_copy], Some("allow-once")),
+            (one, &[get], None),
+            (capture!("claude-agent-acp-0.120.1-permission-webfetch-agent"), &[page], Some("allow-once")),
+            // Tools that the rules don't know yet.
+            (capture!("claude-agent-acp-0.120.1-permission-grep-outside"), &[r#".kind == "search""#], None),
+            (capture!("claude-agent-acp-0.120.1-permission-websearch"), &[r#".kind == "fetch""#], None),
+        ];
+        for ((name, log), rules, expected) in cases {
+            let mut agent = of_capture(log);
+            let allowed: Vec<(Wire, &str)> = rules.iter().map(|rule| (Wire::Allow, *rule)).collect();
+            agent.step(Input::Rules(RulesInput::Started(&given(&allowed), Paused::No)));
+            let mut ids = Vec::new();
+            for line in told_in(log) {
+                if asks(&line) {
+                    ids.push(line["id"].as_u64().expect("an id"));
+                }
+                agent.feed(&line.to_string());
+            }
+            let [id] = ids[..] else { panic!("{name}: {ids:?}") };
+            assert_eq!(answered(&agent, id), expected.map(selected).as_ref(), "{name} with {rules:?}");
         }
     }
 

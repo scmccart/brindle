@@ -678,7 +678,10 @@ mod tests {
             let joined = Joined::of(text, &around(if is_powershell { POWERSHELL } else { GIT_BASH }));
             divided.extend(joined.map(|joined| joined.texts().map(str::to_owned).collect::<Vec<_>>()));
         }
-        let wanted: [&[&str]; 11] = [
+        let wanted: [&[&str]; 14] = [
+            &["git status", "git log -1"],
+            &["git status", "git log -1", "Select-Object -First 3"],
+            &["Get-Content .\\src\\a.txt", "Copy-Item .\\src\\a.txt .\\src\\b.txt"],
             &["Set-Content -LiteralPath later.txt -Value 'later' -NoNewline", "Get-Content -Raw later.txt"],
             &["Get-ChildItem -Force", "Select-Object Mode,Name"],
             &["Get-ChildItem -Force", "Select-Object Name,Mode,Length"],
@@ -700,7 +703,7 @@ mod tests {
         for parts in wanted {
             assert!(divided.iter().any(|divided| divided == parts), "{parts:?} isn't in {divided:#?}");
         }
-        assert_eq!(divided.len(), 14, "{divided:#?}");
+        assert_eq!(divided.len(), 17, "{divided:#?}");
     }
 
     fn random(state: &mut u64, bound: usize) -> usize {
