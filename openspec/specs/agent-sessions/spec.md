@@ -6252,3 +6252,14 @@ No rule SHALL allow a search of a directory that is, holds, or is in one of Brin
 #### Scenario: A search elsewhere
 - **WHEN** the same session's `Grep` asks to search `w` in the home directory, which holds nothing of Brindle's
 - **THEN** the agent receives the `allow_once` option
+
+### Requirement: No rule allows a search whose pattern may lead elsewhere
+The pattern of Claude's `Grep` SHALL be a text, and never a path. No rule SHALL allow any other search whose pattern goes up, starts in a directory that no rule may allow a search of, or has a directory in it with a sign other than `*` and `?`.
+
+#### Scenario: A sign in the name of a directory
+- **WHEN** a rule allows `.kind == "search"`, and `Glob` asks for `/home/u/.conf?g/brindle/*`, `{/proc,/w}/self/root/**`, or `/w/*/../../proc/**`
+- **THEN** the request waits for a person
+
+#### Scenario: A text that looks like a path
+- **WHEN** a rule allows `.kind == "search" and .rawInput.path == "/w"`, and `Grep` asks to search `/w` for `// TODO`
+- **THEN** the agent receives the `allow_once` option

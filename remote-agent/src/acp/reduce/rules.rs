@@ -35,8 +35,8 @@ use std::collections::VecDeque;
 use brindle_remote_protocol::rules::{AllowedCommand, RuleAllows, RuleDecision as Wire, RuleForm as WireRule, RuleListForm, RuleSuggestion, RuleTried, RulesForm};
 use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_rules::{
-    Act, Allows, Asked, Decision, Facts, Fault, FirstWords, List, ListForm, McpTool, Offered, OptionKind, Reading, Request, Rule, RuleForm, RuleSet,
-    Shell, ShellSaid, Suggestion, TerminalCommand, ToolKind, Unclear, Verdict, decide, is_diff_of, suggest,
+    Act, Allows, Asked, Decision, Facts, Fault, FirstWords, List, ListForm, McpTool, Offered, OptionKind, PatternSaid, Reading, Request, Rule, RuleForm,
+    RuleSet, Shell, ShellSaid, Suggestion, TerminalCommand, ToolKind, Unclear, Verdict, decide, is_diff_of, suggest,
 };
 use brindle_transcript::{
     AgentTurn, AllowedParts, ByHand, Entry, EntryId, Event, FileOp, MAX_LOCATIONS, MAX_PATH, NoticeLevel, NoticeWeight, PermissionKind, PermissionOutcome,
@@ -465,6 +465,15 @@ fn shell_of(agent: &str, tool: Option<OwnTool>) -> ShellSaid {
             Some(_) | None => Shell::Unknown,
         }),
         Some(Pinned::Antigravity) | None => ShellSaid::ByTheTool(Shell::Unknown),
+    }
+}
+
+/// What the pattern of a search is, by the tool that the agent's own program
+/// named.
+fn pattern_of(agent: &str, tool: Option<OwnTool>) -> PatternSaid {
+    match Pinned::of(agent) {
+        Some(Pinned::Claude) if tool.is_some_and(|tool| tool.name == "Grep") => PatternSaid::Text,
+        Some(Pinned::Claude | Pinned::Codex | Pinned::Antigravity) | None => PatternSaid::MayBePaths,
     }
 }
 
@@ -996,6 +1005,7 @@ impl Step<'_> {
             earlier_input: None,
             terminal: None,
             shell: shell_of(&self.s.usage.agent, None),
+            pattern: PatternSaid::MayBePaths,
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,
@@ -1048,7 +1058,9 @@ impl Step<'_> {
         // Two names of one call say nothing of it, so its shell isn't known.
         let has_two = matches!((call.detail.tool, before.tool), (Some(one), Some(other)) if one != other);
         left_out |= has_two;
-        facts.shell = shell_of(&self.s.usage.agent, call.detail.tool.or(before.tool).filter(|_| !has_two));
+        let tool = call.detail.tool.or(before.tool).filter(|_| !has_two);
+        facts.shell = shell_of(&self.s.usage.agent, tool);
+        facts.pattern = pattern_of(&self.s.usage.agent, tool);
         facts.reading = match (self.doubled, left_out) {
             (true, _) => Reading::KeyTwice,
             (false, true) => Reading::LeftOut,
@@ -1470,6 +1482,27 @@ mod tests {
             }
             let [id] = ids[..] else { panic!("{name}: {ids:?}") };
             assert_eq!(answered(&agent, id), expected.map(selected).as_ref(), "{name} with {rules:?}");
+        }
+    }
+
+    /// Claude's `Grep` looks for a text, which may look like a path. Any other
+    /// search's pattern may be one.
+    #[test]
+    fn only_a_pattern_of_claudes_grep_is_a_text() {
+        let answer = |agent: &str, tool: Option<&str>| {
+            let mut agent = named(agent, "s1", "/w");
+            agent.step(Input::Rules(RulesInput::Started(&given(&[(Wire::Allow, r#".kind == "search""#)]), Paused::No)));
+            let mut says = json!({"toolCallId": "c1", "title": "t", "kind": "search"});
+            if let Some(tool) = tool {
+                says["_meta"] = json!({"claudeCode": {"toolName": tool}});
+            }
+            agent.feed(&call(says));
+            agent.feed(&asking(7, json!({"toolCallId": "c1", "title": "t", "rawInput": {"pattern": "(// |/home/)u", "path": "/w"}})).to_string());
+            answered(&agent, 7).cloned()
+        };
+        assert_eq!(answer(CLAUDE, Some("Grep")), Some(selected("yes")));
+        for (agent, tool) in [(CLAUDE, Some("Glob")), (CLAUDE, None), ("Copilot", Some("Grep")), (CODEX, Some("Grep")), (ANTIGRAVITY, None)] {
+            assert_eq!(answer(agent, tool), None, "{tool:?} of {agent}");
         }
     }
 

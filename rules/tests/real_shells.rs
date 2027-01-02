@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs, process};
 
-use brindle_rules::{Act, Asked, CommandForm, Facts, Offered, OptionKind, Reading, Request, Shell, ShellSaid, ToolKind};
+use brindle_rules::{Act, Asked, CommandForm, Facts, Offered, OptionKind, PatternSaid, Reading, Request, Shell, ShellSaid, ToolKind};
 use runner::{Result, Selection};
 use serde_json::json;
 
@@ -85,6 +85,7 @@ fn parts(text: &str) -> Option<Vec<String>> {
         earlier_input: None,
         terminal: None,
         shell: ShellSaid::ByTheTool(Shell::Unknown),
+        pattern: PatternSaid::MayBePaths,
         locations: Vec::new(),
         changes: Vec::new(),
         mcp: None,
