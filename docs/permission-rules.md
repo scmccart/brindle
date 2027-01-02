@@ -286,8 +286,9 @@ What follows from it:
   `.rawInput.url`. **`.kind == "fetch"` alone allows both**, pages and searches.
 - A search of files that says no `path` is of the session's directory. When
   that directory holds Brindle's own files, as your home directory does, you
-  are asked, whatever your rules say. You are asked too when the pattern has a
-  `/`, `//`, or `~` that stands alone, as in `// TODO`: it could be a path.
+  are asked, whatever your rules say. You are asked too when a field has a
+  `/`, `//`, or `~` that stands alone, as in `// TODO`, or a `/` between two
+  `*`, as in `**/*.rs`: it could be a path.
 - The fields of a fetch and of both searches are known from Claude. They count
   for any agent that sends the same ones.
 

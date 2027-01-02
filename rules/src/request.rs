@@ -947,6 +947,22 @@ fn each_text<'v>(values: impl Iterator<Item = &'v Value>, mut look: impl FnMut(&
     }
 }
 
+/// Where the files of a `Glob`'s pattern are, when it says so itself: from the
+/// root, its names before the first that holds a sign. With a sign in its first
+/// name that is the root, which may be anywhere. One that goes up, before a
+/// sign or after it, or that starts with a choice of roots, has no place that is
+/// known, as an empty path has none.
+fn start_of_pattern(pattern: &str) -> Option<&str> {
+    let goes_up = pattern.split(['/', '\\', '{', ',', '}', '(', '|', ')']).any(|name| name == "..");
+    let chooses = pattern.starts_with(['{', '(', '\\']) && ["{/", "(/", ",/", "|/", "\\/"].iter().any(|root| pattern.contains(root));
+    if goes_up || chooses {
+        return Some("");
+    }
+    let sign = pattern.find(['*', '?', '[', '{', '(', '\\']);
+    let before = sign.map_or(pattern, |sign| pattern[..sign].rsplit_once('/').map_or("", |(before, _)| if before.is_empty() { "/" } else { before }));
+    pattern.starts_with('/').then_some(before)
+}
+
 /// Refuses a request that names Brindle's own files, or may (decision 9), or
 /// another path that isn't sure to be where it says. A link counts by the name
 /// it was given.
@@ -991,7 +1007,9 @@ fn own_files(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths, a
                 reached = !says_where && own.is_reached_by(cwd, cwd);
                 // Every Linux has links to its root there (`/proc/self/root`).
                 let is_in_proc = |path: &str| path::place(path, "/proc", cwd) != Place::Elsewhere;
-                in_doubt |= cwd.starts_with('/') && paths.paths.iter().map(String::as_str).chain([cwd]).any(is_in_proc);
+                let patterns = inputs(facts).flat_map(fields).filter(|(name, _)| *name == "pattern").filter_map(|(_, pattern)| pattern.as_str());
+                let places = paths.paths.iter().map(String::as_str).chain([cwd]).chain(patterns.filter_map(start_of_pattern));
+                in_doubt |= cwd.starts_with('/') && places.into_iter().any(is_in_proc);
             }
             each_text(inputs(facts), |text| reached = reached || own.is_named_in(text, cwd) || own.is_reached_by(text, cwd));
         }
@@ -1560,6 +1578,19 @@ mod tests {
             unclear(search(json!({"pattern": "a", "path": path}), "/w"), Unclear::PathInDoubt);
         }
         unclear(search(json!({"pattern": "a"}), "/proc/self/root"), Unclear::PathInDoubt);
+        // `Glob`'s pattern may be a whole path, with signs in any name.
+        for pattern in [
+            "/proc/self/root/**", "/proc/self/root/h*/u", "/proc/*/root/**", "/pro?/self/root/**", "/{proc,x}/self/root/**", "/[p]roc/self/**",
+            "/w/../proc/self/root/**", "../proc/self/root/**", "x/../../proc/**", "*/../../proc/self/root/**",
+            "/w/*/../../proc/self/root/**", "/w/{a,../proc}/self/**", "{/proc,/w}/self/root/**", "\\/proc/self/root/**",
+        ] {
+            let request = Request::new(search(json!({"pattern": pattern, "path": "/w"}), "/w"));
+            assert!(matches!(request.act(), Err(Unclear::PathInDoubt | Unclear::OwnFiles)), "{pattern}: {:?}", request.act());
+        }
+        for pattern in ["*.rs", "src/**", "/w/src/**", "(a|b)/c", "/api/.*", "fn .*proc", "a..b", "src/proc/*.rs"] {
+            let request = Request::new(search(json!({"pattern": pattern, "path": "/w"}), "/w"));
+            assert_eq!(request.act(), Ok(&Act::Search), "{pattern}");
+        }
         is(search(json!({"pattern": "a", "path": "/process"}), "/w"), Act::Search);
         is(search(json!({"pattern": "a", "path": "C:\\x"}), "C:\\w"), Act::Search);
         // It says another place.
