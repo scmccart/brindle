@@ -2900,7 +2900,7 @@ mod tests {
     /// way of writing what its name promises.
     #[test]
     fn the_readmes_permission_rules_do_what_they_are_called() {
-        use brindle_rules::{Asked, Decision, Facts, ListForm, Location, McpTool, Offered, OptionKind, Reading, Request, RuleForm, RuleSet, Shell, ShellSaid, ToolKind, Verdict, decide};
+        use brindle_rules::{Asked, Decision, Facts, ListForm, Location, McpTool, Offered, OptionKind, PatternSaid, Reading, Request, RuleForm, RuleSet, Shell, ShellSaid, ToolKind, Verdict, decide};
         let readme = include_str!("../README.md");
         let section = &readme[readme.find("#### Permission rules\n").expect("the section")..];
         let block = |language: &str| {
@@ -2918,6 +2918,7 @@ mod tests {
             earlier_input: None,
             terminal: None,
             shell: ShellSaid::ByTheTool(Shell::Unknown),
+            pattern: PatternSaid::MayBePaths,
             locations: Vec::new(),
             changes: Vec::new(),
             mcp: None,

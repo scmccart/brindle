@@ -899,6 +899,9 @@ fn act(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths) -> Resu
                 if let Some(name) = &paths.unread {
                     return Err(Unclear::UnknownField(name.clone()));
                 }
+                if let Some((name, _)) = inputs(facts).flat_map(fields).find(|(name, value)| PATTERNS.contains(name) && !value.is_string()) {
+                    return Err(Unclear::UnknownField(shown(name)));
+                }
                 if inputs(facts).next().is_none() {
                     return Err(Unclear::NothingToGoBy);
                 }
@@ -964,8 +967,8 @@ fn each_text<'v>(values: impl Iterator<Item = &'v Value>, mut look: impl FnMut(&
 /// Where the files that a pattern of paths names are.
 #[derive(Debug, PartialEq, Eq)]
 enum PatternStart {
-    /// Below the search's own path.
-    Below,
+    /// In this directory below the search's own path, or there if it is empty.
+    Below(String),
     /// In this directory, or it is this path.
     In(String),
     /// It may start or go elsewhere.
@@ -984,7 +987,7 @@ fn start_of_pattern(pattern: &str, is_on_windows: bool) -> PatternStart {
     }
     let Some((before, last)) = pattern.rsplit_once('/') else {
         // `C:a` is in that drive's own directory.
-        return if is_on_windows && pattern.contains(':') { PatternStart::Unknown } else { PatternStart::Below };
+        return if is_on_windows && pattern.contains(':') { PatternStart::Unknown } else { PatternStart::Below(String::new()) };
     };
     let has_drive = is_on_windows && before.as_bytes().get(1) == Some(&b':') && before.as_bytes()[0].is_ascii_alphabetic();
     let (is_whole, names) = match (has_drive, before.strip_prefix('/')) {
@@ -1005,7 +1008,8 @@ fn start_of_pattern(pattern: &str, is_on_windows: bool) -> PatternStart {
         return PatternStart::Unknown;
     }
     if !is_whole {
-        return PatternStart::Below;
+        let plain = before.find(is_sign).map_or(before, |sign| before[..sign].rsplit_once('/').map_or("", |(names, _)| names));
+        return PatternStart::Below(plain.split('/').filter(|name| *name != ".").collect::<Vec<_>>().join("/"));
     }
     let is_literal = |name: &str| name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
     PatternStart::In(match before.find(is_sign) {
@@ -1052,7 +1056,6 @@ fn own_files(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths, a
         // It opens no file, and its query is no path: `TCP / IP`.
         Act::WebSearch => {}
         Act::Mcp(_) | Act::Fetch | Act::Search => {
-            let patterns = || inputs(facts).flat_map(fields).filter(|(name, _)| PATTERNS.contains(name)).map(|(_, value)| value);
             if *act == Act::Search {
                 // A search that says no place is of all that is in the
                 // session's directory, and may show what the files there hold.
@@ -1063,10 +1066,22 @@ fn own_files(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths, a
                 let is_on_windows = !cwd.starts_with('/');
                 in_doubt |= !is_on_windows && paths.paths.iter().map(String::as_str).chain([cwd]).any(is_in_proc);
                 // Of a search by text they say no place: `glob` only narrows it.
-                let patterns = patterns().filter(|_| facts.pattern == PatternSaid::MayBePaths).filter_map(Value::as_str);
-                for pattern in patterns {
+                let patterns = inputs(facts).flat_map(fields).filter(|(name, _)| facts.pattern == PatternSaid::MayBePaths && PATTERNS.contains(name));
+                let searched = || inputs(facts).flat_map(fields).filter(|(name, _)| PATH.contains(name)).filter_map(|(_, path)| path.as_str());
+                for pattern in patterns.filter_map(|(_, pattern)| pattern.as_str()) {
+                    // By the names in it, wherever it starts: a link may lead to
+                    // the home directory by another name.
+                    reached |= own.is_reached_by(pattern, cwd);
                     match start_of_pattern(pattern, is_on_windows) {
-                        PatternStart::Below => {}
+                        PatternStart::Below(names) => {
+                            let here = Some(cwd).filter(|_| !says_where);
+                            // An empty path is in doubt already.
+                            for place in searched().chain(here).filter(|place| !place.is_empty()) {
+                                let (directory, whole) = (format!("{place}/{names}"), format!("{place}/{pattern}"));
+                                reached |= own.is_reached_by(&directory, cwd) || own.is_reached_by(&whole, cwd);
+                                in_doubt |= !is_on_windows && is_in_proc(&directory);
+                            }
+                        }
                         PatternStart::In(directory) => {
                             reached |= own.is_reached_by(&directory, cwd);
                             in_doubt |= !is_on_windows && is_in_proc(&directory);
@@ -1667,6 +1682,10 @@ mod tests {
             let request = Request::new(search(json!({"pattern": pattern, "path": "/w"}), "/w"));
             assert_eq!(request.act(), Ok(&Act::Search), "{pattern}");
         }
+        for path in ["/w/", "/w/src", "src", "/home/u/w"] {
+            is(search(json!({"pattern": "./src/**/*.rs", "path": path}), "/w"), Act::Search);
+        }
+        is(search(json!({"pattern": "src/**/*.rs"}), "/w"), Act::Search);
         // The text that `Grep` looks for is no path, and its `glob` only
         // narrows the path, which counts as it does for any search.
         let grep = |raw: Value, cwd: &str| Facts { pattern: PatternSaid::Text, ..search(raw, cwd) };
@@ -1676,6 +1695,25 @@ mod tests {
             unclear(grep(json!({"pattern": pattern, "path": "/home/u"}), "/w"), Unclear::OwnFiles);
             unclear(grep(json!({"pattern": pattern}), "/home/u"), Unclear::OwnFiles);
             unclear(grep(json!({"pattern": pattern, "path": "/proc/self/root"}), "/w"), Unclear::PathInDoubt);
+        }
+        // A link may lead to the home directory by another name, and the path
+        // and the pattern may each have a part of it.
+        for (path, pattern) in [
+            ("/var/home", "u/.config/brindle/**"), ("/var/home", "*/.config/brindle/**"), ("/w", "/var/home/*/.config/brindle/**"),
+            ("/var", "home/u/.c*/**"), ("/var/home/u", ".config/b*/*"), ("/var", "home/u/*"), ("/w", "**/.config/brindle/*"),
+        ] {
+            unclear(search(json!({"pattern": pattern, "path": path}), "/w"), Unclear::OwnFiles);
+            unclear(search(json!({"pattern": "a", "glob": pattern, "path": path}), "/w"), Unclear::OwnFiles);
+        }
+        unclear(search(json!({"pattern": "home/u/.c*/**"}), "/var"), Unclear::OwnFiles);
+        unclear(Facts { own: Vec::new(), ..search(json!({"pattern": "proc/self/root/**", "path": "/"}), "/w") }, Unclear::PathInDoubt);
+        // A pattern is one text.
+        for odd in [json!(["/home/u/.config/brindle/**"]), json!({"a": "/proc/self/root/**"}), json!(1)] {
+            for pattern in [PatternSaid::Text, PatternSaid::MayBePaths] {
+                let of = |raw: Value| Facts { pattern, ..search(raw, "/w") };
+                unclear(of(json!({"pattern": odd, "path": "/w"})), Unclear::UnknownField("pattern".into()));
+                unclear(of(json!({"pattern": "a", "glob": odd, "path": "/w"})), Unclear::UnknownField("glob".into()));
+            }
         }
         // Another tool's `glob` may be all that says where it looks.
         unclear(search(json!({"pattern": "a", "path": "/w", "glob": "/home/u/.conf?g/**"}), "/w"), Unclear::OwnFiles);
