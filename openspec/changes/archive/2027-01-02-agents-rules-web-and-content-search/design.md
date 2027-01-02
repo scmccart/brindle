@@ -11,7 +11,10 @@ All of it is pure code (`fcis R1`–`R3`): the act and its fields in `rules/src/
 3. **`Grep` is an `Act::Search`.** Its 15 fields say what to look for, where, and how to show it. None makes it write or run anything, and its tool has no switch that does (`rg --pre` isn't one of them).
 4. **What the call said and the request leaves out is a doubt,** as for a search today. A search of the web is held to the same.
 5. **A search with no path is of the session's directory.** `Glob` shows names, and `Grep` shows what files hold, so a `Grep` in the home directory would show Brindle's config, which no rule may allow. The session's directory is now looked at when a search says no path. A path that isn't a text is an unknown field.
-6. **`paths` stays hidden from an `allow` for a search.** See the proposal's "Out of scope". A rule writes `.rawInput.path == "…"`, and the reference says why `startswith` isn't enough (`/w/../etc`).
+6. **`paths` stays hidden from an `allow` for a search.** See the proposal's "Out of scope". A rule writes `.rawInput.path == "…"`, and the reference says why `startswith` isn't enough (a link below the folder).
+7. **A query isn't looked at for the names of Brindle's files.** It opens none, and `TCP / IP` or `~` in one read as paths. A `Grep`'s pattern still is, since `Glob`'s pattern is a path and the two look the same here.
+8. **A search in `/proc` is a doubt.** Links aren't followed anywhere in the rules, but `/proc/self/root` is a link to everything on every Linux machine, and `Grep` follows it.
+9. **The warnings try two more requests,** a search of the web and a search with no path, so that a `deny` that fails on one is warned of.
 
 ## Risks
 

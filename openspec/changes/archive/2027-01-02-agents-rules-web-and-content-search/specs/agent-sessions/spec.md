@@ -27,10 +27,14 @@ An `allow` rule SHALL be able to allow Claude's `Grep` by its raw input, with th
 - **THEN** the request waits for a person
 
 ### Requirement: No rule allows a search that reaches Brindle's own files
-No rule SHALL allow a search of a directory that is, holds, or is in one of Brindle's own. A search that says no path SHALL count as one of the session's directory.
+No rule SHALL allow a search of a directory that is, holds, or is in one of Brindle's own. A search that says no path SHALL count as one of the session's directory. Links SHALL count by the name they are given, but for those in `/proc`: no rule SHALL allow a search there.
 
 #### Scenario: A search of the home directory
 - **WHEN** a session is in the user's home directory, a rule allows `.kind == "search"`, and `Grep` asks to search with no path
+- **THEN** the request waits for a person
+
+#### Scenario: A link to everything
+- **WHEN** a rule allows `.kind == "search"`, and `Grep` asks to search `/proc/self/root`
 - **THEN** the request waits for a person
 
 #### Scenario: A search elsewhere

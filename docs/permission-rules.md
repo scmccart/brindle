@@ -286,7 +286,10 @@ What follows from it:
   `.rawInput.url`. **`.kind == "fetch"` alone allows both**, pages and searches.
 - A search of files that says no `path` is of the session's directory. When
   that directory holds Brindle's own files, as your home directory does, you
-  are asked, whatever your rules say.
+  are asked, whatever your rules say. You are asked too when the pattern has a
+  `/`, `//`, or `~` that stands alone, as in `// TODO`: it could be a path.
+- The fields of a fetch and of both searches are known from Claude. They count
+  for any agent that sends the same ones.
 
 ## Examples
 
@@ -398,9 +401,12 @@ think of what your other rules let an agent pipe into it.
 - **A search of files shows what the files hold.** `.kind == "search"` alone
   lets an agent read any file you can, such as `~/.ssh/id_ed25519`. Name the
   folder.
-- **Name it with `==`.** `.rawInput.path | startswith("/w/")` also allows
-  `/w/../etc`. Nor does a folder bound a search of file *names* (Claude's
-  `Glob`): its `pattern` may start with another folder.
+- **Name it with `==`.** Links aren't followed: with
+  `.rawInput.path | startswith("/w/")`, a link below `/w` leads a search
+  elsewhere, to Brindle's own files too. (You are always asked about a search
+  in `/proc`, which has links to everything.)
+- A folder doesn't bound a search of file *names* (Claude's `Glob`): its
+  `pattern` may start with another folder.
 - **A query leaves your machine.** The agent words it, so a rule for any search
   of the web lets it send what it has read to the search engine.
 

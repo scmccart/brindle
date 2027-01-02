@@ -981,11 +981,18 @@ fn own_files(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths, a
             }
             in_doubt = false;
         }
-        Act::Mcp(_) | Act::Fetch | Act::WebSearch | Act::Search => {
-            // A search that says no place is of all that is in the session's
-            // directory, and may show what the files there hold.
-            let says_where = inputs(facts).flat_map(fields).any(|(name, _)| PATH.contains(&name));
-            reached = *act == Act::Search && !says_where && own.is_reached_by(cwd, cwd);
+        // It opens no file, and its query is no path: `TCP / IP`.
+        Act::WebSearch => {}
+        Act::Mcp(_) | Act::Fetch | Act::Search => {
+            if *act == Act::Search {
+                // A search that says no place is of all that is in the
+                // session's directory, and may show what the files there hold.
+                let says_where = inputs(facts).flat_map(fields).any(|(name, _)| PATH.contains(&name));
+                reached = !says_where && own.is_reached_by(cwd, cwd);
+                // Every Linux has links to its root there (`/proc/self/root`).
+                let is_in_proc = |path: &str| path::place(path, "/proc", cwd) != Place::Elsewhere;
+                in_doubt |= cwd.starts_with('/') && paths.paths.iter().map(String::as_str).chain([cwd]).any(is_in_proc);
+            }
             each_text(inputs(facts), |text| reached = reached || own.is_named_in(text, cwd) || own.is_reached_by(text, cwd));
         }
     }
@@ -1524,6 +1531,13 @@ mod tests {
         let without_its_mode = input(facts(ToolKind::Fetch), json!({"query": "rust"}));
         unclear(Facts { earlier_input: Some(json!({"mode": "extended"})), ..without_its_mode }, Unclear::MoreThanOne);
         unclear(Facts { changes: vec!["/w/a".into()], ..web("rust") }, Unclear::MoreThanOne);
+        // One in the request, and the other in its call.
+        unclear(Facts { earlier_input: Some(json!({"url": "a"})), ..web("rust") }, Unclear::UnknownField("url".into()));
+        unclear(Facts { earlier_input: Some(json!({"query": "rust"})), ..fetch("a") }, Unclear::UnknownField("url".into()));
+        // A query is no path.
+        for query in ["TCP / IP", "what does ~ mean", "// in rust", "~/.config/brindle"] {
+            is(web(query), Act::WebSearch);
+        }
     }
 
     /// A search shows what files hold, so one of a directory around Brindle's
@@ -1541,6 +1555,13 @@ mod tests {
             }
         }
         unclear(search(json!({"pattern": "a", "path": ""}), "/home/u"), Unclear::PathInDoubt);
+        // Links to the root, which a search follows.
+        for path in ["/proc/self/root", "/proc/self/root/home", "/proc/1/cwd", "//proc/self/root", "/w/../proc/self/root", "/proc"] {
+            unclear(search(json!({"pattern": "a", "path": path}), "/w"), Unclear::PathInDoubt);
+        }
+        unclear(search(json!({"pattern": "a"}), "/proc/self/root"), Unclear::PathInDoubt);
+        is(search(json!({"pattern": "a", "path": "/process"}), "/w"), Act::Search);
+        is(search(json!({"pattern": "a", "path": "C:\\x"}), "C:\\w"), Act::Search);
         // It says another place.
         is(search(json!({"pattern": "a", "path": "/home/u/w"}), "/home/u"), Act::Search);
     }
