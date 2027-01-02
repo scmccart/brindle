@@ -1074,7 +1074,7 @@ fn own_files(facts: &Facts, found: &Found, commands: &Commands, paths: &Paths, a
                     reached |= own.is_reached_by(pattern, cwd);
                     match start_of_pattern(pattern, is_on_windows) {
                         PatternStart::Below(names) => {
-                            let here = Some(cwd).filter(|_| !says_where);
+                            let here = (!says_where).then_some(cwd);
                             // An empty path is in doubt already.
                             for place in searched().chain(here).filter(|place| !place.is_empty()) {
                                 let (directory, whole) = (format!("{place}/{names}"), format!("{place}/{pattern}"));
